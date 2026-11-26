@@ -54,8 +54,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_client::{
-    AddedPrim, CapsRegistry, CircuitServer, CircuitStop, LandLayer, SceneAnswer, SceneCall,
-    SceneRefused, SceneReply,
+    AddedPrim, CapsRegistry, CircuitServer, CircuitStop, LandLayer, ObjectEdit, SceneAnswer,
+    SceneCall, SceneRefused, SceneReply,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
@@ -1023,7 +1023,21 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
+        SceneCall::MultipleObjectUpdate(edits) => {
+            queued(frame.object_change(agent, edits_of(edits)))
+        }
     }
+}
+
+fn edits_of(edits: Vec<ObjectEdit>) -> Vec<ferroan_scene::PrimEdit> {
+    edits
+        .into_iter()
+        .map(|edit| ferroan_scene::PrimEdit {
+            local_id: edit.local_id,
+            kind: edit.kind,
+            data: edit.data,
+        })
+        .collect()
 }
 
 async fn dispatch_circuits(
@@ -1593,7 +1607,8 @@ impl ferroan_client::EntityUpdates for SceneFeed {
             batch,
             |batch| batch.has_room(),
             |batch, update| match update {
-                ViewerUpdate::Terse(block) => batch.push_terse(block),
+                ViewerUpdate::Terse(block) => batch.push_terse(&block),
+                ViewerUpdate::PrimTerse(block) => batch.push_terse(&block),
                 ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
                 ViewerUpdate::Full {
                     update,

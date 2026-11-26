@@ -180,6 +180,22 @@ impl StoredPrimUpdate {
         }
         block
     }
+
+    /// Rebuild the block after a move, rotation or scale. The owner still
+    /// consumes `CreateSelected` once. Each schedule increments the CRC.
+    pub fn revise(
+        &self,
+        part: &ObjectPart,
+        linkset: &LinksetUpdateFlags,
+        root_local_id: u32,
+    ) -> Result<Self, PrimUpdateError> {
+        let selected = self.create_selected.load(Ordering::Acquire);
+        let crc = self.block.crc.wrapping_add(1);
+        let mut next = Self::from_store(part, linkset, part.local_id, root_local_id)?;
+        next.block.crc = crc;
+        next.create_selected.store(selected, Ordering::Release);
+        Ok(next)
+    }
 }
 
 fn raw_ticks() -> u32 {

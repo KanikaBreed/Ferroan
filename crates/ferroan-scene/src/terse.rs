@@ -83,8 +83,8 @@ use uuid::Uuid;
 use crate::avatars::{AvatarPacket, AvatarPackets};
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE,
-    UPDATE_PROBE,
+    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FieldPacket, KILL, QUEUE_COUNT, QueuedUpdate,
+    TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PropertyDrain, PropertyQueue, family_payload,
@@ -107,6 +107,8 @@ pub enum ViewerUpdate {
         update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
+    /// `CreatePartImprovedTerseBlock` without the size byte and texture length.
+    PrimTerse([u8; PRIM_TERSE_LEN]),
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
     Kill {
         local_id: u32,
@@ -131,6 +133,9 @@ pub const UNIT_W: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The avatar `ObjectData.Data` length.
 pub const AVATAR_TERSE_LEN: usize = 60;
+
+/// A prim `ObjectData.Data` length. The size byte and the empty texture entry sit outside it.
+pub const PRIM_TERSE_LEN: usize = 44;
 
 /// `ProcessEntityUpdates`: the terse list costs 18 bytes, and each avatar
 /// block 63 (it carries no texture entry).
@@ -378,6 +383,38 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
         }
     }
     clamped_shorts(avatar.angular_velocity, 64.0, &mut out[54..60]);
+    out
+}
+
+/// `CreatePartImprovedTerseBlock` (`LLClientView.cs` 7170), without the size
+/// byte and the empty texture entry. The root writes `AbsolutePosition`. A
+/// child writes `OffsetPosition`. An attached root writes `AttachedPos`.
+pub fn prim_block(part: &crate::ObjectPart) -> [u8; PRIM_TERSE_LEN] {
+    let mut out = [0u8; PRIM_TERSE_LEN];
+    out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
+    let attachment = part.shape.pcode == 9 && part.shape.state != 0;
+    if part.parent_id == 0 && attachment {
+        let point = part.shape.state;
+        out[4] = point.rotate_right(4);
+    }
+    let position = if part.parent_id != 0 {
+        part.offset
+    } else if attachment {
+        part.attached_pos
+    } else {
+        part.group_position
+    };
+    for (index, component) in position.into_iter().enumerate() {
+        let at = 6 + index * 4;
+        out[at..at + 4].copy_from_slice(&component.to_le_bytes());
+    }
+    clamped_shorts(part.velocity, 128.0, &mut out[18..24]);
+    clamped_shorts(part.acceleration, 64.0, &mut out[24..30]);
+    for (index, component) in part.rotation.into_iter().enumerate() {
+        let at = 30 + index * 2;
+        out[at..at + 2].copy_from_slice(&float_to_unit_u16(component).to_le_bytes());
+    }
+    clamped_shorts(part.angular_velocity, 64.0, &mut out[38..44]);
     out
 }
 
@@ -981,6 +1018,11 @@ impl ViewerFeed {
                 queued
             };
             if let Some(view) = self.objects.view(queued.local_id) {
+                let classified = classify(queued.flags, true);
+                // An animation rides on the full update. A terse-only word does not.
+                if classified.field == Some(FieldPacket::Terse) && !classified.animations {
+                    return Some(ViewerUpdate::PrimTerse(prim_block(&view.part)));
+                }
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
                 {
@@ -1130,6 +1172,34 @@ fn cull_dequeued(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_root_packs_the_improved_terse_block() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 7;
+        part.parent_id = 0;
+        part.shape.pcode = 9;
+        part.shape.state = 0;
+        part.group_position = [128.0, 130.0, 22.25];
+        part.rotation = [0.0, 0.0, 0.0, 1.0];
+        let block = prim_block(&part);
+        assert_eq!(u32::from_le_bytes(block[0..4].try_into().unwrap()), 7);
+        assert_eq!(block[4], 0);
+        assert_eq!(block[5], 0);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [128.0, 130.0, 22.25]
+        );
+        assert_eq!(&block[18..24], &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f]);
+        assert_eq!(
+            &block[30..38],
+            &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f, 0xff, 0xff]
+        );
+    }
 
     #[tokio::test]
     async fn animation_dequeue_requires_the_flag_viewer_support_and_a_collection() {
