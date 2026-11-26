@@ -91,7 +91,7 @@ use crate::object_properties::{
     object_block, physics_of,
 };
 
-use crate::prim_update::{PrimUpdateError, StoredPrimUpdate, probe_crc};
+use crate::prim_update::{PrimUpdateError, StoredPrimUpdate};
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::stored_scene::{CullGroup, CullMember, StoredScene};
 
@@ -109,8 +109,8 @@ pub enum ViewerUpdate {
         /// decides whether the sender uses it.
         cachable: bool,
     },
-    /// `ObjectUpdateCached`. `crc` is the stored `PseudoCRC`. Client flags are
-    /// applied when the region builds the packet.
+    /// `ObjectUpdateCached`. `crc` is the revised `PseudoCRC` the compressed
+    /// block sends. Client flags are applied when the region builds the packet.
     Probe {
         local_id: u32,
         crc: u32,
@@ -1030,7 +1030,7 @@ impl ViewerFeed {
                     let Ok(update) = view.update.as_ref() else { continue; };
                     return Some(ViewerUpdate::Probe {
                         local_id: queued.local_id,
-                        crc: probe_crc(view.part.pseudo_crc),
+                        crc: update.crc(),
                         flags: update.viewer_update_flags(pass.agent_id),
                     });
                 }

@@ -255,12 +255,11 @@ impl StoredPrimUpdate {
         self.permissions
             .viewer_flags(self.block.update_flags, viewer.into())
     }
-}
 
-/// Stored `PseudoCRC` as `ObjectUpdateCached` sends it. A missing or zero
-/// column is 0. A root does not gain the full-update revision.
-pub fn probe_crc(stored: Option<i32>) -> u32 {
-    stored.unwrap_or(0) as u32
+    /// Revised `PseudoCRC`. The compressed block and `ObjectUpdateCached` send it.
+    pub(crate) fn crc(&self) -> u32 {
+        self.block.crc
+    }
 }
 
 fn raw_ticks() -> u32 {

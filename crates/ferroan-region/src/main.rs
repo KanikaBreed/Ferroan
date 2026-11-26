@@ -4624,7 +4624,7 @@ mod tests {
         let update = packet.decode::<ObjectUpdateCached>().unwrap();
         let mut crcs: Vec<u32> = update.object_data.iter().map(|block| block.crc).collect();
         crcs.sort();
-        assert_eq!(crcs, vec![6509, 6510]);
+        assert_eq!(crcs, vec![6509, 6511]);
         let ids: Vec<u32> = update.object_data.iter().map(|block| block.id).collect();
         frame
             .request_objects(viewer, ids)
@@ -4645,14 +4645,17 @@ mod tests {
         wire.extend_from_slice(&compressed[0]);
         let packet = ferroan_protocol::parse_packet(&wire).unwrap();
         assert_ne!(packet.flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
-        assert_eq!(
-            packet
-                .decode::<ferroan_protocol::msgs::ObjectUpdateCompressed>()
-                .unwrap()
-                .object_data
-                .len(),
-            2
-        );
+        let reply = packet
+            .decode::<ferroan_protocol::msgs::ObjectUpdateCompressed>()
+            .unwrap();
+        assert_eq!(reply.object_data.len(), 2);
+        let mut reply_crcs: Vec<u32> = reply
+            .object_data
+            .iter()
+            .map(|block| u32::from_le_bytes(block.data[22..26].try_into().unwrap()))
+            .collect();
+        reply_crcs.sort();
+        assert_eq!(reply_crcs, vec![6509, 6511]);
     }
 
     #[tokio::test]

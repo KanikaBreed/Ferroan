@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::{attach, login, pose_at, reuse, wait_frames};
 use crate::entity_queue::{FULL_UPDATE, UPDATE_PROBE};
-use crate::prim_update::probe_crc;
+
 use crate::terse::{ViewerFeed, ViewerUpdate};
 use crate::{ObjectGroup, PhysicsScaleLimits, TerrainFrame};
 
@@ -72,7 +72,7 @@ fn offered(group: ObjectGroup, flags: u32, cache: bool) -> (TerrainFrame, Uuid, 
 }
 
 #[test]
-fn a_filled_cache_probes_cachable_parts_with_the_stored_crc() {
+fn a_filled_cache_probes_cachable_parts_with_the_revised_crc() {
     let (frame, agent, feed) = offered(linkset(), FILLED_CACHE, true);
     let mut seen = Vec::new();
     while let Some(update) = feed.take_update() {
@@ -91,10 +91,11 @@ fn a_filled_cache_probes_cachable_parts_with_the_stored_crc() {
     }
     seen.sort_by_key(|row| row.1);
     assert_eq!(seen.len(), 2);
-    // The child keeps 6509. The root's full revision is 6511; the probe is 6510.
+    // The child keeps 6509. The root's probe uses the same revised CRC as its
+    // compressed block, 6511.
     assert_eq!(seen[0].1, 6509);
     assert_eq!(seen[0].2, 6509);
-    assert_eq!(seen[1].1, 6510);
+    assert_eq!(seen[1].1, 6511);
     assert_eq!(seen[1].2, 6511);
     let ids = vec![seen[0].0, seen[1].0];
     frame
@@ -150,12 +151,4 @@ fn kinds(feed: &ViewerFeed) -> Vec<&'static str> {
         });
     }
     out
-}
-
-#[test]
-fn probe_crc_keeps_a_zero_column_and_a_negative_column() {
-    assert_eq!(probe_crc(None), 0);
-    assert_eq!(probe_crc(Some(0)), 0);
-    assert_eq!(probe_crc(Some(6510)), 6510);
-    assert_eq!(probe_crc(Some(-1)), u32::MAX);
 }

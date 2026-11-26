@@ -517,7 +517,7 @@ async fn wait_for_probes_and_request(session: &mut Session, probes: usize) -> Re
                         full.insert(block.id);
                     }
                 }
-            } else if packet.id == ObjectUpdateCompressed::ID {
+            } else if requested && packet.id == ObjectUpdateCompressed::ID {
                 let update = packet
                     .decode::<ObjectUpdateCompressed>()
                     .map_err(|error| error.to_string())?;

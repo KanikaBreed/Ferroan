@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `ObjectUpdateCached` probes and the `RequestMultipleObjects` miss path.
-//! Probe records keep the stored `PseudoCRC`. The compressed replies are the
-//! blocks already published for `CreateCompressedUpdateBlockZC`.
+//! A probe's CRC is the CRC inside that part's compressed reply. The replies
+//! are the blocks already published for `CreateCompressedUpdateBlockZC`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,7 +16,6 @@ use ferroan_protocol::msgs::{
     object_update_cached,
 };
 use ferroan_protocol::{Msg, PacketFlags, parse_packet};
-use ferroan_scene::prim_update::probe_crc;
 use ferroan_scene::{ObjectStoreKind, open_objects};
 use serde_json::json;
 use uuid::Uuid;
@@ -36,46 +35,36 @@ struct Traffic {
     full: BTreeMap<u32, usize>,
 }
 
-struct StoreParts {
-    roots: BTreeMap<Uuid, Uuid>,
-    crcs: BTreeMap<Uuid, Option<i32>>,
-}
-
 pub(super) fn extract(run: &Path, ferroan: bool) -> Result<String, String> {
     let bytes = super::login_capture::bounded(&run.join("capture-udp.cap"), 64 * 1024 * 1024)?;
     let records = read_capture(&bytes).map_err(|error| error.to_string())?;
     let traffic = read_traffic(&records)?;
     let parts = captured_blocks(&records)?;
-    let stored = stored_parts(&run.join("home/OpenSim.db"))?;
-    if stored.roots.len() != COMPRESSED_STORE_PARTS {
+    let roots = stored_parts(&run.join("home/OpenSim.db"))?;
+    if roots.len() != COMPRESSED_STORE_PARTS {
         return Err(format!(
             "expected {COMPRESSED_STORE_PARTS} stored parts, found {}",
-            stored.roots.len()
+            roots.len()
         ));
     }
     let locals = local_ids(&parts)?;
-    check_traffic(&traffic, &parts, &locals, &stored.crcs)?;
-    let compressed = compare_fixture(parts, &stored.roots)?;
+    check_traffic(&traffic, &parts, &locals)?;
+    let compressed = compare_fixture(parts, &roots)?;
     let probes = if ferroan {
-        compare_probes(
-            &traffic,
-            &locals,
-            &stored.roots,
-            &aliases_of_locals(&locals),
-        )?
+        compare_probes(&traffic, &locals, &roots, &aliases_of_locals(&locals))?
     } else {
         write_probes(
             &run.join("prim-probes"),
             &traffic,
             &locals,
-            &stored.roots,
+            &roots,
             &aliases_of_locals(&locals),
         )?
     };
     Ok(format!("{probes}\n{compressed}"))
 }
 
-fn stored_parts(db: &Path) -> Result<StoreParts, String> {
+fn stored_parts(db: &Path) -> Result<BTreeMap<Uuid, Uuid>, String> {
     let region = crate::live::REGION_UUID
         .parse()
         .map_err(|_| "invalid harness region")?;
@@ -90,18 +79,13 @@ fn stored_parts(db: &Path) -> Result<StoreParts, String> {
         ))
         .map_err(|error| error.to_string())?;
     let mut roots = BTreeMap::new();
-    let mut stored = BTreeMap::new();
     for group in groups {
         let root = group.parts.first().ok_or("empty linkset")?.uuid;
         for part in group.parts {
             roots.insert(part.uuid, root);
-            stored.insert(part.uuid, part.pseudo_crc);
         }
     }
-    Ok(StoreParts {
-        roots,
-        crcs: stored,
-    })
+    Ok(roots)
 }
 
 fn local_ids(parts: &BTreeMap<Uuid, Captured>) -> Result<BTreeMap<u32, Uuid>, String> {
@@ -139,11 +123,21 @@ fn aliases_of_locals(locals: &BTreeMap<u32, Uuid>) -> BTreeMap<Uuid, u32> {
         .collect()
 }
 
+fn compressed_crc(data: &[u8]) -> Result<u32, String> {
+    let bytes = data
+        .get(22..26)
+        .ok_or("compressed block is shorter than its crc")?;
+    Ok(u32::from_le_bytes(
+        bytes
+            .try_into()
+            .map_err(|_| "compressed block is shorter than its crc")?,
+    ))
+}
+
 fn check_traffic(
     traffic: &Traffic,
     parts: &BTreeMap<Uuid, Captured>,
     locals: &BTreeMap<u32, Uuid>,
-    stored: &BTreeMap<Uuid, Option<i32>>,
 ) -> Result<(), String> {
     let expected = COMPRESSED_STORE_PARTS - 1;
     if traffic.probes.len() != expected {
@@ -165,15 +159,12 @@ fn check_traffic(
         let uuid = locals
             .get(id)
             .ok_or_else(|| format!("probe {id} is not a stored part"))?;
-        if !matches!(parts.get(uuid), Some(Captured::Compressed(_))) {
+        let Some(Captured::Compressed(block)) = parts.get(uuid) else {
             return Err(format!("probed part {uuid} did not return compressed"));
-        }
-        let crc = stored
-            .get(uuid)
-            .ok_or_else(|| format!("probe {id} has no stored part"))?;
-        if probe.crc != probe_crc(*crc) {
+        };
+        if probe.crc != compressed_crc(&block.data)? {
             return Err(format!(
-                "probe {id} crc {} is not the stored PseudoCRC",
+                "probe {id} crc {} differs from its compressed block",
                 probe.crc
             ));
         }
@@ -187,7 +178,8 @@ fn check_traffic(
             .ok_or_else(|| format!("probe {id} has no compressed reply"))?;
         if !(probe.at < *request && *request < *compressed) {
             return Err(format!(
-                "probe {id} was not requested between the probe and the compressed reply"
+                "probe {id} compressed reply is not after the request (probe {}, request {request}, compressed {compressed})",
+                probe.at
             ));
         }
     }
@@ -263,10 +255,9 @@ fn read_traffic(records: &[Record]) -> Result<Traffic, String> {
                 .decode::<ObjectUpdateCompressed>()
                 .map_err(|error| error.to_string())?;
             for block in update.object_data {
-                traffic
-                    .compressed
-                    .entry(local_id(&block.data)?)
-                    .or_insert(at);
+                // A root's permission pass can send the block before the miss.
+                // The reply is the last copy, and it has to follow the request.
+                traffic.compressed.insert(local_id(&block.data)?, at);
             }
         } else if packet.id == ObjectUpdate::ID {
             let update = packet
@@ -387,7 +378,7 @@ fn write_probes(
     let json = serde_json::to_string_pretty(&map).map_err(|error| error.to_string())?;
     fs::write(dir.join("map.json"), format!("{json}\n")).map_err(|error| error.to_string())?;
     Ok(format!(
-        "prim-probes: {} C# probes, stored CRCs and compressed replies; fixture in {}",
+        "prim-probes: {} C# probes and compressed replies; fixture in {}",
         traffic.probes.len(),
         dir.display()
     ))
