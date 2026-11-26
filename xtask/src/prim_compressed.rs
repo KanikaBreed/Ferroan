@@ -408,7 +408,6 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use ferroan_bot::scenario::PRIM_CAPTURE_COUNT;
 
     #[test]
     fn published_blocks_round_trip_and_keep_alias_order() {
@@ -421,8 +420,8 @@ mod tests {
             Uuid::from_u128(100).to_string()
         );
         let parts = map["parts"].as_array().unwrap();
-        assert!(!parts.is_empty());
-        assert!(parts.len() <= PRIM_CAPTURE_COUNT);
+        // The animated mesh root stays a full update and is not published.
+        assert_eq!(parts.len(), COMPRESSED_STORE_PARTS - 1);
         let mut locals = BTreeSet::new();
         for entry in parts {
             let alias: Uuid = entry["capture_uuid"].as_str().unwrap().parse().unwrap();
