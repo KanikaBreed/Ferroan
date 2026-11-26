@@ -413,12 +413,13 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::AgentUpdate(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::AgentAnimation(_)
-            | SceneCall::HandshakeReply
+            | SceneCall::HandshakeReply(_)
             | SceneCall::InitialLand
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
             | SceneCall::DeRezDelete(_)
+            | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
@@ -699,7 +700,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
         .wait()
         .await
         .unwrap();
-    frame.handshake_reply(expect.agent_id).unwrap();
+    frame.handshake_reply(expect.agent_id, 0x7).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !feed.has_updates() {
             wake.notified().await;
@@ -3583,6 +3584,7 @@ async fn a_region_handshake_reply_is_forwarded_and_a_refusal_waits() {
     let mut reply = ferroan_protocol::msgs::RegionHandshakeReply::default();
     reply.agent_data.agent_id = expect.agent_id;
     reply.agent_data.session_id = expect.session_id;
+    reply.region_info.flags = 0x5;
     let bytes = wire(&reply, 3, &[]);
     let io = FakeIo::default();
     state
@@ -3600,7 +3602,7 @@ async fn a_region_handshake_reply_is_forwarded_and_a_refusal_waits() {
     state.maintain(&io).await.unwrap();
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(seen.len(), 1);
-    assert!(matches!(seen[0], SceneCall::HandshakeReply));
+    assert!(matches!(seen[0], SceneCall::HandshakeReply(0x5)));
 }
 
 /// `DequeueOutgoing` reports the task category empty only below five

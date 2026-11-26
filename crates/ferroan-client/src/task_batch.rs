@@ -39,7 +39,7 @@ use crate::AVATAR_TERSE_LEN;
 use ferroan_protocol::{
     Msg, Writer,
     msgs::{
-        ObjectProperties, ObjectUpdate, ObjectUpdateCompressed, object_update::ObjectData,
+        ObjectProperties, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed, object_update::ObjectData,
         object_update_compressed::ObjectData as CompressedObjectData,
     },
     packet::{HEADER_SIZE, MAX_DATAGRAM},
@@ -49,13 +49,29 @@ use ferroan_protocol::{
 const MAX_PAYLOAD: usize = 1200;
 
 /// One callback's Task sends: full packets, terse blocks, material bodies, then kills.
+
+/// `LLClientView` splits a probe packet after the block that passes
+/// `MAXPAYLOAD - 13`. Position starts at 18 and each record is 12 bytes, so
+/// that block is the 98th and it stays in the packet.
+const PROBES_PER_PACKET: usize = 98;
+
+/// One callback's Task sends: full packets, terse blocks, then material bodies.
 pub struct TaskPackets {
     pub full: Vec<Vec<u8>>,
     pub compressed: Vec<Vec<u8>>,
+    /// `ObjectUpdateCached` bodies, reliable and not zero-coded. Each holds at
+    /// most [`PROBES_PER_PACKET`] records.
+    pub probes: Vec<Vec<u8>>,
     pub terse: Vec<[u8; AVATAR_TERSE_LEN]>,
     pub materials: Vec<Vec<u8>>,
     /// Local ids recorded from `PrimUpdateFlags.Kill` during this drain.
     pub kills: Vec<u32>,
+}
+
+struct ProbeRecord {
+    id: u32,
+    crc: u32,
+    update_flags: u32,
 }
 
 /// One Task queue-empty callback, bounded by its byte estimate and reliable window.
@@ -65,6 +81,7 @@ pub struct TaskBatch {
     region_handle: u64,
     full: Option<FullPackets>,
     compressed: Option<FullPackets>,
+    probes: Vec<ProbeRecord>,
     terse: Vec<[u8; AVATAR_TERSE_LEN]>,
     materials: Vec<Vec<u8>>,
     kills: Vec<u32>,
@@ -90,6 +107,7 @@ impl TaskBatch {
             region_handle: handle,
             full: None,
             compressed: None,
+            probes: Vec::new(),
             terse: Vec::new(),
             materials: Vec::new(),
             kills: Vec::new(),
@@ -155,6 +173,18 @@ impl TaskBatch {
             .push(&writer.buf);
     }
 
+    /// One cached probe. The first probe of this callback costs 18, then each
+    /// record costs 12. The 18 is once for the list, not once per packet.
+    pub fn push_probe(&mut self, id: u32, crc: u32, update_flags: u32) {
+        self.slots -= 1;
+        self.budget -= 12 + if self.probes.is_empty() { 18 } else { 0 };
+        self.probes.push(ProbeRecord {
+            id,
+            crc,
+            update_flags,
+        });
+    }
+
     /// A material body is already encoded. It does not take a slot or estimated bytes.
     pub fn push_material(&mut self, body: Vec<u8>) {
         self.materials.push(body);
@@ -164,6 +194,7 @@ impl TaskBatch {
         TaskPackets {
             full: self.full.map(FullPackets::finish).unwrap_or_default(),
             compressed: self.compressed.map(FullPackets::finish).unwrap_or_default(),
+            probes: encode_probes(self.region_handle, &self.probes),
             terse: self.terse,
             materials: self.materials,
             kills: self.kills,
@@ -367,6 +398,31 @@ impl PropertyPackets {
         self.emit();
         self.packets
     }
+}
+
+fn encode_probes(handle: u64, probes: &[ProbeRecord]) -> Vec<Vec<u8>> {
+    probes
+        .chunks(PROBES_PER_PACKET)
+        .map(|chunk| {
+            let mut message = ObjectUpdateCached::default();
+            message.region_data.region_handle = handle;
+            message.region_data.time_dilation = u16::MAX;
+            message.object_data = chunk
+                .iter()
+                .map(
+                    |probe| ferroan_protocol::msgs::object_update_cached::ObjectData {
+                        id: probe.id,
+                        crc: probe.crc,
+                        update_flags: probe.update_flags,
+                    },
+                )
+                .collect();
+            let mut writer = Writer::new();
+            ObjectUpdateCached::ID.encode(&mut writer.buf);
+            message.encode_body(&mut writer);
+            writer.buf
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -828,5 +884,49 @@ mod tests {
             index += 2;
         }
         decoded
+    }
+
+    /// The 98th record stays in the first packet. A zero region handle stays
+    /// eight zero bytes, so a zero-coded body would not decode as this message.
+    #[test]
+    fn probes_split_after_98_and_are_not_zero_coded() {
+        let mut batch = TaskBatch::new(0, 5_000, 200);
+        batch.push_probe(0, 0, 0);
+        assert_eq!(batch.budget(), 5_000 - 18 - 12);
+        for index in 1..99 {
+            batch.push_probe(index, index.wrapping_mul(3), 0x1002_093c);
+        }
+        assert_eq!(batch.budget(), 5_000 - 18 - 12 * 99);
+        let TaskPackets { probes, .. } = batch.finish();
+        assert_eq!(probes.len(), 2);
+        let counts = probes
+            .iter()
+            .map(|body| {
+                assert_eq!(&body[1..9], &[0; 8], "region handle was zero-coded");
+                let mut wire = vec![0x40, 0, 0, 0, 1, 0];
+                wire.extend(body);
+                let packet = parse_packet(&wire).unwrap();
+                assert_eq!(packet.flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
+                assert_eq!(packet.id, ObjectUpdateCached::ID);
+                let update = packet.decode::<ObjectUpdateCached>().unwrap();
+                assert_eq!(update.region_data.time_dilation, u16::MAX);
+                assert_eq!(update.region_data.region_handle, 0);
+                update.object_data
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(counts[0].len(), 98);
+        assert_eq!(counts[1].len(), 1);
+        assert_eq!(counts[0][0].id, 0);
+        assert_eq!(counts[0][0].crc, 0);
+        assert_eq!(counts[0][97].id, 97);
+        assert_eq!(counts[0][97].crc, 97 * 3);
+        assert_eq!(counts[0][97].update_flags, 0x1002_093c);
+        assert_eq!(counts[1][0].id, 98);
+        let mut one = TaskBatch::new(7, 100, 2);
+        one.push_probe(4, 6509, 1);
+        let TaskPackets { probes, .. } = one.finish();
+        assert_eq!(probes.len(), 1);
+        let empty = TaskBatch::new(7, 100, 2);
+        assert!(empty.finish().probes.is_empty());
     }
 }

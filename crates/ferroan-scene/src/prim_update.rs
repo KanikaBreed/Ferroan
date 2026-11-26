@@ -241,13 +241,26 @@ impl StoredPrimUpdate {
         let viewer = viewer.into();
         debug_assert!(self.full_error.is_none());
         let mut block = self.block.clone();
-        block.update_flags = self.permissions.viewer_flags(block.update_flags, viewer);
+        block.update_flags = self.viewer_update_flags(viewer);
         if self.permissions.owns(viewer.agent) && self.create_selected.swap(false, Ordering::AcqRel)
         {
             block.update_flags |= CREATE_SELECTED;
         }
         block
     }
+
+    /// `GenerateClientFlags` for a probe. Unlike [`Self::compressed_for`], this
+    /// does not need a compressed payload.
+    pub fn viewer_update_flags(&self, viewer: impl Into<ViewerPermissions>) -> u32 {
+        self.permissions
+            .viewer_flags(self.block.update_flags, viewer.into())
+    }
+}
+
+/// Stored `PseudoCRC` as `ObjectUpdateCached` sends it. A missing or zero
+/// column is 0. A root does not gain the full-update revision.
+pub fn probe_crc(stored: Option<i32>) -> u32 {
+    stored.unwrap_or(0) as u32
 }
 
 fn raw_ticks() -> u32 {

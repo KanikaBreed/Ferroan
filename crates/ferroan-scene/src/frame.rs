@@ -602,6 +602,12 @@ enum Request {
         query: crate::parcels::PropertiesRequest,
         reply: oneshot::Sender<()>,
     },
+    /// `RequestMultipleObjects`. The answer follows the queued full updates.
+    Objects {
+        agent: Uuid,
+        ids: Vec<u32>,
+        reply: oneshot::Sender<()>,
+    },
     Wake,
     Stop,
     /// Tests hold the rez follow-up so a drain can see the first block alone.
@@ -637,9 +643,10 @@ enum Inbound {
         agent: Uuid,
         always_run: bool,
     },
-    /// `RegionHandshakeReply`.
+    /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
+        flags: u32,
     },
     /// `RequestObjectPropertiesFamily`. The frame queues the root.
     PropertiesFamily {
@@ -693,6 +700,10 @@ struct Interest {
     last_ms: i64,
 }
 
+/// `RegionHandshakeReply.Flags` bit 1 (value 2). `GetViewerCaps` treats it as
+/// an empty object cache. The bot's `0x7` sets it. Clearing it asks for probes.
+pub const CACHE_EMPTY: u32 = 2;
+
 struct Avatar {
     pose: Presence,
     body: Body,
@@ -714,6 +725,8 @@ struct Viewer {
     initial: InitialData,
     last: LastSent,
     coarse: CoarseState,
+    /// True before any reply, and while handshake bit 1 (value 2) is set.
+    cache_empty: bool,
 }
 
 /// The presences, the attached viewers and the board their blocks read.
@@ -843,8 +856,7 @@ impl TerrainFrame {
             limits,
             physics,
             collidable_prims,
-            viewer_objects_cache,
-            || local_ids.allocate(),
+            viewer_objects_cache,            || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
         // Disabled until `set_interest`. The region passes the parsed ini
@@ -1054,9 +1066,18 @@ impl TerrainFrame {
     }
 
     /// One `RegionHandshakeReply`. A missing viewer is left alone. One
-    /// inbound slot, no answer.
-    pub fn handshake_reply(&self, agent: Uuid) -> Result<(), TerrainError> {
-        self.push(Inbound::HandshakeReply { agent })
+    /// inbound slot, no answer. `flags` updates the empty-cache bit on every
+    /// reply. Only the first reply starts `SendInitialData`'s wait.
+    pub fn handshake_reply(&self, agent: Uuid, flags: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::HandshakeReply { agent, flags })
+    }
+
+    /// `RequestMultipleObjects`. Known parts are queued before the answer.
+    /// Unknown local ids are skipped. At most 255 ids are read.
+    pub fn request_objects(&self, agent: Uuid, ids: Vec<u32>) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Objects { agent, ids, reply })?;
+        Ok(answer)
     }
 
     /// `RequestObjectPropertiesFamily`. A missing part is left alone.
@@ -1475,8 +1496,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 viewer.initial.made_child();
             }
         }
-        Inbound::HandshakeReply { agent } => {
+        Inbound::HandshakeReply { agent, flags } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
+                viewer.cache_empty = flags & CACHE_EMPTY != 0;
                 viewer.initial.handshake_reply();
             }
         }
@@ -1594,6 +1616,7 @@ fn answer(
                     initial: InitialData::default(),
                     last: LastSent::default(),
                     coarse: CoarseState::default(),
+                    cache_empty: true,
                 },
             );
             let _ = reply.send(local_id);
@@ -1866,6 +1889,10 @@ fn answer(
             reply,
         } => {
             scene.answer_parcel(agent, query);
+            let _ = reply.send(());
+        }
+        Request::Objects { agent, ids, reply } => {
+            scene.request_objects(agent, &ids);
             let _ = reply.send(());
         }
         Request::Wake => {}
@@ -2965,11 +2992,15 @@ impl Scene {
             if let (Some(viewer), Some(avatar)) =
                 (self.viewers.get(&agent), self.presences.get(&agent))
             {
-                viewer.link.feed.offer_stored_parts(&PriorityViewer {
-                    agent_id: agent,
-                    position: Some(avatar.pose.position),
-                    sitting_on: None,
-                });
+                let probes = self.interest.viewer_cache && !viewer.cache_empty;
+                viewer.link.feed.offer_stored_parts(
+                    &PriorityViewer {
+                        agent_id: agent,
+                        position: Some(avatar.pose.position),
+                        sitting_on: None,
+                    },
+                    probes,
+                );
             }
             if let Some(avatar) = self.presences.get_mut(&agent) {
                 avatar.interest.last_position = avatar.pose.position;
@@ -3011,6 +3042,22 @@ impl Scene {
             avatar.interest.last_ms = scene_now_ms();
             avatar.interest.busy = false;
         }
+    }
+
+    /// `HandleRequestMultipleObjects`. `CacheMissType` is not read.
+    fn request_objects(&self, agent: Uuid, ids: &[u32]) {
+        let (Some(viewer), Some(avatar)) = (self.viewers.get(&agent), self.presences.get(&agent))
+        else {
+            return;
+        };
+        viewer.link.feed.request_stored(
+            &PriorityViewer {
+                agent_id: agent,
+                position: Some(avatar.pose.position),
+                sitting_on: None,
+            },
+            ids,
+        );
     }
 
     /// `SendCoarseLocations`: the root avatars in scene order, the same list
@@ -3602,6 +3649,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod probes;
     mod stored_arrival;
     use std::time::Duration;
 
@@ -4303,7 +4351,7 @@ mod tests {
         // first test runs in the fifth frame after the reply is applied
         // (four frames of `SendInitialData`'s wait, which return early).
         let before = frames(&frame);
-        frame.handshake_reply(walker).unwrap();
+        frame.handshake_reply(walker, 0x7).unwrap();
         let seen = frames_at_first_terse(&frame, &walker_feed);
         assert!(
             seen >= before + 5,
@@ -4344,7 +4392,7 @@ mod tests {
         // between the arrival and the reply, the stop after the walk would
         // have been tested with the wait still over.
         let before = frames(&frame);
-        frame.handshake_reply(walker).unwrap();
+        frame.handshake_reply(walker, 0x7).unwrap();
         reuse(&frame, walker);
         // A turn is due on every frame until it is sent.
         let mut turn = walking_update(clock_ms(Instant::now()), 3, 0);
@@ -4382,7 +4430,7 @@ mod tests {
             login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
             reuse(&frame, agent);
             seeds.store(true, Ordering::Release);
-            frame.handshake_reply(agent).unwrap();
+            frame.handshake_reply(agent, 0x7).unwrap();
         }
         wait_frames(&frame, 7);
         let _ = left_feed.take_terse(0);
@@ -4427,7 +4475,7 @@ mod tests {
         let (local_id, feed, seeds) = attach(&frame, agent);
         login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
         seeds.store(true, Ordering::Release);
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         wait_frames(&frame, 8);
         assert!(!feed.has_updates());
         reuse(&frame, agent);
@@ -4529,7 +4577,7 @@ mod tests {
         // after them.
         second_seeds.store(true, Ordering::Release);
         let before = frames(&frame);
-        frame.handshake_reply(second).unwrap();
+        frame.handshake_reply(second, 0x7).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let sent = loop {
             let kinds = packet_kinds(&second_feed);
@@ -4574,7 +4622,7 @@ mod tests {
         reuse(&frame, newcomer);
         assert_eq!(packet_kinds(&feed), [('M', newcomer.as_u128())]);
         seeds.store(true, Ordering::Release);
-        frame.handshake_reply(newcomer).unwrap();
+        frame.handshake_reply(newcomer, 0x7).unwrap();
         wait_frames(&frame, 7);
         assert!(packet_kinds(&feed).is_empty());
     }
@@ -4785,7 +4833,7 @@ mod tests {
                 .link
                 .seeds_sent
                 .store(true, Ordering::Release);
-            apply(Inbound::HandshakeReply { agent }, &mut scene);
+            apply(Inbound::HandshakeReply { agent, flags: 0x7 }, &mut scene);
             for _ in 0..3 {
                 update_presences(&mut scene);
                 assert!(!feed.take_land_pass());
@@ -4794,7 +4842,7 @@ mod tests {
             assert_eq!(feed.take_land_pass(), flags == 0);
             // A second reply must not re-arm the gate. One frame cannot
             // reach SendInitialData; four frames can.
-            apply(Inbound::HandshakeReply { agent }, &mut scene);
+            apply(Inbound::HandshakeReply { agent, flags: 0x7 }, &mut scene);
             for _ in 0..4 {
                 update_presences(&mut scene);
                 assert!(!feed.take_land_pass());
@@ -5319,7 +5367,7 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent }, scene);
+        apply(Inbound::HandshakeReply { agent, flags: 0x7 }, scene);
         for _ in 0..4 {
             update_presences(scene);
         }
@@ -5413,7 +5461,7 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent: child }, &mut scene);
+        apply(Inbound::HandshakeReply { agent: child, flags: 0x7 }, &mut scene);
         for _ in 0..3 {
             update_presences(&mut scene);
             assert!(!feed.take_land_pass());
@@ -5647,7 +5695,7 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent: child }, &mut scene);
+        apply(Inbound::HandshakeReply { agent: child, flags: 0x7 }, &mut scene);
         for _ in 0..4 {
             update_presences(&mut scene);
         }
@@ -7108,7 +7156,7 @@ mod tests {
             rx.try_recv().is_err(),
             "arrival armed before SendInitialData"
         );
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         let first = wait_enable(&mut rx, agent);
         assert!(!first.settle);
         std::thread::sleep(Duration::from_millis(300));
@@ -7126,7 +7174,7 @@ mod tests {
             rx.try_recv().is_err(),
             "a hop return armed before SendInitialData"
         );
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         let second = wait_enable(&mut rx, agent);
         assert_eq!(second.pass, ChildPass::Enable);
         assert!(!second.settle);
@@ -7163,7 +7211,7 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(stored.position, [20.0, 30.0, 40.0]);
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         // SendInitialData is several frames after the reply. Leave the filler
         // in the queue until that offer is refused, or the retry succeeds
         // into the slot the filler occupied and nothing is reported.

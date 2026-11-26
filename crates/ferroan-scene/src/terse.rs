@@ -91,7 +91,7 @@ use crate::object_properties::{
     object_block, physics_of,
 };
 
-use crate::prim_update::{PrimUpdateError, StoredPrimUpdate};
+use crate::prim_update::{PrimUpdateError, StoredPrimUpdate, probe_crc};
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::stored_scene::{CullGroup, CullMember, StoredScene};
 
@@ -108,6 +108,13 @@ pub enum ViewerUpdate {
         /// `IsViewerCachable` for this part's group. The region cache flag
         /// decides whether the sender uses it.
         cachable: bool,
+    },
+    /// `ObjectUpdateCached`. `crc` is the stored `PseudoCRC`. Client flags are
+    /// applied when the region builds the packet.
+    Probe {
+        local_id: u32,
+        crc: u32,
+        flags: u32,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
@@ -915,9 +922,17 @@ impl ViewerFeed {
         }
     }
 
-    pub(crate) fn offer_stored_parts(&self, viewer: &PriorityViewer) {
+    /// `SendInitialData` with culling off. `probes` is the region cache on and
+    /// the viewer's empty-cache bit clear. A cachable group then queues
+    /// `UpdateProbe`; every other group keeps its full-update flags.
+    pub(crate) fn offer_stored_parts(&self, viewer: &PriorityViewer, probes: bool) {
         let mut queued = false;
         for (entity, local_id, flags) in self.objects.initial_parts() {
+            let flags = if probes && self.objects.viewer_cachable(local_id, crate::viewer_cache::utc_ticks()) {
+                crate::entity_queue::UPDATE_PROBE
+            } else {
+                flags
+            };
             let priority = best_avatar_responsiveness(viewer, &entity);
             queued |= self.queue().enqueue(priority, local_id, flags);
         }
@@ -942,6 +957,33 @@ impl ViewerFeed {
             };
             Some(best_avatar_responsiveness(viewer, &entity))
         });
+    }
+
+    /// `RequestPrim`: queue the part's existing full flags. A probe still
+    /// waiting stays a probe, matching `EntityUpdates.UpdateFromNew`.
+    pub(crate) fn request_stored(&self, viewer: &PriorityViewer, ids: &[u32]) {
+        let mut queued = false;
+        for id in ids.iter().take(255) {
+            let Some((entity, flags)) = self.objects.request_update(*id) else {
+                continue;
+            };
+            let priority = best_avatar_responsiveness(viewer, &entity);
+            queued |= self.queue().enqueue(priority, *id, flags);
+        }
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Queue one flag word. Tests use this for a probe that is still waiting
+    /// when a full update arrives.
+    #[cfg(test)]
+    pub(crate) fn enqueue_flags(&self, priority: u8, local_id: u32, flags: u32) -> bool {
+        let queued = self.queue().enqueue(priority, local_id, flags);
+        if queued {
+            self.wake.notify_one();
+        }
+        queued
     }
 
     /// Dequeue one full or terse entry in Q42 priority order. A caller can
@@ -984,6 +1026,14 @@ impl ViewerFeed {
                 queued
             };
             if let Some(view) = self.objects.view(queued.local_id) {
+                if queued.flags & UPDATE_PROBE != 0 {
+                    let Ok(update) = view.update.as_ref() else { continue; };
+                    return Some(ViewerUpdate::Probe {
+                        local_id: queued.local_id,
+                        crc: probe_crc(view.part.pseudo_crc),
+                        flags: update.viewer_update_flags(pass.agent_id),
+                    });
+                }
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
                 {

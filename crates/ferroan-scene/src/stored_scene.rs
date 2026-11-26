@@ -638,6 +638,17 @@ impl StoredScene {
         })
     }
 
+
+    /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
+    pub(crate) fn request_update(&self, id: u32) -> Option<(PriorityEntity, u32)> {
+        if self.hidden(id) {
+            return None;
+        }
+        let prepared = self.by_local_id.get(&id).map(|index| &self.parts[*index])?;
+        let (entity, _) = prepared_entity(&self.groups, prepared);
+        Some((entity, prepared.flags))
+    }
+
     pub(crate) fn view(&self, id: u32) -> Option<PartView> {
         if self.hidden(id) {
             return None;
@@ -1152,4 +1163,18 @@ fn cut_description(text: &str) -> String {
         return text.to_owned();
     }
     text[..text.floor_char_boundary(DESCRIPTION_LIMIT)].to_owned()
+}
+
+fn prepared_entity(groups: &[ObjectGroup], prepared: &PreparedPart) -> (PriorityEntity, u32) {
+    let group = &groups[prepared.group];
+    let root = &group.parts[0];
+    let part = &group.parts[prepared.part];
+    let entity = PriorityEntity::Prim {
+        id: part.uuid,
+        linkset: root.uuid,
+        position: root.group_position,
+        attachment: false,
+        physical: prepared.physical_root,
+    };
+    (entity, part.local_id)
 }
