@@ -26,7 +26,7 @@ const NEW_TREE: u8 = 111;
 const TREE: u8 = 255;
 
 enum Captured {
-    Full(FullObjectData),
+    Full(Box<FullObjectData>),
     Compressed(ObjectData),
 }
 
@@ -148,7 +148,7 @@ fn read_full(packet: &IncomingPacket, parts: &mut BTreeMap<Uuid, Captured>) -> R
                 if parts.len() == PRIM_CAPTURE_COUNT {
                     return Err("capture contains unexpected prims".into());
                 }
-                parts.insert(id, Captured::Full(block));
+                parts.insert(id, Captured::Full(Box::new(block)));
             }
         }
     }
