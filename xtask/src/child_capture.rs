@@ -574,6 +574,7 @@ fn compare_mirror_blocks(output: &Path) -> Result<(), String> {
     compare_blocks(&pairs)
 }
 
+#[cfg(test)]
 fn compare_object_block(live: &[u8], fixture: &[u8], name: &str) -> Result<(), String> {
     compare_blocks(&[(name, live, fixture)])
 }
