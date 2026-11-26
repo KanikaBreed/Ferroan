@@ -178,9 +178,15 @@ const CHILD_ARRIVAL_STAMP_MS: i64 = 10_000;
 /// `Util.EnvironmentTickCountMask + 1` (`Util.cs` 3610 and 3623). A negative
 /// tick difference is this wrap, not a hold.
 const CHILD_TICK_MODULUS: i64 = 0x4000_0000;
-/// `Scene.ReprioritizationInterval` and the minimum `ReprioritizationDistance`
-/// (`Scene.cs` 805 and 1270–1272). Objects culling is off in that same default.
-const REPRIORITIZE_INTERVAL_MS: i64 = 5_000;
+/// Shipped `[InterestManagement] ReprioritizationInterval` at Pin8
+/// `c401bceecd`. `RegionServerDefaults.ini` 2756 sets 2000.0, and the region
+/// constructor reads it (`Scene.cs` 1195–1196). The 5000 at 1270 is only the
+/// base constructor, before that read. A region may install another finite
+/// value. The distance below is the floor after that same constructor.
+const REPRIORITIZE_INTERVAL_MS: i64 = 2_000;
+/// `m_minReprioritizationDistance` (`Scene.cs` 806). `RootReprioritizationDistance`
+/// is clamped up to this (1199–1201). The shipped file sets 10.0, so the
+/// effective distance is 32 m.
 const REPRIORITIZE_DISTANCE: f32 = 32.0;
 /// The non-culling `SendInitialData` stamp (`ScenePresence.cs` 4389).
 const REPRIORITIZE_INITIAL_DELAY_MS: i64 = 15_000;
@@ -292,11 +298,17 @@ impl Default for ChildGate {
 }
 
 /// The region task's sender and the view-distance clamp, shared with the
-/// scene thread. The scene thread only `try_lock`s the sender.
+/// scene thread. The scene thread only `try_lock`s the sender. The
+/// reprioritization interval and distance are the shipped interest-management
+/// values until the region installs its own.
 struct ChildWatch {
     sender: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<ChildNotice>>>,
     view_min: AtomicU32,
     view_max: AtomicU32,
+    /// `[InterestManagement] ReprioritizationInterval`, in milliseconds.
+    interval_ms: AtomicU32,
+    /// `[InterestManagement] RootReprioritizationDistance`, already clamped.
+    distance: AtomicU32,
 }
 
 impl ChildWatch {
@@ -305,6 +317,8 @@ impl ChildWatch {
             sender: std::sync::Mutex::new(None),
             view_min: AtomicU32::new(CHILD_VIEW_MIN.to_bits()),
             view_max: AtomicU32::new(CHILD_VIEW_MAX.to_bits()),
+            interval_ms: AtomicU32::new((REPRIORITIZE_INTERVAL_MS as f32).to_bits()),
+            distance: AtomicU32::new(REPRIORITIZE_DISTANCE.to_bits()),
         }
     }
 
@@ -312,6 +326,29 @@ impl ChildWatch {
         (
             f32::from_bits(self.view_min.load(Ordering::Relaxed)),
             f32::from_bits(self.view_max.load(Ordering::Relaxed)),
+        )
+    }
+
+    fn set_reprioritize(&self, interval_ms: f32, distance: f32) {
+        let interval_ms = if interval_ms.is_finite() {
+            interval_ms
+        } else {
+            REPRIORITIZE_INTERVAL_MS as f32
+        };
+        let distance = if distance.is_finite() {
+            distance.max(REPRIORITIZE_DISTANCE)
+        } else {
+            REPRIORITIZE_DISTANCE
+        };
+        self.interval_ms
+            .store(interval_ms.to_bits(), Ordering::Relaxed);
+        self.distance.store(distance.to_bits(), Ordering::Relaxed);
+    }
+
+    fn reprioritize(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.interval_ms.load(Ordering::Relaxed)),
+            f32::from_bits(self.distance.load(Ordering::Relaxed)),
         )
     }
 }
@@ -795,6 +832,12 @@ impl TerrainFrame {
     pub fn set_view_limits(&self, min: f32, max: f32) {
         self.watch.view_min.store(min.to_bits(), Ordering::Relaxed);
         self.watch.view_max.store(max.to_bits(), Ordering::Relaxed);
+    }
+
+    /// `[InterestManagement]` interval, in milliseconds, and
+    /// `RootReprioritizationDistance`. A distance below 32 m is raised to 32.
+    pub fn set_reprioritize(&self, interval_ms: f32, distance: f32) {
+        self.watch.set_reprioritize(interval_ms, distance);
     }
 
     /// The child pass finished. A pass that did not commit restores the
@@ -1448,7 +1491,15 @@ fn answer(
             update,
             reply,
         } => {
-            let stored = place_child_position(presences, &scene.viewers, agent, update);
+            let (interval_ms, distance) = scene.watch.reprioritize();
+            let stored = place_child_position(
+                presences,
+                &scene.viewers,
+                agent,
+                update,
+                interval_ms,
+                distance,
+            );
             let _ = reply.send(stored);
         }
         Request::MakeChild { agent, reply } => {
@@ -1650,6 +1701,8 @@ fn place_child_position(
     viewers: &HashMap<Uuid, Viewer>,
     agent: Uuid,
     update: ChildViewUpdate,
+    interval_ms: f32,
+    distance: f32,
 ) -> Option<ChildViewStored> {
     let applied = {
         let avatar = presences.get_mut(&agent)?;
@@ -1668,7 +1721,7 @@ fn place_child_position(
     if !applied {
         return None;
     }
-    let reprioritized = reprioritize_interest(presences, viewers, agent);
+    let reprioritized = reprioritize_interest(presences, viewers, agent, interval_ms, distance);
     let avatar = presences.get(&agent)?;
     Some(ChildViewStored {
         applied: true,
@@ -1693,6 +1746,10 @@ struct InterestSample {
     last_ms: i64,
     last_position: [f32; 3],
     last_draw: f32,
+    /// `Scene.ReprioritizationInterval`, milliseconds, compared as a float.
+    interval_ms: f32,
+    /// `Scene.ReprioritizationDistance`, already at least 32 m.
+    distance: f32,
 }
 
 /// `ScenePresence.checkRePrioritization` (`ScenePresence.cs` 4679–4721).
@@ -1701,7 +1758,7 @@ fn reprioritize_due(sample: &InterestSample) -> bool {
     if sample.deleted || !sample.active || sample.busy {
         return false;
     }
-    let limit = REPRIORITIZE_DISTANCE;
+    let limit = sample.distance;
     let mut by_draw = sample.culling;
     if by_draw {
         let mut min_region = sample.region_x;
@@ -1716,7 +1773,8 @@ fn reprioritize_due(sample: &InterestSample) -> bool {
         }
     }
     let elapsed = child_elapsed_ms(sample.now_ms, sample.last_ms);
-    if !by_draw && elapsed < REPRIORITIZE_INTERVAL_MS {
+    // C# compares the int tick delta with the float interval.
+    if !by_draw && (elapsed as f32) < sample.interval_ms {
         return false;
     }
     if !by_draw && length_sq(sample.position, sample.last_position) < limit * limit {
@@ -1733,6 +1791,8 @@ fn reprioritize_interest(
     presences: &mut HashMap<Uuid, Avatar>,
     viewers: &HashMap<Uuid, Viewer>,
     agent: Uuid,
+    interval_ms: f32,
+    distance: f32,
 ) -> bool {
     let Some(avatar) = presences.get(&agent) else {
         return false;
@@ -1753,6 +1813,8 @@ fn reprioritize_interest(
         last_ms: avatar.interest.last_ms,
         last_position: avatar.interest.last_position,
         last_draw: avatar.interest.last_draw,
+        interval_ms,
+        distance,
     };
     if !reprioritize_due(&sample) {
         return false;
@@ -4592,6 +4654,8 @@ mod tests {
             last_ms: 0,
             last_position: [0.0, 0.0, 0.0],
             last_draw: -1000.0,
+            interval_ms: REPRIORITIZE_INTERVAL_MS as f32,
+            distance: REPRIORITIZE_DISTANCE,
         };
         assert!(reprioritize_due(&sample));
         sample.busy = true;
@@ -4626,6 +4690,66 @@ mod tests {
         sample.last_ms = sample.now_ms - REPRIORITIZE_INTERVAL_MS;
         sample.position = [32.0, 0.0, 0.0];
         assert!(reprioritize_due(&sample));
+    }
+
+    /// The region installs the interval and the distance. Three seconds and
+    /// 40 m is due at the shipped 2000 ms, and not due at 10000 ms. A
+    /// configured distance below 32 m is raised, so 20 m does not fire.
+    #[test]
+    fn the_reprioritization_interval_comes_from_the_region() {
+        let mut scene = bare_scene();
+        let child = Uuid::from_u128(4);
+        let start = [10.0, 128.0, 6.916];
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at(start),
+                owner: Uuid::from_u128(9),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+        ));
+        let (_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        {
+            let avatar = scene.presences.get_mut(&child).unwrap();
+            avatar.interest.busy = false;
+            avatar.interest.last_ms = scene_now_ms() - 3_000;
+            avatar.interest.last_position = start;
+            avatar.interest.last_draw = avatar.pose.draw_distance;
+        }
+        scene.watch.set_reprioritize(10_000.0, 32.0);
+        let held = child_move(
+            &mut scene,
+            child,
+            [50.0, 128.0, 6.916],
+            [1.0, 2.0, 3.0],
+            255.0,
+        )
+        .unwrap();
+        assert!(!held.reprioritized);
+        scene.watch.set_reprioritize(2_000.0, 10.0);
+        let short = child_move(
+            &mut scene,
+            child,
+            [30.0, 128.0, 6.916],
+            [1.0, 2.0, 3.0],
+            255.0,
+        )
+        .unwrap();
+        assert!(!short.reprioritized);
+        let due = child_move(
+            &mut scene,
+            child,
+            [50.0, 128.0, 6.916],
+            [1.0, 2.0, 3.0],
+            255.0,
+        )
+        .unwrap();
+        assert!(due.reprioritized);
     }
 
     fn arrive_in(scene: &mut Scene, agent: Uuid, position: [f32; 3]) {

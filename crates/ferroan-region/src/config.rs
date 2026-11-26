@@ -212,6 +212,16 @@ pub struct RegionConfig {
     /// Absent leaves the shipped default. Startup warns when the value is not
     /// `BestAvatarResponsiveness`. This process does not compute another scheme.
     pub prioritization_scheme: Option<String>,
+    /// `[InterestManagement] ReprioritizationInterval`, milliseconds. Absent
+    /// is 2000, the shipped defaults file (`RegionServerDefaults.ini` 2756),
+    /// not the 5000 written by the base constructor before that read.
+    pub reprioritization_interval_ms: f32,
+    /// `[InterestManagement] RootReprioritizationDistance`, already clamped
+    /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
+    pub root_reprioritization_distance: f32,
+    /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
+    /// True is warned at startup and is not applied.
+    pub objects_culling_by_distance: bool,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
     /// `[Startup] physics` value other than `Jolt` logs the D110 warning.
@@ -487,6 +497,19 @@ impl RegionConfig {
             prioritization_scheme: server
                 .get("InterestManagement", "UpdatePrioritizationScheme")
                 .map(str::to_owned),
+            reprioritization_interval_ms: interest_f32(server, "ReprioritizationInterval", 2000.0)?,
+            root_reprioritization_distance: interest_f32(
+                server,
+                "RootReprioritizationDistance",
+                32.0,
+            )?
+            .max(32.0),
+            objects_culling_by_distance: boolean_or(
+                server,
+                "InterestManagement",
+                "ObjectsCullingByDistance",
+                false,
+            )?,
             server: server.clone(),
         })
     }
@@ -1164,6 +1187,24 @@ pub(crate) fn boolean(
     boolean_or(config, section, key, false)
 }
 
+/// `[InterestManagement]` float. Absent uses `default`. A non-finite value
+/// stops startup, as the other distance readers do.
+fn interest_f32(
+    config: &Config,
+    key: &'static str,
+    default: f32,
+) -> Result<f32, RegionConfigError> {
+    match config.get("InterestManagement", key) {
+        None => Ok(default),
+        Some(text) => text
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| value("InterestManagement", key, "expected a finite number")),
+    }
+}
+
 fn boolean_or(
     config: &Config,
     section: &str,
@@ -1374,6 +1415,43 @@ mod tests {
         assert!(prioritization_scheme_differs(
             angular.prioritization_scheme.as_deref()
         ));
+    }
+
+    #[test]
+    fn interest_management_uses_the_shipped_interval_and_clamps_distance() {
+        let plain = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert_eq!(plain.reprioritization_interval_ms, 2000.0);
+        assert_eq!(plain.root_reprioritization_distance, 32.0);
+        assert!(!plain.objects_culling_by_distance);
+
+        let mut server = server();
+        server.set("InterestManagement", "ReprioritizationInterval", "2000.0");
+        server.set("InterestManagement", "RootReprioritizationDistance", "10.0");
+        let shipped = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert_eq!(shipped.reprioritization_interval_ms, 2000.0);
+        assert_eq!(shipped.root_reprioritization_distance, 32.0);
+
+        server.set("InterestManagement", "ReprioritizationInterval", "2500");
+        server.set("InterestManagement", "RootReprioritizationDistance", "64");
+        let wider = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert_eq!(wider.reprioritization_interval_ms, 2500.0);
+        assert_eq!(wider.root_reprioritization_distance, 64.0);
+
+        server.set("InterestManagement", "RootReprioritizationDistance", "0");
+        let floored = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert_eq!(floored.root_reprioritization_distance, 32.0);
+
+        server.set("InterestManagement", "ObjectsCullingByDistance", "true");
+        assert!(
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .objects_culling_by_distance
+        );
+        server.set("InterestManagement", "ObjectsCullingByDistance", "maybe");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+        server.set("InterestManagement", "ObjectsCullingByDistance", "false");
+        server.set("InterestManagement", "ReprioritizationInterval", "nope");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 
     #[test]

@@ -188,6 +188,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
         );
     }
+    if config.objects_culling_by_distance {
+        tracing::warn!(
+            "ferroan-region: [InterestManagement] ObjectsCullingByDistance is true; entity updates keep culling off"
+        );
+    }
     let terrain = load_terrain(&config).await?;
     let region_settings = load_stored_settings(&mut config).await?;
     config.resolve_control_plane().await?;
@@ -254,6 +259,10 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         simulation.keep_scene(Arc::clone(frame));
         let (minimum, maximum) = config.region_view.limits();
         frame.set_view_limits(minimum, maximum);
+        frame.set_reprioritize(
+            config.reprioritization_interval_ms,
+            config.root_reprioritization_distance,
+        );
         match ferroan_region::simulation_client::SimulationClient::new() {
             Ok(client) => {
                 let (tx, rx) = mpsc::channel(ferroan_scene::CHILD_NOTICE_QUEUE);
