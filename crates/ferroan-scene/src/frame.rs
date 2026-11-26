@@ -45,9 +45,9 @@
 //! HTTP stays off this thread.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -598,6 +598,17 @@ enum Request {
     },
     Wake,
     Stop,
+    /// Tests hold the rez follow-up so a drain can see the first block alone.
+    #[cfg(test)]
+    HoldRezFollow {
+        hold: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// Tests schedule every owed rez follow-up now, and release the hold.
+    #[cfg(test)]
+    ScheduleRezFollow {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -646,7 +657,7 @@ enum Inbound {
         rights: DeleteRights,
     },
     /// `ObjectAdd`. The frame places the prim and offers a full update.
-    /// The first encode schedules one later full update for every viewer.
+    /// The next frame schedules one later full update for every viewer.
     ObjectAdd {
         agent: Uuid,
         request: RezRequest,
@@ -718,6 +729,13 @@ struct Scene {
     fly_slow: bool,
     /// `[InterestManagement]`. Off unless the ini turns culling on.
     interest: CullSettings,
+    /// Rezzed prims whose one follow-up is not yet offered. The instant is
+    /// the earliest frame that may send it, so the rez's own tick does not
+    /// merge it into the block still waiting.
+    rez_follow: Mutex<Vec<(u32, Instant)>>,
+    /// While set, only an explicit schedule sends the follow-up.
+    #[cfg(test)]
+    rez_follow_hold: bool,
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -835,6 +853,9 @@ impl TerrainFrame {
             objects: Arc::clone(&objects),
             fly_slow: false,
             interest,
+            rez_follow: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            rez_follow_hold: false,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -1065,6 +1086,24 @@ impl TerrainFrame {
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
+    }
+
+    /// Keep the rez follow-up off the next frames until
+    /// [`Self::schedule_rez_follow_ups`].
+    #[cfg(test)]
+    pub(crate) fn hold_rez_follow_ups(&self, hold: bool) -> Result<(), TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::HoldRezFollow { hold, reply })?;
+        answer.blocking_wait()
+    }
+
+    /// Offer every owed rez follow-up now, including one whose frame has not
+    /// come, and let later frames schedule again.
+    #[cfg(test)]
+    pub(crate) fn schedule_rez_follow_ups(&self) -> Result<(), TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScheduleRezFollow { reply })?;
+        answer.blocking_wait()
     }
 
     pub fn has_map(&self) -> bool {
@@ -1805,6 +1844,17 @@ fn answer(
         }
         Request::Wake => {}
         Request::Stop => return false,
+        #[cfg(test)]
+        Request::HoldRezFollow { hold, reply } => {
+            scene.rez_follow_hold = hold;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ScheduleRezFollow { reply } => {
+            scene.rez_follow_hold = false;
+            scene.schedule_rez_follow_ups(true);
+            let _ = reply.send(());
+        }
     }
     true
 }
@@ -2444,6 +2494,7 @@ fn run(
 /// One frame: step every avatar, run `ScenePresence.Update` on each, count
 /// the frame, and send the minimap dots on every 50th. Returns the count.
 fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
+    scene.schedule_rez_follow_ups(false);
     step_avatars(&mut scene.presences, map);
     consider_children(scene, scene_now_ms());
     // The delayed stop's `AddNewMovement` can change the movement state.
@@ -3034,8 +3085,8 @@ impl Scene {
         }
     }
 
-    /// `AddNewPrim` when `CanRezObject` allows it. A denial sends the alert.
-    /// Past `region.objects` the rez is refused and reported, with no alert.
+    /// `AddNewPrim` when `CanRezObject` allows it. A parcel denial and a rez
+    /// past `region.objects` both send the alert. The cap is also reported.
     /// The scale is clamped before the block is built.
     fn add_prim(&self, agent: Uuid, request: &RezRequest) {
         let target_set = !request.ray_target.is_nil();
@@ -3073,6 +3124,7 @@ impl Scene {
             return;
         }
         if !self.objects.room_for_rez() {
+            self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
             return;
         }
         let local_id = self.local_ids.allocate();
@@ -3092,6 +3144,15 @@ impl Scene {
     }
 
     fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
+        self.rez_follow
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((local_id, Instant::now() + frame_wait()));
+        self.offer_prim_full(id, local_id, position);
+    }
+
+    /// One full update of a rezzed prim for every open viewer.
+    fn offer_prim_full(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
         for (viewer_agent, _) in self.viewer_order() {
             if !self.is_open(&viewer_agent) {
                 continue;
@@ -3117,7 +3178,40 @@ impl Scene {
                 attachment: false,
                 physical: false,
             };
-            feed.offer_rezzed(best_avatar_responsiveness(&looker, &entity), local_id);
+            feed.offer_full(best_avatar_responsiveness(&looker, &entity), local_id);
+        }
+    }
+
+    /// `ScheduleFullUpdate` once for the scene. A viewer that has not taken
+    /// the first block gets the flags merged into it. A viewer that already
+    /// took it gets a second block on the next pass.
+    fn schedule_rez_follow_ups(&self, force: bool) {
+        #[cfg(test)]
+        if self.rez_follow_hold && !force {
+            return;
+        }
+        let now = Instant::now();
+        let due: Vec<u32> = {
+            let mut pending = self
+                .rez_follow
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut due = Vec::new();
+            pending.retain(|(local_id, at)| {
+                if force || *at <= now {
+                    due.push(*local_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            due
+        };
+        for local_id in due {
+            let Some((part, root)) = self.objects.parts_of(local_id) else {
+                continue;
+            };
+            self.offer_prim_full(part.uuid, local_id, root.group_position);
         }
     }
 
@@ -3479,11 +3573,12 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             groups: Arc::clone(&objects.groups),
-            admitted_counts: None,
             parcel_seq: HashMap::new(),
             objects,
             fly_slow: false,
             interest,
+            rez_follow: Mutex::new(Vec::new()),
+            rez_follow_hold: false,
         }
     }
 
@@ -4549,6 +4644,8 @@ mod tests {
                 region_y: 256,
                 viewer_cache: true,
             },
+            rez_follow: Mutex::new(Vec::new()),
+            rez_follow_hold: false,
         }
     }
 
@@ -7023,8 +7120,9 @@ mod tests {
         let mut flags = Vec::new();
         feed.drain_pass(
             false,
-            || true,
-            |update| {
+            &mut flags,
+            |_: &Vec<u32>| true,
+            |flags, update| {
                 if let ViewerUpdate::Full { update, .. } = update
                     && let Ok(stored) = update.as_ref()
                 {
@@ -7096,6 +7194,25 @@ mod tests {
         // Login already queued the admitted part. Drain it before the rez.
         let _ = full_flags(&owner_feed, owner);
         let _ = full_flags(&stranger_feed, stranger);
+        // The stored clock is still zero. Selection has to reach the cachable test.
+        frame.object_select(owner, vec![stored_id]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_selected_for_test(stored_id)
+        });
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
+        frame.object_deselect(vec![stored_id]).unwrap();
+        wait_until(&frame, |frame| {
+            !frame.objects.group_selected_for_test(stored_id)
+        });
+        assert!(
+            frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
 
         frame.objects.set_object_cap(0);
         let before = crate::parcels::limit_hits("region.objects", "refuse");
@@ -7105,7 +7222,7 @@ mod tests {
         wait_frames(&frame, 2);
         assert!(frame.objects.runtime_ids().is_empty());
         assert!(crate::parcels::limit_hits("region.objects", "refuse") > before);
-        assert!(alert_texts(&owner_feed).is_empty());
+        assert_eq!(alert_texts(&owner_feed), [rez::DENIED_REZ.to_owned()]);
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
 
         frame
@@ -7115,6 +7232,7 @@ mod tests {
         assert!(frame.objects.runtime_ids().is_empty());
         assert_eq!(alert_texts(&stranger_feed), [rez::DENIED_REZ.to_owned()]);
 
+        frame.hold_rez_follow_ups(true).unwrap();
         frame
             .object_add(owner, rez::tests_request(300.0, CREATE_SELECTED))
             .unwrap();
@@ -7135,6 +7253,7 @@ mod tests {
         assert_ne!(owner_first[0] & CREATE_SELECTED, 0);
         assert_eq!(stranger_first.len(), 1);
         assert_eq!(stranger_first[0] & CREATE_SELECTED, 0);
+        frame.schedule_rez_follow_ups().unwrap();
         let owner_second = full_flags(&owner_feed, owner);
         let stranger_second = full_flags(&stranger_feed, stranger);
         assert_eq!(owner_second.len(), 1);
@@ -7143,6 +7262,7 @@ mod tests {
         assert_eq!(stranger_second[0] & CREATE_SELECTED, 0);
         assert!(full_flags(&owner_feed, owner).is_empty());
 
+        frame.hold_rez_follow_ups(true).unwrap();
         frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
         let plain = frame
@@ -7161,6 +7281,7 @@ mod tests {
         // Drain the plain prim's first pass so the select update is the next full block.
         let _ = full_flags(&owner_feed, owner);
         let _ = full_flags(&stranger_feed, stranger);
+        frame.schedule_rez_follow_ups().unwrap();
         let _ = full_flags(&owner_feed, owner);
         let _ = full_flags(&stranger_feed, stranger);
 
@@ -7185,6 +7306,7 @@ mod tests {
         assert_eq!(frame.objects.view(local_id).unwrap().part.name, "Object");
         assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Stored");
 
+        let ticks_before = frame.objects.changed_ticks_for_test(local_id);
         frame
             .object_name(owner, vec![(local_id, "Box".into())])
             .unwrap();
@@ -7198,6 +7320,7 @@ mod tests {
         wait_frames(&frame, 2);
         let renamed = frame.objects.view(local_id).unwrap();
         assert_eq!(renamed.part.name, "Box");
+        assert!(frame.objects.changed_ticks_for_test(local_id) > ticks_before);
         assert_eq!(renamed.part.description.len(), 127);
         assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Renamed");
         assert!(
@@ -7205,6 +7328,43 @@ mod tests {
                 .objects
                 .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
         );
+    }
+
+    /// A viewer that has not taken the first block gets one merged follow-up.
+    /// Scheduling again on that drain would leave a second block.
+    #[test]
+    fn a_slow_viewer_merges_the_rez_follow_up() {
+        use crate::rez::CREATE_SELECTED;
+
+        let owner = Uuid::from_u128(74);
+        let stranger = Uuid::from_u128(75);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        frame
+            .object_add(owner, rez::tests_request(0.5, CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        frame.schedule_rez_follow_ups().unwrap();
+        let owner_blocks = full_flags(&owner_feed, owner);
+        let stranger_blocks = full_flags(&stranger_feed, stranger);
+        assert_eq!(owner_blocks.len(), 1);
+        assert_ne!(owner_blocks[0] & CREATE_SELECTED, 0);
+        assert_eq!(stranger_blocks.len(), 1);
+        assert_eq!(stranger_blocks[0] & CREATE_SELECTED, 0);
+        assert!(full_flags(&owner_feed, owner).is_empty());
+        assert!(full_flags(&stranger_feed, stranger).is_empty());
     }
 
     fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
