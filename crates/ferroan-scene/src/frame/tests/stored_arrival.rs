@@ -483,9 +483,10 @@ async fn a_stored_zero_scale_is_sent_as_pin8_bytes() {
                 slot.copy_from_slice(&axis.to_le_bytes());
             }
             assert_eq!(stored_scale, row.out, "{name} part {}", row.index);
-            let block = StoredPrimUpdate::from_store(part, &linkset, part.local_id, root.local_id)
-                .unwrap()
-                .block_for(part.owner_id);
+            let block =
+                StoredPrimUpdate::from_store(part, &linkset, part.local_id, root.local_id, false)
+                    .unwrap()
+                    .block_for(part.owner_id);
             let mut writer = Writer::new();
             block.encode(&mut writer);
             assert_eq!(

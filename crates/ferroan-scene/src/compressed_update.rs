@@ -223,7 +223,7 @@ fn ordinary(part: &ObjectPart, local_id: u32, parent_id: u32, crc: u32) -> Vec<u
         w.uuid(part.sound);
         w.f32(part.sound_gain as f32);
         w.u8(part.sound_flags);
-        w.f32(0.0);
+        w.f32(part.sound_radius as f32);
     }
     w.u8(shape.path_curve);
     w.u16(shape.path_begin);
@@ -259,4 +259,143 @@ fn ordinary(part: &ObjectPart, local_id: u32, parent_id: u32, crc: u32) -> Vec<u
         w.buf.extend_from_slice(&part.particles);
     }
     w.buf
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn idle_motion() -> crate::KeyframeMotion {
+        let frame = crate::Keyframe {
+            position: None,
+            rotation: None,
+            start_rotation: [0.0, 0.0, 0.0, 1.0],
+            time_ms: 0,
+            time_total: 0,
+            angular_velocity: [0.0; 3],
+            start_position: [0.0; 3],
+        };
+        crate::KeyframeMotion {
+            serialized_position: [0.0; 3],
+            base_position: [0.0; 3],
+            base_rotation: [0.0, 0.0, 0.0, 1.0],
+            current_frame: frame,
+            frames: Vec::new(),
+            keyframes: None,
+            mode: 0,
+            data: 0,
+            running: false,
+            iterations: 0,
+            skip_loops: 0,
+        }
+    }
+
+    fn group(parts: Vec<ObjectPart>) -> ObjectGroup {
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }
+    }
+
+    fn section_flags(part: &ObjectPart) -> u32 {
+        let data = payload(part, 1, 0, 1);
+        u32::from_le_bytes(data[64..68].try_into().unwrap())
+    }
+
+    #[test]
+    fn cachable_excludes_temporary_physics_keyframe_and_attachment() {
+        let root = crate::xml::blank_part();
+        assert!(viewer_cachable_root(&root));
+        let mut temporary = root.clone();
+        temporary.flags |= TEMPORARY_ON_REZ;
+        assert!(!viewer_cachable_root(&temporary));
+        let mut physical = root.clone();
+        physical.flags |= PHYSICS;
+        assert!(!viewer_cachable_root(&physical));
+        let mut keyframe = root.clone();
+        keyframe.keyframe = Some(idle_motion());
+        assert!(!viewer_cachable_root(&keyframe));
+        let mut attached = root.clone();
+        attached.shape.state = 4;
+        assert!(!viewer_cachable_root(&attached));
+        let mut tree = root.clone();
+        tree.shape.pcode = TREE;
+        tree.shape.state = 4;
+        assert!(viewer_cachable_root(&tree));
+    }
+
+    #[test]
+    fn a_child_does_not_decide_cachability() {
+        let root = crate::xml::blank_part();
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        child.flags |= PHYSICS | TEMPORARY_ON_REZ;
+        child.shape.state = 4;
+        child.keyframe = Some(idle_motion());
+        assert!(viewer_cachable(&group(vec![root.clone(), child])));
+        let mut physical = root;
+        physical.flags |= PHYSICS;
+        assert!(!viewer_cachable(&group(vec![physical])));
+    }
+
+    #[test]
+    fn angular_velocity_and_the_particle_boundary_set_their_section_flags() {
+        let mut spinning = crate::xml::blank_part();
+        spinning.angular_velocity = [0.0, 0.0, 0.25];
+        let spin = payload(&spinning, 1, 0, 1);
+        assert_eq!(
+            section_flags(&spinning) & HAS_ANGULAR_VELOCITY,
+            HAS_ANGULAR_VELOCITY
+        );
+        assert_eq!(f32::from_le_bytes(spin[84..88].try_into().unwrap()), 0.0);
+        assert_eq!(f32::from_le_bytes(spin[92..96].try_into().unwrap()), 0.25);
+        let mut slow = crate::xml::blank_part();
+        slow.angular_velocity = [1e-5, 0.0, 0.0];
+        assert_eq!(section_flags(&slow) & HAS_ANGULAR_VELOCITY, 0);
+
+        let mut legacy = crate::xml::blank_part();
+        legacy.particles = vec![0xA5; 86];
+        let legacy_data = payload(&legacy, 1, 0, 1);
+        let legacy_flags = section_flags(&legacy);
+        assert_eq!(legacy_flags & HAS_PARTICLES_LEGACY, HAS_PARTICLES_LEGACY);
+        assert_eq!(legacy_flags & HAS_PARTICLES_NEW, 0);
+        assert!(
+            legacy_data
+                .windows(86)
+                .any(|window| window == legacy.particles.as_slice())
+        );
+
+        let mut fresh = crate::xml::blank_part();
+        fresh.particles = vec![0x5A; 87];
+        let fresh_data = payload(&fresh, 1, 0, 1);
+        let fresh_flags = section_flags(&fresh);
+        assert_eq!(fresh_flags & HAS_PARTICLES_NEW, HAS_PARTICLES_NEW);
+        assert_eq!(fresh_flags & HAS_PARTICLES_LEGACY, 0);
+        assert!(
+            fresh_data
+                .windows(87)
+                .any(|window| window == fresh.particles.as_slice())
+        );
+    }
+
+    #[test]
+    fn xml_sound_radius_is_sent_in_the_compressed_sound_block() {
+        let sound = Uuid::from_u128(0x42);
+        let xml = format!(
+            "<SceneObjectGroup><SceneObjectPart><UUID>{}</UUID><SoundID>{}</SoundID><SoundRadius>12.5</SoundRadius></SceneObjectPart></SceneObjectGroup>",
+            Uuid::from_u128(1),
+            sound
+        );
+        let group = crate::from_xml2(&xml).expect("sound radius xml");
+        assert_eq!(group.parts[0].sound_radius, 12.5);
+        let data = payload(&group.parts[0], 1, 0, 1);
+        let at = data
+            .windows(16)
+            .position(|window| window == sound.as_bytes())
+            .expect("sound uuid");
+        let radius = f32::from_le_bytes(data[at + 21..at + 25].try_into().unwrap());
+        assert_eq!(radius, 12.5);
+    }
 }

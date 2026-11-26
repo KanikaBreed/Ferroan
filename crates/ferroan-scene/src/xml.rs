@@ -290,7 +290,7 @@ fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
     out.uuid("SoundID", part.sound);
     out.elem("SoundGain", &format_f64(part.sound_gain));
     out.display("SoundFlags", part.sound_flags);
-    out.elem("SoundRadius", "0");
+    out.elem("SoundRadius", &format_f64(part.sound_radius));
     out.bool("SoundQueueing", false);
     if let Some(anims) = &part.animations {
         let bytes = animation_bytes(anims);

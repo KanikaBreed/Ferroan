@@ -1387,6 +1387,39 @@ mod tests {
     }
 
     #[test]
+    fn viewer_objects_cache_defaults_true_in_the_lindenudp_section() {
+        assert!(
+            RegionConfig::from_configs(&server(), &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
+        let mut configured = server();
+        configured.set(
+            "ClientStack.LindenUDP",
+            "SupportViewerObjectsCache",
+            "false",
+        );
+        assert!(
+            !RegionConfig::from_configs(&configured, &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
+        configured.set("ClientStack.LindenUDP", "SupportViewerObjectsCache", "true");
+        assert!(
+            RegionConfig::from_configs(&configured, &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
+        let mut wrong = server();
+        wrong.set("Startup", "SupportViewerObjectsCache", "false");
+        assert!(
+            RegionConfig::from_configs(&wrong, &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
+    }
+
+    #[test]
     fn max_prims_is_the_region_object_capacity() {
         let loaded = RegionConfig::from_configs(&server(), &regions()).unwrap();
         assert_eq!(loaded.object_capacity, 15_000);
