@@ -170,6 +170,8 @@ The dedicated login baseline disables map generation for both C# and Rust using 
 
 `cargo xtask live run child-view grid --physics basicphysics` captures two C# roots and the home viewer's separate child circuit. The [fixture guide](../fixtures/child-view/README.md) describes the scene, redaction and offline replay.
 
+`cargo xtask live run child-mirror grid --physics basicphysics` compares the Ferroan neighbour with that Pin8 capture. The home region stays C#. Run it under the shared live lock with a free port base and `UseSharedCompilation=false`.
+
 `cargo xtask live run hop grid --region ferroan` teleports once from the Ferroan home region onto the C# neighbour and requires `teleport hop: pass (1001,1000)`. The source keeps the child, its caps and its circuit. `hop` is a dedicated probe rather than part of `all`. The both-ways compare stays `cargo xtask live run neighbour grid`. `cargo xtask live run neighbour grid --region ferroan` is that same both-ways compare with Ferroan as the home region: the C# neighbour delivers the avatar back, and the parked circuit becomes root again.
 
 The two-way neighbour scenario seeds its C# destination with flat terrain under the Q18a landing at (128, 128, 30). Pin8's physics box is the visual height plus 0.2 m (`AvatarAppearance.AVBOXAJUST`), and ubODE places the capsule centre at the requested position, so a 1.9 m avatar extends about 1.05 m below that point. The seed sits 5 cm under that capsule. A sample taken while `MakeRootAgent`'s Robust calls are still running then falls from the landing, and the resting centre stays below it. Both transfer requests are checked for the captured standing animation, sequence 1 and on-surface motion state.

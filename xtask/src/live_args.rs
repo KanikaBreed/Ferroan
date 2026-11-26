@@ -532,10 +532,12 @@ fn enforce_flags(
         }
         return Ok(());
     }
+    // Child mirror compares the Ferroan neighbour with the Pin8 capture.
+    // The home region stays C#. This form does not make that capture.
     if matches!(policy, Policy::ChildMirror) {
         if !grid || !flags.basic_physics || flags.region_ferroan {
             return Err(ParseFail::Message(
-                "use live run child-mirror grid --physics basicphysics for the Pin8 capture"
+                "use live run child-mirror grid --physics basicphysics to compare the Ferroan neighbour with the Pin8 capture"
                     .to_string(),
             ));
         }
@@ -1148,7 +1150,7 @@ mod tests {
                 match parsed {
                     Err(ParseFail::Message(text)) => assert_eq!(
                         text,
-                        "use live run child-mirror grid --physics basicphysics for the Pin8 capture",
+                        "use live run child-mirror grid --physics basicphysics to compare the Ferroan neighbour with the Pin8 capture",
                         "{label}"
                     ),
                     other => {
