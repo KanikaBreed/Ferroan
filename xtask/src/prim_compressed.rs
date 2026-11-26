@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use ferroan_bot::scenario::PRIM_CAPTURE_COUNT;
+use ferroan_bot::scenario::COMPRESSED_STORE_PARTS;
 use ferroan_capture::{Kind, Record, read_capture};
 use ferroan_protocol::msgs::{
     ObjectUpdate, ObjectUpdateCompressed, object_update::ObjectData as FullObjectData,
@@ -30,7 +30,7 @@ enum Captured {
     Compressed(ObjectData),
 }
 
-pub(super) fn extract(run: &Path) -> Result<String, String> {
+pub(super) fn extract(run: &Path, ferroan: bool) -> Result<String, String> {
     let bytes = super::login_capture::bounded(&run.join("capture-udp.cap"), 64 * 1024 * 1024)?;
     let records = read_capture(&bytes).map_err(|e| e.to_string())?;
     let parts = captured_blocks(&records)?;
@@ -41,13 +41,17 @@ pub(super) fn extract(run: &Path) -> Result<String, String> {
         .block_on(super::prim_capture::stored_roots(
             &run.join("home/OpenSim.db"),
         ))?;
-    if roots.len() != PRIM_CAPTURE_COUNT {
+    if roots.len() != COMPRESSED_STORE_PARTS {
         return Err(format!(
-            "expected {PRIM_CAPTURE_COUNT} stored parts, found {}",
+            "expected {COMPRESSED_STORE_PARTS} stored parts, found {}",
             roots.len()
         ));
     }
-    write_fixture(&run.join("prim-compressed"), parts, &roots)
+    if ferroan {
+        compare_fixture(parts, &roots)
+    } else {
+        write_fixture(&run.join("prim-compressed"), parts, &roots)
+    }
 }
 
 fn captured_blocks(records: &[Record]) -> Result<BTreeMap<Uuid, Captured>, String> {
@@ -100,7 +104,7 @@ fn read_compressed(
                 return Err(format!("prim {id} arrived as both full and compressed"));
             }
             None => {
-                if parts.len() == PRIM_CAPTURE_COUNT {
+                if parts.len() == COMPRESSED_STORE_PARTS {
                     return Err("capture contains unexpected prims".into());
                 }
                 parts.insert(id, Captured::Compressed(block));
@@ -145,7 +149,7 @@ fn read_full(packet: &IncomingPacket, parts: &mut BTreeMap<Uuid, Captured>) -> R
                 return Err(format!("prim {id} arrived as both full and compressed"));
             }
             None => {
-                if parts.len() == PRIM_CAPTURE_COUNT {
+                if parts.len() == COMPRESSED_STORE_PARTS {
                     return Err("capture contains unexpected prims".into());
                 }
                 parts.insert(id, Captured::Full(block));
@@ -168,16 +172,15 @@ fn require_reliable_zerocoded(packet: &IncomingPacket, name: &str) -> Result<(),
     Ok(())
 }
 
-fn write_fixture(
-    dir: &Path,
-    parts: BTreeMap<Uuid, Captured>,
+fn check_identity(
+    parts: &BTreeMap<Uuid, Captured>,
     roots: &BTreeMap<Uuid, Uuid>,
-) -> Result<String, String> {
+) -> Result<(), String> {
     if roots.is_empty() || !parts.keys().eq(roots.keys()) {
         return Err("captured prim UUIDs differ from the stored prims".into());
     }
     let mut locals = BTreeMap::new();
-    for (uuid, part) in &parts {
+    for (uuid, part) in parts {
         let (local_id, parent_id) = match part {
             Captured::Full(block) => (block.id, block.parent_id),
             Captured::Compressed(block) => (read_local(&block.data)?, read_parent(&block.data)?),
@@ -198,12 +201,91 @@ fn write_fixture(
             return Err(format!("incorrect parent local ID for {uuid}"));
         }
     }
-    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let aliases: BTreeMap<_, _> = parts
+    Ok(())
+}
+
+fn aliases_of(parts: &BTreeMap<Uuid, Captured>) -> BTreeMap<Uuid, u32> {
+    parts
         .keys()
         .enumerate()
         .map(|(index, id)| (*id, index as u32 + 1))
-        .collect();
+        .collect()
+}
+
+fn compare_fixture(
+    parts: BTreeMap<Uuid, Captured>,
+    roots: &BTreeMap<Uuid, Uuid>,
+) -> Result<String, String> {
+    check_identity(&parts, roots)?;
+    let aliases = aliases_of(&parts);
+    let fixture = crate::repo_root().join("fixtures/prim-compressed");
+    let map: serde_json::Value = serde_json::from_slice(
+        &fs::read(fixture.join("map.json")).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+    let owner: Uuid = crate::live::ESTATE_OWNER
+        .parse()
+        .map_err(|_| "invalid harness owner")?;
+    let mut expected = BTreeMap::new();
+    for entry in map["parts"].as_array().ok_or("fixture map has no parts")? {
+        let store: Uuid = entry["store_uuid"]
+            .as_str()
+            .ok_or("fixture part has no store uuid")?
+            .parse()
+            .map_err(|error: uuid::Error| error.to_string())?;
+        let file = entry["block"]
+            .as_str()
+            .ok_or("fixture part has no block")?
+            .to_string();
+        expected.insert(store, file);
+    }
+    let mut compressed = 0usize;
+    for (uuid, part) in &parts {
+        let Captured::Compressed(block) = part else {
+            continue;
+        };
+        compressed += 1;
+        let file = expected
+            .remove(uuid)
+            .ok_or_else(|| format!("no fixture block for {uuid}"))?;
+        let parent_alias = if read_parent(&block.data)? == 0 {
+            0
+        } else {
+            aliases[&roots[uuid]]
+        };
+        let mut data = block.data.clone();
+        redact(&mut data, aliases[uuid], parent_alias, owner)?;
+        let redacted = ObjectData {
+            update_flags: block.update_flags,
+            data,
+        };
+        let mut writer = Writer::new();
+        redacted.encode(&mut writer);
+        let stored = fs::read(fixture.join(&file)).map_err(|error| error.to_string())?;
+        if writer.buf != stored {
+            return Err(format!("compressed block for {uuid} differs from {file}"));
+        }
+    }
+    if !expected.is_empty() {
+        return Err(format!(
+            "fixture blocks were not in the capture: {}",
+            expected.len()
+        ));
+    }
+    let full = parts.len() - compressed;
+    Ok(format!(
+        "prim-compressed: {compressed} compressed blocks and {full} full blocks match the Pin8 fixture"
+    ))
+}
+
+fn write_fixture(
+    dir: &Path,
+    parts: BTreeMap<Uuid, Captured>,
+    roots: &BTreeMap<Uuid, Uuid>,
+) -> Result<String, String> {
+    check_identity(&parts, roots)?;
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let aliases = aliases_of(&parts);
     let owner: Uuid = crate::live::ESTATE_OWNER
         .parse()
         .map_err(|_| "invalid harness owner")?;
@@ -326,6 +408,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use ferroan_bot::scenario::PRIM_CAPTURE_COUNT;
 
     #[test]
     fn published_blocks_round_trip_and_keep_alias_order() {
