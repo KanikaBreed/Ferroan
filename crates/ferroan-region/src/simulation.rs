@@ -1859,33 +1859,42 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     }
 }
 
-/// `IncomingUpdateChildAgent(AgentPosition)` (`Scene.cs` 4848–4881) and
-/// `UpdateChildAgent` through the seed map (`ScenePresence.cs` 5141–5168).
-/// The throttle scale at 5170–5187 stays with Q85. God state is not applied.
+/// `LocalSimulationConnector.UpdateAgent(AgentPosition)`
+/// (`LocalSimulationConnector.cs` 223–240) returns true whenever this region
+/// is the destination. `IncomingUpdateChildAgent` (`Scene.cs` 4848–4881)
+/// still returns false for a missing presence or a mismatched session and
+/// does not move; the connector ignores that result. An unparseable or
+/// missing position is `Vector3.Zero` (`ChildAgentDataUpdate.cs` 165–166).
+/// `UpdateChildAgent` then runs through the seed map (`ScenePresence.cs`
+/// 5141–5168). The throttle scale at 5170–5187 stays with Q85. God data is
+/// not applied.
 async fn apply_agent_position(
     state: &SimulationState,
     agent: Uuid,
     args: &Map<String, Value>,
 ) -> bool {
+    // The URL selects the presence. A body that names another agent is not
+    // applied, and the connector still answers true.
     if json_uuid(args.get("agent_uuid")) != Some(agent) {
-        return false;
+        return true;
     }
-    let Some(session) = json_uuid(args.get("session_uuid")) else {
-        return false;
+    let gate = match json_uuid(args.get("session_uuid")) {
+        Some(session) => child_gate(state, agent, session),
+        None => ChildGate::Mismatch,
     };
-    let gate = child_gate(state, agent, session);
+    // A missing presence or a mismatched session does not move.
     if matches!(&gate, ChildGate::Missing | ChildGate::Mismatch) {
-        return false;
+        return true;
     }
-    // A root does not read the pose. With a scene, a missing presence is
-    // still a failure, including when the session is a root.
+    // A root does not read the pose. A frame with no seated presence does
+    // not start a slot update either.
     if let Some(frame) = &state.scene {
         let seat = match frame.seated(agent) {
             Ok(pending) => pending.wait().await.ok().flatten(),
             Err(_) => None,
         };
         let Some(seat) = seat else {
-            return false;
+            return true;
         };
         if !seat.child {
             return true;
@@ -1893,9 +1902,7 @@ async fn apply_agent_position(
     } else if matches!(&gate, ChildGate::Root) {
         return true;
     }
-    let Some(position) = json_vec3(args.get("position")) else {
-        return false;
-    };
+    let position = json_vec3(args.get("position")).unwrap_or([0.0; 3]);
     let center = json_vec3(args.get("center")).unwrap_or([0.0; 3]);
     let far = json_real(args.get("far"));
     let seeds = child_seeds(args);
@@ -5199,8 +5206,9 @@ mod tests {
         .unwrap()
     }
 
-    /// The captured neighbour child stays at the posted start, with no actor,
-    /// and a mismatched session changes neither the scene nor the circuit.
+    /// The captured neighbour child stays at the posted start, with no actor.
+    /// A mismatched session answers true and changes neither the scene nor
+    /// the circuit.
     #[tokio::test]
     async fn a_captured_view_child_stays_unclamped_and_unpromoted() {
         let trace: Value =
@@ -5258,7 +5266,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(wrong, "False");
+        assert_eq!(wrong, "True");
         let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
         assert_eq!(seat.pose.position, expected);
         assert_eq!(accepted.return_slot.position(), [128.0, 128.0, 30.0]);
@@ -5285,7 +5293,9 @@ mod tests {
 
     /// The captured home-cell PUTs land one cell west of that handle.
     /// Nonempty seeds replace the map. An empty, null or absent map does not.
-    /// A root does not move. A hop child with no scene presence is refused.
+    /// A root does not move. A missing presence or a mismatched session
+    /// answers true and does not move. An unparseable position is zero plus
+    /// the cell offset. A hop child with no scene presence is not seated.
     #[tokio::test]
     async fn a_captured_child_position_shifts_into_the_neighbour() {
         let trace: Value =
@@ -5381,14 +5391,30 @@ mod tests {
         let mut bad_session = puts[1].clone();
         bad_session["session_uuid"] = json!(Uuid::from_u128(99).to_string());
         bad_session["position"] = json!("<1, 2, 3>");
-        assert_eq!(put_raw(&state, peer, agent, bad_session).await, "False");
-        let mut bad_position = puts[1].clone();
-        bad_position["position"] = json!("nope");
-        assert_eq!(put_raw(&state, peer, agent, bad_position).await, "False");
+        assert_eq!(put_raw(&state, peer, agent, bad_session).await, "True");
         let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
         assert_eq!(seat.pose.position, kept.pose.position);
         assert_eq!(seat.camera, kept.camera);
         assert_eq!(accepted.return_slot.position(), kept.pose.position);
+        let zero = add_offset([0.0; 3], offset);
+        let center = add_offset(json_vec3(puts[1].get("center")).unwrap(), offset);
+        let mut bad_position = puts[1].clone();
+        bad_position["position"] = json!("nope");
+        assert_eq!(put_raw(&state, peer, agent, bad_position).await, "True");
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, zero);
+        assert_eq!(seat.camera, center);
+        assert_eq!(seat.pose.draw_distance, 255.0);
+        assert_eq!(accepted.return_slot.position(), zero);
+        let mut missing_position = puts[1].as_object().unwrap().clone();
+        missing_position.remove("position");
+        assert_eq!(
+            put_raw(&state, peer, agent, Value::Object(missing_position)).await,
+            "True"
+        );
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, zero);
+        assert_eq!(accepted.return_slot.position(), zero);
 
         let mut root = synthetic_agent();
         root.agent_id = Uuid::from_u128(70);
@@ -5454,7 +5480,7 @@ mod tests {
                 }),
             )
             .await,
-            "False"
+            "True"
         );
         assert_eq!(hopped.return_slot.position(), [128.0, 128.0, 30.0]);
         assert!(
