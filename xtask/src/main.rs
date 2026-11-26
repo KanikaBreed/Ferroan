@@ -772,6 +772,8 @@ mod tests {
             "       cargo xtask live run object-culling grid --physics basicphysics\n",
             "       cargo xtask live run object-culling-edge grid --region ferroan\n",
             "       cargo xtask live run object-culling-edge grid --physics basicphysics\n",
+            "       cargo xtask live run rez-prim grid --region ferroan\n",
+            "       cargo xtask live run rez-prim grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",

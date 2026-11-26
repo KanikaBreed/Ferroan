@@ -63,11 +63,13 @@ use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
+use crate::entity_queue::FULL_UPDATE;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
+use crate::rez::{self, RezRequest, clean_string};
 use crate::stored_scene::StoredScene;
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -642,6 +644,25 @@ enum Inbound {
         agent: Uuid,
         rights: DeleteRights,
     },
+    /// `ObjectAdd`. The frame places the prim and offers one full update.
+    ObjectAdd {
+        agent: Uuid,
+        request: RezRequest,
+    },
+    /// `ObjectName`. A later properties reply carries the text.
+    ObjectName {
+        agent: Uuid,
+        edits: Vec<(u32, String)>,
+    },
+    /// `ObjectDescription`. A later properties reply carries the text.
+    ObjectDescription {
+        agent: Uuid,
+        edits: Vec<(u32, String)>,
+    },
+    /// `ObjectDeselect`. A still prim sends no terse update.
+    ObjectDeselect {
+        local_ids: Vec<u32>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1007,7 +1028,7 @@ impl TerrainFrame {
         })
     }
 
-    /// `ObjectSelect`. Selection state stays with a later row.
+    /// `ObjectSelect`. The part is marked selected when the viewer may change it.
     pub fn object_select(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectSelect { agent, local_ids })
     }
@@ -1021,6 +1042,30 @@ impl TerrainFrame {
     /// friend grants. A missing viewer keeps the empty default.
     pub fn set_delete_rights(&self, agent: Uuid, rights: DeleteRights) -> Result<(), TerrainError> {
         self.push(Inbound::DeleteRights { agent, rights })
+    }
+
+    /// `ObjectAdd`. A denied rez sends no alert. One inbound slot, no answer.
+    pub fn object_add(&self, agent: Uuid, request: RezRequest) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectAdd { agent, request })
+    }
+
+    /// `ObjectName`. One inbound slot, no answer.
+    pub fn object_name(&self, agent: Uuid, edits: Vec<(u32, String)>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectName { agent, edits })
+    }
+
+    /// `ObjectDescription`. One inbound slot, no answer.
+    pub fn object_description(
+        &self,
+        agent: Uuid,
+        edits: Vec<(u32, String)>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDescription { agent, edits })
+    }
+
+    /// `ObjectDeselect`. One inbound slot, no answer.
+    pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDeselect { local_ids })
     }
 
     pub fn has_map(&self) -> bool {
@@ -1311,6 +1356,14 @@ impl Drop for TerrainFrame {
     }
 }
 
+fn no_group_powers(_: Uuid) -> Option<u64> {
+    None
+}
+
+fn no_friend_grant(_: Uuid, _: Uuid) -> bool {
+    false
+}
+
 fn push_inbound(tx: &SyncSender<Inbound>, post: Inbound) -> Result<(), TerrainError> {
     match tx.try_send(post) {
         Ok(()) => Ok(()),
@@ -1394,6 +1447,10 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 viewer.link.rights = rights;
             }
         }
+        Inbound::ObjectAdd { agent, request } => scene.add_prim(agent, &request),
+        Inbound::ObjectName { agent, edits } => scene.rename_parts(agent, &edits),
+        Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
+        Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
     }
 }
 
@@ -2908,16 +2965,203 @@ impl Scene {
 
     /// `SelectPrim` sends the property reply. A non-owner select also sends a
     /// full update before the properties (`Scene.PacketHandlers.cs` 210–211).
-    /// That full update is Q68 (P2.8a).
+    /// That full update is Q68 (P2.8a). A foreign owner gets that update.
+    /// Parcel counts stay.
     fn enqueue_selected(&self, agent: &Uuid, local_ids: &[u32]) {
-        let Some(viewer) = self.viewers.get(agent) else {
-            return;
-        };
         for &local_id in local_ids {
-            if self.objects.get(local_id).is_some() {
-                viewer.link.feed.enqueue_object(local_id);
+            if !self.objects.contains(local_id) {
+                continue;
+            }
+            let foreign = self
+                .objects
+                .describe(local_id)
+                .is_some_and(|facts| facts.owner_id != *agent);
+            if self.may_select(*agent, local_id) {
+                self.objects.set_selected(local_id, true);
+            }
+            let priority = if foreign {
+                self.offer_priority(*agent, local_id)
+            } else {
+                None
+            };
+            let Some(viewer) = self.viewers.get(agent) else {
+                return;
+            };
+            viewer.link.feed.enqueue_object(local_id);
+            if let Some(priority) = priority {
+                viewer.link.feed.offer_full(priority, local_id);
             }
         }
+    }
+
+    /// `DeselectPrim`. A nonzero angular velocity would schedule prim terse.
+    /// That update is a later row, so this only clears the selection.
+    fn deselect_prims(&self, local_ids: &[u32]) {
+        for &local_id in local_ids {
+            self.objects.set_selected(local_id, false);
+        }
+    }
+
+    /// `PrimName` after `Util.CleanString`. The next properties reply shows it.
+    fn rename_parts(&self, agent: Uuid, edits: &[(u32, String)]) {
+        for (local_id, name) in edits {
+            if self.allows_edit(agent, *local_id) {
+                self.objects
+                    .set_text(*local_id, Some(clean_string(name)), None);
+            }
+        }
+    }
+
+    /// `PrimDescription` after `Util.CleanString`.
+    fn describe_parts(&self, agent: Uuid, edits: &[(u32, String)]) {
+        for (local_id, text) in edits {
+            if self.allows_edit(agent, *local_id) {
+                self.objects
+                    .set_text(*local_id, None, Some(clean_string(text)));
+            }
+        }
+    }
+
+    /// `AddNewPrim` when `CanRezObject` allows it. A denial sends no alert.
+    fn add_prim(&self, agent: Uuid, request: &RezRequest) {
+        let target_known = self.objects.known_uuid(request.ray_target);
+        let position = rez::rez_position(
+            request.ray_start,
+            request.ray_end,
+            request.ray_end_is_intersection,
+            !request.ray_target.is_nil(),
+            target_known,
+            rez::DEFAULT_WATER_HEIGHT,
+        );
+        if !self.can_rez_at(agent, position) {
+            return;
+        }
+        let local_id = self.local_ids.allocate();
+        let built = rez::build(request, agent, local_id, target_known);
+        let id = built.part.uuid;
+        let placed = built.position;
+        self.objects
+            .insert_runtime(built.part, built.update, FULL_UPDATE, built.selected);
+        self.offer_new_prim(id, local_id, placed);
+    }
+
+    fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let feed = {
+                let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                    continue;
+                };
+                Arc::clone(&viewer.link.feed)
+            };
+            let looker = PriorityViewer {
+                agent_id: viewer_agent,
+                position: self
+                    .presences
+                    .get(&viewer_agent)
+                    .map(|avatar| avatar.pose.position),
+                sitting_on: None,
+            };
+            let entity = PriorityEntity::Prim {
+                id,
+                linkset: id,
+                position,
+                attachment: false,
+                physical: false,
+            };
+            feed.offer_full(best_avatar_responsiveness(&looker, &entity), local_id);
+        }
+    }
+
+    fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
+        let actor = self.actor(agent);
+        let Some(parcels) = &self.parcels else {
+            return false;
+        };
+        actor.can_rez(parcels.at_metres(position[0], position[1]))
+    }
+
+    fn allows_edit(&self, agent: Uuid, local_id: u32) -> bool {
+        let actor = self.actor(agent);
+        self.with_target(local_id, |target| {
+            actor.allows(ObjectAction::Edit, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    fn may_select(&self, agent: Uuid, local_id: u32) -> bool {
+        let actor = self.actor(agent);
+        self.with_target(local_id, |target| actor.can_select(Some(target)))
+            .unwrap_or(false)
+    }
+
+    fn offer_priority(&self, viewer: Uuid, local_id: u32) -> Option<u8> {
+        let (part, root) = self.objects.parts_of(local_id)?;
+        let looker = PriorityViewer {
+            agent_id: viewer,
+            position: self
+                .presences
+                .get(&viewer)
+                .map(|avatar| avatar.pose.position),
+            sitting_on: None,
+        };
+        let entity = PriorityEntity::Prim {
+            id: part.uuid,
+            linkset: root.uuid,
+            position: root.group_position,
+            attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            physical: false,
+        };
+        Some(best_avatar_responsiveness(&looker, &entity))
+    }
+
+    fn actor(&self, agent: Uuid) -> ActionPermissions<'static> {
+        let administrator = self
+            .parcels
+            .as_ref()
+            .is_some_and(|parcels| parcels.is_administrator(agent));
+        let presence = if self.presences.contains_key(&agent) {
+            PresenceState::Active
+        } else {
+            PresenceState::Missing
+        };
+        ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence,
+            administrator,
+            bypass_value: true,
+            service_group_powers: &no_group_powers,
+            friend_grant: &no_friend_grant,
+        }
+    }
+
+    fn with_target<T>(
+        &self,
+        local_id: u32,
+        body: impl FnOnce(&ActionTarget<'_>) -> T,
+    ) -> Option<T> {
+        let (part, root) = self.objects.parts_of(local_id)?;
+        let stored_child;
+        let children: &[crate::ObjectPart] = if part.uuid == root.uuid {
+            &[]
+        } else {
+            stored_child = [(*part).clone()];
+            &stored_child
+        };
+        let masks = LinksetPermissions::from_parts(&root, children);
+        let target = ActionTarget {
+            root: &root,
+            part: &part,
+            masks,
+            attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            deleted: false,
+        };
+        Some(body(&target))
     }
 
     /// `DeRezObjects` Delete: `CanDeleteObject`, the root, and not an attachment.

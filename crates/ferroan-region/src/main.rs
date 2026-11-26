@@ -54,8 +54,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_client::{
-    CapsRegistry, CircuitServer, CircuitStop, LandLayer, SceneAnswer, SceneCall, SceneRefused,
-    SceneReply,
+    AddedPrim, CapsRegistry, CircuitServer, CircuitStop, LandLayer, SceneAnswer, SceneCall,
+    SceneRefused, SceneReply,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
@@ -842,6 +842,39 @@ fn answered<T: Send + 'static>(
     }
 }
 
+fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
+    ferroan_scene::RezRequest {
+        group: added.group,
+        pcode: added.pcode,
+        state: added.state,
+        path_curve: added.path_curve,
+        profile_curve: added.profile_curve,
+        path_begin: added.path_begin,
+        path_end: added.path_end,
+        path_scale_x: added.path_scale_x,
+        path_scale_y: added.path_scale_y,
+        path_shear_x: added.path_shear_x,
+        path_shear_y: added.path_shear_y,
+        path_twist: added.path_twist,
+        path_twist_begin: added.path_twist_begin,
+        path_radius_offset: added.path_radius_offset,
+        path_taper_x: added.path_taper_x,
+        path_taper_y: added.path_taper_y,
+        path_revolutions: added.path_revolutions,
+        path_skew: added.path_skew,
+        profile_begin: added.profile_begin,
+        profile_end: added.profile_end,
+        profile_hollow: added.profile_hollow,
+        ray_start: added.ray_start,
+        ray_end: added.ray_end,
+        ray_target: added.ray_target,
+        ray_end_is_intersection: added.ray_end_is_intersection,
+        scale: added.scale,
+        rotation: added.rotation,
+        add_flags: added.add_flags,
+    }
+}
+
 /// A post with no answer. A full queue or a stopped frame is refused.
 fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
     SceneAnswer::Ready(
@@ -972,6 +1005,10 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         } => queued(frame.properties_family(agent, object_id, request_flags)),
         SceneCall::ObjectSelect(local_ids) => queued(frame.object_select(agent, local_ids)),
         SceneCall::DeRezDelete(local_ids) => queued(frame.derez_delete(agent, local_ids)),
+        SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
+        SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
+        SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
+        SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
     }
 }
 
@@ -1538,20 +1575,28 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 Some(ViewerUpdate::Terse(block)) => batch.push_terse(block),
                 Some(ViewerUpdate::Kill { local_id }) => batch.note_kill(local_id),
                 Some(ViewerUpdate::Full {
-                    update: Ok(update),
+                    update,
                     animations,
                     part,
                     queued,
                 }) => {
-                    batch.push_full(&update.block_for(self.viewer), animations.map(<[_]>::len));
+                    // Oversize fields were reported at admission.
+                    let Ok(update) = update.as_ref().as_ref() else {
+                        continue;
+                    };
+                    let block = update.block_for(self.viewer);
+                    batch.push_full(&block, animations.as_deref().map(<[_]>::len));
+                    // The owner consumes CreateSelected on this block. The cleared
+                    // block follows, after this one has left the queue.
+                    if block.update_flags & 2 != 0 {
+                        self.feed.offer_full(queued.priority, queued.local_id);
+                    }
                     if self.supports_pbr.load(std::sync::atomic::Ordering::Acquire)
                         && queued.flags & ferroan_scene::MATERIAL_OVR != 0
                     {
-                        push_part_material(batch, part);
+                        push_part_material(batch, part.as_ref());
                     }
                 }
-                // Oversize fields were reported at admission. Continue with the next part.
-                Some(ViewerUpdate::Full { update: Err(_), .. }) => continue,
                 None => break,
             }
         }

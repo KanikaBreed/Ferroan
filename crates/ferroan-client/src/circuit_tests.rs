@@ -418,7 +418,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
-            | SceneCall::DeRezDelete(_) => Ok(SceneReply::Applied),
+            | SceneCall::DeRezDelete(_)
+            | SceneCall::ObjectAdd(_)
+            | SceneCall::ObjectName(_)
+            | SceneCall::ObjectDescription(_)
+            | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),

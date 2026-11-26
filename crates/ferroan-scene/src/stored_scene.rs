@@ -57,7 +57,7 @@
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
@@ -153,7 +153,31 @@ struct PreparedPart {
     part: usize,
     flags: u32,
     physical_root: bool,
-    update: Result<StoredPrimUpdate, PrimUpdateError>,
+    update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+    snapshot: Arc<ObjectPart>,
+}
+
+/// A prim rezzed after startup. The admitted groups stay the startup set.
+struct RuntimePrim {
+    part: ObjectPart,
+    update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+    flags: u32,
+    selected: bool,
+}
+
+#[derive(Default)]
+struct RuntimeObjects {
+    parts: HashMap<u32, RuntimePrim>,
+    /// Selection for admitted parts. Their groups stay immutable.
+    selected: HashSet<u32>,
+    /// Name and description written onto an admitted part.
+    text: HashMap<u32, (Option<String>, Option<String>)>,
+}
+
+/// One part and its shared full-update block, after the runtime lock is dropped.
+pub(crate) struct PartView {
+    pub part: Arc<ObjectPart>,
+    pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
 /// Facts the frame needs after it drops the part borrow.
@@ -202,8 +226,9 @@ pub(crate) struct StoredScene {
     by_uuid: HashMap<Uuid, u32>,
     /// Group index → member range. Empty groups stay absent.
     spans: Vec<Option<GroupSpan>>,
-    /// In-memory hide. The store row stays. `get` pretends the part is gone.
+    /// In-memory hide. The store row stays. A lookup pretends the part is gone.
     removed: Mutex<HashSet<u32>>,
+    runtime: Mutex<RuntimeObjects>,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -396,8 +421,13 @@ impl StoredScene {
                 } else {
                     update_flags
                 };
-                let update =
-                    StoredPrimUpdate::from_store(part, &permissions, part.local_id, root_id);
+                let update = Arc::new(StoredPrimUpdate::from_store(
+                    part,
+                    &permissions,
+                    part.local_id,
+                    root_id,
+                ));
+                let snapshot = Arc::new(part.clone());
                 by_uuid.insert(part.uuid, part.local_id);
                 by_local_id.insert(part.local_id, parts.len());
                 parts.push(PreparedPart {
@@ -406,6 +436,7 @@ impl StoredScene {
                     flags,
                     physical_root,
                     update,
+                    snapshot,
                 });
             }
         }
@@ -417,6 +448,7 @@ impl StoredScene {
             by_uuid,
             spans,
             removed: Mutex::new(HashSet::new()),
+            runtime: Mutex::new(RuntimeObjects::default()),
         }
     }
 
@@ -488,22 +520,41 @@ impl StoredScene {
     }
 
     pub(crate) fn initial_parts(&self) -> impl Iterator<Item = (PriorityEntity, u32, u32)> {
-        self.parts.iter().filter_map(|prepared| {
+        let mut out = Vec::new();
+        for prepared in &self.parts {
             let group = &self.groups[prepared.group];
             let root = &group.parts[0];
             let part = &group.parts[prepared.part];
             if self.hidden(part.local_id) {
-                return None;
+                continue;
             }
-            let entity = PriorityEntity::Prim {
-                id: part.uuid,
-                linkset: root.uuid,
-                position: root.group_position,
-                attachment: false,
-                physical: prepared.physical_root,
-            };
-            Some((entity, part.local_id, prepared.flags))
-        })
+            out.push((
+                PriorityEntity::Prim {
+                    id: part.uuid,
+                    linkset: root.uuid,
+                    position: root.group_position,
+                    attachment: false,
+                    physical: prepared.physical_root,
+                },
+                part.local_id,
+                prepared.flags,
+            ));
+        }
+        let runtime = self.runtime();
+        for prim in runtime.parts.values() {
+            out.push((
+                PriorityEntity::Prim {
+                    id: prim.part.uuid,
+                    linkset: prim.part.uuid,
+                    position: prim.part.group_position,
+                    attachment: false,
+                    physical: false,
+                },
+                prim.part.local_id,
+                prim.flags,
+            ));
+        }
+        out.into_iter()
     }
 
     /// The priority entity for one queued local id. Attachments are not in
@@ -522,42 +573,73 @@ impl StoredScene {
         })
     }
 
-    pub(crate) fn get(
-        &self,
-        id: u32,
-    ) -> Option<(&ObjectPart, Result<&StoredPrimUpdate, &PrimUpdateError>)> {
+    pub(crate) fn view(&self, id: u32) -> Option<PartView> {
         if self.hidden(id) {
             return None;
         }
-        let entry = &self.parts[*self.by_local_id.get(&id)?];
-        Some((
-            &self.groups[entry.group].parts[entry.part],
-            entry.update.as_ref(),
-        ))
+        if let Some(&index) = self.by_local_id.get(&id) {
+            let entry = &self.parts[index];
+            return Some(PartView {
+                part: Arc::clone(&entry.snapshot),
+                update: Arc::clone(&entry.update),
+            });
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&id)?;
+        Some(PartView {
+            part: Arc::new(prim.part.clone()),
+            update: Arc::clone(&prim.update),
+        })
+    }
+
+    pub(crate) fn contains(&self, id: u32) -> bool {
+        self.view(id).is_some()
     }
 
     /// The part and its root. A removed id is absent. The root stays `parts[0]`.
-    pub(crate) fn parts_of(&self, local_id: u32) -> Option<(&ObjectPart, &ObjectPart)> {
+    pub(crate) fn parts_of(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>)> {
         if self.hidden(local_id) {
             return None;
         }
-        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
-        let group = &self.groups[entry.group];
-        Some((&group.parts[entry.part], &group.parts[0]))
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let entry = self.parts.get(index)?;
+            let root = self
+                .parts
+                .iter()
+                .find(|item| item.group == entry.group && item.part == 0)?;
+            return Some((
+                self.with_text(Arc::clone(&entry.snapshot)),
+                self.with_text(Arc::clone(&root.snapshot)),
+            ));
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
+        let part = Arc::new(prim.part.clone());
+        Some((Arc::clone(&part), part))
     }
 
     pub(crate) fn describe(&self, local_id: u32) -> Option<PartFacts> {
         if self.hidden(local_id) {
             return None;
         }
-        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
-        let group = &self.groups[entry.group];
-        let root = &group.parts[0];
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let entry = self.parts.get(index)?;
+            let group = &self.groups[entry.group];
+            let root = &group.parts[0];
+            return Some(PartFacts {
+                root_local_id: root.local_id,
+                owner_id: root.owner_id,
+                is_root: entry.part == 0,
+                attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            });
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
         Some(PartFacts {
-            root_local_id: root.local_id,
-            owner_id: root.owner_id,
-            is_root: entry.part == 0,
-            attachment: false,
+            root_local_id: local_id,
+            owner_id: prim.part.owner_id,
+            is_root: true,
+            attachment: prim.part.shape.pcode == 9 && prim.part.shape.state != 0,
         })
     }
 
@@ -600,15 +682,101 @@ impl StoredScene {
 
     /// Root local id of a live part. A child and its root share that id.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
-        let local_id = *self.by_uuid.get(&uuid)?;
-        self.describe(local_id).map(|facts| facts.root_local_id)
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
+            return self.describe(local_id).map(|facts| facts.root_local_id);
+        }
+        let runtime = self.runtime();
+        runtime
+            .parts
+            .values()
+            .find(|prim| prim.part.uuid == uuid)
+            .map(|prim| prim.part.local_id)
+    }
+
+    pub(crate) fn known_uuid(&self, uuid: Uuid) -> bool {
+        self.root_of_uuid(uuid).is_some()
+    }
+
+    pub(crate) fn insert_runtime(
+        &self,
+        part: ObjectPart,
+        update: Result<StoredPrimUpdate, PrimUpdateError>,
+        flags: u32,
+        selected: bool,
+    ) {
+        let local_id = part.local_id;
+        self.runtime().parts.insert(
+            local_id,
+            RuntimePrim {
+                part,
+                update: Arc::new(update),
+                flags,
+                selected,
+            },
+        );
+    }
+
+    /// Write a name, a description, or both. A missing part is left alone.
+    pub(crate) fn set_text(
+        &self,
+        local_id: u32,
+        name: Option<String>,
+        description: Option<String>,
+    ) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            if let Some(name) = name {
+                prim.part.name = name;
+            }
+            if let Some(description) = description {
+                prim.part.description = description;
+            }
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        let slot = runtime.text.entry(local_id).or_default();
+        if let Some(name) = name {
+            slot.0 = Some(name);
+        }
+        if let Some(description) = description {
+            slot.1 = Some(description);
+        }
+        true
+    }
+
+    pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.selected = selected;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        if selected {
+            runtime.selected.insert(local_id);
+        } else {
+            runtime.selected.remove(&local_id);
+        }
+        true
     }
 
     /// Hide every part of the group whose root has `root_local_id`.
     /// A child id, an unknown id, and a second call return false.
+    /// A rezzed prim leaves the runtime set instead.
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
         let Some(&index) = self.by_local_id.get(&root_local_id) else {
-            return false;
+            return self.runtime().parts.remove(&root_local_id).is_some();
         };
         if self.parts[index].part != 0 {
             return false;
@@ -640,5 +808,26 @@ impl StoredScene {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .contains(&local_id)
+    }
+
+    fn runtime(&self) -> MutexGuard<'_, RuntimeObjects> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn with_text(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
+        let runtime = self.runtime();
+        let Some((name, description)) = runtime.text.get(&part.local_id) else {
+            return part;
+        };
+        let mut owned = (*part).clone();
+        if let Some(name) = name {
+            owned.name.clone_from(name);
+        }
+        if let Some(description) = description {
+            owned.description.clone_from(description);
+        }
+        Arc::new(owned)
     }
 }

@@ -173,6 +173,10 @@ impl PartPermissions {
         }
     }
 
+    pub(crate) fn owns(&self, agent: Uuid) -> bool {
+        agent == self.owner
+    }
+
     /// Scene.Permissions seeds all default bits and intersects the handler's result
     /// with its input. In particular, a handler alone cannot introduce GroupOwned (TB95).
     pub fn viewer_flags(&self, effective_object_flags: u32, viewer: ViewerPermissions) -> u32 {
