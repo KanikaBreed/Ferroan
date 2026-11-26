@@ -870,6 +870,14 @@ impl StoredScene {
             .is_some_and(|root| self.group_selected(root))
     }
 
+    /// `timeLastChanged` for the group that contains `local_id`. Zero means unset.
+    #[cfg(test)]
+    pub(crate) fn changed_ticks_for_test(&self, local_id: u32) -> i64 {
+        self.root_local(local_id)
+            .map(|root| self.changed_ticks(root))
+            .unwrap_or(0)
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     fn group_selected(&self, root: u32) -> bool {
         let runtime = self.runtime();
@@ -992,23 +1000,21 @@ impl StoredScene {
     }
 
     /// World poses for the geometric rez ray. Hidden parts are skipped.
-    /// Runtime prims are their own roots. The removed set is copied before the
-    /// runtime lock, and the runtime lock is dropped before the stored walk.
+    /// Runtime prims are their own roots. Poses are taken under the runtime
+    /// lock, and that lock is dropped before the stored walk.
     pub(crate) fn trace_parts(&self) -> Vec<crate::obb::TracePart> {
         let hidden = self
             .removed
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
-        let runtime_parts: Vec<ObjectPart> = self
-            .runtime()
-            .parts
-            .values()
-            .map(|prim| prim.part.clone())
-            .collect();
-        let mut out = Vec::with_capacity(runtime_parts.len() + self.parts.len());
-        for part in &runtime_parts {
-            out.push(pose_of(part, part));
+        let mut out = Vec::with_capacity(self.parts.len());
+        {
+            let runtime = self.runtime();
+            out.reserve(runtime.parts.len());
+            for prim in runtime.parts.values() {
+                out.push(pose_of(&prim.part, &prim.part));
+            }
         }
         for group in self.groups.iter() {
             let Some(root) = group.parts.first() else {

@@ -908,21 +908,24 @@ impl ViewerFeed {
 
     /// One `ProcessEntityUpdates` pass. A rezzed prim's follow-up is queued
     /// only after `accept` returns, so it cannot join this batch.
-    pub fn drain_pass(
+    /// `has_room` and `accept` take the batch as an argument so one pass can
+    /// both test and fill it.
+    pub fn drain_pass<B>(
         &self,
         supports_object_animations: bool,
-        mut has_room: impl FnMut() -> bool,
-        mut accept: impl FnMut(ViewerUpdate),
+        batch: &mut B,
+        mut has_room: impl FnMut(&B) -> bool,
+        mut accept: impl FnMut(&mut B, ViewerUpdate),
     ) {
         let mut follow = Vec::new();
-        while has_room() {
+        while has_room(batch) {
             let Some(update) = self.take_update_for_viewer(supports_object_animations) else {
                 break;
             };
             if let Some(owed) = self.claim_rezzed(&update) {
                 follow.push(owed);
             }
-            accept(update);
+            accept(batch, update);
         }
         self.offer_follow_ups(follow);
     }
@@ -1592,8 +1595,9 @@ mod tests {
             let mut flags = Vec::new();
             feed.drain_pass(
                 false,
-                || true,
-                |update| {
+                &mut flags,
+                |_: &Vec<u32>| true,
+                |flags, update| {
                     if let ViewerUpdate::Full { update, .. } = update
                         && let Ok(stored) = update.as_ref()
                     {

@@ -1572,17 +1572,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.begin_update_pass();
         let pbr = self.supports_pbr.load(std::sync::atomic::Ordering::Acquire);
         let viewer = self.viewer;
-        // The follow-up is offered after this loop. Offering it here would
-        // merge it into the block still being sent.
-        let mut follow = Vec::new();
-        while batch.has_room() {
-            let Some(update) = self.feed.take_update_for_viewer(supports_animations) else {
-                break;
-            };
-            if let Some(owed) = self.feed.claim_rezzed(&update) {
-                follow.push(owed);
-            }
-            match update {
+        // drain_pass offers a per-feed follow-up after accept returns, so it
+        // cannot merge into the block this pass is still filling.
+        self.feed.drain_pass(
+            supports_animations,
+            batch,
+            |batch| batch.has_room(),
+            |batch, update| match update {
                 ViewerUpdate::Terse(block) => batch.push_terse(block),
                 ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
                 ViewerUpdate::Full {
@@ -1593,7 +1589,7 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 } => {
                     // Oversize fields were reported at admission.
                     let Ok(update) = update.as_ref().as_ref() else {
-                        continue;
+                        return;
                     };
                     let block = update.block_for(viewer);
                     batch.push_full(&block, animations.as_deref().map(<[_]>::len));
@@ -1601,11 +1597,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         push_part_material(batch, part.as_ref());
                     }
                 }
-            }
-        }
+            },
+        );
         // `CancelKill` for groups that re-entered during this pass.
         self.feed.finish_update_pass();
-        self.feed.offer_follow_ups(follow);
     }
 
     fn take_land_pass(&self) -> bool {
@@ -2234,6 +2229,71 @@ mod tests {
 
     fn csharp_lifecycle() -> Value {
         serde_json::from_str(include_str!("../../../fixtures/pin3/lifecycle.json")).unwrap()
+    }
+
+    /// The task drain sends an avatar terse block. Dropping that arm would
+    /// leave the batch empty.
+    #[tokio::test]
+    async fn a_task_drain_sends_the_avatar_terse_block() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{AvatarLook, Presence, ViewerLink};
+
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(46);
+        let feed = frame.new_feed();
+        let seeds = Arc::new(AtomicBool::new(false));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::clone(&seeds),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Terse".into(),
+                last_name: "Resident".into(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+        };
+        let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
+        let pose = Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame.post_login(agent, pose).unwrap().wait().await.unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        seeds.store(true, std::sync::atomic::Ordering::Release);
+        frame.handshake_reply(agent).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !feed.has_updates() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no terse update arrived"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let scene = SceneFeed {
+            object_animations: Arc::new(AtomicBool::new(false)),
+            supports_pbr: Arc::new(AtomicBool::new(false)),
+            viewer: agent,
+            feed,
+            region_handle: 0,
+            events: None,
+        };
+        let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(!packets.terse.is_empty());
+        assert_eq!(&packets.terse[0][0..4], &local_id.to_le_bytes());
     }
 
     async fn elapse(duration: Duration) {
