@@ -70,6 +70,11 @@
 //! digest is the global name, type and index. It does not start the live
 //! harness and it is not part of `cargo xtask check`.
 //!
+//! `estate cross` has Pin8 store one estate on SQLite and on throwaway MySQL
+//! and PostgreSQL containers, Ferroan read it, Ferroan write it back, and Pin8
+//! read that store. The command removes the containers. It does not start a
+//! server or the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -115,6 +120,7 @@ mod console_forms;
 mod diag_fetch;
 mod docker;
 mod dotnet_ci;
+mod estate;
 mod ferrobot;
 mod ferrobot_build;
 mod fixture_oracle;
@@ -228,6 +234,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
        cargo xtask oar verify
+       cargo xtask estate cross
        cargo xtask pin3 generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
@@ -407,6 +414,7 @@ fn main() -> ExitCode {
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
         ["oar", "verify"] => oar::verify(),
+        ["estate", "cross"] => estate::cross(),
         ["docker", "build"] => docker::build(),
         ["docker", "smoke"] => docker::smoke(),
         ["console-client"] => console_client::run(),

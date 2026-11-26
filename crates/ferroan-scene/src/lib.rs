@@ -67,6 +67,7 @@
 //! crate does not write those packets.
 //!
 //! An OAR load reads the control file and the region a path belongs to ([`oar`]).
+//! Estate settings, the region map and the access lists are [`estate_store`].
 //! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
@@ -87,6 +88,7 @@ pub mod entity_queue;
 mod environment;
 mod error;
 mod estate;
+mod estate_store;
 mod frame;
 mod height;
 mod initial;
@@ -130,6 +132,7 @@ pub use environment::{
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
+pub use estate_store::{EstateBan, StoredEstate, load_estate, write_estate};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,

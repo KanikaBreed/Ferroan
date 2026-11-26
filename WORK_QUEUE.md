@@ -252,7 +252,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | READY after Q74 |
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (this PR) |
-| Q227 | P2.0e4.w4: estate settings writer on all three databases | READY |
+| Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (this PR) |
 | Q384 | P2.0e4.9: integrated console `load oar` on SQLite, MySQL and PostgreSQL. Replace and merge are two parts of this id, about a day each. Two prepopulated stores per backend. Settings save and handshake while the settings member is read; the telehub save is later, at object placement | READY after Q214, Q378, Q216b, Q217, Q377, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q382, Q74, Q75 and Q383 |
 | Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | READY |
 | Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (this PR) |

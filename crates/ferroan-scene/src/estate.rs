@@ -41,7 +41,7 @@
 //! MySQL does the same (`MySQLEstateData.cs` 100). PostgreSQL stores `RegionID`
 //! as uuid (`PGSQLEstateData.cs` 103). Managers are `estate_managers.uuid`.
 //! `Constants.MaxEstateManagers` is 20. This read stops there. It does not
-//! create an estate.
+//! create an estate. The full settings write is [`crate::estate_store`].
 
 use ferroan_db::{Backend, Pool};
 use uuid::Uuid;
@@ -69,6 +69,10 @@ pub struct EstateAccess {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct EstateError(String);
+
+pub(crate) fn failure(message: impl Into<String>) -> EstateError {
+    EstateError(message.into())
+}
 
 /// `None` when the file is absent or this region has no `estate_map` row.
 /// A missing `EstateStore`, a non-SQLite string, or a version mismatch is an error.
