@@ -1573,13 +1573,8 @@ impl State {
                 self.post_scene(expect.agent_id, SceneCall::ObjectAdd(rez_request(&request)));
             }
         } else if packet.id == ObjectName::ID {
-            if let Ok(request) = packet.decode::<ObjectName>()
-                && same_agent(
-                    request.agent_data.agent_id,
-                    request.agent_data.session_id,
-                    expect,
-                )
-            {
+            // HandleObjectName does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectName>() {
                 let edits = request
                     .object_data
                     .iter()
@@ -1588,13 +1583,8 @@ impl State {
                 self.post_scene(expect.agent_id, SceneCall::ObjectName(edits));
             }
         } else if packet.id == ObjectDescription::ID {
-            if let Ok(request) = packet.decode::<ObjectDescription>()
-                && same_agent(
-                    request.agent_data.agent_id,
-                    request.agent_data.session_id,
-                    expect,
-                )
-            {
+            // HandleObjectDescription does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectDescription>() {
                 let edits = request
                     .object_data
                     .iter()
@@ -1603,13 +1593,8 @@ impl State {
                 self.post_scene(expect.agent_id, SceneCall::ObjectDescription(edits));
             }
         } else if packet.id == ObjectDeselect::ID {
-            if let Ok(request) = packet.decode::<ObjectDeselect>()
-                && same_agent(
-                    request.agent_data.agent_id,
-                    request.agent_data.session_id,
-                    expect,
-                )
-            {
+            // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectDeselect>() {
                 let ids = request
                     .object_data
                     .iter()

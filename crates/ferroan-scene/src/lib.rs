@@ -110,6 +110,7 @@ mod row_cell;
 mod settings;
 mod store;
 mod stored_scene;
+mod viewer_cache;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
 pub mod terse;
 #[cfg(test)]

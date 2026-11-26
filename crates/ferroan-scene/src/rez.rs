@@ -44,6 +44,41 @@ use crate::xml::blank_part;
 
 /// `PrimFlags.CreateSelected`.
 pub(crate) const CREATE_SELECTED: u32 = 2;
+
+/// A default box request for frame tests. `scale` is applied on every axis.
+#[cfg(test)]
+pub(crate) fn tests_request(scale: f32, add_flags: u32) -> RezRequest {
+    RezRequest {
+        group: Uuid::nil(),
+        pcode: 9,
+        state: 0,
+        path_curve: 16,
+        profile_curve: 1,
+        path_begin: 0,
+        path_end: 0,
+        path_scale_x: 100,
+        path_scale_y: 100,
+        path_shear_x: 0,
+        path_shear_y: 0,
+        path_twist: 0,
+        path_twist_begin: 0,
+        path_radius_offset: 0,
+        path_taper_x: 0,
+        path_taper_y: 0,
+        path_revolutions: 0,
+        path_skew: 0,
+        profile_begin: 0,
+        profile_end: 0,
+        profile_hollow: 0,
+        ray_start: [128.0, 130.0, 22.0],
+        ray_end: [128.0, 130.0, 22.0],
+        ray_target: Uuid::nil(),
+        ray_end_is_intersection: 0,
+        scale: [scale; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        add_flags,
+    }
+}
 /// `RegionSettings.WaterHeight` before a region overrides it.
 pub(crate) const DEFAULT_WATER_HEIGHT: f32 = 20.0;
 /// `Constants.MinSimulationHeight`. The water point starts here.
@@ -141,20 +176,13 @@ fn higher(pos: [f32; 3], water: [f32; 3]) -> [f32; 3] {
 }
 
 /// `AddNewPrim` after the rez check. Material stays wood. The texture is plywood.
+/// `position` is the point `GetNewRezLocation` already returned.
 pub(crate) fn build(
     request: &RezRequest,
     owner: Uuid,
     local_id: u32,
-    target_known: bool,
+    position: [f32; 3],
 ) -> BuiltPrim {
-    let position = rez_position(
-        request.ray_start,
-        request.ray_end,
-        request.ray_end_is_intersection,
-        !request.ray_target.is_nil(),
-        target_known,
-        DEFAULT_WATER_HEIGHT,
-    );
     let selected = request.add_flags & CREATE_SELECTED != 0;
     let mut part = blank_part();
     part.uuid = Uuid::new_v4();
@@ -256,6 +284,49 @@ mod tests {
     }
 
     #[test]
+    fn an_intersection_or_a_zero_length_ray_keeps_the_quarter_metre_bump() {
+        let (start, end) = ray(30.0, 25.0);
+        assert_eq!(
+            rez_position(start, end, 1, true, false, 20.0),
+            [128.0, 130.0, 25.25]
+        );
+        assert_eq!(
+            rez_position(end, end, 0, true, false, 20.0),
+            [128.0, 130.0, 25.25]
+        );
+    }
+
+    #[test]
+    fn a_nil_target_with_a_real_ray_uses_the_bumped_end() {
+        let (start, end) = ray(30.0, 25.0);
+        assert_eq!(
+            rez_position(start, end, 0, false, false, 20.0),
+            [128.0, 130.0, 25.25]
+        );
+    }
+
+    #[test]
+    fn create_selected_follows_add_flags() {
+        let mut request = box_request();
+        request.add_flags = 0;
+        let plain = build(&request, Uuid::from_u128(100), 1, [128.0, 130.0, 22.25]);
+        assert!(!plain.selected);
+        let flags = plain
+            .update
+            .expect("plain box")
+            .block_for(Uuid::from_u128(100))
+            .update_flags;
+        assert_eq!(flags & CREATE_SELECTED, 0);
+        request.add_flags = CREATE_SELECTED;
+        let selected = build(&request, Uuid::from_u128(100), 1, [128.0, 130.0, 22.25]);
+        assert!(selected.selected);
+    }
+
+    fn box_request() -> RezRequest {
+        super::tests_request(0.5, CREATE_SELECTED)
+    }
+
+    #[test]
     fn clean_string_stops_at_the_first_break() {
         assert_eq!(clean_string("ab\rcd"), "ab");
         assert_eq!(clean_string("ab\ncd"), "ab");
@@ -269,37 +340,16 @@ mod tests {
 
         let owner = Uuid::from_u128(100);
         let prim = Uuid::from_u128(1);
-        let request = RezRequest {
-            group: Uuid::nil(),
-            pcode: 9,
-            state: 0,
-            path_curve: 16,
-            profile_curve: 1,
-            path_begin: 0,
-            path_end: 0,
-            path_scale_x: 100,
-            path_scale_y: 100,
-            path_shear_x: 0,
-            path_shear_y: 0,
-            path_twist: 0,
-            path_twist_begin: 0,
-            path_radius_offset: 0,
-            path_taper_x: 0,
-            path_taper_y: 0,
-            path_revolutions: 0,
-            path_skew: 0,
-            profile_begin: 0,
-            profile_end: 0,
-            profile_hollow: 0,
-            ray_start: [128.0, 130.0, 22.0],
-            ray_end: [128.0, 130.0, 22.0],
-            ray_target: Uuid::nil(),
-            ray_end_is_intersection: 0,
-            scale: [0.5; 3],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            add_flags: CREATE_SELECTED,
-        };
-        let built = build(&request, owner, 1, false);
+        let request = box_request();
+        let position = rez_position(
+            request.ray_start,
+            request.ray_end,
+            request.ray_end_is_intersection,
+            !request.ray_target.is_nil(),
+            false,
+            DEFAULT_WATER_HEIGHT,
+        );
+        let built = build(&request, owner, 1, position);
         let update = built.update.expect("default box encodes");
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rez-prim");
         let mut first = update.block_for(owner);

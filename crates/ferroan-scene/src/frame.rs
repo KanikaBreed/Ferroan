@@ -68,6 +68,7 @@ use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
+use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::rez::{self, RezRequest, clean_string};
 use crate::stored_scene::StoredScene;
@@ -644,7 +645,8 @@ enum Inbound {
         agent: Uuid,
         rights: DeleteRights,
     },
-    /// `ObjectAdd`. The frame places the prim and offers one full update.
+    /// `ObjectAdd`. The frame places the prim and offers a full update.
+    /// The first encode schedules one later full update for every viewer.
     ObjectAdd {
         agent: Uuid,
         request: RezRequest,
@@ -3023,6 +3025,8 @@ impl Scene {
     }
 
     /// `AddNewPrim` when `CanRezObject` allows it. A denial sends no alert.
+    /// Past `region.objects` the rez is refused and reported. The scale is
+    /// clamped before the block is built.
     fn add_prim(&self, agent: Uuid, request: &RezRequest) {
         let target_known = self.objects.known_uuid(request.ray_target);
         let position = rez::rez_position(
@@ -3033,11 +3037,18 @@ impl Scene {
             target_known,
             rez::DEFAULT_WATER_HEIGHT,
         );
-        if !self.can_rez_at(agent, position) {
+        if !self.can_rez_at(agent, position) || !self.objects.room_for_rez() {
             return;
         }
         let local_id = self.local_ids.allocate();
-        let built = rez::build(request, agent, local_id, target_known);
+        let mut built = rez::build(request, agent, local_id, position);
+        let requested = built.part.shape.scale;
+        self.objects.clamp_new_part(&mut built.part);
+        if built.part.shape.scale != requested {
+            let linkset = LinksetPermissions::from_parts(&built.part, &[]);
+            built.update =
+                StoredPrimUpdate::from_rez(&built.part, &linkset, local_id, built.selected);
+        }
         let id = built.part.uuid;
         let placed = built.position;
         self.objects
@@ -3071,7 +3082,7 @@ impl Scene {
                 attachment: false,
                 physical: false,
             };
-            feed.offer_full(best_avatar_responsiveness(&looker, &entity), local_id);
+            feed.offer_rezzed(best_avatar_responsiveness(&looker, &entity), local_id);
         }
     }
 
@@ -6978,5 +6989,192 @@ mod tests {
         assert_eq!(notice.position[0], 20.0);
         assert_eq!(notice.position[1], 30.0);
         assert!(notice.position[2].is_finite());
+    }
+
+    fn full_flags(feed: &ViewerFeed, agent: Uuid) -> Vec<u32> {
+        use crate::terse::ViewerUpdate;
+        let mut flags = Vec::new();
+        feed.drain_pass(
+            false,
+            || true,
+            |update| {
+                if let ViewerUpdate::Full { update, .. } = update
+                    && let Ok(stored) = update.as_ref()
+                {
+                    flags.push(stored.block_for(agent).update_flags);
+                }
+            },
+        );
+        flags
+    }
+
+    fn wait_until(frame: &TerrainFrame, ready: impl Fn(&TerrainFrame) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !ready(frame) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the frame did not apply the post"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Rez, select and rename at the frame: the denied parcel, the foreign
+    /// select, the follow-up pass, the scale clamp and the cache clock.
+    #[test]
+    fn a_rez_follows_permissions_scale_and_the_later_full_update() {
+        use crate::objects::MAX_REGION_OBJECTS;
+        use crate::rez::CREATE_SELECTED;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(70);
+        let stranger = Uuid::from_u128(71);
+        // Estate flags without CreateObjects. The owner can still rez.
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(7);
+        root.owner_id = owner;
+        root.name = "Stored".into();
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let now = crate::viewer_cache::utc_ticks();
+        assert!(frame.objects.viewer_cachable(stored_id, now));
+        // Login already queued the admitted part. Drain it before the rez.
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+
+        frame.objects.set_object_cap(0);
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        frame
+            .object_add(owner, rez::tests_request(300.0, CREATE_SELECTED))
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert!(crate::parcels::limit_hits("region.objects", "refuse") > before);
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+
+        frame
+            .object_add(stranger, rez::tests_request(0.5, CREATE_SELECTED))
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+
+        frame
+            .object_add(owner, rez::tests_request(300.0, CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let scale = frame.objects.view(local_id).unwrap().part.shape.scale;
+        assert_eq!(scale, [256.0, 256.0, 256.0]);
+        assert!(frame.objects.group_selected_for_test(local_id));
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+        );
+
+        let owner_first = full_flags(&owner_feed, owner);
+        let stranger_first = full_flags(&stranger_feed, stranger);
+        assert_eq!(owner_first.len(), 1);
+        assert_ne!(owner_first[0] & CREATE_SELECTED, 0);
+        assert_eq!(stranger_first.len(), 1);
+        assert_eq!(stranger_first[0] & CREATE_SELECTED, 0);
+        let owner_second = full_flags(&owner_feed, owner);
+        let stranger_second = full_flags(&stranger_feed, stranger);
+        assert_eq!(owner_second.len(), 1);
+        assert_eq!(owner_second[0] & CREATE_SELECTED, 0);
+        assert_eq!(stranger_second.len(), 1);
+        assert_eq!(stranger_second[0] & CREATE_SELECTED, 0);
+        assert!(full_flags(&owner_feed, owner).is_empty());
+
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let plain = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .find(|id| *id != local_id)
+            .unwrap();
+        assert!(!frame.objects.group_selected_for_test(plain));
+        // The rez itself starts the five-minute clock.
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(plain, crate::viewer_cache::utc_ticks())
+        );
+        // Drain the plain prim's first pass so the select update is the next full block.
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+
+        frame.object_select(stranger, vec![plain]).unwrap();
+        wait_frames(&frame, 2);
+        assert!(!frame.objects.group_selected_for_test(plain));
+        let foreign = full_flags(&stranger_feed, stranger);
+        assert_eq!(foreign.len(), 1);
+        let properties = stranger_feed.drain_properties(1_000);
+        assert_eq!(properties.objects.len(), 1);
+
+        frame.object_select(owner, vec![plain]).unwrap();
+        wait_until(&frame, |frame| frame.objects.group_selected_for_test(plain));
+
+        frame
+            .object_name(stranger, vec![(local_id, "Nope".into())])
+            .unwrap();
+        frame
+            .object_name(stranger, vec![(stored_id, "Nope".into())])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(frame.objects.view(local_id).unwrap().part.name, "Object");
+        assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Stored");
+
+        frame
+            .object_name(owner, vec![(local_id, "Box".into())])
+            .unwrap();
+        frame
+            .object_name(owner, vec![(stored_id, "Renamed".into())])
+            .unwrap();
+        let long = "d".repeat(200);
+        frame
+            .object_description(owner, vec![(local_id, long)])
+            .unwrap();
+        wait_frames(&frame, 2);
+        let renamed = frame.objects.view(local_id).unwrap();
+        assert_eq!(renamed.part.name, "Box");
+        assert_eq!(renamed.part.description.len(), 127);
+        assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Renamed");
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
     }
 }

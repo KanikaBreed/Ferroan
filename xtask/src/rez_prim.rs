@@ -28,11 +28,34 @@ const PLACE: [f32; 3] = [128.0, 130.0, 22.25];
 const BOX_NAME: &str = "Ferroan Box";
 const BOX_DESCRIPTION: &str = "rez prim";
 
+/// Counts taken before any identical body is dropped.
+struct WireCounts {
+    owner_blocks: usize,
+    owner_packets: usize,
+    observer_blocks: usize,
+    observer_packets: usize,
+    object_replies: usize,
+    physics_events: usize,
+}
+
+/// Owner and observer full blocks, counted before identical copies are dropped.
+struct OwnerWire {
+    updates: Vec<Vec<u8>>,
+    observer: Vec<u8>,
+    owner_blocks: usize,
+    owner_packets: usize,
+    observer_blocks: usize,
+    observer_packets: usize,
+}
+
 struct Captured {
     updates: Vec<Vec<u8>>,
+    /// The observer's aliased full block. Both of Pin8's copies match it.
+    observer: Vec<u8>,
     objects: Vec<Vec<u8>>,
     physics: Vec<Vec<u8>>,
     create_selected: bool,
+    counts: WireCounts,
 }
 
 pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
@@ -74,19 +97,62 @@ fn select(udp: &[Record], http: &[Record]) -> Result<Captured, String> {
         .map_err(|_| "invalid harness owner")?;
     let add_at = object_add_at(udp, owner)?;
     let (prim, local_id) = new_prim(udp, add_at)?;
-    let updates = owner_blocks(udp, add_at, prim)?;
-    let objects = property_bodies(udp, owner, prim)?;
+    let wire = owner_blocks(udp, add_at, prim)?;
+    let (objects, object_replies) = property_bodies(udp, owner, prim)?;
     expect_edits(udp, owner, local_id)?;
-    let physics = physics_bodies(http, local_id)?;
-    let create_selected = updates
+    let (physics, physics_events) = physics_bodies(http, local_id)?;
+    let create_selected = wire
+        .updates
         .first()
         .is_some_and(|bytes| flags_of(bytes) & CREATE_SELECTED != 0);
-    Ok(Captured {
-        updates,
+    let captured = Captured {
+        updates: wire.updates,
+        observer: wire.observer,
         objects,
         physics,
         create_selected,
-    })
+        counts: WireCounts {
+            owner_blocks: wire.owner_blocks,
+            owner_packets: wire.owner_packets,
+            observer_blocks: wire.observer_blocks,
+            observer_packets: wire.observer_packets,
+            object_replies,
+            physics_events,
+        },
+    };
+    expect_pin8_counts(&captured)?;
+    Ok(captured)
+}
+
+/// Pin8 sends two owner blocks in two packets, two observer blocks in two
+/// packets, two property replies and one physics event. Deduped files hide that.
+fn expect_pin8_counts(captured: &Captured) -> Result<(), String> {
+    let counts = &captured.counts;
+    if counts.owner_blocks != 2 || counts.owner_packets != 2 {
+        return Err(format!(
+            "owner full updates: {} blocks in {} packets; Pin8 sends 2 blocks in 2 packets",
+            counts.owner_blocks, counts.owner_packets
+        ));
+    }
+    if counts.observer_blocks != 2 || counts.observer_packets != 2 {
+        return Err(format!(
+            "observer full updates: {} blocks in {} packets; Pin8 sends 2 blocks in 2 packets",
+            counts.observer_blocks, counts.observer_packets
+        ));
+    }
+    if counts.object_replies != 2 {
+        return Err(format!(
+            "property replies: {}; Pin8 sends 2",
+            counts.object_replies
+        ));
+    }
+    if counts.physics_events != 1 {
+        return Err(format!(
+            "physics events: {}; Pin8 sends 1",
+            counts.physics_events
+        ));
+    }
+    Ok(())
 }
 
 fn object_add_at(udp: &[Record], owner: Uuid) -> Result<usize, String> {
@@ -202,12 +268,16 @@ fn new_prim(udp: &[Record], add_at: usize) -> Result<(Uuid, u32), String> {
     prim.ok_or_else(|| "no new prim after ObjectAdd".into())
 }
 
-fn owner_blocks(udp: &[Record], add_at: usize, prim: Uuid) -> Result<Vec<Vec<u8>>, String> {
+fn owner_blocks(udp: &[Record], add_at: usize, prim: Uuid) -> Result<OwnerWire, String> {
     let owner: Uuid = crate::live::ESTATE_OWNER
         .parse()
         .map_err(|_| "invalid harness owner")?;
     let mut updates = Vec::new();
-    let mut observer = false;
+    let mut observer_body: Option<Vec<u8>> = None;
+    let mut owner_blocks = 0;
+    let mut owner_packets = 0;
+    let mut observer_blocks = 0;
+    let mut observer_packets = 0;
     for record in &udp[add_at + 1..] {
         if record.kind != Kind::UdpOut {
             continue;
@@ -217,31 +287,62 @@ fn owner_blocks(udp: &[Record], add_at: usize, prim: Uuid) -> Result<Vec<Vec<u8>
             continue;
         }
         let blocks = update_blocks(&packet, &record.bytes)?;
+        let mut owner_here = 0;
+        let mut observer_here = 0;
         for block in blocks {
             if block.full_id != prim {
                 continue;
             }
-            if block.update_flags & YOU_OWNER == 0 {
-                observer = true;
-                continue;
-            }
+            let you_owner = block.update_flags & YOU_OWNER != 0;
             let bytes = alias_block(block, owner, prim)?;
-            if updates.last() != Some(&bytes) {
-                updates.push(bytes);
+            if you_owner {
+                owner_here += 1;
+                if updates.last() != Some(&bytes) {
+                    updates.push(bytes);
+                }
+            } else {
+                observer_here += 1;
+                match &observer_body {
+                    Some(existing) if existing != &bytes => {
+                        return Err("observer full updates for the new prim differ".into());
+                    }
+                    Some(_) => {}
+                    None => observer_body = Some(bytes),
+                }
             }
+        }
+        if owner_here > 0 {
+            owner_packets += 1;
+            owner_blocks += owner_here;
+        }
+        if observer_here > 0 {
+            observer_packets += 1;
+            observer_blocks += observer_here;
         }
     }
     if updates.is_empty() {
         return Err("the owner received no full update for the new prim".into());
     }
-    if !observer {
+    let Some(observer) = observer_body else {
         return Err("the observer received no full update for the new prim".into());
-    }
-    Ok(updates)
+    };
+    Ok(OwnerWire {
+        updates,
+        observer,
+        owner_blocks,
+        owner_packets,
+        observer_blocks,
+        observer_packets,
+    })
 }
 
-fn property_bodies(udp: &[Record], owner: Uuid, prim: Uuid) -> Result<Vec<Vec<u8>>, String> {
+fn property_bodies(
+    udp: &[Record],
+    owner: Uuid,
+    prim: Uuid,
+) -> Result<(Vec<Vec<u8>>, usize), String> {
     let mut objects = Vec::new();
+    let mut replies = 0;
     for record in udp {
         if record.kind != Kind::UdpOut {
             continue;
@@ -267,6 +368,7 @@ fn property_bodies(udp: &[Record], owner: Uuid, prim: Uuid) -> Result<Vec<Vec<u8
             );
         }
         let bytes = alias_properties(message, owner, prim)?;
+        replies += 1;
         if objects.last() != Some(&bytes) {
             objects.push(bytes);
         }
@@ -277,7 +379,7 @@ fn property_bodies(udp: &[Record], owner: Uuid, prim: Uuid) -> Result<Vec<Vec<u8
             objects.len()
         ));
     }
-    Ok(objects)
+    Ok((objects, replies))
 }
 
 fn expect_edits(udp: &[Record], owner: Uuid, local_id: u32) -> Result<(), String> {
@@ -505,9 +607,10 @@ fn axes_near(x: f32, y: f32, z: f32, expect: [f32; 3], epsilon: f32) -> bool {
     near([x, y, z], expect, epsilon)
 }
 
-fn physics_bodies(http: &[Record], local_id: u32) -> Result<Vec<Vec<u8>>, String> {
+fn physics_bodies(http: &[Record], local_id: u32) -> Result<(Vec<Vec<u8>>, usize), String> {
     let mut stack = Vec::new();
     let mut bodies = Vec::new();
+    let mut events = 0;
     for record in http {
         match record.kind {
             Kind::HttpRequest => {
@@ -529,6 +632,7 @@ fn physics_bodies(http: &[Record], local_id: u32) -> Result<Vec<Vec<u8>>, String
                 let text = message.text()?;
                 for element in physics_elements(text.as_bytes())? {
                     let redacted = redact_local_id(element, local_id)?;
+                    events += 1;
                     if bodies.last() != Some(&redacted) {
                         bodies.push(redacted);
                     }
@@ -540,7 +644,7 @@ fn physics_bodies(http: &[Record], local_id: u32) -> Result<Vec<Vec<u8>>, String
     if bodies.is_empty() {
         return Err("no ObjectPhysicsProperties event for the new prim".into());
     }
-    Ok(bodies)
+    Ok((bodies, events))
 }
 
 fn probe(bytes: &[u8]) -> bool {
@@ -635,6 +739,7 @@ fn write_all(dir: &Path, captured: &Captured) -> Result<(), String> {
     for (index, bytes) in captured.updates.iter().enumerate() {
         write(dir, &format!("update-{}.bin", index + 1), bytes)?;
     }
+    write(dir, "observer-1.bin", &captured.observer)?;
     for (index, bytes) in captured.objects.iter().enumerate() {
         write(dir, &format!("object-{}.bin", index + 1), bytes)?;
     }
@@ -649,6 +754,7 @@ fn write(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn compare(dir: &Path, captured: &Captured) -> Result<(), String> {
+    expect_pin8_counts(captured)?;
     let pairs = listed(captured);
     let mut expected = BTreeSet::new();
     for (name, bytes) in &pairs {
@@ -679,6 +785,7 @@ fn listed(captured: &Captured) -> Vec<(String, &Vec<u8>)> {
     for (index, bytes) in captured.updates.iter().enumerate() {
         pairs.push((format!("update-{}.bin", index + 1), bytes));
     }
+    pairs.push(("observer-1.bin".to_owned(), &captured.observer));
     for (index, bytes) in captured.objects.iter().enumerate() {
         pairs.push((format!("object-{}.bin", index + 1), bytes));
     }

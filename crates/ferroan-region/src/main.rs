@@ -1570,38 +1570,42 @@ impl ferroan_client::EntityUpdates for SceneFeed {
             .load(std::sync::atomic::Ordering::Acquire);
         // One `ProcessEntityUpdates` pass. `m_killRecord` starts empty.
         self.feed.begin_update_pass();
+        let pbr = self.supports_pbr.load(std::sync::atomic::Ordering::Acquire);
+        let viewer = self.viewer;
+        // The follow-up is offered after this loop. Offering it here would
+        // merge it into the block still being sent.
+        let mut follow = Vec::new();
         while batch.has_room() {
-            match self.feed.take_update_for_viewer(supports_animations) {
-                Some(ViewerUpdate::Terse(block)) => batch.push_terse(block),
-                Some(ViewerUpdate::Kill { local_id }) => batch.note_kill(local_id),
-                Some(ViewerUpdate::Full {
+            let Some(update) = self.feed.take_update_for_viewer(supports_animations) else {
+                break;
+            };
+            if let Some(owed) = self.feed.claim_rezzed(&update) {
+                follow.push(owed);
+            }
+            match update {
+                ViewerUpdate::Terse(block) => batch.push_terse(block),
+                ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
+                ViewerUpdate::Full {
                     update,
                     animations,
                     part,
                     queued,
-                }) => {
+                } => {
                     // Oversize fields were reported at admission.
                     let Ok(update) = update.as_ref().as_ref() else {
                         continue;
                     };
-                    let block = update.block_for(self.viewer);
+                    let block = update.block_for(viewer);
                     batch.push_full(&block, animations.as_deref().map(<[_]>::len));
-                    // The owner consumes CreateSelected on this block. The cleared
-                    // block follows, after this one has left the queue.
-                    if block.update_flags & 2 != 0 {
-                        self.feed.offer_full(queued.priority, queued.local_id);
-                    }
-                    if self.supports_pbr.load(std::sync::atomic::Ordering::Acquire)
-                        && queued.flags & ferroan_scene::MATERIAL_OVR != 0
-                    {
+                    if pbr && queued.flags & ferroan_scene::MATERIAL_OVR != 0 {
                         push_part_material(batch, part.as_ref());
                     }
                 }
-                None => break,
             }
         }
         // `CancelKill` for groups that re-entered during this pass.
         self.feed.finish_update_pass();
+        self.feed.offer_follow_ups(follow);
     }
 
     fn take_land_pass(&self) -> bool {
