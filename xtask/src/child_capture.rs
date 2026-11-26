@@ -1195,7 +1195,11 @@ mod tests {
         prim_live.encode(&mut prim_bytes);
         compare_blocks(&[
             ("avatar", avatar_bytes.buf.as_slice(), avatar),
-            ("prim", prim_bytes.buf.as_slice(), prim_fixture.buf.as_slice()),
+            (
+                "prim",
+                prim_bytes.buf.as_slice(),
+                prim_fixture.buf.as_slice(),
+            ),
         ])
         .unwrap();
         prim_live.parent_id = 99;
@@ -1204,7 +1208,11 @@ mod tests {
         assert!(
             compare_blocks(&[
                 ("avatar", avatar_bytes.buf.as_slice(), avatar),
-                ("prim", prim_bytes.buf.as_slice(), prim_fixture.buf.as_slice()),
+                (
+                    "prim",
+                    prim_bytes.buf.as_slice(),
+                    prim_fixture.buf.as_slice()
+                ),
             ])
             .is_err()
         );
