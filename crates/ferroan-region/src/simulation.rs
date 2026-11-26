@@ -1905,7 +1905,7 @@ async fn apply_agent_position(
     let position = json_vec3(args.get("position")).unwrap_or([0.0; 3]);
     let center = json_vec3(args.get("center")).unwrap_or([0.0; 3]);
     let far = json_real(args.get("far"));
-    let seeds = child_seeds(args);
+    let seeds = agent_position_seeds(args);
     let offset = child_offset(json_u64(args.get("region_handle")), state.region_location);
     let shifted = add_offset(position, offset);
     let camera = add_offset(center, offset);
@@ -2543,6 +2543,39 @@ fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
             continue;
         };
         seeds.push((handle, seed.to_owned()));
+    }
+    seeds
+}
+
+/// `AgentPosition.Unpack` of `children_seeds` (`ChildAgentDataUpdate.cs`
+/// 198–217). A missing or non-array value is empty. An entry that is not a
+/// map is skipped. An entry without a handle, or whose handle does not
+/// parse, is skipped and is not stored as handle 0. The first handle wins.
+/// A handle with no seed is stored with an empty seed. An empty result does
+/// not clear known regions; the caller replaces only when this is nonempty.
+fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
+    let Some(Value::Array(items)) = args.get("children_seeds") else {
+        return Vec::new();
+    };
+    let mut seeds = Vec::new();
+    for item in items {
+        let Some(pair) = item.as_object() else {
+            continue;
+        };
+        let Some(handle) = pair.get("handle").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(handle) = handle.trim().parse::<u64>() else {
+            continue;
+        };
+        if seeds.iter().any(|(seen, _)| *seen == handle) {
+            continue;
+        }
+        let seed = match pair.get("seed") {
+            Some(value) => value.as_str().unwrap_or("").to_owned(),
+            None => String::new(),
+        };
+        seeds.push((handle, seed));
     }
     seeds
 }
@@ -5386,6 +5419,17 @@ mod tests {
             state.known_seeds(agent),
             vec![(4, "moved".to_string()), (9, "other".to_string())]
         );
+        let mut no_handle = puts[1].clone();
+        no_handle["children_seeds"] = json!([{"seed": "x"}]);
+        assert_eq!(put_raw(&state, peer, agent, no_handle).await, "True");
+        assert_eq!(
+            state.known_seeds(agent),
+            vec![(4, "moved".to_string()), (9, "other".to_string())]
+        );
+        let mut bare_handle = puts[1].clone();
+        bare_handle["children_seeds"] = json!([{"handle": "4"}]);
+        assert_eq!(put_raw(&state, peer, agent, bare_handle).await, "True");
+        assert_eq!(state.known_seeds(agent), vec![(4, String::new())]);
 
         let kept = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
         let mut bad_session = puts[1].clone();
