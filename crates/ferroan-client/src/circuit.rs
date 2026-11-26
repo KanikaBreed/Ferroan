@@ -943,8 +943,8 @@ impl State {
 
     /// `BeginFireQueueEmpty` for the task category: when its outbox holds
     /// fewer than five packets and the feed has updates, at most every 20 ms,
-    /// take what the task bucket drips in 30 ms and queue full, then terse,
-    /// then plain material packets. True when packets were queued.
+    /// take what the task bucket drips in 30 ms and queue full, then compressed,
+    /// then terse, then plain material packets. True when packets were queued.
     fn take_entity_updates(&mut self) -> Result<bool, CircuitError> {
         let Some(feed) = self.feed.as_ref() else {
             return Ok(false);
@@ -963,12 +963,21 @@ impl State {
         let room = MAX_UNACKED.saturating_sub(self.unacked.len() + self.pending_task.len());
         let crate::TaskPackets {
             full,
+            compressed,
             terse: blocks,
             materials,
             kills,
         } = crate::TaskBatch::drain(feed.updates.as_ref(), region_handle, budget, room);
-        let mut queued = !full.is_empty();
+        let mut queued = !full.is_empty() || !compressed.is_empty();
         for bytes in full {
+            self.pending_task.push_back(Payload {
+                bytes,
+                coding: Coding::Preencoded,
+                reliable: true,
+            });
+        }
+        for bytes in compressed {
+            // CompressedObjectHeader sets the zero-code flag on an unencoded template.
             self.pending_task.push_back(Payload {
                 bytes,
                 coding: Coding::Preencoded,

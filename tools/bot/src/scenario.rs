@@ -30,7 +30,9 @@ use std::time::Duration;
 
 use ferroan_llsd::{Llsd, from_xml, to_xml};
 use ferroan_protocol::Msg;
-use ferroan_protocol::msgs::{AvatarAppearance, ObjectUpdate, UUIDNameRequest, uuid_name_request};
+use ferroan_protocol::msgs::{
+    AvatarAppearance, ObjectUpdate, ObjectUpdateCompressed, UUIDNameRequest, uuid_name_request,
+};
 use glam::Vec3;
 use uuid::Uuid;
 
@@ -218,8 +220,13 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
                 std::fs::write(harness.region_log.with_extension("viewer.cap"), bytes)
                     .map_err(|e| e.to_string())?;
             }
+            let received = if name == "prim-compressed" {
+                "stored prim updates"
+            } else {
+                "distinct full prim updates"
+            };
             Ok(format!(
-                "{name}: viewer received {count} distinct full prim updates\nlive: run passed"
+                "{name}: viewer received {count} {received}\nlive: run passed"
             ))
         }
         Some(Bot::Avatars) => {
@@ -414,6 +421,22 @@ async fn wait_for_stored_prims(session: &mut Session, count: usize) -> Result<()
                         if ids.len() > count {
                             return Err("unexpected extra stored prim".into());
                         }
+                    }
+                }
+            }
+            if packet.id == ObjectUpdateCompressed::ID {
+                let update = packet
+                    .decode::<ObjectUpdateCompressed>()
+                    .map_err(|error| error.to_string())?;
+                for block in update.object_data {
+                    let bytes = block
+                        .data
+                        .get(..16)
+                        .ok_or("compressed prim update is shorter than a UUID")?;
+                    let id = Uuid::from_slice(bytes).map_err(|error| error.to_string())?;
+                    ids.insert(id);
+                    if ids.len() > count {
+                        return Err("unexpected extra stored prim".into());
                     }
                 }
             }

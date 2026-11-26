@@ -194,6 +194,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
+       cargo xtask compressed-split generate
+       cargo xtask compressed-split verify
        cargo xtask jolt substeps
        cargo xtask jolt substeps-verify
        cargo xtask jolt config
@@ -361,6 +363,18 @@ fn main() -> ExitCode {
             "throttle",
             "ThrottleOracle.csproj",
             &repo_root().join("fixtures/throttle"),
+            "verify",
+        ),
+        ["compressed-split", "generate"] => fixture_oracle::run(
+            "compressed-split",
+            "CompressedSplitOracle.csproj",
+            &repo_root().join("fixtures/compressed-split"),
+            "generate",
+        ),
+        ["compressed-split", "verify"] => fixture_oracle::run(
+            "compressed-split",
+            "CompressedSplitOracle.csproj",
+            &repo_root().join("fixtures/compressed-split"),
             "verify",
         ),
         ["jolt", "substeps"] => jolt::substeps(true),
@@ -783,6 +797,8 @@ mod tests {
             "       cargo xtask live run object-culling grid --physics basicphysics\n",
             "       cargo xtask live run object-culling-edge grid --region ferroan\n",
             "       cargo xtask live run object-culling-edge grid --physics basicphysics\n",
+            "       cargo xtask live run prim-compressed grid --physics basicphysics\n",
+            "       cargo xtask live run prim-compressed grid --region ferroan\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",

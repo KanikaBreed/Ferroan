@@ -153,6 +153,7 @@ struct PreparedPart {
     part: usize,
     flags: u32,
     physical_root: bool,
+    cachable: bool,
     update: Result<StoredPrimUpdate, PrimUpdateError>,
 }
 
@@ -326,6 +327,7 @@ impl StoredScene {
         limits: Option<PrimScaleLimits>,
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
+        compress: bool,
         mut allocate: impl FnMut() -> u32,
     ) -> Self {
         let mut parts = Vec::new();
@@ -333,6 +335,7 @@ impl StoredScene {
         let mut by_uuid = HashMap::new();
         let mut link_order = Vec::new();
         for (group_index, group) in Arc::make_mut(&mut groups).iter_mut().enumerate() {
+            let cachable = crate::compressed_update::viewer_cachable(group);
             let Some((root, children)) = group.parts.split_first() else {
                 continue;
             };
@@ -396,8 +399,14 @@ impl StoredScene {
                 } else {
                     update_flags
                 };
-                let update =
-                    StoredPrimUpdate::from_store(part, &permissions, part.local_id, root_id);
+                let update = StoredPrimUpdate::from_stored_part(
+                    part,
+                    &permissions,
+                    part.local_id,
+                    root_id,
+                    compress,
+                    compress && cachable,
+                );
                 by_uuid.insert(part.uuid, part.local_id);
                 by_local_id.insert(part.local_id, parts.len());
                 parts.push(PreparedPart {
@@ -405,6 +414,7 @@ impl StoredScene {
                     part: index,
                     flags,
                     physical_root,
+                    cachable,
                     update,
                 });
             }
@@ -525,7 +535,11 @@ impl StoredScene {
     pub(crate) fn get(
         &self,
         id: u32,
-    ) -> Option<(&ObjectPart, Result<&StoredPrimUpdate, &PrimUpdateError>)> {
+    ) -> Option<(
+        &ObjectPart,
+        Result<&StoredPrimUpdate, &PrimUpdateError>,
+        bool,
+    )> {
         if self.hidden(id) {
             return None;
         }
@@ -533,6 +547,7 @@ impl StoredScene {
         Some((
             &self.groups[entry.group].parts[entry.part],
             entry.update.as_ref(),
+            entry.cachable,
         ))
     }
 

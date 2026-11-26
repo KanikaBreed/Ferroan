@@ -102,6 +102,9 @@ pub enum ViewerUpdate<'a> {
         /// Collection selected for a separate object-animation update at dequeue.
         animations: Option<&'a [crate::ObjectAnimation]>,
         update: Result<&'a StoredPrimUpdate, &'a PrimUpdateError>,
+        /// `IsViewerCachable` for this part's group. The region cache flag
+        /// decides whether the sender uses it.
+        cachable: bool,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
@@ -949,7 +952,7 @@ impl ViewerFeed {
             if cull {
                 continue;
             }
-            if let Some((part, update)) = self.objects.get(queued.local_id) {
+            if let Some((part, update, cachable)) = self.objects.get(queued.local_id) {
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
                 {
@@ -962,6 +965,7 @@ impl ViewerFeed {
                     part,
                     animations,
                     update,
+                    cachable,
                 });
             }
             // `ProcessEntityUpdates`: a queued update for a deleted group's root
@@ -1454,6 +1458,7 @@ mod tests {
             Arc::new(vec![group]),
             None,
             PhysicsScaleLimits::default(),
+            false,
             false,
             || next.fetch_add(1, Ordering::Relaxed),
         ));
