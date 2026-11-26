@@ -188,7 +188,9 @@ const REPRIORITIZE_INTERVAL_MS: i64 = 2_000;
 /// is clamped up to this (1199–1201). The shipped file sets 10.0, so the
 /// effective distance is 32 m.
 const REPRIORITIZE_DISTANCE: f32 = 32.0;
-/// The non-culling `SendInitialData` stamp (`ScenePresence.cs` 4389).
+/// `SendInitialData` stores `EnvironmentTickCount() + 15000`
+/// (`ScenePresence.cs` 4389). `EnvironmentTickCountSubtract` wraps that
+/// future stamp (`Util.cs` 3620–3623), so the delay does not hold (TB155, D113).
 const REPRIORITIZE_INITIAL_DELAY_MS: i64 = 15_000;
 /// `CHILDAGENTSCHECK_MOVEMENT`, the square of 32 m (line 193).
 const CHILD_CHECK_DISTANCE_SQ: f32 = 1024.0;
@@ -1955,7 +1957,8 @@ fn length_sq(left: [f32; 3], right: [f32; 3]) -> f32 {
 
 /// `Util.EnvironmentTickCountSubtract` (`Util.cs` 3620). TickCount is masked
 /// to 30 bits. A negative difference adds the modulus, so arrival's
-/// `now + 10000` looks older than the 2 s gate and does not hold it.
+/// `now + 10000` and `SendInitialData`'s `now + 15000` look older than their
+/// gates and do not hold them (TB155, D113).
 fn child_elapsed_ms(now_ms: i64, last_ms: i64) -> i64 {
     let diff = now_ms.wrapping_sub(last_ms);
     if diff >= 0 {
@@ -2672,7 +2675,8 @@ impl Scene {
             });
         }
         // Objects culling is off, so this is the else branch at 4387–4391:
-        // remember the pose and delay the next reprioritization by 15 s.
+        // remember the pose and store now + 15 s. The tick subtract wraps
+        // that future stamp, so the delay does not hold (TB155, D113).
         if let Some(avatar) = self.presences.get_mut(&agent) {
             avatar.interest.last_position = avatar.pose.position;
             avatar.interest.last_draw = avatar.pose.draw_distance;
@@ -4570,8 +4574,9 @@ mod tests {
     }
 
     /// Before `SendInitialData` the reprioritization flag is busy, so a move
-    /// is stored and does not reprioritize. Afterwards the 15 s stamp makes
-    /// the time gate pass and the 32 m distance gate decides.
+    /// is stored and does not reprioritize. Afterwards the 15 s stamp wraps
+    /// in the tick subtract (TB155, D113), so the time gate passes and the
+    /// 32 m distance gate decides.
     #[test]
     fn a_child_position_stores_the_pose_and_reprioritizes_past_32_metres() {
         let mut scene = bare_scene();
