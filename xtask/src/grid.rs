@@ -108,6 +108,8 @@ use parcel_capture::Seed as ParcelSeed;
 
 #[path = "prim_capture.rs"]
 mod prim_capture;
+#[path = "prim_compressed.rs"]
+mod prim_compressed;
 #[cfg(target_os = "linux")]
 #[path = "store_handoff.rs"]
 mod store_handoff;
@@ -202,6 +204,9 @@ fn run_inner(spec: &crate::live_args::RunSpec) -> Result<String, String> {
 /// regions use `advertised` and `http_port` (the proxy).
 struct RegionIni<'a> {
     prim_capture: bool,
+    /// Write `SupportViewerObjectsCache = true` even when the store is a
+    /// prim capture. The full-update captures leave this clear.
+    viewer_cache: bool,
     name: &'a str,
     uuid: &'a str,
     x: u32,
@@ -272,7 +277,9 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         ini.push_str(&format!(
             "\n[ClientStack.LindenUDP]\n    CaptureFile = \"{capture}\"\n"
         ));
-        if region.prim_capture {
+        if region.viewer_cache {
+            ini.push_str("    SupportViewerObjectsCache = true\n");
+        } else if region.prim_capture {
             ini.push_str("    SupportViewerObjectsCache = false\n");
         }
     } else if region.prim_capture {
@@ -1194,6 +1201,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         parcel_seed: ParcelSeed::scenario(scenario),
         store: region_store(row.home_store),
         patch_materials: row.patch_materials,
+        viewer_cache: row.viewer_cache,
         basic_physics: spec.basic_physics && !ferroan,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
@@ -1252,6 +1260,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             metrics_port: None,
             store: region_store(row.neighbour_store),
             patch_materials: false,
+            viewer_cache: false,
             parcel_seed: None,
             groups_uri: None,
             basic_physics: spec.basic_physics && row.name != "child-mirror",
@@ -1519,6 +1528,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{line}", report.lines))
     } else if compare == ferroan_bot::register::Compare::PrimCapture {
         let fixture = prim_capture::extract(&root)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::PrimCompressed {
+        let fixture = prim_compressed::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectProperties {
         let fixture = object_properties::extract(&root, ferroan)?;
@@ -2663,6 +2675,9 @@ struct RegionStart {
     /// Groups Remote Service Connector target. Absent keeps the local connector.
     groups_uri: Option<String>,
     patch_materials: bool,
+    /// `[ClientStack.LindenUDP] SupportViewerObjectsCache = true` for the
+    /// compressed capture. A prim-store capture otherwise writes false.
+    viewer_cache: bool,
     /// `[InterestManagement] ObjectsCullingByDistance`. The capture turns it on.
     objects_culling: bool,
 }
@@ -2777,6 +2792,19 @@ fn start_region_with(
                     return Err("could not place the capture prims on the neighbour".into());
                 }
             }
+            if spec.viewer_cache {
+                let sql =
+                    fs::File::open(crate::repo_root().join("fixtures/prim-compressed/extend.sql"))
+                        .map_err(|error| format!("open compressed store extension: {error}"))?;
+                let status = std::process::Command::new("sqlite3")
+                    .arg(cwd.join("OpenSim.db"))
+                    .stdin(sql)
+                    .status()
+                    .map_err(|error| format!("extend compressed store: {error}"))?;
+                if !status.success() {
+                    return Err("could not add the compressed capture parts".into());
+                }
+            }
         } else if let Some(seed) = spec.parcel_seed {
             seed.install(cwd)?;
         } else if spec.ferroan {
@@ -2828,6 +2856,7 @@ fn start_region_with(
     };
     let region = RegionIni {
         prim_capture: spec.store != RegionStore::Standard,
+        viewer_cache: spec.viewer_cache,
         name: spec.name,
         uuid: spec.uuid,
         x: spec.x,
@@ -3703,6 +3732,7 @@ mod tests {
     fn sample_region<'a>(capture: Option<&'a str>) -> RegionIni<'a> {
         RegionIni {
             prim_capture: false,
+            viewer_cache: false,
             name: HOME_NAME,
             uuid: live::REGION_UUID,
             x: HOME_X,
@@ -3727,6 +3757,16 @@ mod tests {
         let ini = region_server_ini(&region).unwrap();
         assert_eq!(ini.matches("[ClientStack.LindenUDP]").count(), 1);
         assert!(ini.contains("[ClientStack.LindenUDP]\n    CaptureFile = \"capture-udp.cap\"\n    SupportViewerObjectsCache = false"));
+    }
+
+    #[test]
+    fn viewer_cache_stays_on_for_a_prim_store_capture() {
+        let mut region = sample_region(Some("capture-udp.cap"));
+        region.prim_capture = true;
+        region.viewer_cache = true;
+        let ini = region_server_ini(&region).unwrap();
+        assert_eq!(ini.matches("SupportViewerObjectsCache").count(), 1);
+        assert!(ini.contains("[ClientStack.LindenUDP]\n    CaptureFile = \"capture-udp.cap\"\n    SupportViewerObjectsCache = true"));
     }
 
     #[test]

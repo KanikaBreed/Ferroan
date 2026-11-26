@@ -86,6 +86,7 @@ pub struct StoredPrimUpdate {
     permissions: PartPermissions,
     /// The owner consumes this on the first full block. A restored part leaves it clear.
     create_selected: AtomicBool,
+    compressed: Vec<u8>,
 }
 
 impl StoredPrimUpdate {
@@ -146,9 +147,12 @@ impl StoredPrimUpdate {
         } else {
             fill_prim(&mut block, part)?;
         }
+        let parent = if is_root { 0 } else { root_local_id };
+        let compressed = crate::compressed_update::payload(part, local_id, parent, block.crc);
         Ok(Self {
             block,
             permissions: PartPermissions::new(part, *linkset, false), // stored world prim
+            compressed,
             create_selected: AtomicBool::new(false),
         })
     }
@@ -167,6 +171,15 @@ impl StoredPrimUpdate {
             .create_selected
             .store(create_selected, Ordering::Relaxed);
         Ok(update)
+    }
+
+    /// Prim flags and compressed `Data` for one recipient. The flags are the
+    /// same word `block_for` writes on a full update.
+    pub fn compressed_for(&self, viewer: impl Into<ViewerPermissions>) -> (u32, &[u8]) {
+        let flags = self
+            .permissions
+            .viewer_flags(self.block.update_flags, viewer.into());
+        (flags, &self.compressed)
     }
 
     /// Apply the scene dispatcher's flag word for this recipient immediately before sending.
@@ -226,7 +239,7 @@ fn check_size(field: &'static str, length: usize, maximum: usize) -> Result<(), 
     })
 }
 
-fn short_text(field: &'static str, text: &str) -> Vec<u8> {
+pub(crate) fn short_text(field: &'static str, text: &str) -> Vec<u8> {
     const MAX: usize = 254;
     let prefix = &text.as_bytes()[..text.len().min(MAX + 1)];
     let len = if let Some(nul) = prefix.iter().position(|b| *b == 0) {
@@ -467,6 +480,103 @@ mod tests {
                 let expected = std::fs::read(dir.join(file)).unwrap();
                 assert_eq!(writer.buf, expected, "full block for {}", part.name);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_parts_match_every_byte_of_the_pin8_compressed_updates() {
+        use ferroan_protocol::msgs::object_update_compressed::ObjectData as CompressedObjectData;
+        use std::collections::BTreeSet;
+
+        let groups = load_capture_store().await;
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/prim-compressed");
+        let map: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("map.json")).unwrap()).unwrap();
+        let owner = &map["owner"];
+        let store_owner: Uuid = owner["store_uuid"].as_str().unwrap().parse().unwrap();
+        let capture_owner: Uuid = owner["capture_uuid"].as_str().unwrap().parse().unwrap();
+        let mut ordered: Vec<Uuid> = groups
+            .iter()
+            .flat_map(|group| group.parts.iter().map(|part| part.uuid))
+            .collect();
+        ordered.sort();
+        let aliases: BTreeMap<_, _> = ordered
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index as u32 + 1))
+            .collect();
+        let mut cachable = BTreeSet::new();
+        for group in &groups {
+            if crate::compressed_update::viewer_cachable(group) {
+                cachable.extend(group.parts.iter().map(|part| part.uuid));
+            }
+        }
+        let mut published = BTreeSet::new();
+        let mut files = BTreeMap::new();
+        for entry in map["parts"].as_array().unwrap() {
+            let store: Uuid = entry["store_uuid"].as_str().unwrap().parse().unwrap();
+            let alias: Uuid = entry["capture_uuid"].as_str().unwrap().parse().unwrap();
+            assert_eq!(u128::from(aliases[&store]), alias.as_u128());
+            published.insert(store);
+            files.insert(store, entry["block"].as_str().unwrap().to_string());
+        }
+        assert_eq!(published, cachable);
+        for group in &groups {
+            if !crate::compressed_update::viewer_cachable(group) {
+                continue;
+            }
+            let (root, children) = group.parts.split_first().unwrap();
+            let flags = LinksetUpdateFlags::from_parts(root, children);
+            let root_local = aliases[&root.uuid];
+            for part in &group.parts {
+                let local = aliases[&part.uuid];
+                let parent = if part.uuid == root.uuid {
+                    0
+                } else {
+                    root_local
+                };
+                let update = StoredPrimUpdate::from_store(part, &flags, local, root_local).unwrap();
+                let (update_flags, raw) = update.compressed_for(store_owner);
+                if matches!(part.shape.pcode, GRASS | NEW_TREE | TREE) {
+                    assert_eq!(raw.len(), 113, "{}", part.name);
+                }
+                let mut data = raw.to_vec();
+                redact_compressed(&mut data, local, parent, store_owner, capture_owner);
+                let mut writer = Writer::new();
+                CompressedObjectData { update_flags, data }.encode(&mut writer);
+                let expected = std::fs::read(dir.join(&files[&part.uuid])).unwrap();
+                assert_eq!(writer.buf, expected, "compressed block for {}", part.name);
+            }
+        }
+    }
+
+    fn redact_compressed(
+        data: &mut [u8],
+        alias: u32,
+        parent_alias: u32,
+        store_owner: Uuid,
+        capture_owner: Uuid,
+    ) {
+        data[..16].copy_from_slice(Uuid::from_u128(u128::from(alias)).as_bytes());
+        data[16..20].copy_from_slice(&alias.to_le_bytes());
+        if matches!(data[20], GRASS | NEW_TREE | TREE) {
+            assert_eq!(data.len(), 113);
+            return;
+        }
+        let found = Uuid::from_slice(&data[68..84]).unwrap();
+        if found == store_owner {
+            data[68..84].copy_from_slice(capture_owner.as_bytes());
+        } else {
+            assert!(found.is_nil());
+        }
+        let flags = u32::from_le_bytes(data[64..68].try_into().unwrap());
+        if flags & 0x20 != 0 {
+            let mut at = 84;
+            if flags & 0x80 != 0 {
+                at += 12;
+            }
+            data[at..at + 4].copy_from_slice(&parent_alias.to_le_bytes());
         }
     }
 

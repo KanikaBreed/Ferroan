@@ -396,6 +396,7 @@ impl StoredScene {
         limits: Option<PrimScaleLimits>,
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
+        compress: bool,
         mut allocate: impl FnMut() -> u32,
     ) -> Self {
         let mut parts = Vec::new();
@@ -403,6 +404,7 @@ impl StoredScene {
         let mut by_uuid = HashMap::new();
         let mut link_order = Vec::new();
         for (group_index, group) in Arc::make_mut(&mut groups).iter_mut().enumerate() {
+            let cachable = crate::compressed_update::viewer_cachable(group);
             let Some((root, children)) = group.parts.split_first() else {
                 continue;
             };
@@ -466,11 +468,13 @@ impl StoredScene {
                 } else {
                     update_flags
                 };
-                let update = Arc::new(StoredPrimUpdate::from_store(
+                let update = Arc::new(StoredPrimUpdate::from_stored_part(
                     part,
                     &permissions,
                     part.local_id,
                     root_id,
+                    compress,
+                    compress && cachable,
                 ));
                 let snapshot = Arc::new(part.clone());
                 by_uuid.insert(part.uuid, part.local_id);

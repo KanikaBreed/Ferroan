@@ -922,6 +922,7 @@ mod tests {
     fn prim_capture_requires_the_csharp_grid_and_basicphysics() {
         for scenario in [
             "prim-capture",
+            "prim-compressed",
             "prim-arrival",
             "material-override",
             "object-properties",
@@ -956,6 +957,7 @@ mod tests {
                     scenario,
                     "prim-arrival"
                         | "material-override"
+                        | "prim-compressed"
                         | "object-properties"
                         | "child-view"
                         | "object-culling"
@@ -974,6 +976,10 @@ mod tests {
         assert!(properties.ferroan_region);
         assert!(!properties.basic_physics);
         assert!(parse(&["run", "parcel-properties", "grid", "--region", "ferroan"]).is_ok());
+        let compressed = run(&["run", "prim-compressed", "grid", "--region", "ferroan"]);
+        assert!(compressed.ferroan_region);
+        assert!(!compressed.basic_physics);
+        assert!(parse(&["run", "prim-compressed", "grid", "--region", "ferroan"]).is_ok());
     }
 
     #[test]
@@ -1169,6 +1175,7 @@ mod tests {
             "neighbour",
             "report",
             "prim-capture",
+            "prim-compressed",
             "prim-arrival",
             "material-override",
             "object-properties",
@@ -1241,6 +1248,7 @@ mod tests {
             scenario,
             "prim-arrival"
                 | "material-override"
+                | "prim-compressed"
                 | "object-properties"
                 | "object-culling"
                 | "object-culling-edge"
@@ -1306,6 +1314,7 @@ mod tests {
             scenario,
             "prim-arrival"
                 | "material-override"
+                | "prim-compressed"
                 | "object-properties"
                 | "object-culling"
                 | "object-culling-edge"
