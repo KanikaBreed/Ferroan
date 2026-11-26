@@ -452,7 +452,12 @@ fn transfers(run: &Path, circuit: &Circuit, seed: &str, start: u64) -> Result<Ve
     Ok(result)
 }
 
-pub(super) fn finish(run: &Path, observed: &Observation, ferroan: bool) -> Result<String, String> {
+pub(super) fn finish(
+    run: &Path,
+    observed: &Observation,
+    ferroan: bool,
+    mirror: bool,
+) -> Result<String, String> {
     let output = run.join("child-view-fixture");
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     let home = records(&run.join("capture-udp.cap"))?;
@@ -526,16 +531,81 @@ pub(super) fn finish(run: &Path, observed: &Observation, ferroan: bool) -> Resul
     )
     .map_err(|e| e.to_string())?;
     let report = replay(&output)?;
-    if ferroan {
+    if ferroan || mirror {
         let reference: Value =
             serde_json::from_str(include_str!("../../fixtures/child-view/trace.json"))
                 .map_err(|e| e.to_string())?;
         compare_ferroan_child_view(&trace, &reference)?;
     }
+    if mirror {
+        compare_mirror_blocks(&output)?;
+    }
     Ok(format!(
         "{report}\nchild-view fixture: {}",
         output.display()
     ))
+}
+
+/// The observer-child avatar and prim, with local ids mapped onto the
+/// Pin8 capture. Re-encoding the fixture bytes must reproduce those bytes
+/// before the live block is compared.
+fn compare_mirror_blocks(output: &Path) -> Result<(), String> {
+    for (name, fixture) in [
+        (
+            "avatar",
+            include_bytes!("../../fixtures/child-view/avatar.bin").as_slice(),
+        ),
+        (
+            "prim",
+            include_bytes!("../../fixtures/child-view/prim.bin").as_slice(),
+        ),
+    ] {
+        let live = fs::read(output.join(format!("{name}.bin")))
+            .map_err(|error| format!("missing child {name} block: {error}"))?;
+        compare_object_block(&live, fixture, name)?;
+    }
+    Ok(())
+}
+
+fn compare_object_block(live: &[u8], fixture: &[u8], name: &str) -> Result<(), String> {
+    let reference = decode_object_block(fixture, name)?;
+    let mut encoded = Writer::new();
+    reference.encode(&mut encoded);
+    if encoded.buf != fixture {
+        return Err(format!(
+            "{name} fixture does not reproduce its captured bytes"
+        ));
+    }
+    let mut got = decode_object_block(live, name)?;
+    got.id = reference.id;
+    got.parent_id = reference.parent_id;
+    let mut left = Writer::new();
+    let mut right = Writer::new();
+    reference.encode(&mut left);
+    got.encode(&mut right);
+    if left.buf != right.buf {
+        let at = left
+            .buf
+            .iter()
+            .zip(&right.buf)
+            .position(|(left_byte, right_byte)| left_byte != right_byte)
+            .unwrap_or(left.buf.len().min(right.buf.len()));
+        return Err(format!(
+            "{name} differs at block byte {at} (capture {} bytes, live {} bytes)",
+            left.buf.len(),
+            right.buf.len()
+        ));
+    }
+    Ok(())
+}
+
+fn decode_object_block(bytes: &[u8], name: &str) -> Result<ObjectData, String> {
+    let mut reader = Reader::new(bytes);
+    let block = ObjectData::decode(&mut reader).map_err(|error| error.to_string())?;
+    if reader.remaining() != 0 {
+        return Err(format!("{name} block has trailing bytes"));
+    }
+    Ok(block)
 }
 
 /// Replay the capture from each circuit separately. A neighbour-wide observer
@@ -1017,5 +1087,24 @@ mod tests {
                 .unwrap_err()
                 .contains("methods")
         );
+    }
+
+    #[test]
+    fn child_mirror_blocks_match_when_only_the_local_ids_differ() {
+        let avatar = include_bytes!("../../fixtures/child-view/avatar.bin");
+        let prim = include_bytes!("../../fixtures/child-view/prim.bin");
+        compare_object_block(avatar, avatar, "avatar").unwrap();
+        compare_object_block(prim, prim, "prim").unwrap();
+        let mut moved = decode_object_block(avatar, "avatar").unwrap();
+        moved.id = moved.id.wrapping_add(1);
+        moved.parent_id = moved.parent_id.wrapping_add(1);
+        let mut encoded = Writer::new();
+        moved.encode(&mut encoded);
+        compare_object_block(&encoded.buf, avatar, "avatar").unwrap();
+        let mut changed = decode_object_block(prim, "prim").unwrap();
+        changed.p_code = 47;
+        let mut encoded = Writer::new();
+        changed.encode(&mut encoded);
+        assert!(compare_object_block(&encoded.buf, prim, "prim").is_err());
     }
 }

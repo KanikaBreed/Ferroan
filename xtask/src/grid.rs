@@ -1079,7 +1079,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         &source,
         &estate,
         &RegionStart {
-            ferroan: false,
+            // child-mirror keeps C# at home and runs this neighbour as Ferroan.
+            ferroan: row.name == "child-mirror",
             login_only: row.login_only,
             name: NEIGHBOUR_NAME,
             uuid: NEIGHBOUR_UUID,
@@ -1102,7 +1103,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             patch_materials: false,
             parcel_seed: None,
             groups_uri: None,
-            basic_physics: spec.basic_physics,
+            basic_physics: spec.basic_physics && row.name != "child-mirror",
         },
         &grid.passwords,
         docker,
@@ -1339,7 +1340,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         let capture = login_capture::object_cross::extract(&root)?;
         Ok(format!("{}\n{capture}", report.lines))
     } else if let Some(observation) = report.child {
-        let line = child_capture::finish(&root, &observation, ferroan)?;
+        let line = child_capture::finish(&root, &observation, ferroan, row.name == "child-mirror")?;
         Ok(format!("{}\n{line}", report.lines))
     } else if compare == ferroan_bot::register::Compare::PrimCapture {
         let fixture = prim_capture::extract(&root)?;
@@ -2409,9 +2410,10 @@ fn start_region_with(
         basic_physics: spec.basic_physics,
     };
     let mut ini = region_server_ini(&region)?;
-    if spec.login_only {
+    if spec.login_only || spec.ferroan {
         // Scene.RegisterRegionWithGrid skips map generation in this supported
         // configuration. Q6 checks login, before Ferroan has terrain/maps.
+        // Ferroan refuses to start unless GenerateMaptiles is false.
         ini.push_str("\n[Map]\n    GenerateMaptiles = false\n    MaptileStaticUUID = 00000000-0000-0000-0000-000000000000\n");
     }
     if let Some(port) = spec.metrics_port {

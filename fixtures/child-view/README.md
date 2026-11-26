@@ -23,3 +23,7 @@ cargo test -p xtask pin8_child_view
 ```
 
 The live command prints the directory containing the redacted fixture under `.scratch/`. Timing, local IDs and sampled positions can vary between captures. The offline test replays the committed observation and checks its bytes.
+
+## Mirror
+
+`cargo xtask live run child-mirror grid --physics basicphysics` keeps the home region on C# and starts the neighbour as Ferroan. The same walk is compared with this capture. Local IDs are mapped. Run it under the shared live lock with a free port base and `UseSharedCompilation=false`.

@@ -28,6 +28,9 @@ pub enum Flags {
     /// `grid --physics basicphysics`, with or without `--region ferroan`.
     /// The neighbour stays C#.
     ChildView,
+    /// `grid --physics basicphysics`, and not `--region ferroan`.
+    /// Home stays C#. The neighbour is Ferroan.
+    ChildMirror,
 }
 
 /// Whether `grid --region ferroan` may run this scenario.
@@ -357,6 +360,9 @@ const HELP_CHILD_VIEW: &str = concat!(
     "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
 );
 
+const HELP_CHILD_MIRROR: &str =
+    "       cargo xtask live run child-mirror grid --physics basicphysics\n";
+
 const HELP_PRIM_ARRIVAL: &str = concat!(
     "       cargo xtask live run prim-arrival grid --region ferroan\n",
     "       cargo xtask live run prim-arrival grid --physics basicphysics\n",
@@ -638,6 +644,15 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .neighbour(Store::Prim)
     .help(80, HELP_CHILD_VIEW),
+    row(
+        "child-mirror",
+        Flags::ChildMirror,
+        Ferroan::Deny,
+        Bot::ChildView,
+        Compare::Finish,
+    )
+    .neighbour(Store::Prim)
+    .help(85, HELP_CHILD_MIRROR),
     row(
         "store-handoff",
         Flags::Pin8,

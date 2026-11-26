@@ -308,6 +308,22 @@ impl StoredScene {
         })
     }
 
+    /// The priority entity for one queued local id. Attachments are not in
+    /// this store. An unknown id is absent so the queue walk can continue.
+    pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
+        let prepared = &self.parts[*self.by_local_id.get(&local_id)?];
+        let group = &self.groups[prepared.group];
+        let root = &group.parts[0];
+        let part = &group.parts[prepared.part];
+        Some(PriorityEntity::Prim {
+            id: part.uuid,
+            linkset: root.uuid,
+            position: root.group_position,
+            attachment: false,
+            physical: prepared.physical_root,
+        })
+    }
+
     pub(crate) fn get(
         &self,
         id: u32,
