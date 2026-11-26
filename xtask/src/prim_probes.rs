@@ -425,4 +425,44 @@ mod tests {
         };
         assert!(read_traffic(&[plain]).is_err());
     }
+
+    #[test]
+    fn published_probes_round_trip_and_keep_alias_order() {
+        let fixture = crate::repo_root().join("fixtures/prim-probes");
+        let map: serde_json::Value =
+            serde_json::from_slice(&fs::read(fixture.join("map.json")).unwrap()).unwrap();
+        assert_eq!(map["owner"]["store_uuid"], crate::live::ESTATE_OWNER);
+        assert_eq!(
+            map["owner"]["capture_uuid"],
+            Uuid::from_u128(100).to_string()
+        );
+        let parts = map["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), COMPRESSED_STORE_PARTS - 1);
+        let expected = [
+            (1, 6502),
+            (2, 6502),
+            (3, 6504),
+            (4, 6505),
+            (5, 6506),
+            (6, 6507),
+            (7, 6508),
+            (9, 6509),
+            (10, 6511),
+            (11, 6512),
+        ];
+        for (entry, (alias, crc)) in parts.iter().zip(expected) {
+            let capture: Uuid = entry["capture_uuid"].as_str().unwrap().parse().unwrap();
+            assert_eq!(capture, Uuid::from_u128(u128::from(alias)));
+            let bytes = fs::read(fixture.join(entry["block"].as_str().unwrap())).unwrap();
+            let mut reader = ferroan_protocol::Reader::new(&bytes);
+            let block = object_update_cached::ObjectData::decode(&mut reader).unwrap();
+            assert_eq!(reader.remaining(), 0);
+            let mut writer = ferroan_protocol::Writer::new();
+            block.encode(&mut writer);
+            assert_eq!(writer.buf, bytes);
+            assert_eq!(block.id, alias);
+            assert_eq!(block.crc, crc);
+            assert_eq!(block.update_flags, 0x1002_093c);
+        }
+    }
 }
