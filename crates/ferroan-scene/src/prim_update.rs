@@ -322,6 +322,20 @@ mod tests {
         assert_capture_blocks(&groups, FIXTURE, None);
     }
 
+    /// The distance-culling re-entry for a viewer who does not own the parts.
+    /// The owner's blocks are the Q65b files. This one keeps only the flags
+    /// that viewer is granted.
+    #[tokio::test]
+    async fn another_viewers_culling_reentry_matches_the_pin8_blocks() {
+        let groups = load_capture_store().await;
+        assert_recipient_blocks(
+            &groups,
+            "../../fixtures/object-culling",
+            None,
+            Some("other"),
+        );
+    }
+
     #[tokio::test]
     async fn committed_handoff_linkset_matches_the_resized_pin8_blocks() {
         let copy = CopiedStore::new("prim-updates/scene.db");
@@ -356,12 +370,28 @@ mod tests {
     }
 
     fn assert_capture_blocks(groups: &[ObjectGroup], blocks: &str, only_root: Option<Uuid>) {
+        assert_recipient_blocks(groups, blocks, only_root, None);
+    }
+
+    /// `recipient` of `Some("other")` is a viewer who does not own the parts.
+    /// Those files are `part-N-other.bin`. The owner comparison reads `part-N.bin`.
+    fn assert_recipient_blocks(
+        groups: &[ObjectGroup],
+        blocks: &str,
+        only_root: Option<Uuid>,
+        recipient: Option<&str>,
+    ) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE);
         let map: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("map.json")).unwrap()).unwrap();
         let owner = &map["owner"];
         let store_owner: Uuid = owner["store_uuid"].as_str().unwrap().parse().unwrap();
         let capture_owner: Uuid = owner["capture_uuid"].as_str().unwrap().parse().unwrap();
+        let viewer = match recipient {
+            Some("other") => Uuid::from_u128(1),
+            Some(role) => panic!("unknown recipient {role}"),
+            None => store_owner,
+        };
         let mut aliases = BTreeMap::new();
         for entry in map["parts"].as_array().unwrap() {
             let root: Uuid = entry["store_root_uuid"].as_str().unwrap().parse().unwrap();
@@ -386,7 +416,7 @@ mod tests {
                 let local = alias.as_u128() as u32;
                 let mut block = StoredPrimUpdate::from_store(part, &flags, local, root_local)
                     .unwrap()
-                    .block_for(store_owner);
+                    .block_for(viewer);
                 assert_eq!(block.full_id, part.uuid);
                 block.full_id = alias;
                 if !block.owner_id.is_nil() {
@@ -395,7 +425,12 @@ mod tests {
                 }
                 let mut writer = Writer::new();
                 block.encode(&mut writer);
-                let expected = std::fs::read(dir.join(entry["block"].as_str().unwrap())).unwrap();
+                let file = entry["block"].as_str().unwrap();
+                let file = match recipient {
+                    Some(role) => file.replace(".bin", &format!("-{role}.bin")),
+                    None => file.to_string(),
+                };
+                let expected = std::fs::read(dir.join(file)).unwrap();
                 assert_eq!(writer.buf, expected, "full block for {}", part.name);
             }
         }

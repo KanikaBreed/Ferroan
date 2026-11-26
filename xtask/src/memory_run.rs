@@ -391,6 +391,7 @@ fn start(
             patch_materials: false,
             basic_physics: !ferroan,
             groups_uri: None,
+            objects_culling: false,
         },
         step.passwords,
         false,

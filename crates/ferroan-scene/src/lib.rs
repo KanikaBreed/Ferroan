@@ -82,6 +82,7 @@ mod bits;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
+mod culling;
 pub mod entity_queue;
 mod environment;
 mod error;

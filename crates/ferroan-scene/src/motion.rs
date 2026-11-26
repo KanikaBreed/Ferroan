@@ -976,7 +976,7 @@ fn axes_to_rotation(fwd: [f32; 3], left: [f32; 3], up: [f32; 3]) -> [f32; 4] {
     }
 }
 
-fn rotate_by_quat(v: [f32; 3], q: [f32; 4]) -> [f32; 3] {
+pub(crate) fn rotate_by_quat(v: [f32; 3], q: [f32; 4]) -> [f32; 3] {
     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
     [
         w * w * v[0] + 2.0 * y * w * v[2] - 2.0 * z * w * v[1]

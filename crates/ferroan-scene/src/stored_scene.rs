@@ -191,6 +191,28 @@ pub(crate) struct StoredScene {
     removed: Mutex<HashSet<u32>>,
 }
 
+/// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
+/// stored flags are not part of this view.
+pub(crate) struct CullMember {
+    pub local_id: u32,
+    pub offset: [f32; 3],
+    pub scale: [f32; 3],
+    pub uuid: Uuid,
+    pub is_root: bool,
+}
+
+/// A live linkset in link order, for `CheckGroupsInView`.
+pub(crate) struct CullGroup {
+    pub root_local_id: u32,
+    pub root_uuid: Uuid,
+    pub group_position: [f32; 3],
+    pub root_rotation: [f32; 4],
+    /// `IsAttachmentCheckFull`: primitive pcode and a nonzero state.
+    pub attachment: bool,
+    pub physical: bool,
+    pub members: Vec<CullMember>,
+}
+
 impl StoredScene {
     pub(crate) fn admit(
         mut groups: Arc<Vec<ObjectGroup>>,
@@ -287,6 +309,72 @@ impl StoredScene {
             by_uuid,
             removed: Mutex::new(HashSet::new()),
         }
+    }
+
+    /// Link-order parts of every live group, for `CheckGroupsInView`.
+    ///
+    /// A hidden group is omitted. Restored groups have no sitters and no
+    /// crossing hide, so those C# skips do not apply here.
+    pub(crate) fn cull_groups(&self) -> Vec<CullGroup> {
+        let mut seen = Vec::new();
+        let mut groups = Vec::new();
+        for prepared in &self.parts {
+            if seen.contains(&prepared.group) {
+                continue;
+            }
+            seen.push(prepared.group);
+            if let Some(group) = self.cull_group_at(prepared.group) {
+                groups.push(group);
+            }
+        }
+        groups
+    }
+
+    /// The linkset that contains `local_id`, or nothing when that part is hidden.
+    pub(crate) fn cull_group(&self, local_id: u32) -> Option<CullGroup> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        self.cull_group_at(entry.group)
+    }
+
+    fn cull_group_at(&self, group_index: usize) -> Option<CullGroup> {
+        let group = self.groups.get(group_index)?;
+        let root = group.parts.first()?;
+        if self.hidden(root.local_id) {
+            return None;
+        }
+        let mut members = Vec::new();
+        let mut physical = false;
+        for prepared in self
+            .parts
+            .iter()
+            .filter(|prepared| prepared.group == group_index)
+        {
+            let Some(part) = group.parts.get(prepared.part) else {
+                continue;
+            };
+            if prepared.part == 0 {
+                physical = prepared.physical_root;
+            }
+            members.push(CullMember {
+                local_id: part.local_id,
+                offset: part.offset,
+                scale: part.shape.scale,
+                uuid: part.uuid,
+                is_root: prepared.part == 0,
+            });
+        }
+        Some(CullGroup {
+            root_local_id: root.local_id,
+            root_uuid: root.uuid,
+            group_position: root.group_position,
+            root_rotation: root.rotation,
+            attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            physical,
+            members,
+        })
     }
 
     pub(crate) fn initial_parts(&self) -> impl Iterator<Item = (PriorityEntity, u32, u32)> {

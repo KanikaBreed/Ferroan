@@ -62,6 +62,7 @@ use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
+use crate::culling::CullSettings;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
@@ -660,6 +661,28 @@ struct Avatar {
     owner: Uuid,
 }
 
+/// `m_reprioritizationLastPosition`, last draw and last tick.
+/// `stamped` is set by `SendInitialData` when culling is on. The movement
+/// check does not run before that stamp.
+#[derive(Clone, Copy)]
+struct InterestStamp {
+    position: [f32; 3],
+    draw: f32,
+    at_ms: u64,
+    stamped: bool,
+}
+
+impl Default for InterestStamp {
+    fn default() -> Self {
+        Self {
+            position: [0.0; 3],
+            draw: 0.0,
+            at_ms: 0,
+            stamped: false,
+        }
+    }
+}
+
 /// An attached viewer, the terse state of its avatar, and its minimap state.
 struct Viewer {
     local_id: u32,
@@ -667,6 +690,8 @@ struct Viewer {
     initial: InitialData,
     last: LastSent,
     coarse: CoarseState,
+    rights: DeleteRights,
+    interest: InterestStamp,
 }
 
 /// The presences, the attached viewers and the board their blocks read.
@@ -689,6 +714,8 @@ struct Scene {
     objects: Arc<StoredScene>,
     /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
     fly_slow: bool,
+    /// `[InterestManagement]`. Off unless the ini turns culling on.
+    interest: CullSettings,
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -784,6 +811,7 @@ impl TerrainFrame {
             || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
+        let interest = crate::culling::interest_from(&config);
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -798,6 +826,7 @@ impl TerrainFrame {
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
+            interest,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -1425,6 +1454,8 @@ fn answer(
                 Some(viewer) => viewer.local_id,
                 None => scene.local_ids.allocate(),
             };
+            let rights = link.rights.clone();
+            link.feed.configure_culling(scene.interest);
             scene.viewers.insert(
                 agent,
                 Viewer {
@@ -1433,6 +1464,8 @@ fn answer(
                     initial: InitialData::default(),
                     last: LastSent::default(),
                     coarse: CoarseState::default(),
+                    rights,
+                    interest: InterestStamp::default(),
                 },
             );
             let _ = reply.send(local_id);
@@ -2425,6 +2458,73 @@ fn update_presences(scene: &mut Scene) {
             viewer.link.feed.offer_terse(priority, local_id);
         }
     }
+    consider_culling(scene);
+}
+
+/// `checkRePrioritization` for every open viewer. The pose is published even
+/// when the time and distance gates say to wait, so the update loop measures
+/// from where the avatar is. The stamp moves only when the check runs.
+fn consider_culling(scene: &mut Scene) {
+    if !scene.interest.enabled {
+        return;
+    }
+    let now = clock_ms(Instant::now());
+    let settings = scene.interest;
+    let agents: Vec<Uuid> = scene.viewers.keys().copied().collect();
+    for agent in agents {
+        let Some(viewer) = scene.viewers.get(&agent) else {
+            continue;
+        };
+        if !viewer.link.circuit_open.load(Ordering::Acquire) {
+            continue;
+        }
+        let Some(avatar) = scene.presences.get(&agent) else {
+            continue;
+        };
+        let position = avatar.pose.position;
+        let draw = avatar.pose.draw_distance;
+        let feed = Arc::clone(&viewer.link.feed);
+        let own = viewer.local_id;
+        let stamp = viewer.interest;
+        feed.publish_pose(position, draw);
+        if !stamp.stamped {
+            continue;
+        }
+        let by_draw = crate::culling::draw_change_forces(
+            draw,
+            stamp.draw,
+            settings.distance,
+            settings.region_x,
+            settings.region_y,
+        );
+        let elapsed = now.saturating_sub(stamp.at_ms) as f32;
+        let dx = position[0] - stamp.position[0];
+        let dy = position[1] - stamp.position[1];
+        let dz = position[2] - stamp.position[2];
+        let moved_sq = dx * dx + dy * dy + dz * dz;
+        if !crate::culling::reprioritize_due(
+            by_draw,
+            elapsed,
+            settings.interval_ms,
+            moved_sq,
+            settings.distance,
+        ) {
+            continue;
+        }
+        if let Some(viewer) = scene.viewers.get_mut(&agent) {
+            viewer.interest.position = position;
+            viewer.interest.draw = draw;
+        }
+        let looker = PriorityViewer {
+            agent_id: agent,
+            position: Some(position),
+            sitting_on: None,
+        };
+        feed.check_groups_in_view(&looker, own, draw);
+        if let Some(viewer) = scene.viewers.get_mut(&agent) {
+            viewer.interest.at_ms = clock_ms(Instant::now());
+        }
+    }
 }
 
 impl Scene {
@@ -2674,7 +2774,12 @@ impl Scene {
                 );
             }
         }
-        if let (Some(viewer), Some(avatar)) = (self.viewers.get(&agent), self.presences.get(&agent))
+        // Culling on: `CheckGroupsInView` instead of every stored part.
+        // Culling off keeps the arrival that offers every part.
+        if self.interest.enabled {
+            self.cull_initial_objects(agent);
+        } else if let (Some(viewer), Some(avatar)) =
+            (self.viewers.get(&agent), self.presences.get(&agent))
         {
             viewer.link.feed.offer_stored_parts(&PriorityViewer {
                 agent_id: agent,
@@ -2692,6 +2797,35 @@ impl Scene {
             avatar.interest.busy = false;
         }
         schedule_arrival(self, agent, scene_now_ms());
+    }
+
+    /// `SendInitialData` when `ObjectsCullingByDistance` is on (`ScenePresence.cs`
+    /// 4349–4358): stamp the pose, then `ReprioritizeUpdates`.
+    fn cull_initial_objects(&mut self, agent: Uuid) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        let position = avatar.pose.position;
+        let draw = avatar.pose.draw_distance;
+        let Some(viewer) = self.viewers.get_mut(&agent) else {
+            return;
+        };
+        viewer.interest = InterestStamp {
+            position,
+            draw,
+            at_ms: 0,
+            stamped: true,
+        };
+        let feed = Arc::clone(&viewer.link.feed);
+        let own = viewer.local_id;
+        let looker = PriorityViewer {
+            agent_id: agent,
+            position: Some(position),
+            sitting_on: None,
+        };
+        feed.publish_pose(position, draw);
+        feed.check_groups_in_view(&looker, own, draw);
+        viewer.interest.at_ms = clock_ms(Instant::now());
     }
 
     /// `SendCoarseLocations`: the root avatars in scene order, the same list
@@ -3704,6 +3838,14 @@ mod tests {
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
+            interest: crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
         }
     }
 
