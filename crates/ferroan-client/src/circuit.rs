@@ -88,7 +88,8 @@ use ferroan_diag::{
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentPause, AgentResume, AgentThrottle, AgentUpdate, ChatFromViewer,
     CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator, KickUser, LayerData,
-    LogoutReply, LogoutRequest, ObjectAdd, ObjectDescription, ObjectDeselect, ObjectName,
+    LogoutReply, LogoutRequest, MultipleObjectUpdate, ObjectAdd, ObjectDescription, ObjectDeselect,
+    ObjectName,
     ObjectSelect, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
     RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
     TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
@@ -374,6 +375,8 @@ pub enum SceneCall {
     ObjectDescription(Vec<(u32, String)>),
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
+    /// `MultipleObjectUpdate`. One post, no answer. A mismatched agent or session is dropped.
+    MultipleObjectUpdate(Vec<ObjectEdit>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -409,6 +412,14 @@ pub struct AddedPrim {
     pub scale: [f32; 3],
     pub rotation: [f32; 4],
     pub add_flags: u32,
+}
+
+/// One `MultipleObjectUpdate` block. The frame decodes `kind` and `data`.
+#[derive(Clone, Debug)]
+pub struct ObjectEdit {
+    pub local_id: u32,
+    pub kind: u8,
+    pub data: Vec<u8>,
 }
 
 /// Bounds from `ParcelPropertiesRequest`. `MathF.Round` happens on the frame.
@@ -1603,6 +1614,25 @@ impl State {
                     .map(|block| block.object_local_id)
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
+            }
+        } else if packet.id == MultipleObjectUpdate::ID {
+            if let Ok(request) = packet.decode::<MultipleObjectUpdate>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+            {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| ObjectEdit {
+                        local_id: block.object_local_id,
+                        kind: block.type_,
+                        data: block.data.clone(),
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::MultipleObjectUpdate(edits));
             }
         } else if packet.id == LogoutRequest::ID {
             let mut reply = LogoutReply::default();
@@ -3847,7 +3877,8 @@ mod tests {
                 | SceneCall::ObjectAdd(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
-                | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
+                | SceneCall::ObjectDeselect(_)
+                | SceneCall::MultipleObjectUpdate(_) => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

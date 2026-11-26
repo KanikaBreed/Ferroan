@@ -67,6 +67,7 @@ use crate::entity_queue::FULL_UPDATE;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
+use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
@@ -682,6 +683,11 @@ enum Inbound {
     ObjectDeselect {
         local_ids: Vec<u32>,
     },
+    /// `MultipleObjectUpdate`. One block is one edit.
+    ObjectChange {
+        agent: Uuid,
+        edits: Vec<PrimEdit>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1124,6 +1130,11 @@ impl TerrainFrame {
         answer.blocking_wait()
     }
 
+    /// `MultipleObjectUpdate`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_change(&self, agent: Uuid, edits: Vec<PrimEdit>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectChange { agent, edits })
+    }
+
     pub fn has_map(&self) -> bool {
         self.has_map
     }
@@ -1503,6 +1514,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::ObjectName { agent, edits } => scene.rename_parts(agent, &edits),
         Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
+        Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
     }
 }
 
@@ -3280,6 +3292,108 @@ impl Scene {
             actor.allows(ObjectAction::Edit, Some(target))
         })
         .unwrap_or(false)
+    }
+
+    fn allows_move(&self, agent: Uuid, local_id: u32) -> bool {
+        let actor = self.actor(agent);
+        self.with_target(local_id, |target| {
+            actor.allows(ObjectAction::Move, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `HandleMultipleObjUpdate`. Empty data is skipped. A missing part is a
+    /// ghost: that viewer alone is told to kill it. An unknown type is ignored.
+    fn change_objects(&self, agent: Uuid, edits: &[PrimEdit]) {
+        for edit in edits {
+            if edit.data.is_empty() {
+                continue;
+            }
+            if !self.objects.contains(edit.local_id) {
+                self.kill_ghost(agent, edit.local_id);
+                continue;
+            }
+            let Some(change) = object_change::decode(edit.kind, &edit.data) else {
+                continue;
+            };
+            let decision = object_change::EditDecision {
+                can_edit: self.allows_edit(agent, edit.local_id),
+                can_move: self.allows_move(agent, edit.local_id),
+                can_entry: self.can_object_entry(edit.local_id, change.position),
+            };
+            let applied = self.objects.apply_change(edit.local_id, change, decision);
+            self.offer_edit(&applied.offers);
+        }
+    }
+
+    /// `PermissionsModule.CanObjectEntry` with `enteringRegion` false.
+    /// A group-member grant is not applied.
+    fn can_object_entry(&self, local_id: u32, new_point: [f32; 3]) -> bool {
+        let size_x = REGION_SIZE[0] as f32;
+        let size_y = REGION_SIZE[1] as f32;
+        if new_point[0] < -1.0
+            || new_point[0] > size_x + 1.0
+            || new_point[1] < -1.0
+            || new_point[1] > size_y + 1.0
+        {
+            return true;
+        }
+        let Some((_, root)) = self.objects.parts_of(local_id) else {
+            return false;
+        };
+        let Some(parcels) = &self.parcels else {
+            return false;
+        };
+        let Some(parcel) = parcels.at_metres(new_point[0], new_point[1]) else {
+            return false;
+        };
+        const ALLOW_A_PRIMITIVE_ENTRY: u32 = 1 << 27;
+        if parcel.flags & ALLOW_A_PRIMITIVE_ENTRY != 0 {
+            return true;
+        }
+        let old = root.group_position;
+        if parcels
+            .at_metres(old[0], old[1])
+            .is_some_and(|from| from.local_id == parcel.local_id)
+        {
+            return true;
+        }
+        if parcel.owner == root.owner_id {
+            return true;
+        }
+        parcels.is_administrator(root.owner_id)
+    }
+
+    fn offer_edit(&self, offers: &[Offer]) {
+        for offer in offers {
+            let (local_id, terse) = match *offer {
+                Offer::Terse(id) => (id, true),
+                Offer::Full(id) => (id, false),
+            };
+            for (viewer_agent, _) in self.viewer_order() {
+                if !self.is_open(&viewer_agent) {
+                    continue;
+                }
+                let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
+                    continue;
+                };
+                let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                    continue;
+                };
+                if terse {
+                    viewer.link.feed.offer_terse(priority, local_id);
+                } else {
+                    viewer.link.feed.offer_full(priority, local_id);
+                }
+            }
+        }
+    }
+
+    /// `SendKillObject` to the viewer that named a part this region does not have.
+    fn kill_ghost(&self, agent: Uuid, local_id: u32) {
+        if self.is_open(&agent) {
+            self.send(&agent, AvatarPacket::Kill(vec![local_id]));
+        }
     }
 
     fn may_select(&self, agent: Uuid, local_id: u32) -> bool {
@@ -7901,5 +8015,209 @@ mod tests {
             flags: 0,
             experience_id: Uuid::nil(),
         }
+    }
+    /// Move, rotate and scale one rezzed prim, and stamp a stored group's clock.
+    #[test]
+    fn an_edit_moves_rotates_and_scales_and_restarts_the_cache_clock() {
+        use crate::avatars::AvatarPacket;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(80);
+        let stranger = Uuid::from_u128(81);
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.name = "Stored".into();
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_avatar, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_avatar, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        // The rez and its follow-up leave the queue before the move.
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+
+        let moved = [140.0, 130.0, 22.25];
+        frame
+            .object_change(owner, vec![prim_edit(local_id, 1, moved)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(local_id).unwrap().part.group_position == moved
+        });
+        let owner_move = prim_terses(&owner_feed);
+        let stranger_move = prim_terses(&stranger_feed);
+        assert_eq!(owner_move.len(), 1);
+        assert_eq!(stranger_move, owner_move);
+        assert_eq!(terse_position(&owner_move[0]), moved);
+
+        let yaw_z = std::f32::consts::FRAC_PI_4.sin();
+        frame
+            .object_change(owner, vec![prim_edit(local_id, 2, [0.0, 0.0, yaw_z])])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(local_id).unwrap().part.rotation[2] == yaw_z
+        });
+        let owner_turn = full_blocks(&owner_feed, owner);
+        let stranger_turn = full_blocks(&stranger_feed, stranger);
+        assert_eq!(owner_turn.len(), 1);
+        assert_eq!(stranger_turn.len(), 1);
+        let turned = frame.objects.view(local_id).unwrap();
+        let expected_w = (1.0 - yaw_z * yaw_z).sqrt();
+        assert!((turned.part.rotation[3] - expected_w).abs() < 1.0e-6);
+        // ObjectData packs X, Y and Z the way Quaternion.ToBytes does.
+        let packed = ferroan_protocol::pack_quat(glam::Quat::from_xyzw(
+            turned.part.rotation[0],
+            turned.part.rotation[1],
+            turned.part.rotation[2],
+            turned.part.rotation[3],
+        ));
+        assert_eq!(packed_quat(&owner_turn[0].object_data), packed);
+        assert_eq!(
+            packed_quat(&stranger_turn[0].object_data),
+            packed_quat(&owner_turn[0].object_data)
+        );
+        assert_eq!(owner_turn[0].scale.to_array(), [0.5, 0.5, 0.5]);
+        assert_eq!(owner_turn[0].update_flags & 2, 0);
+
+        frame
+            .object_change(owner, vec![prim_edit(local_id, 4, [1.5, 0.5, 2.0])])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(local_id).unwrap().part.shape.scale == [1.5, 0.5, 2.0]
+        });
+        let owner_scale = full_blocks(&owner_feed, owner);
+        assert_eq!(owner_scale.len(), 1);
+        assert_eq!(owner_scale[0].scale.to_array(), [1.5, 0.5, 2.0]);
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+        );
+
+        frame
+            .object_change(stranger, vec![prim_edit(local_id, 4, [3.0, 3.0, 3.0])])
+            .unwrap();
+        frame
+            .object_change(stranger, vec![prim_edit(local_id, 1, [1.0, 1.0, 1.0])])
+            .unwrap();
+        wait_frames(&frame, 2);
+        let kept = frame.objects.view(local_id).unwrap();
+        assert_eq!(kept.part.shape.scale, [1.5, 0.5, 2.0]);
+        assert_eq!(kept.part.group_position, moved);
+
+        frame
+            .object_change(owner, vec![prim_edit(stored_id, 1, [8.0, 2.0, 30.0])])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.parts_of(stored_id).unwrap().0.group_position == [8.0, 2.0, 30.0]
+        });
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
+
+        let _ = owner_feed.take_avatar_packets(8);
+        frame
+            .object_change(owner, vec![prim_edit(u32::MAX, 1, [0.0, 0.0, 0.0])])
+            .unwrap();
+        wait_until(&frame, |_frame| {
+            owner_feed.take_avatar_packets(8).iter().any(
+                |packet| matches!(packet, AvatarPacket::Kill(ids) if ids.as_slice() == [u32::MAX]),
+            )
+        });
+    }
+
+    fn prim_edit(local_id: u32, kind: u8, value: [f32; 3]) -> crate::object_change::PrimEdit {
+        let mut data = Vec::new();
+        for axis in value {
+            data.extend(axis.to_le_bytes());
+        }
+        crate::object_change::PrimEdit {
+            local_id,
+            kind,
+            data,
+        }
+    }
+
+    fn drain_updates(feed: &ViewerFeed) -> Vec<crate::terse::ViewerUpdate> {
+        let mut updates = Vec::new();
+        feed.drain_pass(false, || true, |update| updates.push(update));
+        updates
+    }
+
+    fn prim_terses(feed: &ViewerFeed) -> Vec<[u8; crate::terse::PRIM_TERSE_LEN]> {
+        drain_updates(feed)
+            .into_iter()
+            .filter_map(|update| match update {
+                crate::terse::ViewerUpdate::PrimTerse(block) => Some(block),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn full_blocks(
+        feed: &ViewerFeed,
+        agent: Uuid,
+    ) -> Vec<ferroan_protocol::msgs::object_update::ObjectData> {
+        drain_updates(feed)
+            .into_iter()
+            .filter_map(|update| match update {
+                crate::terse::ViewerUpdate::Full { update, .. } => match update.as_ref() {
+                    Ok(stored) => Some(stored.block_for(agent)),
+                    Err(_) => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn terse_position(block: &[u8]) -> [f32; 3] {
+        [
+            f32::from_le_bytes(block[6..10].try_into().unwrap()),
+            f32::from_le_bytes(block[10..14].try_into().unwrap()),
+            f32::from_le_bytes(block[14..18].try_into().unwrap()),
+        ]
+    }
+
+    fn packed_quat(data: &[u8]) -> [f32; 3] {
+        let mut quat = [0.0; 3];
+        for (index, component) in quat.iter_mut().enumerate() {
+            let at = 36 + index * 4;
+            *component = f32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        }
+        quat
     }
 }

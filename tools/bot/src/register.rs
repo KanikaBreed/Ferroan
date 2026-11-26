@@ -85,6 +85,7 @@ pub enum Bot {
     ObjectCullingEdge,
     RezPrim,
     RezRay,
+    EditTransform,
     Stored(Stored),
     Avatars,
     Animations,
@@ -121,6 +122,7 @@ pub enum Compare {
     ObjectCullingEdge,
     RezPrim,
     RezRay,
+    EditTransform,
     Report,
     Ferrobot,
     /// Ferroan prints the proxy report. C# finishes the capture.
@@ -413,6 +415,11 @@ const HELP_REZ_RAY: &str = concat!(
     "       cargo xtask live run rez-ray grid --physics basicphysics\n",
 );
 
+const HELP_EDIT_TRANSFORM: &str = concat!(
+    "       cargo xtask live run edit-transform grid --region ferroan\n",
+    "       cargo xtask live run edit-transform grid --physics basicphysics\n",
+);
+
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
 
 const HELP_LOGIN: &str = "       cargo xtask live run login grid --region ferroan\n";
@@ -685,6 +692,14 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::RezPrim,
     )
     .help(108, HELP_REZ_PRIM),
+    row(
+        "edit-transform",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(28),
+        Bot::EditTransform,
+        Compare::EditTransform,
+    )
+    .help(111, HELP_EDIT_TRANSFORM),
     row(
         "rez-ray",
         Flags::Pin8OrFerroan,
@@ -1018,7 +1033,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling, object-culling-edge, rez-prim and rez-ray scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling, object-culling-edge, rez-prim, rez-ray and edit-transform scenarios"
         );
     }
 }

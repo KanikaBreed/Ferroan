@@ -98,6 +98,7 @@ mod motion;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
+mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
@@ -150,6 +151,7 @@ pub use oar::{
     ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarReport, OarSource,
     SimulatorRegion, load_oar, load_oar_with, parse_load_oar,
 };
+pub use object_change::PrimEdit;
 pub use objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, ObjectGroup, ObjectPart, ObjectRaw,
     ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, open_objects,
