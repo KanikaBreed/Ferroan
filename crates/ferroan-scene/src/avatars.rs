@@ -125,6 +125,8 @@ pub enum AvatarPacket {
     Kill(Vec<u32>),
     /// `SendCoarseLocationUpdate`.
     Coarse(CoarseLocations),
+    /// `SendAlertMessage`. The text is the dialog body.
+    Alert(String),
 }
 
 /// The packets waiting for one viewer's circuit.

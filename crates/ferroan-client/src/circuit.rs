@@ -977,6 +977,8 @@ impl State {
                     reliable: false,
                     ..encode_payload(coarse)?
                 },
+                // `SendAlertMessage` is reliable and not zero-coded.
+                AvatarPacket::Alert(alert) => encode_payload(alert)?,
             };
             self.pending_task.push_back(payload);
         }

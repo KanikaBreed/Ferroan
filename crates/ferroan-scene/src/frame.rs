@@ -709,11 +709,8 @@ struct Scene {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     parcel_out: Option<ParcelSender>,
     parcel_region: crate::parcels::ParcelRegion,
-    /// Groups admitted at startup. The prim tally reads this set.
+    /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
     groups: Arc<Vec<ObjectGroup>>,
-    /// Prim counts for the admitted groups. Filled on the first element.
-    /// The set does not change after startup.
-    admitted_counts: Option<HashMap<Uuid, crate::parcels::PrimCounts>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
     parcel_seq: HashMap<i32, i32>,
     objects: Arc<StoredScene>,
@@ -834,7 +831,6 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             groups: Arc::clone(&objects.groups),
-            admitted_counts: None,
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
@@ -1046,7 +1042,8 @@ impl TerrainFrame {
         self.push(Inbound::DeleteRights { agent, rights })
     }
 
-    /// `ObjectAdd`. A denied rez sends no alert. One inbound slot, no answer.
+    /// `ObjectAdd`. A denied rez sends `You cannot create objects here.`
+    /// One inbound slot, no answer.
     pub fn object_add(&self, agent: Uuid, request: RezRequest) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectAdd { agent, request })
     }
@@ -2700,20 +2697,32 @@ impl Scene {
         self.emit_parcel(agent, &element);
     }
 
-    /// The element for one parcel: installed region values and the tally of
-    /// admitted groups. The tally is computed once; the admitted set does not
-    /// change.
+    /// The element for one parcel. The tally includes rezzed prims and the
+    /// current selection, so a later request sees a rez or a select.
     fn parcel_element(&mut self, local_id: i32, parcel_id: Uuid) -> Option<Vec<u8>> {
         let parcels = Arc::clone(self.parcels.as_ref()?);
-        if self.admitted_counts.is_none() {
-            self.admitted_counts = Some(crate::parcels::prim_counts(&parcels, &self.groups));
-        }
-        let prims = self
-            .admitted_counts
-            .as_ref()
-            .and_then(|counts| counts.get(&parcel_id).copied())
-            .unwrap_or_default();
+        let counts = self.prim_tally();
+        let prims = counts.get(&parcel_id).copied().unwrap_or_default();
         parcels.parcel_properties(local_id, &self.parcel_region.element(prims))
+    }
+
+    fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
+        let Some(parcels) = &self.parcels else {
+            return HashMap::new();
+        };
+        let (selected, live) = self.objects.count_inputs();
+        let live: Vec<crate::parcels::LivePrim> = live
+            .into_iter()
+            .map(|prim| crate::parcels::LivePrim {
+                position: prim.position,
+                owner: prim.owner,
+                group: prim.group,
+                parts: 1,
+                temporary: prim.temporary,
+                selected: prim.selected,
+            })
+            .collect();
+        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live)
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -2732,7 +2741,8 @@ impl Scene {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i32;
-        let elements = parcels.properties_request(agent, query, now, &mut self.parcel_seq);
+        let counts = self.prim_tally();
+        let elements = parcels.properties_with(agent, query, now, &mut self.parcel_seq, &counts);
         for element in &elements {
             self.emit_parcel(agent, element);
         }
@@ -2968,7 +2978,7 @@ impl Scene {
     /// `SelectPrim` sends the property reply. A non-owner select also sends a
     /// full update before the properties (`Scene.PacketHandlers.cs` 210–211).
     /// That full update is Q68 (P2.8a). A foreign owner gets that update.
-    /// Parcel counts stay.
+    /// The next `ParcelProperties` recounts the selection.
     fn enqueue_selected(&self, agent: &Uuid, local_ids: &[u32]) {
         for &local_id in local_ids {
             if !self.objects.contains(local_id) {
@@ -3024,20 +3034,45 @@ impl Scene {
         }
     }
 
-    /// `AddNewPrim` when `CanRezObject` allows it. A denial sends no alert.
-    /// Past `region.objects` the rez is refused and reported. The scale is
-    /// clamped before the block is built.
+    /// `AddNewPrim` when `CanRezObject` allows it. A denial sends the alert.
+    /// Past `region.objects` the rez is refused and reported, with no alert.
+    /// The scale is clamped before the block is built.
     fn add_prim(&self, agent: Uuid, request: &RezRequest) {
-        let target_known = self.objects.known_uuid(request.ray_target);
-        let position = rez::rez_position(
-            request.ray_start,
-            request.ray_end,
-            request.ray_end_is_intersection,
-            !request.ray_target.is_nil(),
-            target_known,
-            rez::DEFAULT_WATER_HEIGHT,
-        );
-        if !self.can_rez_at(agent, position) || !self.objects.room_for_rez() {
+        let target_set = !request.ray_target.is_nil();
+        let known = if target_set {
+            self.objects.trace_of(request.ray_target)
+        } else {
+            None
+        };
+        let delta = [
+            request.ray_end[0] - request.ray_start[0],
+            request.ray_end[1] - request.ray_start[1],
+            request.ray_end[2] - request.ray_start[2],
+        ];
+        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        let traces = if target_set
+            && known.is_none()
+            && request.ray_end_is_intersection != 1
+            && dist_sq != 0.0
+        {
+            self.objects.trace_parts()
+        } else {
+            Vec::new()
+        };
+        let position = rez::rez_position(rez::Placement {
+            ray_start: request.ray_start,
+            ray_end: request.ray_end,
+            ray_end_is_intersection: request.ray_end_is_intersection,
+            target_set,
+            known: known.as_ref(),
+            scene: &traces,
+            water_height: rez::DEFAULT_WATER_HEIGHT,
+        });
+        if !self.can_rez_at(agent, position) {
+            self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
+            return;
+        }
+        if !self.objects.room_for_rez() {
             return;
         }
         let local_id = self.local_ids.allocate();
@@ -3156,15 +3191,8 @@ impl Scene {
         local_id: u32,
         body: impl FnOnce(&ActionTarget<'_>) -> T,
     ) -> Option<T> {
-        let (part, root) = self.objects.parts_of(local_id)?;
-        let stored_child;
-        let children: &[crate::ObjectPart] = if part.uuid == root.uuid {
-            &[]
-        } else {
-            stored_child = [(*part).clone()];
-            &stored_child
-        };
-        let masks = LinksetPermissions::from_parts(&root, children);
+        let (part, root, children) = self.objects.link_children(local_id)?;
+        let masks = LinksetPermissions::from_parts(&root, &children);
         let target = ActionTarget {
             root: &root,
             part: &part,
@@ -4241,7 +4269,7 @@ mod tests {
                 AvatarPacket::Animations { agent, .. } => Some(('M', agent.as_u128())),
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
                 // The frame thread's clock decides when a minimap list falls.
-                AvatarPacket::Coarse(_) => None,
+                AvatarPacket::Coarse(_) | AvatarPacket::Alert(_) => None,
             })
             .collect()
     }
@@ -4510,7 +4538,6 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             groups: Arc::default(),
-            admitted_counts: None,
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
@@ -7078,6 +7105,7 @@ mod tests {
         wait_frames(&frame, 2);
         assert!(frame.objects.runtime_ids().is_empty());
         assert!(crate::parcels::limit_hits("region.objects", "refuse") > before);
+        assert!(alert_texts(&owner_feed).is_empty());
         frame.objects.set_object_cap(MAX_REGION_OBJECTS);
 
         frame
@@ -7085,6 +7113,7 @@ mod tests {
             .unwrap();
         wait_frames(&frame, 2);
         assert!(frame.objects.runtime_ids().is_empty());
+        assert_eq!(alert_texts(&stranger_feed), [rez::DENIED_REZ.to_owned()]);
 
         frame
             .object_add(owner, rez::tests_request(300.0, CREATE_SELECTED))
@@ -7176,5 +7205,216 @@ mod tests {
                 .objects
                 .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
         );
+    }
+
+    fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn estate(owner: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29))
+    }
+
+    /// A real ray onto another prim uses the hit point. An intersection flag
+    /// still bumps `RayEnd` when that prim is in the way.
+    #[test]
+    fn a_ray_onto_another_prim_uses_the_hit_and_the_flag_still_bumps() {
+        let owner = Uuid::from_u128(72);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut anchor = rez::tests_request(0.5, 0);
+        anchor.ray_start = [200.0, 40.0, 22.0];
+        anchor.ray_end = [200.0, 40.0, 22.0];
+        frame.object_add(owner, anchor).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+        let mut ray = rez::tests_request(0.5, 0);
+        ray.ray_start = [200.0, 40.0, 40.0];
+        ray.ray_end = [200.0, 40.0, 10.0];
+        ray.ray_target = Uuid::from_u128(9);
+        frame.object_add(owner, ray).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let hit_id = frame.objects.runtime_ids()[1];
+        assert_eq!(
+            frame.objects.view(hit_id).unwrap().part.group_position,
+            [200.0, 40.0, 22.5]
+        );
+        let mut flagged = rez::tests_request(0.5, 0);
+        flagged.ray_start = [200.0, 40.0, 40.0];
+        flagged.ray_end = [200.0, 40.0, 30.0];
+        flagged.ray_target = Uuid::from_u128(9);
+        flagged.ray_end_is_intersection = 1;
+        frame.object_add(owner, flagged).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 3);
+        let bumped_id = frame.objects.runtime_ids()[2];
+        assert_eq!(
+            frame.objects.view(bumped_id).unwrap().part.group_position,
+            [200.0, 40.0, 30.25]
+        );
+    }
+
+    /// ParcelProperties counts a rezzed prim, including when it is selected.
+    #[test]
+    fn a_rezzed_prim_is_counted_on_the_next_parcel_properties() {
+        let owner = Uuid::from_u128(73);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .object_add(owner, rez::tests_request(0.5, rez::CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let selected = ask();
+        assert!(
+            selected.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{selected}"
+        );
+        assert!(selected.contains("<key>SelectedPrims</key><integer>1</integer>"));
+        assert!(selected.contains("<key>SimWideTotalPrims</key><integer>2</integer>"));
+        frame.object_deselect(vec![local_id]).unwrap();
+        wait_until(&frame, |frame| {
+            !frame.objects.group_selected_for_test(local_id)
+        });
+        let cleared = ask();
+        assert!(cleared.contains("<key>OwnerPrims</key><integer>2</integer>"));
+        assert!(cleared.contains("<key>SelectedPrims</key><integer />"));
+    }
+
+    /// Copy on a child item narrows the linkset even when the edit names the root.
+    #[test]
+    fn linkset_masks_fold_every_part() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MODIFY, PERM_TRANSFER};
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_TRANSFER;
+        root.shape.pcode = 9;
+        let mut restricted = crate::xml::blank_part();
+        restricted.uuid = Uuid::from_u128(2);
+        restricted.items.push(no_copy_item());
+        let mut sibling = crate::xml::blank_part();
+        sibling.uuid = Uuid::from_u128(3);
+        let mut next = 1u32;
+        let objects = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, restricted, sibling],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let groups = Arc::clone(&objects.groups);
+        let mut scene = bare_scene();
+        scene.objects = Arc::new(objects);
+        let root_id = groups[0].parts[0].local_id;
+        let sibling_id = groups[0].parts[2].local_id;
+        let root_mask = scene
+            .with_target(root_id, |target| target.masks.effective_owner)
+            .unwrap();
+        let sibling_mask = scene
+            .with_target(sibling_id, |target| target.masks.effective_owner)
+            .unwrap();
+        assert_eq!(root_mask & PERM_COPY, 0);
+        assert_ne!(root_mask & PERM_TRANSFER, 0);
+        assert_ne!(root_mask & PERM_MODIFY, 0);
+        assert_eq!(sibling_mask & PERM_COPY, 0);
+    }
+
+    fn no_copy_item() -> crate::objects::InventoryItem {
+        use ferroan_types::{PERM_ALL_EFFECTIVE, PERM_COPY};
+        crate::objects::InventoryItem {
+            item_id: Uuid::nil(),
+            parent_part_id: Uuid::nil(),
+            asset_id: Uuid::nil(),
+            parent_id: Uuid::nil(),
+            inv_type: 0,
+            asset_type: 0,
+            name: String::new(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: String::new(),
+            xml_creator_data: None,
+            owner_id: Uuid::nil(),
+            last_owner_id: Uuid::nil(),
+            group_id: Uuid::nil(),
+            next_permissions: PERM_ALL_EFFECTIVE,
+            current_permissions: PERM_ALL_EFFECTIVE & !PERM_COPY,
+            base_permissions: PERM_ALL_EFFECTIVE,
+            everyone_permissions: PERM_ALL_EFFECTIVE,
+            group_permissions: PERM_ALL_EFFECTIVE,
+            flags: 0,
+            experience_id: Uuid::nil(),
+        }
     }
 }

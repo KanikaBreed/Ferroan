@@ -47,7 +47,7 @@ pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
-pub(crate) use properties::prim_counts;
+pub(crate) use properties::{LivePrim, prim_counts};
 pub use properties::{ParcelPropertiesSend, ParcelRegion, PrimCounts, PropertiesRequest};
 
 use std::collections::HashMap;

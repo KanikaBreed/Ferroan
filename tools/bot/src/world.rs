@@ -103,6 +103,15 @@ pub fn box_at(agent: Agent, position: Vec3, scale: Vec3) -> ObjectAdd {
     message
 }
 
+/// `ObjectAdd` with a real ray. [`box_at`] is the coincident placement.
+pub fn ray_box(agent: Agent, scale: Vec3, start: Vec3, end: Vec3, target: Uuid) -> ObjectAdd {
+    let mut message = box_at(agent, end, scale);
+    message.object_data.ray_start = start;
+    message.object_data.ray_end = end;
+    message.object_data.ray_target_id = target;
+    message
+}
+
 pub fn request_properties(agent: Agent, object_id: Uuid) -> RequestObjectPropertiesFamily {
     let mut message = RequestObjectPropertiesFamily::default();
     message.agent_data.agent_id = agent.agent_id;
@@ -514,6 +523,28 @@ mod tests {
         assert_eq!(prim.object_data.profile_curve, PROFILE_SQUARE);
         assert_eq!(prim.object_data.bypass_raycast, 1);
         assert_eq!(prim.object_data.p_code, PCODE_PRIM);
+    }
+
+    #[test]
+    fn a_ray_box_keeps_the_start_and_the_target() {
+        let agent = Agent {
+            agent_id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            circuit_code: 1,
+        };
+        let target = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+        let prim = ray_box(
+            agent,
+            Vec3::splat(0.5),
+            Vec3::new(200.0, 40.0, 40.0),
+            Vec3::new(200.0, 40.0, 10.0),
+            target,
+        );
+        assert_eq!(prim.object_data.ray_start, Vec3::new(200.0, 40.0, 40.0));
+        assert_eq!(prim.object_data.ray_end, Vec3::new(200.0, 40.0, 10.0));
+        assert_eq!(prim.object_data.ray_target_id, target);
+        assert_eq!(prim.object_data.bypass_raycast, 1);
+        assert_eq!(prim.object_data.add_flags, CREATE_SELECTED);
     }
 
     #[test]

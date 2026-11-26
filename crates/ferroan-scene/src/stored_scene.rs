@@ -133,6 +133,18 @@ impl Default for PhysicsScaleLimits {
 }
 
 /// ClampScale assigns an axis below `min` to `min`, else an axis above `max` to `max`.
+fn pose_of(part: &ObjectPart, root: &ObjectPart) -> crate::obb::TracePart {
+    crate::obb::world_pose(
+        part.group_position,
+        part.rotation,
+        part.offset,
+        part.shape.scale,
+        part.parent_id,
+        root.group_position,
+        root.rotation,
+    )
+}
+
 fn clamp_scale(scale: &mut [f32; 3], min: f32, max: f32) {
     for axis in scale {
         if *axis < min {
@@ -173,6 +185,15 @@ struct PreparedPart {
     physical_root: bool,
     update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
     snapshot: Arc<ObjectPart>,
+}
+
+/// One rezzed prim for the parcel tally. Sitting is not tracked.
+pub(crate) struct LiveCount {
+    pub position: [f32; 3],
+    pub owner: Uuid,
+    pub group: Uuid,
+    pub temporary: bool,
+    pub selected: bool,
 }
 
 /// A prim rezzed after startup. The admitted groups stay the startup set.
@@ -720,10 +741,6 @@ impl StoredScene {
             .map(|prim| prim.part.local_id)
     }
 
-    pub(crate) fn known_uuid(&self, uuid: Uuid) -> bool {
-        self.root_of_uuid(uuid).is_some()
-    }
-
     pub(crate) fn insert_runtime(
         &self,
         part: ObjectPart,
@@ -972,6 +989,109 @@ impl StoredScene {
         }
         removed.extend(ids);
         true
+    }
+
+    /// World poses for the geometric rez ray. Hidden parts are skipped.
+    /// Runtime prims are their own roots. The removed set is copied before the
+    /// runtime lock, and the runtime lock is dropped before the stored walk.
+    pub(crate) fn trace_parts(&self) -> Vec<crate::obb::TracePart> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let runtime_parts: Vec<ObjectPart> = self
+            .runtime()
+            .parts
+            .values()
+            .map(|prim| prim.part.clone())
+            .collect();
+        let mut out = Vec::with_capacity(runtime_parts.len() + self.parts.len());
+        for part in &runtime_parts {
+            out.push(pose_of(part, part));
+        }
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            for part in &group.parts {
+                if hidden.contains(&part.local_id) {
+                    continue;
+                }
+                out.push(pose_of(part, root));
+            }
+        }
+        out
+    }
+
+    /// World pose of one part, when the scene still has it.
+    pub(crate) fn trace_of(&self, uuid: Uuid) -> Option<crate::obb::TracePart> {
+        if uuid.is_nil() {
+            return None;
+        }
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
+            if self.hidden(local_id) {
+                return None;
+            }
+            let &index = self.by_local_id.get(&local_id)?;
+            let entry = &self.parts[index];
+            let group = &self.groups[entry.group];
+            return Some(pose_of(&group.parts[entry.part], &group.parts[0]));
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.values().find(|prim| prim.part.uuid == uuid)?;
+        Some(pose_of(&prim.part, &prim.part))
+    }
+
+    /// The addressed part, its root, and every other part of the linkset.
+    /// `LinksetPermissions` folds inventory on all of them.
+    pub(crate) fn link_children(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, Vec<ObjectPart>)> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = self.parts[index].group;
+            let root_local = self.groups[group].parts[0].local_id;
+            let &root_index = self.by_local_id.get(&root_local)?;
+            let part = self.with_text(Arc::clone(&self.parts[index].snapshot));
+            let root = self.with_text(Arc::clone(&self.parts[root_index].snapshot));
+            let mut children = Vec::new();
+            for prepared in &self.parts {
+                if prepared.group != group || prepared.part == 0 {
+                    continue;
+                }
+                if self.hidden(prepared.snapshot.local_id) {
+                    continue;
+                }
+                children.push((*self.with_text(Arc::clone(&prepared.snapshot))).clone());
+            }
+            return Some((part, root, children));
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
+        let part = Arc::new(prim.part.clone());
+        Some((Arc::clone(&part), part, Vec::new()))
+    }
+
+    /// Selected stored parts, and one record per rezzed prim, for `PrimCountModule`.
+    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>) {
+        let runtime = self.runtime();
+        let selected = runtime.selected.clone();
+        let live = runtime
+            .parts
+            .values()
+            .map(|prim| LiveCount {
+                position: prim.part.group_position,
+                owner: prim.part.owner_id,
+                group: prim.part.group_id,
+                temporary: prim.part.flags & TEMPORARY_ON_REZ != 0,
+                selected: prim.selected,
+            })
+            .collect();
+        (selected, live)
     }
 
     fn hidden(&self, local_id: u32) -> bool {

@@ -100,6 +100,8 @@ mod parcel_timing;
 mod prim_arrival;
 #[path = "rez_prim.rs"]
 mod rez_prim;
+#[path = "rez_ray.rs"]
+mod rez_ray;
 #[cfg(target_os = "linux")]
 use parcel_capture::Seed as ParcelSeed;
 
@@ -1369,6 +1371,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::RezPrim {
         let fixture = rez_prim::extract(&root, ferroan)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::RezRay {
+        let fixture = rez_ray::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::PrimArrival {
         let fixture =

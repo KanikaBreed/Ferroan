@@ -833,6 +833,7 @@ mod tests {
             "object-culling",
             "object-culling-edge",
             "rez-prim",
+            "rez-ray",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -865,6 +866,7 @@ mod tests {
                         | "object-culling"
                         | "object-culling-edge"
                         | "rez-prim"
+                        | "rez-ray"
                 )
             );
             assert!(run(&["run", scenario, "grid", "--physics", "basicphysics"]).basic_physics);
@@ -1078,6 +1080,7 @@ mod tests {
             "object-culling",
             "object-culling-edge",
             "rez-prim",
+            "rez-ray",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -1147,6 +1150,7 @@ mod tests {
                 | "object-culling"
                 | "object-culling-edge"
                 | "rez-prim"
+                | "rez-ray"
         ) && region
             && !grid
         {
@@ -1211,6 +1215,7 @@ mod tests {
                 | "object-culling"
                 | "object-culling-edge"
                 | "rez-prim"
+                | "rez-ray"
         ) && !region))
             && (!grid || region || !physics)
         {

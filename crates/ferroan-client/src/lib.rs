@@ -46,8 +46,8 @@ pub use circuit::{
     SceneReply, SceneResult, TeleportRequest, UdpCounters,
 };
 pub use entity_feed::{
-    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, avatar_animation,
-    coarse_update, kill_packets,
+    AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, alert_message,
+    avatar_animation, coarse_update, kill_packets,
 };
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};

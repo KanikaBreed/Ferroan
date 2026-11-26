@@ -27,11 +27,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Ported from Scene.cs (GetNewRezLocation, AddNewPrim), Scene.PacketHandlers.cs
-// (SelectPrim, DeselectPrim), SceneGraph.cs (PrimName, PrimDescription),
-// LLClientView.cs (HandleObjectAdd, GetShapeFromAddPacket, CreatePrimUpdateBlock)
-// and Util.cs (CleanString) at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// (SelectPrim, DeselectPrim), SceneGraph.cs (PrimName, PrimDescription,
+// GetClosestIntersectingPrim), SceneObjectPart.cs (TestIntersectionOBB),
+// SceneObjectGroup.cs (TestIntersection, GetWorldPosition, GetWorldRotation),
+// LLClientView.cs (HandleObjectAdd, GetShapeFromAddPacket, CreatePrimUpdateBlock,
+// SendAlertMessage), UserManagementModule.cs (GetUserUUI) and Util.cs (CleanString)
+// at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 
-//! A new prim from `ObjectAdd`, placed without a physics ray.
+//! A new prim from `ObjectAdd`. The geometric ray is ported. The physics ray stays with P3.16b.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -85,6 +88,8 @@ pub(crate) const DEFAULT_WATER_HEIGHT: f32 = 20.0;
 const MIN_SIMULATION_HEIGHT: f32 = -100.0;
 /// `AddNewPrim` passes this scale into placement, not the packet scale.
 const PLACEMENT_SCALE_Z: f32 = 0.5;
+/// `AddNewPrim` sends this when `CanRezObject` refuses the point.
+pub(crate) const DENIED_REZ: &str = "You cannot create objects here.";
 
 /// One `ObjectAdd`. The circuit checks the agent and the session first.
 #[derive(Clone, Debug)]
@@ -133,42 +138,95 @@ pub(crate) fn clean_string(text: &str) -> String {
     text[..end].to_owned()
 }
 
-/// `GetNewRezLocation` without a physics ray and without the target OBB.
+/// The inputs `GetNewRezLocation` reads besides the unused bypass flag.
 ///
-/// `bypass_raycast` is unused. A zero-length ray, an intersection flag, and a
-/// target this scene knows all fall through to `RayEnd` plus half of the
-/// hard-coded 0.5 placement scale. A target id that is not in the scene returns
+/// `known` is the part named by `RayTargetID` when this scene has it. `scene`
+/// is every other part, and is read only when that id is set and unknown.
+pub(crate) struct Placement<'a> {
+    pub ray_start: [f32; 3],
+    pub ray_end: [f32; 3],
+    pub ray_end_is_intersection: u8,
+    pub target_set: bool,
+    pub known: Option<&'a crate::obb::TracePart>,
+    pub scene: &'a [crate::obb::TracePart],
+    pub water_height: f32,
+}
+
+/// `GetNewRezLocation` without the physics ray.
+///
+/// `bypass_raycast` is unused. A zero-length ray and an intersection flag fall
+/// through to `RayEnd` plus half of the hard-coded 0.5 placement scale. A known
+/// target that the box hits is the intersection plus the face normal times
+/// 0.25. A miss falls through to that bump. An unknown target uses
+/// `GetClosestIntersectingPrim`: a hit is the intersection point, and a miss is
 /// `RayEnd` with no bump. Water, when the ray crosses it downward, replaces a
-/// lower point. The filtered ray and the OBB hit stay with P3.16b.
-pub(crate) fn rez_position(
-    ray_start: [f32; 3],
-    ray_end: [f32; 3],
-    ray_end_is_intersection: u8,
-    ray_target_set: bool,
-    target_known: bool,
-    water_height: f32,
-) -> [f32; 3] {
+/// lower point. `basicphysics` does not support the filtered ray, so that
+/// branch stays with P3.16b.
+pub(crate) fn rez_position(place: Placement<'_>) -> [f32; 3] {
     let dir = [
-        ray_end[0] - ray_start[0],
-        ray_end[1] - ray_start[1],
-        ray_end[2] - ray_start[2],
+        place.ray_end[0] - place.ray_start[0],
+        place.ray_end[1] - place.ray_start[1],
+        place.ray_end[2] - place.ray_start[2],
     ];
     let mut water = [0.0, 0.0, MIN_SIMULATION_HEIGHT];
-    if ray_start[2] > water_height && ray_end[2] < water_height && dir[2] != 0.0 {
-        let ratio = (water_height - ray_start[2]) / dir[2];
+    if place.ray_start[2] > place.water_height
+        && place.ray_end[2] < place.water_height
+        && dir[2] != 0.0
+    {
+        let ratio = (place.water_height - place.ray_start[2]) / dir[2];
         water = [
-            ray_start[0] + ratio * dir[0],
-            ray_start[1] + ratio * dir[1],
-            water_height,
+            place.ray_start[0] + ratio * dir[0],
+            place.ray_start[1] + ratio * dir[1],
+            place.water_height,
         ];
     }
     let dist_sq = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
-    if ray_end_is_intersection != 1 && dist_sq != 0.0 && ray_target_set && !target_known {
-        return higher(ray_end, water);
+    if place.ray_end_is_intersection != 1 && dist_sq != 0.0 && place.target_set {
+        let direction = crate::obb::unit_direction(dir);
+        if let Some(known) = place.known {
+            if let Some(hit) =
+                crate::obb::intersect_obb(place.ray_start, direction, known, true, false)
+            {
+                let mut pos = hit.ipoint;
+                let offset = PLACEMENT_SCALE_Z / 2.0;
+                pos[0] += hit.normal[0] * offset;
+                pos[1] += hit.normal[1] * offset;
+                pos[2] += hit.normal[2] * offset;
+                return higher(pos, water);
+            }
+        } else if let Some(hit) = crate::obb::closest_prim(place.ray_start, direction, place.scene)
+        {
+            return higher(hit.ipoint, water);
+        } else {
+            return higher(place.ray_end, water);
+        }
     }
-    let mut pos = ray_end;
+    let mut pos = place.ray_end;
     pos[2] += PLACEMENT_SCALE_Z / 2.0;
     higher(pos, water)
+}
+
+/// `UserManagementModule.GetUserUUI`. No user record, or a last name that does
+/// not start with `@`, is the uuid text. A hypergrid last name is
+/// `uuid;home;name`. A dotted first name keeps only the first two segments.
+pub(crate) fn creator_uui(
+    owner: Uuid,
+    first: Option<&str>,
+    last: Option<&str>,
+    home: Option<&str>,
+) -> String {
+    let (Some(first), Some(last)) = (first, last) else {
+        return owner.to_string();
+    };
+    if !last.starts_with('@') {
+        return owner.to_string();
+    }
+    let mut segments = first.split('.');
+    let name = match (segments.next(), segments.next()) {
+        (Some(left), Some(right)) if first.contains('.') => format!("{left} {right}"),
+        _ => format!("{first} {last}"),
+    };
+    format!("{owner};{};{name}", home.unwrap_or(""))
 }
 
 fn higher(pos: [f32; 3], water: [f32; 3]) -> [f32; 3] {
@@ -192,7 +250,7 @@ pub(crate) fn build(
     part.owner_id = owner;
     part.last_owner_id = owner;
     part.rezzer_id = owner;
-    part.creator_id = owner.to_string();
+    part.creator_id = creator_uui(owner, None, None, None);
     if !request.group.is_nil() {
         part.group_id = request.group;
     }
@@ -250,11 +308,38 @@ mod tests {
         ([128.0, 130.0, start_z], [128.0, 130.0, end_z])
     }
 
+    fn placed(
+        start: [f32; 3],
+        end: [f32; 3],
+        intersection: u8,
+        target_set: bool,
+        known: Option<&crate::obb::TracePart>,
+        scene: &[crate::obb::TracePart],
+    ) -> [f32; 3] {
+        rez_position(Placement {
+            ray_start: start,
+            ray_end: end,
+            ray_end_is_intersection: intersection,
+            target_set,
+            known,
+            scene,
+            water_height: 20.0,
+        })
+    }
+
+    fn box_at(position: [f32; 3]) -> crate::obb::TracePart {
+        crate::obb::TracePart {
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [0.5, 0.5, 0.5],
+        }
+    }
+
     #[test]
     fn a_coincident_ray_sits_a_quarter_metre_above_the_end() {
         let (start, end) = ray(22.0, 22.0);
         assert_eq!(
-            rez_position(start, end, 0, false, false, 20.0),
+            placed(start, end, 0, false, None, &[]),
             [128.0, 130.0, 22.25]
         );
     }
@@ -263,7 +348,7 @@ mod tests {
     fn water_wins_when_the_fallthrough_is_lower() {
         let (start, end) = ray(30.0, 10.0);
         assert_eq!(
-            rez_position(start, end, 0, false, false, 20.0),
+            placed(start, end, 0, false, None, &[]),
             [128.0, 130.0, 20.0]
         );
     }
@@ -271,27 +356,52 @@ mod tests {
     #[test]
     fn a_missing_target_keeps_the_ray_end() {
         let (start, end) = ray(30.0, 25.0);
-        assert_eq!(rez_position(start, end, 0, true, false, 20.0), end);
+        assert_eq!(placed(start, end, 0, true, None, &[]), end);
     }
 
     #[test]
     fn a_known_target_falls_through_without_an_obb_hit() {
-        let (start, end) = ray(30.0, 25.0);
+        let known = box_at([0.0, 0.0, 0.0]);
+        let start = [100.0, 0.0, 0.0];
+        let end = [110.0, 0.0, 0.0];
         assert_eq!(
-            rez_position(start, end, 0, true, true, 20.0),
-            [128.0, 130.0, 25.25]
+            placed(start, end, 0, true, Some(&known), &[]),
+            [110.0, 0.0, 0.25]
+        );
+    }
+
+    #[test]
+    fn a_known_target_hit_offsets_along_the_normal() {
+        let known = box_at([200.0, 40.0, 22.25]);
+        let start = [200.0, 40.0, 40.0];
+        let end = [200.0, 40.0, 10.0];
+        assert_eq!(
+            placed(start, end, 0, true, Some(&known), &[]),
+            [200.0, 40.0, 22.75]
+        );
+    }
+
+    #[test]
+    fn a_scene_hit_uses_the_point_without_the_offset() {
+        let scene = [box_at([200.0, 40.0, 22.25])];
+        let start = [200.0, 40.0, 40.0];
+        let end = [200.0, 40.0, 10.0];
+        assert_eq!(
+            placed(start, end, 0, true, None, &scene),
+            [200.0, 40.0, 22.5]
         );
     }
 
     #[test]
     fn an_intersection_or_a_zero_length_ray_keeps_the_quarter_metre_bump() {
         let (start, end) = ray(30.0, 25.0);
+        let scene = [box_at([128.0, 130.0, 22.25])];
         assert_eq!(
-            rez_position(start, end, 1, true, false, 20.0),
+            placed(start, end, 1, true, None, &scene),
             [128.0, 130.0, 25.25]
         );
         assert_eq!(
-            rez_position(end, end, 0, true, false, 20.0),
+            placed(end, end, 0, true, None, &scene),
             [128.0, 130.0, 25.25]
         );
     }
@@ -299,9 +409,38 @@ mod tests {
     #[test]
     fn a_nil_target_with_a_real_ray_uses_the_bumped_end() {
         let (start, end) = ray(30.0, 25.0);
+        let scene = [box_at([128.0, 130.0, 22.25])];
         assert_eq!(
-            rez_position(start, end, 0, false, false, 20.0),
+            placed(start, end, 0, false, None, &scene),
             [128.0, 130.0, 25.25]
+        );
+    }
+
+    #[test]
+    fn a_hypergrid_creator_uses_the_first_two_name_segments() {
+        let owner = Uuid::from_u128(100);
+        assert_eq!(creator_uui(owner, None, None, None), owner.to_string());
+        assert_eq!(
+            creator_uui(owner, Some("Ada"), Some("Resident"), Some("http://home")),
+            owner.to_string()
+        );
+        assert_eq!(
+            creator_uui(
+                owner,
+                Some("Ada"),
+                Some("@hg.example"),
+                Some("http://hg.example")
+            ),
+            format!("{owner};http://hg.example;Ada @hg.example")
+        );
+        assert_eq!(
+            creator_uui(
+                owner,
+                Some("Ada.Wong.Extra"),
+                Some("@hg.example"),
+                Some("http://hg.example")
+            ),
+            format!("{owner};http://hg.example;Ada Wong")
         );
     }
 
@@ -341,14 +480,15 @@ mod tests {
         let owner = Uuid::from_u128(100);
         let prim = Uuid::from_u128(1);
         let request = box_request();
-        let position = rez_position(
-            request.ray_start,
-            request.ray_end,
-            request.ray_end_is_intersection,
-            !request.ray_target.is_nil(),
-            false,
-            DEFAULT_WATER_HEIGHT,
-        );
+        let position = rez_position(Placement {
+            ray_start: request.ray_start,
+            ray_end: request.ray_end,
+            ray_end_is_intersection: request.ray_end_is_intersection,
+            target_set: !request.ray_target.is_nil(),
+            known: None,
+            scene: &[],
+            water_height: DEFAULT_WATER_HEIGHT,
+        });
         let built = build(&request, owner, 1, position);
         let update = built.update.expect("default box encodes");
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rez-prim");

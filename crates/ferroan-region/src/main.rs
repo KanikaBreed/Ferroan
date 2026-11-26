@@ -1678,6 +1678,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ),
                     ));
                 }
+                ferroan_scene::AvatarPacket::Alert(text) => {
+                    out.push(ferroan_client::AvatarPacket::Alert(
+                        ferroan_client::alert_message(&text),
+                    ));
+                }
             }
         }
         out
