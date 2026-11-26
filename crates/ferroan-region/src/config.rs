@@ -212,9 +212,11 @@ pub struct RegionConfig {
     /// Absent leaves the shipped default. Startup warns when the value is not
     /// `BestAvatarResponsiveness`. This process does not compute another scheme.
     pub prioritization_scheme: Option<String>,
-    /// `[InterestManagement] ReprioritizationInterval`, milliseconds. Absent
-    /// is 2000, the shipped defaults file (`RegionServerDefaults.ini` 2756),
-    /// not the 5000 written by the base constructor before that read.
+    /// `[InterestManagement] ReprioritizationInterval`, milliseconds. Code
+    /// default is 5000 (`Scene.cs` 1270; the constructor reads the key at
+    /// 1195–1196). `RegionServerDefaults.ini` sets 2000, and a region process
+    /// loads that file as inimaster. The key is absent only with inimaster
+    /// none or a custom master.
     pub reprioritization_interval_ms: f32,
     /// `[InterestManagement] RootReprioritizationDistance`, already clamped
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
@@ -497,7 +499,7 @@ impl RegionConfig {
             prioritization_scheme: server
                 .get("InterestManagement", "UpdatePrioritizationScheme")
                 .map(str::to_owned),
-            reprioritization_interval_ms: interest_f32(server, "ReprioritizationInterval", 2000.0)?,
+            reprioritization_interval_ms: interest_f32(server, "ReprioritizationInterval", 5000.0)?,
             root_reprioritization_distance: interest_f32(
                 server,
                 "RootReprioritizationDistance",
@@ -1420,7 +1422,7 @@ mod tests {
     #[test]
     fn interest_management_uses_the_shipped_interval_and_clamps_distance() {
         let plain = RegionConfig::from_configs(&server(), &regions()).unwrap();
-        assert_eq!(plain.reprioritization_interval_ms, 2000.0);
+        assert_eq!(plain.reprioritization_interval_ms, 5000.0);
         assert_eq!(plain.root_reprioritization_distance, 32.0);
         assert!(!plain.objects_culling_by_distance);
 

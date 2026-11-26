@@ -842,6 +842,14 @@ impl TerrainFrame {
         self.watch.set_reprioritize(interval_ms, distance);
     }
 
+    /// The installed interval, in milliseconds, and the clamped distance.
+    /// Region startup tests read this back. Those tests compile this crate
+    /// as a dependency, so `cfg(test)` would hide the method.
+    #[doc(hidden)]
+    pub fn reprioritize_settings(&self) -> (f32, f32) {
+        self.watch.reprioritize()
+    }
+
     /// The child pass finished. A pass that did not commit restores the
     /// ranges it had snapshotted. An arrival sample does not call this.
     pub fn settle_child(

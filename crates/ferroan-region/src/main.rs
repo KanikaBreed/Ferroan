@@ -1847,6 +1847,64 @@ mod tests {
         assert!(!bare_terrain.has_map());
         assert_eq!(bare_terrain.parcels().unwrap().parcels().len(), 1);
     }
+
+    /// `serve` installs the region interval and distance on the frame. The
+    /// frame's built-in values match the shipped file, so a test of those
+    /// defaults still passes when the call is deleted. A non-default pair
+    /// is what the call stores.
+    #[tokio::test]
+    async fn serve_installs_the_region_reprioritization() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        let call = body
+            .find("frame.set_reprioritize(")
+            .map(|start| &body[start..])
+            .expect("serve installs reprioritization");
+        assert!(
+            call.contains("config.reprioritization_interval_ms"),
+            "serve must pass the region interval"
+        );
+        assert!(
+            call.contains("config.root_reprioritization_distance"),
+            "serve must pass the region distance"
+        );
+
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [InterestManagement]\nReprioritizationInterval=7500\n\
+             RootReprioritizationDistance=48\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(config.object_store.is_none());
+        assert_eq!(config.reprioritization_interval_ms, 7500.0);
+        assert_eq!(config.root_reprioritization_distance, 48.0);
+        let frame = load_terrain(&config).await.unwrap().unwrap();
+        assert_eq!(frame.reprioritize_settings(), (2000.0, 32.0));
+        frame.set_reprioritize(
+            config.reprioritization_interval_ms,
+            config.root_reprioritization_distance,
+        );
+        assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
+    }
     #[tokio::test]
     async fn terrain_is_stored_in_the_simulation_data_store() {
         let dir = std::env::temp_dir().join(format!(
