@@ -791,6 +791,8 @@ mod tests {
             "       cargo xtask live run prim-capture grid --physics basicphysics\n",
             "       cargo xtask live run prim-compressed grid --physics basicphysics\n",
             "       cargo xtask live run prim-compressed grid --region ferroan\n",
+            "       cargo xtask live run prim-probes grid --physics basicphysics\n",
+            "       cargo xtask live run prim-probes grid --region ferroan\n",
             "       cargo xtask live run child-view grid --physics basicphysics\n",
             "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run child-mirror grid --physics basicphysics\n",

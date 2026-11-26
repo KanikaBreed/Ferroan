@@ -33,7 +33,8 @@ use std::time::Duration;
 use ferroan_llsd::{Llsd, from_xml, to_xml};
 use ferroan_protocol::Msg;
 use ferroan_protocol::msgs::{
-    AvatarAppearance, ObjectUpdate, ObjectUpdateCompressed, UUIDNameRequest, uuid_name_request,
+    AvatarAppearance, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed,
+    RequestMultipleObjects, UUIDNameRequest, request_multiple_objects, uuid_name_request,
 };
 use glam::Vec3;
 use uuid::Uuid;
@@ -192,6 +193,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::ObjectCullingEdge) => object_culling_edge::run(&http, harness).await,
         Some(Bot::RezPrim) => rez_prim::run(&http, harness).await,
         Some(Bot::RezRay) => rez_ray::run(&http, harness).await,
+        Some(Bot::Probes) => probes_scenario(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {
                 crate::register::Stored::Load => (
@@ -460,6 +462,109 @@ async fn wait_for_stored_prims(session: &mut Session, count: usize) -> Result<()
     Err(format!(
         "expected {count} stored prims, received {}",
         ids.len()
+    ))
+}
+
+/// The empty-cache bit (value 2) is clear. Cachable parts arrive as `ObjectUpdateCached`.
+/// The one non-cachable part arrives as a full update. Each probed local id
+/// is then named in one `RequestMultipleObjects`, and the region answers with
+/// `ObjectUpdateCompressed`.
+async fn probes_scenario(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
+    let probes = COMPRESSED_STORE_PARTS - 1;
+    let (mut session, _) = enter_prepared(
+        http,
+        harness,
+        &harness.owner,
+        "last",
+        ArrivalThrottle::Default,
+        |session| session.set_handshake_flags(crate::session::PROBE_HANDSHAKE_FLAGS),
+    )
+    .await?;
+    let result = wait_for_probes_and_request(&mut session, probes).await;
+    let logout = leave(harness, &mut session, &harness.owner).await;
+    result?;
+    logout?;
+    Ok(format!(
+        "prim-probes: viewer received {probes} cached probes, requested each one, and received the compressed replies\nlive: run passed"
+    ))
+}
+
+async fn wait_for_probes_and_request(session: &mut Session, probes: usize) -> Result<(), String> {
+    let mut probed = std::collections::BTreeSet::new();
+    let mut full = std::collections::BTreeSet::new();
+    let mut compressed = std::collections::BTreeSet::new();
+    let mut requested = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        session
+            .drive(STEP)
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(packet) = session.poll_inbox() {
+            if packet.id == ObjectUpdateCached::ID {
+                let update = packet
+                    .decode::<ObjectUpdateCached>()
+                    .map_err(|error| error.to_string())?;
+                for block in update.object_data {
+                    probed.insert(block.id);
+                }
+            } else if packet.id == ObjectUpdate::ID {
+                let update = packet
+                    .decode::<ObjectUpdate>()
+                    .map_err(|error| error.to_string())?;
+                for block in update.object_data {
+                    if block.p_code != 47 {
+                        full.insert(block.id);
+                    }
+                }
+            } else if packet.id == ObjectUpdateCompressed::ID {
+                let update = packet
+                    .decode::<ObjectUpdateCompressed>()
+                    .map_err(|error| error.to_string())?;
+                for block in update.object_data {
+                    let bytes = block
+                        .data
+                        .get(16..20)
+                        .ok_or("compressed prim update is shorter than a local id")?;
+                    let id = u32::from_le_bytes(
+                        bytes
+                            .try_into()
+                            .map_err(|_| "compressed prim update is shorter than a local id")?,
+                    );
+                    compressed.insert(id);
+                }
+            }
+        }
+        if !requested && probed.len() == probes && full.len() == 1 {
+            if probed.intersection(&full).next().is_some() {
+                return Err("a full prim was also probed".into());
+            }
+            let agent = session.agent();
+            let mut request = RequestMultipleObjects::default();
+            request.agent_data.agent_id = agent.agent_id;
+            request.agent_data.session_id = agent.session_id;
+            request.object_data = probed
+                .iter()
+                .map(|id| request_multiple_objects::ObjectData {
+                    cache_miss_type: 0,
+                    id: *id,
+                })
+                .collect();
+            session
+                .send(&request, true)
+                .await
+                .map_err(|error| error.to_string())?;
+            requested = true;
+        }
+        if requested && probed.iter().all(|id| compressed.contains(id)) {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "expected {probes} probes, 1 full prim and their compressed replies; saw {} probes, {} full and {} compressed",
+        probed.len(),
+        full.len(),
+        compressed.len()
     ))
 }
 

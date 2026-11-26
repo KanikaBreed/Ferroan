@@ -112,6 +112,9 @@ mod prim_capture;
 #[path = "prim_compressed.rs"]
 mod prim_compressed;
 #[cfg(target_os = "linux")]
+#[path = "prim_probes.rs"]
+mod prim_probes;
+#[cfg(target_os = "linux")]
 #[path = "store_handoff.rs"]
 mod store_handoff;
 
@@ -1547,6 +1550,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::RezRay {
         let fixture = rez_ray::extract(&root, ferroan)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::PrimProbes {
+        let fixture = prim_probes::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::PrimArrival {
         let fixture =

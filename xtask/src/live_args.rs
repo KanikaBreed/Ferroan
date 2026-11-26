@@ -923,6 +923,7 @@ mod tests {
         for scenario in [
             "prim-capture",
             "prim-compressed",
+            "prim-probes",
             "prim-arrival",
             "material-override",
             "object-properties",
@@ -964,6 +965,7 @@ mod tests {
                         | "object-culling-edge"
                         | "rez-prim"
                         | "rez-ray"
+                        | "prim-probes"
                 )
             );
             assert!(run(&["run", scenario, "grid", "--physics", "basicphysics"]).basic_physics);
@@ -980,6 +982,10 @@ mod tests {
         assert!(compressed.ferroan_region);
         assert!(!compressed.basic_physics);
         assert!(parse(&["run", "prim-compressed", "grid", "--region", "ferroan"]).is_ok());
+        let probes = run(&["run", "prim-probes", "grid", "--region", "ferroan"]);
+        assert!(probes.ferroan_region);
+        assert!(!probes.basic_physics);
+        assert!(parse(&["run", "prim-probes", "grid", "--region", "ferroan"]).is_ok());
     }
 
     #[test]
@@ -1176,6 +1182,7 @@ mod tests {
             "report",
             "prim-capture",
             "prim-compressed",
+            "prim-probes",
             "prim-arrival",
             "material-override",
             "object-properties",
@@ -1254,6 +1261,7 @@ mod tests {
                 | "object-culling-edge"
                 | "rez-prim"
                 | "rez-ray"
+                | "prim-probes"
         ) && region
             && !grid
         {
@@ -1320,6 +1328,7 @@ mod tests {
                 | "object-culling-edge"
                 | "rez-prim"
                 | "rez-ray"
+                | "prim-probes"
         ) && !region))
             && (!grid || region || !physics)
         {

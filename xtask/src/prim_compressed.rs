@@ -25,7 +25,7 @@ const GRASS: u8 = 95;
 const NEW_TREE: u8 = 111;
 const TREE: u8 = 255;
 
-enum Captured {
+pub(super) enum Captured {
     Full(Box<FullObjectData>),
     Compressed(ObjectData),
 }
@@ -54,7 +54,7 @@ pub(super) fn extract(run: &Path, ferroan: bool) -> Result<String, String> {
     }
 }
 
-fn captured_blocks(records: &[Record]) -> Result<BTreeMap<Uuid, Captured>, String> {
+pub(super) fn captured_blocks(records: &[Record]) -> Result<BTreeMap<Uuid, Captured>, String> {
     let mut parts = BTreeMap::<Uuid, Captured>::new();
     for record in records.iter().filter(|record| record.kind == Kind::UdpOut) {
         let packet = parse_packet(&record.bytes).map_err(|e| e.to_string())?;
@@ -204,7 +204,7 @@ fn check_identity(
     Ok(())
 }
 
-fn aliases_of(parts: &BTreeMap<Uuid, Captured>) -> BTreeMap<Uuid, u32> {
+pub(super) fn aliases_of(parts: &BTreeMap<Uuid, Captured>) -> BTreeMap<Uuid, u32> {
     parts
         .keys()
         .enumerate()
@@ -212,7 +212,7 @@ fn aliases_of(parts: &BTreeMap<Uuid, Captured>) -> BTreeMap<Uuid, u32> {
         .collect()
 }
 
-fn compare_fixture(
+pub(super) fn compare_fixture(
     parts: BTreeMap<Uuid, Captured>,
     roots: &BTreeMap<Uuid, Uuid>,
 ) -> Result<String, String> {
