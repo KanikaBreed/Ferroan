@@ -315,6 +315,15 @@ impl ParcelMap {
             .administrator = administrator;
     }
 
+    /// The installed administrator rule. The lock is released before the call.
+    pub fn is_administrator(&self, agent: Uuid) -> bool {
+        let administrator = {
+            let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+            Arc::clone(&ban.administrator)
+        };
+        administrator(agent)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_tax_free(&self, tax_free: bool) {
         self.ban

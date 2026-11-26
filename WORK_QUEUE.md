@@ -222,7 +222,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q67 | P2.5c: interest list, `KillObject`, `ObjectProperties` | BLOCKED (split into Q208–Q209) |
 | Q208 | P2.5c1: object properties and kills | DONE (this PR) |
 | Q209 | P2.5c2: distance culling | DONE (this PR) |
-| Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | READY after Q208 and Q64 |
+| Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | DONE (this PR) |
 | Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | READY after Q68 |
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
 | Q210 | P2.8b21: texture, shape, extra params, click action and material | READY after Q69 |

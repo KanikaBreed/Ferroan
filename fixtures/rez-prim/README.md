@@ -1,0 +1,25 @@
+# Rez a default box and select it
+
+One estate-owner circuit and one observer logged in to Pin8. The owner rezzed a default wood box with the ray start and end at (128, 130, 22), selected it, named it `Ferroan Box`, set the description `rez prim`, selected it again and deselected it. Each update file is one `ObjectData` block. Each object file is the `ObjectProperties` body after the id. Sequence numbers stay in the capture.
+
+| File | What | Bytes |
+| --- | --- | ---: |
+| `update-1.bin` | Owner full update with `CreateSelected` | 277 |
+| `update-2.bin` | The same block after that bit is consumed | 277 |
+| `object-1.bin` | Properties while the name is still `Object` | 187 |
+| `object-2.bin` | Properties after the name and description | 201 |
+| `physics-1.xml` | `ObjectPhysicsProperties` for the new prim | 368 |
+
+The two owner blocks differ only in `UpdateFlags`: `0x1002093e`, then `0x1002093c`. The observer's full update carries neither `YouOwner` nor `CreateSelected`. The placed position is (128, 130, 22.25) and the scale is 0.5 on each axis. The default name is `Object` with an empty description. Empty integers use Encode2's `<integer />`. A zero real is `<real>0</real>`.
+
+Before any alias is applied, the harness re-encodes each datagram and requires the captured bytes. The published update is the block. The published properties body is the message after the id. The prim uuid, local id, CRC and creation date are aliased. A physics `LocalID` uses the alias of the new prim.
+
+Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`. `ObjectAdd` reaches `HandleObjectAdd` (`LLClientView.cs` 9659) and `AddNewPrim` (`Scene.cs` 2682). `ObjectSelect` reaches `SelectPrim` (`Scene.PacketHandlers.cs` 196). `ObjectName` and `ObjectDescription` reach `PrimName` and `PrimDescription` (`SceneGraph.cs` 1808 and 1826). `ObjectDeselect` reaches `DeselectPrim` (272). A still prim schedules no terse update.
+
+## Reproduce
+
+Build Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` with `cargo xtask live build`. Run `cargo xtask live run rez-prim grid --physics basicphysics` under the shared live lock with a free port base and `UseSharedCompilation=false`. The home region is the standard estate. The harness prints the update, object and physics counts and the scratch directory. Copy the five bodies here.
+
+## Ferroan compare
+
+`cargo xtask live run rez-prim grid --region ferroan` runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The compare checks these five bodies and does not publish new files.

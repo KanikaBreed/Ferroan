@@ -105,6 +105,7 @@ mod payloads;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
+mod rez;
 mod row_cell;
 mod settings;
 mod store;
@@ -157,6 +158,7 @@ pub use payloads::{
 };
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
+pub use rez::RezRequest;
 pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
 pub use store::{TerrainSource, WorldMap, load_world_map, open_terrain};
 pub use walk::AVATAR_SIZE_Z;

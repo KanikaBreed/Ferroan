@@ -12,9 +12,9 @@
 
 use ferroan_protocol::msgs::{
     AgentMovementComplete, AgentUpdate, ChatFromSimulator, ChatFromViewer, DeRezObject,
-    ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd, ObjectName,
-    ObjectProperties, ObjectPropertiesFamily, ObjectSelect, ObjectUpdate,
-    RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish, TeleportLocal,
+    ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd, ObjectDescription,
+    ObjectDeselect, ObjectName, ObjectProperties, ObjectPropertiesFamily, ObjectSelect,
+    ObjectUpdate, RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish, TeleportLocal,
     TeleportLocationRequest,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
@@ -124,6 +124,19 @@ pub fn rename(agent: Agent, local_id: u32, name: &str) -> ObjectName {
     message
 }
 
+pub fn describe(agent: Agent, local_id: u32, text: &str) -> ObjectDescription {
+    let mut message = ObjectDescription::default();
+    message.agent_data.agent_id = agent.agent_id;
+    message.agent_data.session_id = agent.session_id;
+    message
+        .object_data
+        .push(ferroan_protocol::msgs::object_description::ObjectData {
+            local_id,
+            description: str_field(text),
+        });
+    message
+}
+
 pub fn transform(agent: Agent, local_id: u32, kind: u8, value: Vec3) -> MultipleObjectUpdate {
     let mut message = MultipleObjectUpdate::default();
     message.agent_data.agent_id = agent.agent_id;
@@ -146,6 +159,21 @@ pub fn select_objects(agent: Agent, local_ids: &[u32]) -> ObjectSelect {
         .iter()
         .map(
             |local_id| ferroan_protocol::msgs::object_select::ObjectData {
+                object_local_id: *local_id,
+            },
+        )
+        .collect();
+    message
+}
+
+pub fn deselect_objects(agent: Agent, local_ids: &[u32]) -> ObjectDeselect {
+    let mut message = ObjectDeselect::default();
+    message.agent_data.agent_id = agent.agent_id;
+    message.agent_data.session_id = agent.session_id;
+    message.object_data = local_ids
+        .iter()
+        .map(
+            |local_id| ferroan_protocol::msgs::object_deselect::ObjectData {
                 object_local_id: *local_id,
             },
         )
@@ -262,6 +290,19 @@ pub fn terse_in(packet: &IncomingPacket) -> Vec<(u32, bool, Vec3)> {
         .iter()
         .filter_map(|block| terse_position(&block.data))
         .collect()
+}
+
+pub fn property_text(packet: &IncomingPacket, object_id: Uuid) -> Option<(String, String)> {
+    if packet.id == ObjectProperties::ID
+        && let Ok(decoded) = packet.decode::<ObjectProperties>()
+    {
+        for block in decoded.object_data {
+            if block.object_id == object_id {
+                return Some((field_str(&block.name), field_str(&block.description)));
+            }
+        }
+    }
+    None
 }
 
 pub fn property_name(packet: &IncomingPacket, object_id: Uuid) -> Option<String> {

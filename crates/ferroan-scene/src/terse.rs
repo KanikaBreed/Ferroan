@@ -83,7 +83,8 @@ use uuid::Uuid;
 use crate::avatars::{AvatarPacket, AvatarPackets};
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE,
+    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE,
+    UPDATE_PROBE,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PropertyDrain, PropertyQueue, family_payload,
@@ -95,13 +96,15 @@ use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiven
 use crate::stored_scene::{CullGroup, CullMember, StoredScene};
 
 /// One entry from the viewer's mixed Task queue, resolved at dequeue.
-pub enum ViewerUpdate<'a> {
+/// The part and its update are owned snapshots, so the entity queue lock is
+/// not held across the lookup.
+pub enum ViewerUpdate {
     Full {
         queued: QueuedUpdate,
-        part: &'a crate::ObjectPart,
+        part: Arc<crate::ObjectPart>,
         /// Collection selected for a separate object-animation update at dequeue.
-        animations: Option<&'a [crate::ObjectAnimation]>,
-        update: Result<&'a StoredPrimUpdate, &'a PrimUpdateError>,
+        animations: Option<Vec<crate::ObjectAnimation>>,
+        update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
@@ -852,12 +855,12 @@ impl ViewerFeed {
                 continue;
             };
             if slot.flags & OBJECT != 0 {
-                objects.push(object_block(part, root));
-                physics.push(physics_of(part));
+                objects.push(object_block(&part, &root));
+                physics.push(physics_of(&part));
                 budget = budget.saturating_sub(OBJECT_COST);
             }
             if slot.flags & FAMILY != 0 {
-                families.push(family_payload(part, root, slot.request_flags));
+                families.push(family_payload(&part, &root, slot.request_flags));
                 budget = budget.saturating_sub(FAMILY_COST);
             }
         }
@@ -878,6 +881,15 @@ impl ViewerFeed {
     /// the update (`region.entity-updates`); priorities 0 and 1 are kept.
     pub(crate) fn offer_terse(&self, priority: u8, local_id: u32) {
         let queued = self.queue().enqueue(priority, local_id, TERSE_UPDATE);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// One full prim update. A new prim uses this, and so does the follow-up
+    /// after the owner consumes `CreateSelected`.
+    pub fn offer_full(&self, priority: u8, local_id: u32) {
+        let queued = self.queue().enqueue(priority, local_id, FULL_UPDATE);
         if queued {
             self.wake.notify_one();
         }
@@ -914,54 +926,61 @@ impl ViewerFeed {
 
     /// Dequeue one full or terse entry in Q42 priority order. A caller can
     /// stop at its batch budget without consuming the following entry.
-    pub fn take_update(&self) -> Option<ViewerUpdate<'_>> {
+    pub fn take_update(&self) -> Option<ViewerUpdate> {
         self.take_update_for_viewer(false)
     }
 
     /// Select a separate animation update only when this viewer supports it
-    /// and the queued part still has an animation collection.
+    /// and the queued part still has an animation collection. The queue lock
+    /// is dropped before the part is read.
     pub fn take_update_for_viewer(
         &self,
         supports_object_animations: bool,
-    ) -> Option<ViewerUpdate<'_>> {
+    ) -> Option<ViewerUpdate> {
         let pass = *self.pass_cull();
-        let mut queue = self.queue();
-        while let Some(queued) = queue.dequeue() {
-            if queued.flags & KILL != 0 {
-                let local_id = queued.local_id;
-                queue.remove(&[local_id]);
-                drop(queue);
-                self.drop_properties(&[local_id]);
-                if self.note_pass_kill(local_id) {
-                    return Some(ViewerUpdate::Kill { local_id });
+        loop {
+            let queued = {
+                let mut queue = self.queue();
+                let Some(queued) = queue.dequeue() else {
+                    return None;
+                };
+                if queued.flags & KILL != 0 {
+                    let local_id = queued.local_id;
+                    queue.remove(&[local_id]);
+                    drop(queue);
+                    self.drop_properties(&[local_id]);
+                    if self.note_pass_kill(local_id) {
+                        return Some(ViewerUpdate::Kill { local_id });
+                    }
+                    continue;
                 }
-                queue = self.queue();
-                continue;
-            }
-            // Distance test for a part that is not already in view. Kills are
-            // not culled. A group already in view keeps the update it had.
-            // Lock order: queue (held), then view, then needs.
-            let cull = {
-                let view = self.groups_in_view();
-                let mut needs = self.needs_full();
-                cull_dequeued(&self.objects, &pass, &view, &mut needs, &queued)
+                // Distance test for a part that is not already in view. Kills are
+                // not culled. A group already in view keeps the update it had.
+                // Lock order: queue (held), then view, then needs. The part
+                // lookup waits until that lock is dropped.
+                let cull = {
+                    let view = self.groups_in_view();
+                    let mut needs = self.needs_full();
+                    cull_dequeued(&self.objects, &pass, &view, &mut needs, &queued)
+                };
+                if cull {
+                    continue;
+                }
+                queued
             };
-            if cull {
-                continue;
-            }
-            if let Some((part, update)) = self.objects.get(queued.local_id) {
+            if let Some(view) = self.objects.view(queued.local_id) {
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
                 {
-                    part.animations.as_deref()
+                    view.part.animations.clone()
                 } else {
                     None
                 };
                 return Some(ViewerUpdate::Full {
                     queued,
-                    part,
+                    part: view.part,
                     animations,
-                    update,
+                    update: view.update,
                 });
             }
             // `ProcessEntityUpdates`: a queued update for a deleted group's root
@@ -971,7 +990,6 @@ impl ViewerFeed {
             if let Some(removed) = self.objects.removed_part(queued.local_id) {
                 if removed.is_root && self.note_pass_kill(removed.root_local_id) {
                     let local_id = removed.root_local_id;
-                    drop(queue);
                     self.drop_properties(&[local_id]);
                     return Some(ViewerUpdate::Kill { local_id });
                 }
@@ -981,7 +999,6 @@ impl ViewerFeed {
                 return Some(ViewerUpdate::Terse(avatar_block(&avatar)));
             }
         }
-        None
     }
 
     /// Whether an avatar-only consumer can dequeue a terse entry without taking stored parts.
@@ -1152,7 +1169,7 @@ mod tests {
                 panic!("missing full update for {id}");
             };
             assert_eq!(queued.flags, flags);
-            assert_eq!(animations, expected);
+            assert_eq!(animations.as_deref(), expected);
         }
     }
 
