@@ -57,12 +57,17 @@
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
+use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
+
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
+use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
+use crate::viewer_cache::{self, CacheView};
 use crate::{ObjectGroup, ObjectPart, PriorityEntity};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
@@ -70,6 +75,19 @@ const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
+#[cfg_attr(not(test), allow(dead_code))] // Read by `viewer_cachable`. P2.5b1 sends the block.
+const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
+/// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
+const DESCRIPTION_LIMIT: usize = 127;
+
+/// `region.objects`. A derived default stays at the production cap.
+struct ObjectCap(AtomicU64);
+
+impl Default for ObjectCap {
+    fn default() -> Self {
+        Self(AtomicU64::new(MAX_REGION_OBJECTS))
+    }
+}
 
 /// Effective nonphysical scale limits when ClampPrimSize is enabled.
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -172,6 +190,8 @@ struct RuntimeObjects {
     selected: HashSet<u32>,
     /// Name and description written onto an admitted part.
     text: HashMap<u32, (Option<String>, Option<String>)>,
+    /// `timeLastChanged` for a root. Absent means the group has not been edited.
+    changed: HashMap<u32, i64>,
 }
 
 /// One part and its shared full-update block, after the runtime lock is dropped.
@@ -229,6 +249,10 @@ pub(crate) struct StoredScene {
     /// In-memory hide. The store row stays. A lookup pretends the part is gone.
     removed: Mutex<HashSet<u32>>,
     runtime: Mutex<RuntimeObjects>,
+    prim_limits: Option<PrimScaleLimits>,
+    physics_limits: PhysicsScaleLimits,
+    collidable_prims: bool,
+    object_cap: ObjectCap,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -449,6 +473,10 @@ impl StoredScene {
             spans,
             removed: Mutex::new(HashSet::new()),
             runtime: Mutex::new(RuntimeObjects::default()),
+            prim_limits: limits,
+            physics_limits: physics,
+            collidable_prims,
+            object_cap: ObjectCap::default(),
         }
     }
 
@@ -603,10 +631,9 @@ impl StoredScene {
         }
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let entry = self.parts.get(index)?;
-            let root = self
-                .parts
-                .iter()
-                .find(|item| item.group == entry.group && item.part == 0)?;
+            let root_local = self.groups[entry.group].parts[0].local_id;
+            let &root_index = self.by_local_id.get(&root_local)?;
+            let root = &self.parts[root_index];
             return Some((
                 self.with_text(Arc::clone(&entry.snapshot)),
                 self.with_text(Arc::clone(&root.snapshot)),
@@ -705,7 +732,9 @@ impl StoredScene {
         selected: bool,
     ) {
         let local_id = part.local_id;
-        self.runtime().parts.insert(
+        let mut runtime = self.runtime();
+        runtime.changed.insert(local_id, viewer_cache::utc_ticks());
+        runtime.parts.insert(
             local_id,
             RuntimePrim {
                 part,
@@ -716,7 +745,137 @@ impl StoredScene {
         );
     }
 
+    /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
+    pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
+        if let Some(limits) = self.prim_limits {
+            limits.apply(&mut part.shape.scale);
+        }
+        let attachment = part.shape.pcode == 9 && part.shape.state != 0;
+        if actor_clamps_scale(part, true, part.flags, attachment, self.collidable_prims) {
+            let physical = part.flags & PHYSICS != 0;
+            let (min, max) = if physical {
+                (self.physics_limits.phys_min, self.physics_limits.phys_max)
+            } else {
+                (
+                    self.physics_limits.nonphys_min,
+                    self.physics_limits.nonphys_max,
+                )
+            };
+            clamp_scale(&mut part.shape.scale, min, max);
+        }
+    }
+
+    /// Refuse a rez once stored plus runtime prims reach `region.objects`.
+    /// Pin8's default modules have no prim-limit check. This is the bound.
+    pub(crate) fn room_for_rez(&self) -> bool {
+        let cap = self.object_cap.0.load(Ordering::Relaxed);
+        let kept = self.live_prim_count();
+        if kept >= cap {
+            refuse(
+                REGION_OBJECTS,
+                Kind::Hard,
+                cap,
+                kept.saturating_add(1),
+                "rez",
+            );
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn live_prim_count(&self) -> u64 {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len() as u64;
+        let runtime = self.runtime().parts.len() as u64;
+        (self.parts.len() as u64).saturating_sub(hidden) + runtime
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_object_cap(&self, cap: u64) {
+        self.object_cap.0.store(cap, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runtime_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<_> = self.runtime().parts.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// `IsViewerCachable` for the group that contains `local_id`.
+    /// P2.5b1 is the production reader. Rez, selection and edits stamp the clock.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn viewer_cachable(&self, local_id: u32, now: i64) -> bool {
+        let Some(root_id) = self.root_local(local_id) else {
+            return false;
+        };
+        let Some((part, _)) = self.parts_of(root_id) else {
+            return false;
+        };
+        let (mesh, _) = crate::xml::shape_update_entries(&part.shape.extra_params);
+        let attachment = part.shape.pcode == 9 && part.shape.state != 0;
+        CacheView {
+            backup: !attachment,
+            temporary: part.flags & TEMPORARY_ON_REZ != 0,
+            in_transit: false,
+            physical: part.flags & PHYSICS != 0,
+            selected: self.group_selected(root_id),
+            attachment,
+            mesh,
+            keyframe: part.keyframe.is_some(),
+            changed: self.changed_ticks(root_id),
+        }
+        .cachable_at(now)
+    }
+
+    fn root_local(&self, local_id: u32) -> Option<u32> {
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = self.parts[index].group;
+            return Some(self.groups[group].parts[0].local_id);
+        }
+        self.runtime()
+            .parts
+            .contains_key(&local_id)
+            .then_some(local_id)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn changed_ticks(&self, root: u32) -> i64 {
+        self.runtime().changed.get(&root).copied().unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn group_selected_for_test(&self, local_id: u32) -> bool {
+        self.root_local(local_id)
+            .is_some_and(|root| self.group_selected(root))
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn group_selected(&self, root: u32) -> bool {
+        let runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get(&root) {
+            return prim.selected;
+        }
+        let Some(&index) = self.by_local_id.get(&root) else {
+            return false;
+        };
+        let group = self.parts[index].group;
+        self.groups[group]
+            .parts
+            .iter()
+            .any(|part| runtime.selected.contains(&part.local_id))
+    }
+
+    fn stamp_changed(runtime: &mut RuntimeObjects, root: u32) {
+        runtime.changed.insert(root, viewer_cache::utc_ticks());
+    }
+
     /// Write a name, a description, or both. A missing part is left alone.
+    /// The description is cut to 127 UTF-8 bytes. A name keeps its full text.
+    /// Either edit sets `HasGroupChanged` on the root.
     pub(crate) fn set_text(
         &self,
         local_id: u32,
@@ -726,27 +885,37 @@ impl StoredScene {
         if self.hidden(local_id) {
             return false;
         }
+        let description = description.map(|text| cut_description(&text));
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
         let stored = self.by_local_id.contains_key(&local_id);
         let mut runtime = self.runtime();
-        if let Some(prim) = runtime.parts.get_mut(&local_id) {
-            if let Some(name) = name {
-                prim.part.name = name;
+        if runtime.parts.contains_key(&local_id) {
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                if let Some(name) = name {
+                    prim.part.name = name;
+                }
+                if let Some(description) = description {
+                    prim.part.description = description;
+                }
             }
-            if let Some(description) = description {
-                prim.part.description = description;
-            }
+            Self::stamp_changed(&mut runtime, root);
             return true;
         }
         if !stored {
             return false;
         }
-        let slot = runtime.text.entry(local_id).or_default();
-        if let Some(name) = name {
-            slot.0 = Some(name);
+        {
+            let slot = runtime.text.entry(local_id).or_default();
+            if let Some(name) = name {
+                slot.0 = Some(name);
+            }
+            if let Some(description) = description {
+                slot.1 = Some(description);
+            }
         }
-        if let Some(description) = description {
-            slot.1 = Some(description);
-        }
+        Self::stamp_changed(&mut runtime, root);
         true
     }
 
@@ -776,7 +945,9 @@ impl StoredScene {
     /// A rezzed prim leaves the runtime set instead.
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
         let Some(&index) = self.by_local_id.get(&root_local_id) else {
-            return self.runtime().parts.remove(&root_local_id).is_some();
+            let mut runtime = self.runtime();
+            runtime.changed.remove(&root_local_id);
+            return runtime.parts.remove(&root_local_id).is_some();
         };
         if self.parts[index].part != 0 {
             return false;
@@ -830,4 +1001,11 @@ impl StoredScene {
         }
         Arc::new(owned)
     }
+}
+
+fn cut_description(text: &str) -> String {
+    if text.len() <= DESCRIPTION_LIMIT {
+        return text.to_owned();
+    }
+    text[..text.floor_char_boundary(DESCRIPTION_LIMIT)].to_owned()
 }

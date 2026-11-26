@@ -2264,6 +2264,99 @@ async fn an_agent_animation_is_forwarded_block_by_block() {
 }
 
 #[tokio::test]
+async fn object_add_checks_the_session_and_a_rename_does_not() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut add = ferroan_protocol::msgs::ObjectAdd::default();
+    add.agent_data.agent_id = expect.agent_id;
+    add.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&add, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+
+    add.agent_data.session_id = expect.session_id;
+    let bytes = wire(&add, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // ObjectNamePacket.NeedValidateIDs is true. LLUDPServer drops a mismatch
+    // before HandleObjectName, which itself does not read AgentData.
+    let mut name = ferroan_protocol::msgs::ObjectName::default();
+    name.agent_data.agent_id = Uuid::nil();
+    name.agent_data.session_id = Uuid::nil();
+    name.object_data
+        .push(ferroan_protocol::msgs::object_name::ObjectData {
+            local_id: 4,
+            name: b"Box".to_vec(),
+        });
+    let bytes = wire(&name, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len(),
+        1
+    );
+
+    name.agent_data.agent_id = expect.agent_id;
+    name.agent_data.session_id = expect.session_id;
+    let bytes = wire(&name, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(matches!(seen[0], SceneCall::ObjectAdd(_)));
+    assert!(matches!(seen[1], SceneCall::ObjectName(_)));
+}
+
+#[tokio::test]
 async fn a_local_teleport_without_a_scene_cannot_be_processed() {
     let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
     let (mut state, expect, io) = seated_teleport(region);
