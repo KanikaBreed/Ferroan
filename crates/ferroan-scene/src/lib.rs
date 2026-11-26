@@ -97,6 +97,7 @@ mod merge;
 mod motion;
 pub mod oar;
 pub mod oar_owners;
+mod obb;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;

@@ -26,7 +26,8 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (ProcessEntityUpdates' terse packets, HandleQueueEmpty, HandleHasUpdates,
-//      SendKillObject, SendCoarseLocationUpdate's header, SendAnimations)
+//      SendKillObject, SendCoarseLocationUpdate's header, SendAnimations,
+//      SendAlertMessage)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs
 //     (DequeueOutgoing's empty categories, BeginFireQueueEmpty,
 //      GetCatBytesCanSend)
@@ -57,9 +58,10 @@ use std::time::Duration;
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AvatarAnimation, AvatarAppearance, CoarseLocationUpdate, ImprovedTerseObjectUpdate, KillObject,
-    ObjectUpdate, avatar_animation, kill_object,
+    AlertMessage, AvatarAnimation, AvatarAppearance, CoarseLocationUpdate,
+    ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation, kill_object,
 };
+use ferroan_protocol::str_field;
 use tokio::sync::Notify;
 
 /// The avatar `ObjectData.Data` length (`CreateAvatartImprovedTerseBlock`).
@@ -98,6 +100,18 @@ pub enum AvatarPacket {
     Animation(AvatarAnimation),
     /// `SendCoarseLocationUpdate`: unreliable, not zero-coded.
     Coarse(CoarseLocationUpdate),
+    /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
+    /// `AgentInfo` is omitted, matching the template Pin8 encodes.
+    Alert(AlertMessage),
+}
+
+/// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
+/// `AlertInfo` is a count of zero. Pin8's template has no `AgentInfo` block,
+/// so that trailing block stays omitted.
+pub fn alert_message(text: &str) -> AlertMessage {
+    let mut message = AlertMessage::default();
+    message.alert_data.message = str_field(text);
+    message
 }
 
 /// `SendAnimations` (`LLClientView.cs` 4666–4732) of `source`'s set to
@@ -455,5 +469,23 @@ mod tests {
             .collect();
         assert_eq!(ids, (0..40).collect::<Vec<_>>());
         assert!(terse_packets(7, &[]).is_empty());
+    }
+
+    /// Pin8 writes an empty `AlertInfo` and has no `AgentInfo` block.
+    #[test]
+    fn a_denied_rez_alert_writes_an_empty_info_block() {
+        let text = "You cannot create objects here.";
+        let message = alert_message(text);
+        assert_eq!(message.omitted_trailing_blocks, 1);
+        assert!(message.alert_info.is_empty());
+        assert!(message.agent_info.is_empty());
+        let mut writer = ferroan_protocol::Writer::new();
+        ferroan_protocol::Msg::encode_body(&message, &mut writer);
+        let body = str_field(text);
+        let mut expect = Vec::new();
+        expect.push(body.len() as u8);
+        expect.extend_from_slice(&body);
+        expect.push(0);
+        assert_eq!(writer.buf, expect);
     }
 }
