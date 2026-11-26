@@ -548,7 +548,7 @@ mod tests {
                 child.uuid = Uuid::from_u128(4);
                 child.flags = input.flags;
                 let update =
-                    crate::prim_update::StoredPrimUpdate::from_store(&child, &linkset, 2, 1)
+                    crate::prim_update::StoredPrimUpdate::from_store(&child, &linkset, 2, 1, false)
                         .unwrap();
                 assert_eq!(
                     update.block_for(viewer).update_flags,

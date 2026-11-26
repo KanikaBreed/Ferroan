@@ -790,6 +790,7 @@ impl TerrainFrame {
             limits,
             physics,
             collidable_prims,
+            support_viewer_objects_cache(&config),
             || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
@@ -2319,6 +2320,17 @@ fn consider_child(scene: &mut Scene, agent: Uuid, now_ms: i64) {
 /// region's ini pass that to [`TerrainFrame::with_object_settings`] instead.
 fn default_jolt_config() -> Result<Config, TerrainError> {
     Config::parse("[Startup]\nphysics = Jolt\n").map_err(|_| TerrainError::Thread)
+}
+
+/// Absent `[ClientStack.LindenUDP] SupportViewerObjectsCache` means on, the
+/// same default the region parser uses. Any other text skips the compressed
+/// payload. The region rejects a word other than true or false before the
+/// frame starts.
+fn support_viewer_objects_cache(config: &Config) -> bool {
+    match config.get("ClientStack.LindenUDP", "SupportViewerObjectsCache") {
+        None => true,
+        Some(text) => text.eq_ignore_ascii_case("true"),
+    }
 }
 
 fn run(
