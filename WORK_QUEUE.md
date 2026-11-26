@@ -240,8 +240,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q378 | P2.0e4.0: `load oar` console options. An invalid vector keeps its default and continues. An unresolved `--default-user` aborts the load | READY after Q214 |
 | Q216 | P2.0e4.3: OAR terrain merge | BLOCKED (split into Q216a and Q216b) |
 | Q216a | P2.0e4.3a: OAR terrain merge (`MergeWithBounding`) | DONE (this PR) |
-| Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk. Cropping stays settled on Q216a and D142 | READY after Q214 and Q216a |
-| Q217 | P2.0e4.4: OAR deferred terrain save. Check the baked row at load, the old live row before the check and tick, and the new live row after. Keep the `58016a7e` evidence when reconciling | READY after Q216a |
+| Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk | READY after Q214 and Q216a |
+| Q217 | P2.0e4.4: OAR deferred terrain save | DONE (this PR) |
 | Q218 | P2.0e4.5a: OAR owner and group resolution | DONE (this PR) |
 | Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | READY after Q218 |
 | Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75, Q225 and Q377 |

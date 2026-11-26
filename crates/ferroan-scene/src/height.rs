@@ -63,21 +63,43 @@ const REVISION_V2: i32 = 22;
 pub const REVISION_V2_GZIP: i32 = 23;
 
 /// One region's heightmap. Index is `y * width + x`.
+///
+/// `patch_tainted` is `TerrainData`'s 16 m taint bits, clear on construction
+/// the way a decoded blob calls `ClearTaint`. `save_pending` is
+/// `TerrainModule.m_tainted`: the patch check sets it, and the terrain tick
+/// clears it and stores the row.
 #[derive(Clone, Debug)]
 pub struct Heightmap {
     width: i32,
     height: i32,
     cells: Vec<f32>,
+    patch_tainted: Vec<bool>,
+    save_pending: bool,
 }
 
 impl Heightmap {
     /// A map of `width * height` cells, `y * width + x`. The caller checks
-    /// the edges and the length.
+    /// the edges and the length. Patch taints start clear.
     pub(crate) fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
+        Self::with_cells(width, height, cells)
+    }
+
+    fn with_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
+        let patches_x = width / PATCH;
+        let patches_y = height / PATCH;
+        let count = if patches_x > 0 && patches_y > 0 {
+            usize::try_from(patches_x)
+                .unwrap_or(0)
+                .saturating_mul(usize::try_from(patches_y).unwrap_or(0))
+        } else {
+            0
+        };
         Self {
             width,
             height,
             cells,
+            patch_tainted: vec![false; count],
+            save_pending: false,
         }
     }
 
@@ -118,6 +140,8 @@ impl Heightmap {
 
     /// `TerrainData`'s setter. `MergeWithBounding` writes that field, so a
     /// non-finite sum is stored. IEEE-equal cells, including −0 and +0, stay.
+    /// A change sets the 16 m patch taint (`x / 16 + (y / 16) * patches_x`).
+    /// NaN is never equal to NaN, so writing it taints again.
     pub(crate) fn assign_cell(&mut self, x: i32, y: i32, value: f32) {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             return;
@@ -128,7 +152,51 @@ impl Heightmap {
         };
         if *cell != value {
             *cell = value;
+            self.taint_patch(x, y);
         }
+    }
+
+    /// `TerrainData` indexer: `m_taints.Set(x / 16 + (y / 16) * m_taintSizeX)`.
+    /// A map with no 16 m patch (the edge divides to zero) has nowhere to
+    /// record it. `TerrainTaintsArray.Set` would throw; this load does not.
+    fn taint_patch(&mut self, x: i32, y: i32) {
+        let patches_x = self.width / PATCH;
+        let patches_y = self.height / PATCH;
+        if patches_x <= 0 || patches_y <= 0 {
+            return;
+        }
+        let px = x / PATCH;
+        let py = y / PATCH;
+        if px < 0 || py < 0 || px >= patches_x || py >= patches_y {
+            return;
+        }
+        let index = (py as usize) * (patches_x as usize) + (px as usize);
+        if let Some(patch) = self.patch_tainted.get_mut(index) {
+            *patch = true;
+        }
+    }
+
+    /// `EventManager_TerrainCheckUpdatesAsync` for the save flag. Every
+    /// tainted patch is cleared. If one was set, `m_tainted` becomes true.
+    /// The client patch send in that method is not this path.
+    pub fn check_terrain_updates(&mut self) {
+        let mut changed = false;
+        for patch in &mut self.patch_tainted {
+            if *patch {
+                *patch = false;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_pending = true;
+        }
+    }
+
+    /// The terrain tick reads `m_tainted` and clears it before `SaveTerrain`.
+    pub(crate) fn take_terrain_tick(&mut self) -> bool {
+        let pending = self.save_pending;
+        self.save_pending = false;
+        pending
     }
 
     /// `TerrainData.CreateFromDatabaseBlobFactory` for revisions 22 and 23.
@@ -370,11 +438,11 @@ fn decode_v2(plain: &[u8], width: i32, height: i32) -> Result<Heightmap, Terrain
         refuse_blob(BLOB_CAP.saturating_add(1));
         return Err(TerrainError::Blob);
     }
-    Ok(Heightmap {
+    Ok(Heightmap::with_cells(
         width,
         height,
-        cells: read_clipped(plain, width, height)?,
-    })
+        read_clipped(plain, width, height)?,
+    ))
 }
 
 fn read_clipped(plain: &[u8], width: i32, height: i32) -> Result<Vec<f32>, TerrainError> {
@@ -434,11 +502,37 @@ mod tests {
 
     fn flat(side: i32, height: f32) -> Heightmap {
         let n = (side as usize) * (side as usize);
-        Heightmap {
-            width: side,
-            height: side,
-            cells: vec![height; n],
-        }
+        Heightmap::from_cells(side, side, vec![height; n])
+    }
+
+    #[test]
+    fn an_unchanged_cell_does_not_ask_for_a_save() {
+        let mut map = flat(16, 21.0);
+        map.assign_cell(0, 0, 21.0);
+        map.check_terrain_updates();
+        assert!(!map.take_terrain_tick());
+
+        // −0 and +0 compare equal, so the patch stays clear.
+        let mut zeros = flat(16, 0.0);
+        zeros.assign_cell(3, 4, -0.0);
+        zeros.check_terrain_updates();
+        assert!(!zeros.take_terrain_tick());
+
+        // NaN is not equal to NaN. Writing it over NaN taints, as the indexer does.
+        let mut nan = flat(16, f32::NAN);
+        nan.assign_cell(0, 0, f32::NAN);
+        assert!(!nan.take_terrain_tick());
+        nan.check_terrain_updates();
+        assert!(nan.take_terrain_tick());
+        assert!(!nan.take_terrain_tick());
+
+        let mut changed = flat(32, 21.0);
+        changed.assign_cell(16, 0, 22.0);
+        assert!(!changed.take_terrain_tick());
+        changed.check_terrain_updates();
+        assert!(changed.take_terrain_tick());
+        changed.check_terrain_updates();
+        assert!(!changed.take_terrain_tick());
     }
 
     #[test]

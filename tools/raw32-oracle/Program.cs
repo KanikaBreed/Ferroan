@@ -5,7 +5,9 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text;
 using Nini.Config;
+using System.Threading;
 using OpenMetaverse;
+using OpenSim.Framework;
 using OpenSim.Region.CoreModules.World.Archiver;
 using OpenSim.Region.CoreModules.World.Terrain;
 using OpenSim.Region.CoreModules.World.Terrain.FileLoaders;
@@ -255,8 +257,89 @@ if (initial512.Length != 512 * 512 * 4 || varregion.Length != 512 * 512 * 4 || v
     return 16;
 }
 
+if (!StoreLoadedTerrain(scene, archiver, initial, oarPath))
+    return 17;
+
 Console.WriteLine("load oar matches LoadStream");
 return 0;
+
+/// A default `load oar`, then the patch check and the terrain tick.
+/// `GetDatabaseBlob` of the row `SaveTerrain` stored is `terrain-row.bin`.
+/// The tick before the check does not store. A later check and tick do not
+/// store again.
+static bool StoreLoadedTerrain(Scene scene, ArchiverModule archiver, byte[] initial, string oarPath)
+{
+    Restore(scene, initial);
+    archiver.HandleLoadOarConsoleCommand(
+        "RegionArchiverModule",
+        new[] { "load", "oar", oarPath });
+
+    TerrainData live = scene.Heightmap.GetTerrainData();
+    UUID region = scene.RegionInfo.RegionID;
+    int sizeX = (int)scene.RegionInfo.RegionSizeX;
+    int sizeY = (int)scene.RegionInfo.RegionSizeY;
+    int sizeZ = (int)scene.RegionInfo.RegionSizeZ;
+    var sentinel = new TerrainData(sizeX, sizeY, sizeZ);
+    scene.SimulationDataService.StoreTerrain(sentinel, region);
+
+    scene.EventManager.TriggerTerrainTick();
+    if (!ReferenceEquals(scene.SimulationDataService.LoadTerrain(region, sizeX, sizeY, sizeZ), sentinel))
+    {
+        Console.WriteLine("terrain tick stored before the patch check");
+        return false;
+    }
+
+    scene.EventManager.TriggerTerrainCheckUpdates();
+    TerrainData stored = null;
+    for (int i = 0; i < 50; i++)
+    {
+        scene.EventManager.TriggerTerrainTick();
+        TerrainData row = scene.SimulationDataService.LoadTerrain(region, sizeX, sizeY, sizeZ);
+        if (ReferenceEquals(row, live))
+        {
+            stored = row;
+            break;
+        }
+        Thread.Sleep(20);
+    }
+    if (stored is null)
+    {
+        Console.WriteLine("terrain tick did not store the loaded map");
+        return false;
+    }
+
+    stored.GetDatabaseBlob(out int revision, out Array blob);
+    if (revision != 23 || blob is not byte[] bytes || bytes.Length == 0)
+    {
+        Console.WriteLine($"terrain row revision {revision} is not the gzip blob");
+        return false;
+    }
+    stored.GetDatabaseBlob(out int againRevision, out Array again);
+    if (againRevision != revision || again is not byte[] againBytes || !againBytes.AsSpan().SequenceEqual(bytes))
+    {
+        Console.WriteLine("GetDatabaseBlob is not stable");
+        return false;
+    }
+
+    string outDir = Path.GetDirectoryName(oarPath);
+    File.WriteAllBytes(Path.Combine(outDir, "terrain-row.bin"), bytes);
+
+    scene.SimulationDataService.StoreTerrain(sentinel, region);
+    scene.EventManager.TriggerTerrainCheckUpdates();
+    for (int i = 0; i < 10; i++)
+    {
+        Thread.Sleep(20);
+        scene.EventManager.TriggerTerrainTick();
+        if (!ReferenceEquals(scene.SimulationDataService.LoadTerrain(region, sizeX, sizeY, sizeZ), sentinel))
+        {
+            Console.WriteLine("a second terrain tick stored the map again");
+            return false;
+        }
+    }
+
+    Console.WriteLine($"terrain tick stored revision {revision}, {bytes.Length} bytes");
+    return true;
+}
 
 static int channelWidth(byte[] saved)
 {
