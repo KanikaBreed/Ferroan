@@ -32,6 +32,7 @@
     <Compile Remove="CollisionOracle.cs" />
     <Compile Remove="MeshOracle.cs" />
     <Compile Remove="RingsOracle.cs" />
+    <Compile Remove="CrossingOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>

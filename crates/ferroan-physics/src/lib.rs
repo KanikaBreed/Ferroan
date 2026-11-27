@@ -22,6 +22,9 @@
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
 //! P3.7a extrudes one cut box's profile and path rings and its indexed
 //! triangles. Vertices and triangles stop at `physics.prim-points`.
+//! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
+//! linear velocity and unparks. Out of bounds clamps Z and zeros both
+//! velocities. A crossing that succeeds is Phase 4.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -31,6 +34,7 @@
 mod analytic;
 mod character;
 mod collision;
+mod crossing;
 mod dilation;
 mod gravity;
 mod jolt_config;
@@ -58,6 +62,7 @@ pub use collision::{
     Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
 };
+pub use crossing::{BoundsPrim, EdgePrim, RegionAway, crossing_failure, leave_out_of_bounds};
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,
