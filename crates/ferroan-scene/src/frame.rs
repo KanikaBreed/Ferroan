@@ -785,6 +785,7 @@ impl TerrainFrame {
             None,
             PhysicsScaleLimits::default(),
             true,
+            true,
             default_jolt_config()?,
         )
     }
@@ -802,13 +803,18 @@ impl TerrainFrame {
             limits,
             PhysicsScaleLimits::default(),
             true,
+            true,
             default_jolt_config()?,
         )
     }
 
-    /// Use the region's configured scale limits, CollidablePrims setting and
-    /// ini. `config` is passed to `Physics::start`, so `[Jolt]` keys and the
-    /// warning for a `[Startup] physics` other than `Jolt` apply here.
+    /// Use the region's configured scale limits, CollidablePrims setting,
+    /// viewer-object cache and ini. `config` is passed to `Physics::start`,
+    /// so `[Jolt]` keys and the warning for a `[Startup] physics` other than
+    /// `Jolt` apply here. `viewer_objects_cache` is the region's already
+    /// parsed `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent
+    /// means on.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_object_settings(
         map: Option<Heightmap>,
         mut parcels: Option<crate::parcels::ParcelMap>,
@@ -816,6 +822,7 @@ impl TerrainFrame {
         limits: Option<PrimScaleLimits>,
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
+        viewer_objects_cache: bool,
         config: Config,
     ) -> Result<Self, TerrainError> {
         // `ForceUpdateLandInfo` stores the bounding box before the first encode.
@@ -836,7 +843,7 @@ impl TerrainFrame {
             limits,
             physics,
             collidable_prims,
-            support_viewer_objects_cache(&config),
+            viewer_objects_cache,
             || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
@@ -2444,17 +2451,6 @@ fn consider_child(scene: &mut Scene, agent: Uuid, now_ms: i64) {
 /// region's ini pass that to [`TerrainFrame::with_object_settings`] instead.
 fn default_jolt_config() -> Result<Config, TerrainError> {
     Config::parse("[Startup]\nphysics = Jolt\n").map_err(|_| TerrainError::Thread)
-}
-
-/// Absent `[ClientStack.LindenUDP] SupportViewerObjectsCache` means on, the
-/// same default the region parser uses. Any other text skips the compressed
-/// payload. The region rejects a word other than true or false before the
-/// frame starts.
-fn support_viewer_objects_cache(config: &Config) -> bool {
-    match config.get("ClientStack.LindenUDP", "SupportViewerObjectsCache") {
-        None => true,
-        Some(text) => text.eq_ignore_ascii_case("true"),
-    }
 }
 
 fn run(
@@ -4119,6 +4115,7 @@ mod tests {
             None,
             crate::PhysicsScaleLimits::default(),
             true,
+            true,
             config,
         )
         .unwrap();
@@ -5111,6 +5108,7 @@ mod tests {
             Arc::default(),
             None,
             crate::PhysicsScaleLimits::default(),
+            true,
             true,
             default_jolt_config().unwrap(),
         )
