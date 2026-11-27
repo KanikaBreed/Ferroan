@@ -569,6 +569,12 @@ impl Body {
         self.motion.flying = data.control_flags & CONTROL_FLY != 0;
     }
 
+    /// Replace the draw `apply_return` stored. A culling hop uses
+    /// `kept_far` after the setter's 32 m floor.
+    pub(crate) fn set_draw_distance(&mut self, far: f32) {
+        self.motion.draw_distance = far;
+    }
+
     pub(crate) fn apply(&mut self, update: &MotionUpdate, pose: &mut Presence) -> Applied {
         if update.child || update.in_transit || update.sequence <= self.filter.sequence {
             return Applied {

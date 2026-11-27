@@ -42,16 +42,16 @@
 //! edge. Sitting avatars and crossing hides are not represented, so those
 //! arms stay idle.
 
-use ferroan_config::Config;
-
-use crate::motion::rotate_by_quat;
-use crate::stored_scene::CullGroup;
-
 /// `Scene.m_minReprioritizationDistance`.
 pub(crate) const MIN_REPRIORITIZATION_DISTANCE: f32 = 32.0;
-/// Constructor value. The harness ini omits the key, so this is the value
-/// `GetFloat` keeps (`Scene.cs` 1270 and 1195–1196).
+/// Constructor value when `ReprioritizationInterval` is absent (`Scene.cs`
+/// 1270). Both regions load `RegionServerDefaults.ini`, which sets 2000.0
+/// (line 2756) and `RootReprioritizationDistance = 10.0` (line 2757, clamped
+/// to 32). 5000 applies only when the key is absent.
 pub(crate) const DEFAULT_REPRIORITIZATION_INTERVAL_MS: f32 = 5000.0;
+/// `Scene.m_defaultCullingDrawDistance`. `DefaultDrawDistance` returns this
+/// when `ObjectsCullingByDistance` is on (`Scene.cs` 273–278).
+pub(crate) const DEFAULT_CULLING_DRAW_DISTANCE: f32 = 16.0;
 /// The frame's region edge. A varregion is out of scope.
 const REGION_EDGE: u32 = 256;
 
@@ -67,41 +67,38 @@ pub(crate) struct CullSettings {
     pub viewer_cache: bool,
 }
 
-/// `[InterestManagement]` and `[ClientStack.LindenUDP]`. A missing or
-/// unreadable value keeps the constructor default. A bad key does not stop
-/// the frame.
-pub(crate) fn interest_from(config: &Config) -> CullSettings {
-    let mut distance = finite_or(
-        config,
-        "InterestManagement",
-        "RootReprioritizationDistance",
-        MIN_REPRIORITIZATION_DISTANCE,
-    );
-    if distance < MIN_REPRIORITIZATION_DISTANCE {
-        distance = MIN_REPRIORITIZATION_DISTANCE;
-    }
+/// Interest values already parsed by `RegionConfig`. The interval and the
+/// distance are not read again here. Culling stays off while the viewer
+/// object cache is on: re-entry would need `CancelKill | UpdateProbe`, which
+/// is not wired yet.
+pub(crate) fn settings(
+    objects_culling: bool,
+    viewer_cache: bool,
+    interval_ms: f32,
+    distance: f32,
+) -> CullSettings {
     CullSettings {
-        enabled: bool_or(
-            config,
-            "InterestManagement",
-            "ObjectsCullingByDistance",
-            false,
-        ),
-        interval_ms: finite_or(
-            config,
-            "InterestManagement",
-            "ReprioritizationInterval",
-            DEFAULT_REPRIORITIZATION_INTERVAL_MS,
-        ),
+        enabled: objects_culling && !viewer_cache,
+        interval_ms,
         distance,
         region_x: REGION_EDGE,
         region_y: REGION_EDGE,
-        viewer_cache: bool_or(
-            config,
-            "ClientStack.LindenUDP",
-            "SupportViewerObjectsCache",
-            true,
-        ),
+        viewer_cache,
+    }
+}
+
+/// `ScenePresence` constructor (`ScenePresence.cs` 1190–1197). A far above
+/// 32 is kept, clamped to `MaxDrawDistance`. Anything else, including a
+/// login `StartFar` of −1, is `DefaultDrawDistance` (16 while culling is on).
+pub(crate) fn kept_far(far: f32) -> f32 {
+    if far > 32.0 {
+        if far > crate::motion::MAX_DRAW_DISTANCE {
+            crate::motion::MAX_DRAW_DISTANCE
+        } else {
+            far
+        }
+    } else {
+        DEFAULT_CULLING_DRAW_DISTANCE
     }
 }
 
@@ -151,91 +148,6 @@ pub(crate) fn reprioritize_due(
     true
 }
 
-/// One part of `GetBoundsRadius`: offset, scale, and whether it is the root.
-pub(crate) struct BoundsPart {
-    pub offset: [f32; 3],
-    pub scale: [f32; 3],
-    pub root: bool,
-}
-
-/// `GetBoundsRadius` and `getCenterOffset`. The root contributes nothing to
-/// the offset sum and still counts in the average. The center is the root
-/// position plus that offset rotated by the root rotation.
-pub(crate) fn bounds_radius_and_center(
-    root_position: [f32; 3],
-    root_rotation: [f32; 4],
-    parts: &[BoundsPart],
-) -> (f32, [f32; 3]) {
-    let mut radius = 0.0f32;
-    let mut offset = [0.0f32; 3];
-    for part in parts {
-        let mut part_r = 0.5 * length3(part.scale);
-        if !part.root {
-            part_r += length3(part.offset);
-            offset[0] += part.offset[0];
-            offset[1] += part.offset[1];
-            offset[2] += part.offset[2];
-        }
-        if part_r > radius {
-            radius = part_r;
-        }
-    }
-    if parts.len() > 1 {
-        let count = parts.len() as f32;
-        offset[0] /= count;
-        offset[1] /= count;
-        offset[2] /= count;
-    }
-    let rotated = rotate_by_quat(offset, root_rotation);
-    (
-        radius,
-        [
-            root_position[0] + rotated[0],
-            root_position[1] + rotated[1],
-            root_position[2] + rotated[2],
-        ],
-    )
-}
-
-pub(crate) fn bounds_of(group: &CullGroup) -> (f32, [f32; 3]) {
-    let parts: Vec<BoundsPart> = group
-        .members
-        .iter()
-        .map(|member| BoundsPart {
-            offset: member.offset,
-            scale: member.scale,
-            root: member.is_root,
-        })
-        .collect();
-    bounds_radius_and_center(group.group_position, group.root_rotation, &parts)
-}
-
-fn length3(value: [f32; 3]) -> f32 {
-    (value[0] * value[0] + value[1] * value[1] + value[2] * value[2]).sqrt()
-}
-
-fn bool_or(config: &Config, section: &str, key: &str, default: bool) -> bool {
-    match config
-        .get(section, key)
-        .map(|text| text.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("true") => true,
-        Some("false") => false,
-        _ => default,
-    }
-}
-
-fn finite_or(config: &Config, section: &str, key: &str, default: f32) -> f32 {
-    let Some(text) = config.get(section, key) else {
-        return default;
-    };
-    match text.trim().parse::<f32>() {
-        Ok(value) if value.is_finite() => value,
-        _ => default,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -245,7 +157,9 @@ mod tests {
     use super::*;
     use crate::entity_queue::ANIMATIONS;
     use crate::prioritizer::PriorityViewer;
-    use crate::stored_scene::{PhysicsScaleLimits, StoredScene};
+    use crate::stored_scene::{
+        BoundsPart, PhysicsScaleLimits, StoredScene, bounds_radius_and_center,
+    };
     use crate::terse::{AvatarBoard, ViewerFeed, ViewerUpdate};
     use crate::{MATERIAL_OVR, ObjectGroup};
 
@@ -261,6 +175,8 @@ mod tests {
         assert!(!draw_change_forces(200.0, 255.0, 32.0, 256, 256));
         // 128 is not past half of 256, so a step from 128 to 32 does force.
         assert!(draw_change_forces(32.0, 128.0, 32.0, 256, 256));
+        // Only the new draw is past half the region. The `||` form would suppress it.
+        assert!(draw_change_forces(200.0, 32.0, 32.0, 256, 256));
         // Exactly half the distance does not.
         assert!(!draw_change_forces(48.0, 32.0, 32.0, 256, 256));
         assert!(draw_change_forces(64.0, 32.0, 32.0, 256, 256));
@@ -318,32 +234,34 @@ mod tests {
     }
 
     #[test]
-    fn interest_keys_keep_the_constructor_defaults() {
-        let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
-        let settings = interest_from(&config);
-        assert!(!settings.enabled);
-        assert_eq!(settings.interval_ms, 5000.0);
-        assert_eq!(settings.distance, 32.0);
-        assert!(settings.viewer_cache);
+    fn interest_settings_come_from_the_region_and_the_cache_leaves_culling_off() {
+        let defaults = settings(false, true, 5000.0, 32.0);
+        assert!(!defaults.enabled);
+        assert_eq!(defaults.interval_ms, 5000.0);
+        assert_eq!(defaults.distance, 32.0);
+        assert!(defaults.viewer_cache);
 
-        let config = Config::parse(
-            "[InterestManagement]\nObjectsCullingByDistance = true\nReprioritizationInterval = 2500\nRootReprioritizationDistance = 16\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
-        )
-        .unwrap();
-        let settings = interest_from(&config);
-        assert!(settings.enabled);
-        assert_eq!(settings.interval_ms, 2500.0);
-        assert_eq!(settings.distance, 32.0);
-        assert!(!settings.viewer_cache);
+        let on = settings(true, false, 2000.0, 32.0);
+        assert!(on.enabled);
+        assert_eq!(on.interval_ms, 2000.0);
+        assert!(!on.viewer_cache);
 
-        let config = Config::parse(
-            "[InterestManagement]\nObjectsCullingByDistance = maybe\nReprioritizationInterval = no\nRootReprioritizationDistance = nan\n",
-        )
-        .unwrap();
-        let settings = interest_from(&config);
-        assert!(!settings.enabled);
-        assert_eq!(settings.interval_ms, 5000.0);
-        assert_eq!(settings.distance, 32.0);
+        let cached = settings(true, true, 2000.0, 32.0);
+        assert!(
+            !cached.enabled,
+            "cache on leaves culling off until re-entry probes are wired"
+        );
+        assert!(cached.viewer_cache);
+    }
+
+    #[test]
+    fn a_hop_keeps_its_far_only_above_32_metres() {
+        assert_eq!(kept_far(-1.0), 16.0);
+        assert_eq!(kept_far(32.0), 16.0);
+        assert_eq!(kept_far(32.1), 32.1);
+        assert_eq!(kept_far(200.0), 200.0);
+        assert_eq!(kept_far(600.0), 512.0);
+        assert_eq!(kept_far(f32::NAN), 16.0);
     }
 
     fn group_at(uuid: u128, position: [f32; 3]) -> ObjectGroup {
@@ -397,8 +315,7 @@ mod tests {
         }
     }
 
-    fn drain(feed: &ViewerFeed) -> (Vec<u32>, Vec<(u32, u32)>) {
-        feed.begin_update_pass();
+    fn wave(feed: &ViewerFeed) -> (Vec<u32>, Vec<(u32, u32)>) {
         let mut kills = Vec::new();
         let mut fulls = Vec::new();
         while let Some(update) = feed.take_update() {
@@ -413,6 +330,68 @@ mod tests {
         (kills, fulls)
     }
 
+    /// First wave, then the deferred `CancelKill` wave.
+    fn drain(feed: &ViewerFeed) -> (Vec<u32>, Vec<(u32, u32)>) {
+        feed.begin_update_pass();
+        let (mut kills, mut fulls) = wave(feed);
+        feed.finish_update_pass();
+        let (more_kills, more_fulls) = wave(feed);
+        kills.extend(more_kills);
+        fulls.extend(more_fulls);
+        (kills, fulls)
+    }
+
+    fn feed_for(
+        groups: Vec<ObjectGroup>,
+        enabled: bool,
+        cache: bool,
+    ) -> (Arc<StoredScene>, ViewerFeed) {
+        let mut next = 1u32;
+        let stored = StoredScene::admit(
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let objects = Arc::new(stored);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&objects));
+        feed.configure_culling(CullSettings {
+            enabled,
+            interval_ms: 5000.0,
+            distance: 32.0,
+            region_x: 256,
+            region_y: 256,
+            viewer_cache: cache,
+        });
+        (objects, feed)
+    }
+
+    fn linkset(root: u128, child: u128, position: [f32; 3]) -> ObjectGroup {
+        let mut root_part = crate::xml::blank_part();
+        root_part.uuid = Uuid::from_u128(root);
+        root_part.group_position = position;
+        root_part.shape.pcode = 9;
+        root_part.shape.scale = [1.0, 1.0, 1.0];
+        root_part.link_num = 1;
+        let mut child_part = crate::xml::blank_part();
+        child_part.uuid = Uuid::from_u128(child);
+        child_part.group_position = position;
+        child_part.offset = [0.5, 0.0, 0.0];
+        child_part.shape.pcode = 9;
+        child_part.shape.scale = [1.0, 1.0, 1.0];
+        child_part.link_num = 2;
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root_part, child_part],
+        }
+    }
+
     #[test]
     fn an_update_outside_the_range_is_dropped_and_a_return_is_a_full_send() {
         let (objects, feed) = feed_of(true, false);
@@ -421,7 +400,15 @@ mod tests {
         let here = [128.0, 128.0, 25.0];
         feed.publish_pose(here, 32.0);
         feed.offer_stored_parts(&looker(here));
-        let (kills, fulls) = drain(&feed);
+        feed.begin_update_pass();
+        let (kills, fulls) = wave(&feed);
+        assert!(kills.is_empty());
+        assert!(
+            fulls.is_empty(),
+            "a re-entry is queued after the pass, not during it"
+        );
+        feed.finish_update_pass();
+        let (kills, fulls) = wave(&feed);
         assert!(kills.is_empty());
         assert_eq!(fulls.len(), 1);
         assert_eq!(fulls[0].0, near);
@@ -457,25 +444,201 @@ mod tests {
 
     #[test]
     fn a_cache_on_reentry_does_not_send_the_full_update() {
-        let (objects, feed) = feed_of(true, true);
+        // Cache on leaves culling off until Q207 wires `CancelKill | UpdateProbe`.
+        // Both parts are offered. The old probe path is idle.
+        let tuned = settings(true, true, 5000.0, 32.0);
+        assert!(!tuned.enabled);
+        let (objects, feed) = feed_of(false, true);
+        feed.configure_culling(tuned);
         let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
         let far = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        feed.offer_stored_parts(&looker(here));
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        let (kills, fulls) = drain(&feed);
+        assert!(kills.is_empty());
+        assert_eq!(
+            fulls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![near, far]
+        );
+    }
+
+    #[test]
+    fn a_reentry_uses_the_viewers_own_looker() {
+        let (objects, feed) = feed_of(true, false);
+        let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        feed.set_viewer(Uuid::from_u128(1));
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        feed.offer_stored_parts(&looker(here));
+        feed.begin_update_pass();
+        assert!(wave(&feed).1.is_empty());
+        feed.finish_update_pass();
+        let Some(ViewerUpdate::Full { queued, .. }) = feed.take_update() else {
+            panic!("the re-entry was not queued");
+        };
+        assert_eq!(queued.local_id, near);
+        assert_eq!(queued.priority, 0);
+    }
+
+    #[test]
+    fn the_range_edge_keeps_equality_and_the_bounds_radius() {
+        let radius = 0.5 * 3.0f32.sqrt();
+        let range = 32.0 + 32.0 + 16.0;
+        let base = 200.0;
+        let (objects, feed) = feed_for(
+            vec![
+                group_at(1, [base, 0.0, 25.0]),
+                group_at(2, [base - (radius - 0.4), 0.0, 25.0]),
+                group_at(3, [base + 0.25, 0.0, 25.0]),
+            ],
+            true,
+            false,
+        );
+        let equal_id = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let between_id = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        let outside_id = objects.root_of_uuid(Uuid::from_u128(3)).unwrap();
+        let equal = objects.group_span(equal_id).unwrap();
+        let viewer = [
+            equal.center[0] - (equal.radius + range),
+            equal.center[1],
+            equal.center[2],
+        ];
+        assert!(!outside(equal.center, viewer, equal.radius, range));
+        let between = objects.group_span(between_id).unwrap();
+        assert!(!outside(between.center, viewer, between.radius, range));
+        // Dropping the bounds radius would put this center outside the range.
+        assert!(outside(between.center, viewer, 0.0, range));
+        let gone = objects.group_span(outside_id).unwrap();
+        assert!(outside(gone.center, viewer, gone.radius, range));
+        feed.publish_pose(viewer, 32.0);
+        feed.check_groups_in_view(&looker(viewer), 0, 32.0);
+        let (kills, fulls) = drain(&feed);
+        assert!(kills.is_empty());
+        let sent: Vec<u32> = fulls.iter().map(|(id, _)| *id).collect();
+        assert!(sent.contains(&equal_id));
+        assert!(sent.contains(&between_id));
+        assert!(!sent.contains(&outside_id));
+    }
+
+    #[test]
+    fn a_group_at_70_metres_stays_and_one_just_past_the_range_leaves() {
+        let (objects, feed) = feed_for(
+            vec![
+                group_at(1, [70.0, 0.0, 25.0]),
+                group_at(2, [81.0, 0.0, 25.0]),
+            ],
+            true,
+            false,
+        );
+        let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let far = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        let here = [0.0, 0.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        let (_, fulls) = drain(&feed);
+        assert_eq!(
+            fulls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![near]
+        );
+        feed.publish_pose([400.0, 0.0, 25.0], 32.0);
+        feed.check_groups_in_view(&looker([400.0, 0.0, 25.0]), 0, 32.0);
+        let _ = drain(&feed);
+
+        feed.publish_pose(here, 32.0);
+        feed.offer_stored_parts(&looker(here));
+        feed.begin_update_pass();
+        assert!(wave(&feed).1.is_empty());
+        feed.finish_update_pass();
+        let (_, fulls) = wave(&feed);
+        assert_eq!(
+            fulls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![near]
+        );
+        assert!(!fulls.iter().any(|(id, _)| *id == far));
+    }
+
+    #[test]
+    fn a_second_check_does_not_resend_groups_already_in_view() {
+        let (objects, feed) = feed_of(true, false);
+        let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        let (_, fulls) = drain(&feed);
+        assert_eq!(
+            fulls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![near]
+        );
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        let (kills, fulls) = drain(&feed);
+        assert!(kills.is_empty());
+        assert!(fulls.is_empty());
+    }
+
+    #[test]
+    fn a_child_queued_before_its_roots_kill_is_not_sent() {
+        let (objects, feed) = feed_for(vec![linkset(1, 2, [128.0, 128.0, 25.0])], true, false);
+        let root = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let here = [128.0, 128.0, 25.0];
+        feed.publish_pose(here, 32.0);
+        feed.check_groups_in_view(&looker(here), 0, 32.0);
+        let away = [10.0, 10.0, 25.0];
+        feed.publish_pose(away, 32.0);
+        feed.check_groups_in_view(&looker(away), 0, 32.0);
+        let (kills, fulls) = drain(&feed);
+        assert_eq!(kills, vec![root]);
+        assert!(fulls.is_empty());
+    }
+
+    #[test]
+    fn two_kills_leave_nearer_first_when_the_farther_was_enqueued_first() {
+        let (objects, feed) = feed_for(
+            vec![
+                group_at(1, [200.0, 0.0, 25.0]),
+                group_at(2, [100.0, 0.0, 25.0]),
+            ],
+            true,
+            false,
+        );
+        let far = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let near = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        let origin = [0.0, 0.0, 25.0];
+        // The farther root is admitted first, so the kill walk enqueues it first.
+        // Nothing is dequeued in between, so the queue cursor is still at the start.
+        feed.publish_pose(origin, 512.0);
+        feed.check_groups_in_view(&looker(origin), 0, 512.0);
+        feed.publish_pose(origin, 32.0);
+        feed.check_groups_in_view(&looker(origin), 0, 32.0);
+        let (kills, fulls) = drain(&feed);
+        assert!(fulls.is_empty());
+        assert_eq!(kills, vec![near, far]);
+    }
+
+    #[test]
+    fn ten_thousand_groups_cull_from_the_admission_index() {
+        // The index is one span per group. A clock here is flaky in debug;
+        // the old walk of every part for every group was the quadratic cost.
+        let mut groups = Vec::with_capacity(10_000);
+        for n in 0..10_000u32 {
+            let position = if n == 0 {
+                [128.0, 128.0, 25.0]
+            } else {
+                [10.0, 10.0, 25.0]
+            };
+            groups.push(group_at(u128::from(n + 1), position));
+        }
+        let (objects, feed) = feed_for(groups, true, false);
+        let near = objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
         let here = [128.0, 128.0, 25.0];
         feed.publish_pose(here, 32.0);
         feed.check_groups_in_view(&looker(here), 0, 32.0);
         let (kills, fulls) = drain(&feed);
         assert!(kills.is_empty());
-        assert_eq!(fulls.len(), 1);
-        assert_eq!(fulls[0].0, near);
-
-        let away = [10.0, 10.0, 25.0];
-        feed.publish_pose(away, 32.0);
-        feed.check_groups_in_view(&looker(away), 0, 32.0);
-        let (kills, fulls) = drain(&feed);
-        assert_eq!(kills, vec![near]);
-        assert!(
-            fulls.iter().all(|(id, _)| *id != far),
-            "a probe re-entry must not become a full update"
+        assert_eq!(
+            fulls.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            vec![near]
         );
     }
 }

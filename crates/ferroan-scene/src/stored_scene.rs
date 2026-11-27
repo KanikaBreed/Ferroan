@@ -61,6 +61,7 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
+use crate::motion::rotate_by_quat;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::{ObjectGroup, ObjectPart, PriorityEntity};
 
@@ -180,6 +181,18 @@ pub(crate) struct RemovedPart {
     pub is_root: bool,
 }
 
+/// One admitted linkset. Members are the contiguous `parts` slice in link order.
+/// Bounds are fixed at admission: a restored part does not move.
+#[derive(Clone, Copy)]
+pub(crate) struct GroupSpan {
+    pub root_local_id: u32,
+    pub attachment: bool,
+    pub radius: f32,
+    pub center: [f32; 3],
+    start: usize,
+    len: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct StoredScene {
     pub(crate) groups: Arc<Vec<ObjectGroup>>,
@@ -187,6 +200,8 @@ pub(crate) struct StoredScene {
     parts: Vec<PreparedPart>,
     by_local_id: HashMap<u32, usize>,
     by_uuid: HashMap<Uuid, u32>,
+    /// Group index → member range. Empty groups stay absent.
+    spans: Vec<Option<GroupSpan>>,
     /// In-memory hide. The store row stays. `get` pretends the part is gone.
     removed: Mutex<HashSet<u32>>,
 }
@@ -195,8 +210,6 @@ pub(crate) struct StoredScene {
 /// stored flags are not part of this view.
 pub(crate) struct CullMember {
     pub local_id: u32,
-    pub offset: [f32; 3],
-    pub scale: [f32; 3],
     pub uuid: Uuid,
     pub is_root: bool,
 }
@@ -206,11 +219,105 @@ pub(crate) struct CullGroup {
     pub root_local_id: u32,
     pub root_uuid: Uuid,
     pub group_position: [f32; 3],
-    pub root_rotation: [f32; 4],
     /// `IsAttachmentCheckFull`: primitive pcode and a nonzero state.
     pub attachment: bool,
     pub physical: bool,
+    /// `GetBoundsRadius`, cached at admission.
+    pub radius: f32,
+    /// `getCenterOffset`, cached at admission.
+    pub center: [f32; 3],
     pub members: Vec<CullMember>,
+}
+
+/// One part of `GetBoundsRadius`: offset, scale, and whether it is the root.
+pub(crate) struct BoundsPart {
+    pub offset: [f32; 3],
+    pub scale: [f32; 3],
+    pub root: bool,
+}
+
+/// `GetBoundsRadius` and `getCenterOffset`. The root contributes nothing to
+/// the offset sum and still counts in the average. The center is the root
+/// position plus that offset rotated by the root rotation.
+pub(crate) fn bounds_radius_and_center(
+    root_position: [f32; 3],
+    root_rotation: [f32; 4],
+    parts: &[BoundsPart],
+) -> (f32, [f32; 3]) {
+    let mut radius = 0.0f32;
+    let mut offset = [0.0f32; 3];
+    for part in parts {
+        let mut part_r = 0.5 * length3(part.scale);
+        if !part.root {
+            part_r += length3(part.offset);
+            offset[0] += part.offset[0];
+            offset[1] += part.offset[1];
+            offset[2] += part.offset[2];
+        }
+        if part_r > radius {
+            radius = part_r;
+        }
+    }
+    if parts.len() > 1 {
+        let count = parts.len() as f32;
+        offset[0] /= count;
+        offset[1] /= count;
+        offset[2] /= count;
+    }
+    let rotated = rotate_by_quat(offset, root_rotation);
+    (
+        radius,
+        [
+            root_position[0] + rotated[0],
+            root_position[1] + rotated[1],
+            root_position[2] + rotated[2],
+        ],
+    )
+}
+
+fn length3(value: [f32; 3]) -> f32 {
+    (value[0] * value[0] + value[1] * value[1] + value[2] * value[2]).sqrt()
+}
+
+fn group_spans(groups: &[ObjectGroup], parts: &[PreparedPart]) -> Vec<Option<GroupSpan>> {
+    let mut spans = vec![None; groups.len()];
+    let mut index = 0;
+    while index < parts.len() {
+        let group_index = parts[index].group;
+        let start = index;
+        while index < parts.len() && parts[index].group == group_index {
+            index += 1;
+        }
+        let Some(group) = groups.get(group_index) else {
+            continue;
+        };
+        let Some(root) = group.parts.first() else {
+            continue;
+        };
+        let slice = &parts[start..index];
+        let bounds: Vec<BoundsPart> = slice
+            .iter()
+            .filter_map(|prepared| {
+                let part = group.parts.get(prepared.part)?;
+                Some(BoundsPart {
+                    offset: part.offset,
+                    scale: part.shape.scale,
+                    root: prepared.part == 0,
+                })
+            })
+            .collect();
+        let (radius, center) =
+            bounds_radius_and_center(root.group_position, root.rotation, &bounds);
+        spans[group_index] = Some(GroupSpan {
+            root_local_id: root.local_id,
+            attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            radius,
+            center,
+            start,
+            len: slice.len(),
+        });
+    }
+    spans
 }
 
 impl StoredScene {
@@ -302,11 +409,13 @@ impl StoredScene {
                 });
             }
         }
+        let spans = group_spans(&groups, &parts);
         Self {
             groups,
             parts,
             by_local_id,
             by_uuid,
+            spans,
             removed: Mutex::new(HashSet::new()),
         }
     }
@@ -314,20 +423,25 @@ impl StoredScene {
     /// Link-order parts of every live group, for `CheckGroupsInView`.
     ///
     /// A hidden group is omitted. Restored groups have no sitters and no
-    /// crossing hide, so those C# skips do not apply here.
+    /// crossing hide, so those C# skips do not apply here. The walk is one
+    /// slice per admitted group.
     pub(crate) fn cull_groups(&self) -> Vec<CullGroup> {
-        let mut seen = Vec::new();
         let mut groups = Vec::new();
-        for prepared in &self.parts {
-            if seen.contains(&prepared.group) {
-                continue;
-            }
-            seen.push(prepared.group);
-            if let Some(group) = self.cull_group_at(prepared.group) {
+        for index in 0..self.spans.len() {
+            if let Some(group) = self.cull_group_at(index) {
                 groups.push(group);
             }
         }
         groups
+    }
+
+    /// Admission bounds for the linkset that contains `local_id`.
+    pub(crate) fn group_span(&self, local_id: u32) -> Option<GroupSpan> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        self.spans.get(entry.group)?.as_ref().copied()
     }
 
     /// The linkset that contains `local_id`, or nothing when that part is hidden.
@@ -340,18 +454,15 @@ impl StoredScene {
     }
 
     fn cull_group_at(&self, group_index: usize) -> Option<CullGroup> {
+        let span = self.spans.get(group_index)?.as_ref()?;
         let group = self.groups.get(group_index)?;
         let root = group.parts.first()?;
         if self.hidden(root.local_id) {
             return None;
         }
-        let mut members = Vec::new();
+        let mut members = Vec::with_capacity(span.len);
         let mut physical = false;
-        for prepared in self
-            .parts
-            .iter()
-            .filter(|prepared| prepared.group == group_index)
-        {
+        for prepared in &self.parts[span.start..span.start + span.len] {
             let Some(part) = group.parts.get(prepared.part) else {
                 continue;
             };
@@ -360,19 +471,18 @@ impl StoredScene {
             }
             members.push(CullMember {
                 local_id: part.local_id,
-                offset: part.offset,
-                scale: part.shape.scale,
                 uuid: part.uuid,
                 is_root: prepared.part == 0,
             });
         }
         Some(CullGroup {
-            root_local_id: root.local_id,
+            root_local_id: span.root_local_id,
             root_uuid: root.uuid,
             group_position: root.group_position,
-            root_rotation: root.rotation,
-            attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            attachment: span.attachment,
             physical,
+            radius: span.radius,
+            center: span.center,
             members,
         })
     }

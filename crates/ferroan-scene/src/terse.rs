@@ -443,6 +443,8 @@ pub struct ViewerFeed {
     groups_in_view: Mutex<HashSet<u32>>,
     /// Pose copied at `begin_update_pass`. `ProcessEntityUpdates` reads it once.
     pass_cull: Mutex<PassCull>,
+    /// `GroupsNeedFullUpdate` for the pass `begin_update_pass` opened.
+    needs_full: Mutex<NeedsFull>,
 }
 
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
@@ -455,6 +457,8 @@ struct CullRuntime {
     handshake: u32,
     position: [f32; 3],
     draw: f32,
+    /// This viewer's agent. Re-entry priorities use it as the looker.
+    agent_id: Uuid,
 }
 
 impl Default for CullRuntime {
@@ -466,6 +470,7 @@ impl Default for CullRuntime {
             handshake: 0x7,
             position: [0.0; 3],
             draw: 0.0,
+            agent_id: Uuid::nil(),
         }
     }
 }
@@ -477,6 +482,7 @@ struct PassCull {
     viewer_cache: bool,
     position: [f32; 3],
     range: f32,
+    agent_id: Uuid,
 }
 
 impl Default for PassCull {
@@ -486,6 +492,32 @@ impl Default for PassCull {
             viewer_cache: true,
             position: [0.0; 3],
             range: 0.0,
+            agent_id: Uuid::nil(),
+        }
+    }
+}
+
+/// Roots that re-entered during `ProcessEntityUpdates`. Their `CancelKill`
+/// parts are queued after the pass, in the order the loop first saw them.
+#[derive(Default)]
+struct NeedsFull {
+    order: Vec<u32>,
+    seen: HashSet<u32>,
+}
+
+impl NeedsFull {
+    fn clear(&mut self) {
+        self.order.clear();
+        self.seen.clear();
+    }
+
+    fn contains(&self, root: u32) -> bool {
+        self.seen.contains(&root)
+    }
+
+    fn push(&mut self, root: u32) {
+        if self.seen.insert(root) {
+            self.order.push(root);
         }
     }
 }
@@ -508,6 +540,7 @@ impl ViewerFeed {
             cull: Mutex::new(CullRuntime::default()),
             groups_in_view: Mutex::new(HashSet::new()),
             pass_cull: Mutex::new(PassCull::default()),
+            needs_full: Mutex::new(NeedsFull::default()),
         }
     }
 
@@ -529,12 +562,23 @@ impl ViewerFeed {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
+    fn needs_full(&self) -> MutexGuard<'_, NeedsFull> {
+        self.needs_full
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
     /// `ObjectsCullingByDistance` and the cache flag from the region ini.
     pub(crate) fn configure_culling(&self, settings: CullSettings) {
         let mut runtime = self.cull();
         runtime.enabled = settings.enabled;
         runtime.distance = settings.distance;
         runtime.viewer_cache = settings.viewer_cache;
+    }
+
+    /// The agent whose priorities a re-entry uses. Attach stores it.
+    pub(crate) fn set_viewer(&self, agent: Uuid) {
+        self.cull().agent_id = agent;
     }
 
     /// The pose `ProcessEntityUpdates` and `CheckGroupsInView` measure from.
@@ -557,10 +601,52 @@ impl ViewerFeed {
             viewer_cache: runtime.viewer_cache,
             position: runtime.position,
             range: runtime.draw + runtime.distance + 16.0,
+            agent_id: runtime.agent_id,
         };
         drop(runtime);
         *self.pass_cull() = snapshot;
         self.pass_kills().clear();
+        self.needs_full().clear();
+    }
+
+    /// After the budget loop and `SendKillObject`. Groups collected while
+    /// dequeuing are marked in view and each part is queued `CancelKill`,
+    /// in link order, with this viewer's looker (`LLClientView.cs` 5796–5807).
+    pub fn finish_update_pass(&self) {
+        let pass = *self.pass_cull();
+        if !pass.enabled {
+            self.needs_full().clear();
+            return;
+        }
+        let looker = PriorityViewer {
+            agent_id: pass.agent_id,
+            position: Some(pass.position),
+            sitting_on: None,
+        };
+        // Same order as `take_update_for_viewer`: queue, then view, then needs.
+        let mut queue = self.queue();
+        let mut view = self.groups_in_view();
+        let mut needs = self.needs_full();
+        let mut queued = false;
+        let roots: Vec<u32> = std::mem::take(&mut needs.order);
+        needs.seen.clear();
+        for root in roots {
+            view.insert(root);
+            let Some(group) = self.objects.cull_group(root) else {
+                continue;
+            };
+            for member in &group.members {
+                let priority = best_avatar_responsiveness(&looker, &member_entity(&group, member));
+                queued |= queue.enqueue(priority, member.local_id, CANCEL_KILL);
+            }
+        }
+        needs.seen.clear();
+        drop(needs);
+        drop(view);
+        drop(queue);
+        if queued {
+            self.wake.notify_one();
+        }
     }
 
     /// `CheckGroupsInView` (`LLClientView.cs` 5857–5973) after `Reprioritize`.
@@ -588,10 +674,50 @@ impl ViewerFeed {
         let position = viewer.position.unwrap_or([0.0; 3]);
         let range = draw + distance + 16.0;
         // `sendProbes`: cache on and handshake bit value 2 clear.
+        // Q207 sends `CancelKill | UpdateProbe` here and lifts the startup
+        // warning. Until that wiring, culling stays off while the cache is on,
+        // so this branch does not run.
         let send_probes = viewer_cache && (handshake & 2) == 0;
         let objects = Arc::clone(&self.objects);
         let board = self.board.clone();
+        let current = self.groups_in_view().clone();
+        let mut next = HashSet::new();
+        let mut kills = Vec::new();
+        let mut fulls = Vec::new();
         let mut child_drops = Vec::new();
+        // The queue stays unlocked for the walk. Bounds were cached at admission.
+        for group in objects.cull_groups() {
+            if group.attachment {
+                continue;
+            }
+            let was = current.contains(&group.root_local_id);
+            let inside = !culling::outside(group.center, position, group.radius, range);
+            if inside {
+                next.insert(group.root_local_id);
+                if !was && !send_probes {
+                    for member in &group.members {
+                        let priority =
+                            best_avatar_responsiveness(viewer, &member_entity(&group, member));
+                        fulls.push((priority, member.local_id));
+                    }
+                }
+            } else if was {
+                let priority = group
+                    .members
+                    .iter()
+                    .find(|member| member.is_root)
+                    .map(|member| {
+                        best_avatar_responsiveness(viewer, &member_entity(&group, member))
+                    })
+                    .unwrap_or((QUEUE_COUNT - 1) as u8);
+                kills.push((priority, group.root_local_id));
+                for member in &group.members {
+                    if !member.is_root {
+                        child_drops.push(member.local_id);
+                    }
+                }
+            }
+        }
         let queued_any;
         let clear_handshake;
         {
@@ -605,46 +731,7 @@ impl ViewerFeed {
                     local_id,
                 ))
             });
-            let mut view = self.groups_in_view();
-            let current = view.clone();
-            let mut next = HashSet::new();
-            let mut kills = Vec::new();
-            let mut fulls = Vec::new();
-            for group in objects.cull_groups() {
-                if group.attachment {
-                    continue;
-                }
-                let (radius, center) = culling::bounds_of(&group);
-                let inside = !culling::outside(center, position, radius, range);
-                let was = current.contains(&group.root_local_id);
-                if inside {
-                    next.insert(group.root_local_id);
-                    if !was && !send_probes {
-                        for member in &group.members {
-                            let priority =
-                                best_avatar_responsiveness(viewer, &member_entity(&group, member));
-                            fulls.push((priority, member.local_id));
-                        }
-                    }
-                } else if was {
-                    let priority = group
-                        .members
-                        .iter()
-                        .find(|member| member.is_root)
-                        .map(|member| {
-                            best_avatar_responsiveness(viewer, &member_entity(&group, member))
-                        })
-                        .unwrap_or((QUEUE_COUNT - 1) as u8);
-                    kills.push((priority, group.root_local_id));
-                    for member in &group.members {
-                        if !member.is_root {
-                            child_drops.push(member.local_id);
-                        }
-                    }
-                }
-            }
-            *view = next;
-            drop(view);
+            *self.groups_in_view() = next;
             for &(priority, local_id) in &kills {
                 queue.enqueue(priority, local_id, KILL);
             }
@@ -853,9 +940,11 @@ impl ViewerFeed {
             }
             // Distance test for a part that is not already in view. Kills are
             // not culled. A group already in view keeps the update it had.
+            // Lock order: queue (held), then view, then needs.
             let cull = {
-                let mut view = self.groups_in_view();
-                cull_dequeued(&self.objects, &pass, &mut view, &mut queue, &queued)
+                let view = self.groups_in_view();
+                let mut needs = self.needs_full();
+                cull_dequeued(&self.objects, &pass, &view, &mut needs, &queued)
             };
             if cull {
                 continue;
@@ -975,44 +1064,37 @@ fn member_entity(group: &CullGroup, member: &CullMember) -> PriorityEntity {
 /// The update-loop distance test (`LLClientView.cs` 5152–5181).
 ///
 /// True when this dequeued update must not be delivered. A group that is
-/// inside and not yet in view is removed and re-queued as `CancelKill` full
-/// parts. A cache probe is dropped: those packets are a later row, and falling
-/// through would send a full `ObjectUpdate`.
+/// inside and not yet in view is collected. `finish_update_pass` marks it in
+/// view and queues `CancelKill` after the pass. A cache probe is dropped:
+/// Q207 sends `CancelKill | UpdateProbe` and lifts the warning. Culling stays
+/// off while the cache is on, so this branch does not run.
 fn cull_dequeued(
     objects: &StoredScene,
     pass: &PassCull,
-    view: &mut HashSet<u32>,
-    queue: &mut EntityUpdateQueue,
+    view: &HashSet<u32>,
+    needs: &mut NeedsFull,
     queued: &QueuedUpdate,
 ) -> bool {
     if !pass.enabled {
         return false;
     }
-    let Some(group) = objects.cull_group(queued.local_id) else {
+    let Some(span) = objects.group_span(queued.local_id) else {
         return false;
     };
-    if group.attachment || view.contains(&group.root_local_id) {
+    // In view, or an attachment, before the bounds test.
+    if span.attachment || view.contains(&span.root_local_id) {
         return false;
     }
-    let (radius, center) = culling::bounds_of(&group);
-    if culling::outside(center, pass.position, radius, pass.range) {
+    if needs.contains(span.root_local_id) {
+        return true;
+    }
+    if culling::outside(span.center, pass.position, span.radius, pass.range) {
         return true;
     }
     if pass.viewer_cache && queued.flags & UPDATE_PROBE != 0 {
         return true;
     }
-    let ids: Vec<u32> = group.members.iter().map(|member| member.local_id).collect();
-    queue.remove(&ids);
-    let looker = PriorityViewer {
-        agent_id: Uuid::nil(),
-        position: Some(pass.position),
-        sitting_on: None,
-    };
-    for member in &group.members {
-        let priority = best_avatar_responsiveness(&looker, &member_entity(&group, member));
-        queue.enqueue(priority, member.local_id, CANCEL_KILL);
-    }
-    view.insert(group.root_local_id);
+    needs.push(span.root_local_id);
     true
 }
 

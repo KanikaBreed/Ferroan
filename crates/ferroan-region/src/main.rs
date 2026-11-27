@@ -188,9 +188,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
         );
     }
-    if config.objects_culling_by_distance {
+    if config.objects_culling_by_distance && config.support_viewer_objects_cache {
         tracing::warn!(
-            "ferroan-region: [InterestManagement] ObjectsCullingByDistance is true; entity updates keep culling off"
+            "ferroan-region: [ClientStack.LindenUDP] SupportViewerObjectsCache is true; distance culling stays off until a re-entry can send CancelKill | UpdateProbe"
         );
     }
     let terrain = load_terrain(&config).await?;
@@ -612,6 +612,17 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_fly_slow(config.fly_slow)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    frame
+        .set_interest(
+            config.objects_culling_by_distance,
+            config.support_viewer_objects_cache,
+            config.reprioritization_interval_ms,
+            config.root_reprioritization_distance,
+        )
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1533,6 +1544,8 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 None => break,
             }
         }
+        // `CancelKill` for groups that re-entered during this pass.
+        self.feed.finish_update_pass();
     }
 
     fn take_land_pass(&self) -> bool {
