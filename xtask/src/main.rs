@@ -131,6 +131,7 @@ mod dotnet_ci;
 mod estate;
 mod ferrobot;
 mod ferrobot_build;
+mod ferrobot_chat;
 mod fixture_oracle;
 mod fsasset_live;
 mod grid;
