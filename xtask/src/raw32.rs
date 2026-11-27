@@ -53,6 +53,7 @@ const FILES: &[&str] = &[
     "short.txt",
     "taint-in.r32",
     "taint.txt",
+    "baked-row.bin",
     "terrain-row.bin",
     "tiny-in.r32",
     "tiny-out.r32",

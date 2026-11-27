@@ -152,7 +152,10 @@ pub use payloads::{
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
 pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
-pub use store::{TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick};
+pub use store::{
+    TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
+    store_loaded_baked_terrain,
+};
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,

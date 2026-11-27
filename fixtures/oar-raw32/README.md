@@ -1,6 +1,6 @@
 # OAR RAW32 terrain
 
-Pin8 `c401bceecd` ran `load oar` on [region.oar](region.oar). The scene name is `Raw32`. The archive is a gzip tar. `archive.xml` is a single-region control file (`major_version` 0, `minor_version` 3). The terrain member is `terrains/Raw32.r32`, byte for byte [member.r32](member.r32), including seven trailing bytes the reader ignores.
+Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4` regenerated this capture with the same bytes as the Pin8 `c401bceecd` run of `load oar` on [region.oar](region.oar). The scene name is `Raw32`. The archive is a gzip tar. `archive.xml` is a single-region control file (`major_version` 0, `minor_version` 3). The terrain member is `terrains/Raw32.r32`, byte for byte [member.r32](member.r32), including seven trailing bytes the reader ignores.
 
 [initial.r32](initial.r32) is `SaveToStream` of the scene heightmap before any load: the generated pinhead island, 256 by 256 little-endian floats, Y outer and X inner. Each later load writes that map back onto the scene first, so the merges do not pile up.
 
@@ -25,6 +25,8 @@ The member's first row holds NaN, positive infinity, negative infinity, a zero w
 [short.r32](short.r32) is 100 zero bytes. `LoadStream` throws `EndOfStreamException` ([short.txt](short.txt)).
 
 [terrain-row.bin](terrain-row.bin) is `GetDatabaseBlob` after a fresh default `load oar` of [region.oar](region.oar): the island is written back, the archive is loaded, the patch check runs, and the terrain tick calls `SaveTerrain`. The file is revision 23's gzip heightfield (the revision number is not in the file; the run requires 23). Its cells are [loaded.r32](loaded.r32) rounded to three decimals, away from zero. A tick before that check does not store. A later check and tick do not store again. The scene's region id is not in the blob.
+
+[baked-row.bin](baked-row.bin) is `GetDatabaseBlob` of the baked row stored during that load, before the tick. It is the same rounded heightfield, and on this run the gzip bytes match [terrain-row.bin](terrain-row.bin). The copy's taint flags start clear, and the live map stays tainted so the tick still writes the terrain row.
 
 ## Reproduce
 

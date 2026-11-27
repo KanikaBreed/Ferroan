@@ -79,7 +79,11 @@ pub struct Heightmap {
 
 impl Heightmap {
     /// A map of `width * height` cells, `y * width + x`. The caller checks
-    /// the edges and the length. Patch taints start clear.
+    /// the edges and the length. Patch taints start clear. That matches a
+    /// decoded blob (`ClearTaint`) and `TerrainData(int, int, int)`. Pin8's
+    /// `PinHeadIsland` writes through the indexer, so a newly generated
+    /// island starts tainted and the first tick after startup stores the
+    /// same row again. `from_cells` does not taint.
     pub(crate) fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
         Self::with_cells(width, height, cells)
     }
@@ -101,6 +105,13 @@ impl Heightmap {
             patch_tainted: vec![false; count],
             save_pending: false,
         }
+    }
+
+    /// `TerrainData.Clone` (`TerrainData.cs` 327–333) builds a new map and
+    /// copies the heightfield. The new map's taints start clear. Derived
+    /// `Clone` would copy `patch_tainted` and `save_pending`.
+    pub(crate) fn baked_copy(&self) -> Self {
+        Self::with_cells(self.width, self.height, self.cells.clone())
     }
 
     /// `TerrainData.GetDatabaseBlob`: revision 23 and
@@ -197,6 +208,21 @@ impl Heightmap {
         let pending = self.save_pending;
         self.save_pending = false;
         pending
+    }
+
+    #[cfg(test)]
+    pub(crate) fn taints_are_clear(&self) -> bool {
+        !self.save_pending && self.patch_tainted.iter().all(|tainted| !*tainted)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn any_patch_tainted(&self) -> bool {
+        self.patch_tainted.iter().any(|tainted| *tainted)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn decompress_v2(blob: &[u8]) -> Result<Vec<u8>, TerrainError> {
+        gunzip(blob)
     }
 
     /// `TerrainData.CreateFromDatabaseBlobFactory` for revisions 22 and 23.

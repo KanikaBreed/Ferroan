@@ -363,6 +363,17 @@ pub async fn store_baked_terrain(
     store(pool, Table::Baked, region, map).await
 }
 
+/// `TerrainModule.UpdateBakedMap` after `MergeWithBounding` (`TerrainModule.cs`
+/// 491–493, 752–759). The baked row is the merged map with taints cleared.
+/// The live map keeps its patch taints, so the later tick still writes `terrain`.
+pub async fn store_loaded_baked_terrain(
+    pool: &Pool,
+    region: Uuid,
+    map: &Heightmap,
+) -> Result<(), TerrainError> {
+    store_baked_terrain(pool, region, &map.baked_copy()).await
+}
+
 /// `EventManager_OnTerrainTick` when `m_tainted` is set (`TerrainModule.cs`
 /// 949–960): clear the flag, then `Scene.SaveTerrain`, which is
 /// `StoreTerrain` of the live heightmap (`Scene.cs` 2283–2286). A clear flag
@@ -667,6 +678,19 @@ mod tests {
                 .all(|(x, y)| x.to_bits() == y.to_bits())
     }
 
+    fn assert_plain(blob: &[u8], fixture: &str) {
+        let stored = Heightmap::decompress_v2(blob).unwrap();
+        let pin = Heightmap::decompress_v2(&fixture_bytes(fixture)).unwrap();
+        assert_eq!(stored.len(), pin.len(), "{fixture} plain length");
+        if let Some(index) = stored
+            .iter()
+            .zip(&pin)
+            .position(|(left, right)| left != right)
+        {
+            panic!("{fixture} plain bytes differ at {index}");
+        }
+    }
+
     const REGION: Uuid = Uuid::from_u128(0x6d1a_7f4e_0c3b_4f53_9a1e_5f0e_3c2a_9b01);
 
     #[tokio::test]
@@ -752,6 +776,17 @@ mod tests {
             [256.0, 256.0],
         )
         .unwrap();
+        assert!(map.any_patch_tainted());
+        let baked = map.baked_copy();
+        assert!(baked.taints_are_clear());
+        assert!(map.any_patch_tainted());
+        store_loaded_baked_terrain(&pool, REGION, &map)
+            .await
+            .unwrap();
+        let baked_rows = rows(&pool, "bakedterrain", REGION).await;
+        assert_eq!(baked_rows.len(), 1);
+        assert_eq!(baked_rows[0].0, 23);
+        assert_plain(&baked_rows[0].1, "oar-raw32/baked-row.bin");
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
         assert!(!save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
@@ -765,6 +800,7 @@ mod tests {
         let pin = Heightmap::from_blob(23, &fixture_bytes("oar-raw32/terrain-row.bin"), 256, 256)
             .unwrap();
         assert!(same_cells(&stored, &pin));
+        assert_plain(&after[0].1, "oar-raw32/terrain-row.bin");
         let rounded = rounded_raw32("oar-raw32/loaded.r32");
         assert!(same_cells(&stored, &rounded));
         let rounded_memory = Heightmap::from_cells(

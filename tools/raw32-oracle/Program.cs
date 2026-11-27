@@ -279,6 +279,20 @@ static bool StoreLoadedTerrain(Scene scene, ArchiverModule archiver, byte[] init
     int sizeX = (int)scene.RegionInfo.RegionSizeX;
     int sizeY = (int)scene.RegionInfo.RegionSizeY;
     int sizeZ = (int)scene.RegionInfo.RegionSizeZ;
+    TerrainData baked = scene.SimulationDataService.LoadBakedTerrain(region, sizeX, sizeY, sizeZ);
+    if (baked is null)
+    {
+        Console.WriteLine("load oar did not store a baked terrain row");
+        return false;
+    }
+    baked.GetDatabaseBlob(out int bakedRevision, out Array bakedBlob);
+    if (bakedRevision != 23 || bakedBlob is not byte[] bakedBytes || bakedBytes.Length == 0)
+    {
+        Console.WriteLine($"baked row revision {bakedRevision} is not the gzip blob");
+        return false;
+    }
+    File.WriteAllBytes(Path.Combine(Path.GetDirectoryName(oarPath), "baked-row.bin"), bakedBytes);
+
     var sentinel = new TerrainData(sizeX, sizeY, sizeZ);
     scene.SimulationDataService.StoreTerrain(sentinel, region);
 
