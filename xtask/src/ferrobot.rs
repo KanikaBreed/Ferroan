@@ -444,17 +444,16 @@ async fn checks(
     process.running()?;
     connected_evidence(config)?;
     lines.push("ferrobot connected: pass (120 s; pings and event-queue polls)".into());
+    // Region IM stays out on Ferroan. Local chat runs on both.
     if config.ferroan {
-        lines.push("ferrobot local chat: pending (P2.0g)".into());
         lines.push("ferrobot IM: pending (region IM support)".into());
     }
-    // The companion's chat and IM run on the C# region only.
     companion(
         harness,
+        config,
         &api,
         agent.agent_id,
         &mut lines,
-        !config.ferroan,
         companion_udp,
     )
     .await?;
@@ -734,10 +733,10 @@ fn logout_evidence(records: &[Record], agent: Agent) -> Result<(), String> {
 
 async fn companion(
     harness: &Harness,
+    config: &Config,
     api: &Api,
     ferrobot: Uuid,
     lines: &mut Vec<String>,
-    chat: bool,
     direct: Option<SocketAddr>,
 ) -> Result<(), String> {
     let http =
@@ -787,8 +786,20 @@ async fn companion(
             timing.listed.as_millis()
         ));
     });
-    if result.is_ok() && chat {
-        result = exchange(&mut session, harness, api, ferrobot, lines).await;
+    let mut observed = None;
+    if result.is_ok() {
+        match exchange(&mut session, harness, api, ferrobot, lines, !config.ferroan).await {
+            Ok(value) => observed = Some(value),
+            Err(error) => result = Err(error),
+        }
+    }
+    if let Some(observed) = observed.as_ref() {
+        match records(&config.udp_capture)
+            .and_then(|captured| crate::ferrobot_chat::prove(&captured, observed, config.ferroan))
+        {
+            Ok(line) => lines.push(line),
+            Err(error) => result = Err(error),
+        }
     }
     let logout = session.logout(Duration::from_secs(10)).await;
     result?;
@@ -898,23 +909,35 @@ async fn exchange(
     api: &Api,
     ferrobot: Uuid,
     lines: &mut Vec<String>,
-) -> Result<(), String> {
-    let outgoing = format!("ferroan-to-ferrobot-{}", Uuid::new_v4());
-    let incoming = format!("ferrobot-to-ferroan-{}", Uuid::new_v4());
+    im: bool,
+) -> Result<crate::ferrobot_chat::CompanionExchange, String> {
+    let outgoing = format!(
+        "{}{}",
+        crate::ferrobot_chat::COMPANION_PREFIX,
+        Uuid::new_v4()
+    );
+    let incoming = format!(
+        "{}{}",
+        crate::ferrobot_chat::FERROBOT_PREFIX,
+        Uuid::new_v4()
+    );
     let agent = session.agent();
     let mut chat = ChatFromViewer::default();
     chat.agent_data.agent_id = agent.agent_id;
     chat.agent_data.session_id = agent.session_id;
     chat.chat_data.message = string_field(&outgoing);
     chat.chat_data.type_ = 1;
+    chat.chat_data.channel = 0;
+    let sent = crate::ferrobot_chat::viewer_sent(&chat)?;
     session
         .send(&chat, true)
         .await
         .map_err(|_| "companion chat send failed")?;
     wait_history(session, api, "LocalChatHistory", &[], &outgoing).await?;
     lines.push("ferrobot chat receive: pass".into());
-    api.command("Say", &["0", &incoming]).await?;
+    driven(session, api.command("Say", &["0", &incoming])).await??;
     let deadline = Instant::now() + Duration::from_secs(15);
+    let mut heard_packets = Vec::new();
     loop {
         session
             .drive(STEP)
@@ -922,21 +945,18 @@ async fn exchange(
             .map_err(|_| "companion receive failed")?;
         let mut heard = false;
         while let Some(packet) = session.poll_inbox() {
-            if packet.id == ChatFromSimulator::ID {
-                let value = packet
-                    .decode::<ChatFromSimulator>()
-                    .map_err(|_| "invalid companion chat packet")?;
-                if value.chat_data.source_id == ferrobot
-                    && value.chat_data.chat_type == 1
-                    && value
-                        .chat_data
-                        .message
-                        .strip_suffix(&[0])
-                        .unwrap_or(&value.chat_data.message)
-                        == incoming.as_bytes()
-                {
-                    heard = true;
-                }
+            if packet.id != ChatFromSimulator::ID {
+                continue;
+            }
+            let value = packet
+                .decode::<ChatFromSimulator>()
+                .map_err(|_| "invalid companion chat packet")?;
+            let message = ferroan_protocol::field_str(&value.chat_data.message);
+            if value.chat_data.source_id == ferrobot && message == incoming {
+                heard = true;
+            }
+            if let Some(item) = crate::ferrobot_chat::heard_simulator(&packet)? {
+                heard_packets.push(item);
             }
         }
         if heard {
@@ -947,6 +967,12 @@ async fn exchange(
         }
     }
     lines.push("ferrobot chat send: pass".into());
+    if !im {
+        return Ok(crate::ferrobot_chat::CompanionExchange {
+            sent,
+            heard: heard_packets,
+        });
+    }
     let text = format!("ferroan-im-to-ferrobot-{}", Uuid::new_v4());
     let mut im = ImprovedInstantMessage::default();
     im.agent_data.agent_id = agent.agent_id;
@@ -972,7 +998,10 @@ async fn exchange(
     )
     .await?;
     lines.push("ferrobot IM: pass".into());
-    Ok(())
+    Ok(crate::ferrobot_chat::CompanionExchange {
+        sent,
+        heard: heard_packets,
+    })
 }
 
 async fn wait_history(
