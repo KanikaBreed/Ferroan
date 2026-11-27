@@ -3,8 +3,10 @@
 
 //! Build `tools/estate-oracle` against a task-owned clone of the pin. Pin8
 //! stores one estate. Ferroan reads it. Ferroan writes a decoy and then that
-//! estate. Pin8 reads the store again. SQLite is a scratch file. MySQL and
-//! PostgreSQL are throwaway containers this command removes.
+//! estate, settings and lists only, and links the region itself. Pin8 reads
+//! the store again. The MySQL and PostgreSQL phases are the evidence for
+//! those backends. SQLite is a scratch file. MySQL and PostgreSQL are
+//! throwaway containers this command removes.
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -14,7 +16,7 @@ use std::thread;
 use std::time::Duration;
 
 use ferroan_db::{Backend, Pool};
-use ferroan_scene::{EstateBan, StoredEstate, load_estate, write_estate};
+use ferroan_scene::{EstateBan, EstateError, StoredEstate, link_region, load_estate, write_estate};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -134,12 +136,24 @@ fn sqlite_cross(root: &Path, dll: &Path, pin: &str) -> Result<(), String> {
         &["sqlite-load", &path, REGION, pin],
         pin,
     )?;
-    if again != expected {
+    if !same_estate(&again, &expected) {
         return Err(format!(
             "Pin8 reread of the SQLite store differs\n{again:?}\n{expected:?}"
         ));
     }
     println!("{LABEL}: Pin8 reopened the SQLite store Ferroan wrote");
+    prove_map(
+        dll,
+        pin,
+        Backend::Sqlite,
+        &connection,
+        "sqlite-load",
+        &path,
+        &expected,
+    )?;
+    println!("{LABEL}: Pin8 read Ferroan's first SQLite estate_map row");
+    prove_missing(Backend::Sqlite, &connection, &expected)?;
+    println!("{LABEL}: SQLite settings update reports no row");
     Ok(())
 }
 
@@ -161,12 +175,32 @@ fn mysql_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String> {
         &["mysql-load", &csharp, REGION, pin],
         pin,
     )?;
-    if again != expected {
+    if !same_estate(&again, &expected) {
         return Err(format!(
             "Pin8 reread of the MySQL store differs\n{again:?}\n{expected:?}"
         ));
     }
     println!("{LABEL}: Pin8 reopened the MySQL store Ferroan wrote");
+    prove_map(
+        dll,
+        pin,
+        Backend::Mysql,
+        &rust_url,
+        "mysql-load",
+        &csharp,
+        &expected,
+    )?;
+    println!("{LABEL}: Pin8 read Ferroan's first MySQL estate_map row");
+    prove_insert(
+        dll,
+        pin,
+        Backend::Mysql,
+        &rust_url,
+        "mysql-load",
+        &csharp,
+        &expected,
+    )?;
+    println!("{LABEL}: Pin8 read the MySQL estate Ferroan inserted");
     Ok(())
 }
 
@@ -188,12 +222,24 @@ fn postgres_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String
         &["postgres-load", &csharp, REGION, pin],
         pin,
     )?;
-    if again != expected {
+    if !same_estate(&again, &expected) {
         return Err(format!(
             "Pin8 reread of the PostgreSQL store differs\n{again:?}\n{expected:?}"
         ));
     }
     println!("{LABEL}: Pin8 reopened the PostgreSQL store Ferroan wrote");
+    prove_map(
+        dll,
+        pin,
+        Backend::Postgres,
+        &rust_url,
+        "postgres-load",
+        &csharp,
+        &expected,
+    )?;
+    println!("{LABEL}: Pin8 read Ferroan's first PostgreSQL estate_map row");
+    prove_missing(Backend::Postgres, &rust_url, &expected)?;
+    println!("{LABEL}: PostgreSQL settings update reports no row");
     Ok(())
 }
 
@@ -237,15 +283,13 @@ async fn exchange_async(
         pool.close().await;
         return Err("the pin store has no estate for the region".to_owned());
     };
-    if loaded != *expected {
+    if !same_estate(&loaded, expected) {
         pool.close().await;
         return Err(format!(
             "Rust read differs from the Pin8 load\n{loaded:?}\n{expected:?}"
         ));
     }
-    let mut decoy = expected.clone();
-    decoy.name = "Decoy Estate".to_owned();
-    decoy.managers.push(Uuid::from_u128(0xff));
+    let decoy = flipped(expected);
     if let Err(error) = write_estate(&pool, &decoy).await {
         pool.close().await;
         return Err(error.to_string());
@@ -254,23 +298,294 @@ async fn exchange_async(
         pool.close().await;
         return Err(error.to_string());
     }
+    if let Err(error) = link_region(&pool, region, expected.estate_id).await {
+        pool.close().await;
+        return Err(error.to_string());
+    }
     pool.close().await;
     Ok(())
+}
+
+fn flipped(expected: &StoredEstate) -> StoredEstate {
+    StoredEstate {
+        estate_id: expected.estate_id,
+        regions: expected.regions.clone(),
+        name: " Decoy Estate ".to_owned(),
+        owner: Uuid::from_u128(2),
+        abuse_email: " decoy@example.com ".to_owned(),
+        parent_estate_id: expected.parent_estate_id + 1,
+        price_per_meter: expected.price_per_meter + 1,
+        redirect_grid_x: expected.redirect_grid_x + 1,
+        redirect_grid_y: expected.redirect_grid_y + 1,
+        billable_factor: expected.billable_factor + 1.0,
+        sun_position: expected.sun_position + 1.0,
+        allow_landmark: !expected.allow_landmark,
+        allow_parcel_changes: !expected.allow_parcel_changes,
+        allow_set_home: !expected.allow_set_home,
+        use_global_time: !expected.use_global_time,
+        fixed_sun: !expected.fixed_sun,
+        allow_voice: !expected.allow_voice,
+        allow_direct_teleport: !expected.allow_direct_teleport,
+        deny_anonymous: !expected.deny_anonymous,
+        deny_identified: !expected.deny_identified,
+        deny_transacted: !expected.deny_transacted,
+        abuse_email_to_estate_owner: !expected.abuse_email_to_estate_owner,
+        block_dwell: !expected.block_dwell,
+        estate_skip_scripts: !expected.estate_skip_scripts,
+        reset_home_on_teleport: !expected.reset_home_on_teleport,
+        tax_free: !expected.tax_free,
+        public_access: !expected.public_access,
+        deny_minors: !expected.deny_minors,
+        allow_environment_override: !expected.allow_environment_override,
+        managers: vec![Uuid::from_u128(0xa1)],
+        users: vec![Uuid::from_u128(0xa2)],
+        groups: vec![Uuid::from_u128(0xa3)],
+        allowed_experiences: vec![Uuid::from_u128(0xa4)],
+        key_experiences: vec![Uuid::from_u128(0xa5)],
+        blocked_experiences: vec![Uuid::from_u128(0xa6)],
+        bans: vec![EstateBan {
+            banned: Uuid::from_u128(0xa7),
+            banner: Uuid::from_u128(0xa8),
+            time: 42,
+        }],
+    }
+}
+
+fn same_estate(left: &StoredEstate, right: &StoredEstate) -> bool {
+    sorted(left) == sorted(right)
+}
+
+fn sorted(estate: &StoredEstate) -> StoredEstate {
+    let mut estate = estate.clone();
+    let by_text = |ids: &mut Vec<Uuid>| {
+        ids.sort_by_key(|id| id.as_hyphenated().to_string());
+    };
+    by_text(&mut estate.regions);
+    by_text(&mut estate.managers);
+    by_text(&mut estate.users);
+    by_text(&mut estate.groups);
+    by_text(&mut estate.allowed_experiences);
+    by_text(&mut estate.key_experiences);
+    by_text(&mut estate.blocked_experiences);
+    estate.bans.sort_by(|left, right| {
+        left.banned
+            .as_hyphenated()
+            .to_string()
+            .cmp(&right.banned.as_hyphenated().to_string())
+            .then(left.time.cmp(&right.time))
+            .then(
+                left.banner
+                    .as_hyphenated()
+                    .to_string()
+                    .cmp(&right.banner.as_hyphenated().to_string()),
+            )
+    });
+    estate
+}
+
+const ESTATE_TABLES: [&str; 9] = [
+    "estate_settings",
+    "estate_map",
+    "estateban",
+    "estate_managers",
+    "estate_users",
+    "estate_groups",
+    "estate_allowed_experiences",
+    "estate_key_experiences",
+    "estate_blocked_experiences",
+];
+
+fn prove_map(
+    dll: &Path,
+    pin: &str,
+    backend: Backend,
+    rust: &str,
+    load_label: &str,
+    store: &str,
+    expected: &StoredEstate,
+) -> Result<(), String> {
+    let estate_id = expected.estate_id;
+    block_on(async {
+        let pool = open_pool(backend, rust).await?;
+        let result = async {
+            exec(&pool, "DELETE FROM estate_map").await?;
+            let region = region_id()?;
+            link_region(&pool, region, estate_id)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        .await;
+        pool.close().await;
+        result
+    })?;
+    let again = load_pin(dll, load_label, &[load_label, store, REGION, pin], pin)?;
+    if !same_estate(&again, expected) {
+        return Err(format!(
+            "Pin8 did not read the estate_map row Ferroan inserted\n{again:?}\n{expected:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn prove_missing(backend: Backend, rust: &str, expected: &StoredEstate) -> Result<(), String> {
+    let estate = expected.clone();
+    block_on(async move {
+        let pool = open_pool(backend, rust).await?;
+        let result = async {
+            wipe(&pool).await?;
+            match write_estate(&pool, &estate).await {
+                Err(EstateError::Missing) => {}
+                Ok(()) => return Err("a missing settings row was inserted".to_owned()),
+                Err(error) => return Err(error.to_string()),
+            }
+            if count_rows(&pool, "estate_settings").await? != 0 {
+                return Err("the missing settings row was inserted".to_owned());
+            }
+            if count_rows(&pool, "estate_managers").await? != estate.managers.len() as i64 {
+                return Err(
+                    "the lists were not replaced when the settings row was missing".to_owned(),
+                );
+            }
+            if count_rows(&pool, "estateban").await? != estate.bans.len() as i64 {
+                return Err(
+                    "the bans were not replaced when the settings row was missing".to_owned(),
+                );
+            }
+            let region = region_id()?;
+            link_region(&pool, region, estate.estate_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            if count_rows(&pool, "estate_map").await? != 1 {
+                return Err("link_region did not insert the first estate_map row".to_owned());
+            }
+            Ok(())
+        }
+        .await;
+        pool.close().await;
+        result
+    })
+}
+
+fn prove_insert(
+    dll: &Path,
+    pin: &str,
+    backend: Backend,
+    rust: &str,
+    load_label: &str,
+    store: &str,
+    expected: &StoredEstate,
+) -> Result<(), String> {
+    let estate = expected.clone();
+    block_on(async move {
+        let pool = open_pool(backend, rust).await?;
+        let result = async {
+            wipe(&pool).await?;
+            write_estate(&pool, &estate)
+                .await
+                .map_err(|error| error.to_string())?;
+            let region = region_id()?;
+            link_region(&pool, region, estate.estate_id)
+                .await
+                .map_err(|error| error.to_string())
+        }
+        .await;
+        pool.close().await;
+        result
+    })?;
+    let again = load_pin(dll, load_label, &[load_label, store, REGION, pin], pin)?;
+    if !same_estate(&again, expected) {
+        return Err(format!(
+            "Pin8 did not read the settings row Ferroan inserted\n{again:?}\n{expected:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn block_on<F>(future: F) -> Result<(), String>
+where
+    F: std::future::Future<Output = Result<(), String>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(future)
+}
+
+async fn open_pool(backend: Backend, connection: &str) -> Result<Pool, String> {
+    Pool::open(backend, connection, &["EstateStore"])
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn wipe(pool: &Pool) -> Result<(), String> {
+    for table in ESTATE_TABLES {
+        exec(pool, &format!("DELETE FROM {table}")).await?;
+    }
+    Ok(())
+}
+
+async fn exec(pool: &Pool, sql: &str) -> Result<(), String> {
+    if let Some(sqlite) = pool.sqlite() {
+        sqlx::query(sql)
+            .execute(sqlite)
+            .await
+            .map_err(|error| error.to_string())?;
+    } else if let Some(mysql) = pool.mysql() {
+        sqlx::query(sql)
+            .execute(mysql)
+            .await
+            .map_err(|error| error.to_string())?;
+    } else if let Some(postgres) = pool.postgres() {
+        sqlx::query(sql)
+            .execute(postgres)
+            .await
+            .map_err(|error| error.to_string())?;
+    } else {
+        return Err("the estate store is not open".to_owned());
+    }
+    Ok(())
+}
+
+async fn count_rows(pool: &Pool, table: &str) -> Result<i64, String> {
+    let sql = format!("SELECT COUNT(*) FROM {table}");
+    if let Some(sqlite) = pool.sqlite() {
+        let (count,): (i64,) = sqlx::query_as(&sql)
+            .fetch_one(sqlite)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok(count);
+    }
+    if let Some(mysql) = pool.mysql() {
+        let (count,): (i64,) = sqlx::query_as(&sql)
+            .fetch_one(mysql)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok(count);
+    }
+    if let Some(postgres) = pool.postgres() {
+        let (count,): (i64,) = sqlx::query_as(&sql)
+            .fetch_one(postgres)
+            .await
+            .map_err(|error| error.to_string())?;
+        return Ok(count);
+    }
+    Err("the estate store is not open".to_owned())
 }
 
 fn anchor(estate: &StoredEstate) -> Result<(), String> {
     let region = region_id()?;
     let scalars = estate.estate_id == 120
-        && estate.name == "North Estate"
+        && estate.name == " North Estate "
         && estate.regions == [region]
         && estate.owner == Uuid::from_u128(1)
-        && estate.abuse_email == "abuse@example.com"
+        && estate.abuse_email == " abuse@example.com "
         && estate.parent_estate_id == 7
         && estate.price_per_meter == 3
         && estate.redirect_grid_x == 4
         && estate.redirect_grid_y == 5
         && estate.billable_factor == 1.5
-        && estate.sun_position == 1.25
+        && estate.sun_position == 1.0 / 3.0
         && estate.managers.len() == 2
         && estate.users.len() == 2
         && estate.groups.len() == 2
@@ -388,7 +703,7 @@ impl PinEstate {
             price_per_meter: self.price_per_meter,
             redirect_grid_x: self.redirect_grid_x,
             redirect_grid_y: self.redirect_grid_y,
-            billable_factor: self.billable_factor,
+            billable_factor: self.billable_factor as f32,
             sun_position: self.sun_position,
             allow_landmark: self.allow_landmark,
             allow_parcel_changes: self.allow_parcel_changes,

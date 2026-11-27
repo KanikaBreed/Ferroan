@@ -112,9 +112,9 @@ static class EstateProgram
     // fields off. Store and Load use the private fields.
     static void Fill(EstateSettings settings)
     {
-        settings.EstateName = "North Estate";
+        settings.EstateName = " North Estate ";
         settings.EstateOwner = new UUID("00000000-0000-0000-0000-000000000001");
-        settings.AbuseEmail = "abuse@example.com";
+        settings.AbuseEmail = " abuse@example.com ";
         settings.ParentEstateID = 7;
         settings.PricePerMeter = 3;
         settings.RedirectGridX = 4;
@@ -140,7 +140,7 @@ static class EstateProgram
         settings.AllowEnvironmentOverride = true;
         SetField(settings, "m_UseGlobalTime", true);
         SetField(settings, "m_FixedSun", true);
-        SetField(settings, "m_SunPosition", 1.25d);
+        SetField(settings, "m_SunPosition", 1.0d / 3.0d);
         settings.EstateManagers = new[]
         {
             new UUID("00000000-0000-0000-0000-000000000010"),
@@ -195,10 +195,11 @@ static class EstateProgram
         if (settings == null || settings.EstateID == 0)
             throw new InvalidOperationException("no estate for the region");
         if (settings.EstateID != EstateId
-            || settings.EstateName != "North Estate"
+            || settings.EstateName != " North Estate "
+            || settings.AbuseEmail != " abuse@example.com "
             || settings.UseGlobalTime != true
             || settings.FixedSun != true
-            || settings.SunPosition != 1.25d
+            || settings.SunPosition != (1.0d / 3.0d)
             || settings.BillableFactor != 1.5f
             || settings.ParentEstateID != 7
             || settings.PricePerMeter != 3

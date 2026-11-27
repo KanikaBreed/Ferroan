@@ -71,9 +71,10 @@
 //! harness and it is not part of `cargo xtask check`.
 //!
 //! `estate cross` has Pin8 store one estate on SQLite and on throwaway MySQL
-//! and PostgreSQL containers, Ferroan read it, Ferroan write it back, and Pin8
-//! read that store. The command removes the containers. It does not start a
-//! server or the live harness.
+//! and PostgreSQL containers, Ferroan read it, Ferroan write the settings and
+//! lists and link the region, and Pin8 read that store. The MySQL and
+//! PostgreSQL phases are the evidence for those two backends. The command
+//! removes the containers. It does not start a server or the live harness.
 //!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux

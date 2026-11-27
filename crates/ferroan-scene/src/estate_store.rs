@@ -1,25 +1,101 @@
-// Copyright (c) 2026 Ferroan contributors
+/*
+ * Copyright (c) Contributors, http://opensimulator.org/
+ * See CONTRIBUTORS.TXT for a full list of copyright holders.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *     * Neither the name of the OpenSimulator Project nor the
+ *       names of its contributors may be used to endorse or promote products
+ *       derived from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+// Ported from Source/OpenSim.Data.SQLite/SQLiteEstateData.cs,
+// Source/OpenSim.Data.MySQL/MySQLEstateData.cs,
+// Source/OpenSim.Data.PGSQL/{PGSQLEstateData.cs, PGSQLManager.cs},
+// Source/OpenSim.Framework/{EstateSettings.cs, EstateBan.cs}
+// and Resources/EstateStore.migrations in those three data trees
+// at KanikaBreed/OpenSim-Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Estate settings, the region map and the access lists on SQLite, MySQL and
-//! PostgreSQL.
+//! Estate settings and the access lists on SQLite, MySQL and PostgreSQL.
 //!
 //! `StoreEstateSettings` is `SQLiteEstateData.cs` 230, `MySQLEstateData.cs` 249
 //! and `PGSQLEstateData.cs` 249 at Pin8 `c401bceecd`. Each one rewrites
 //! `estate_settings` and then replaces `estateban`, `estate_managers`,
 //! `estate_users`, `estate_groups`, `estate_allowed_experiences`,
-//! `estate_key_experiences` and `estate_blocked_experiences`. `LinkRegion`
-//! (SQLite 484, MySQL 523, PostgreSQL 545) replaces `estate_map` for one
-//! region. An `EstateID` of 0 is refused: that is the unset field, and
-//! `DoCreate` treats an id below 100 as "assign one". This write stores the
-//! id it is given, including an id below 100.
+//! `estate_key_experiences` and `estate_blocked_experiences`. SQLite and
+//! PostgreSQL only update the settings row. A missing row is reported after
+//! those lists are replaced, and it is not inserted. MySQL uses `REPLACE`.
+//! `LinkRegion` (SQLite 484, MySQL 523, PostgreSQL 545) is [`link_region`]: it
+//! replaces `estate_map` for one region and is not part of the settings write.
+//! An `EstateID` of 0 is refused, and so is an id above `i32::MAX`. An id
+//! below 100 is stored as given. `load_estate` keeps the store's row order.
+//! The unit tests cover SQLite. `cargo xtask estate cross` is the MySQL and
+//! PostgreSQL evidence.
 
 use ferroan_db::Pool;
 use sqlx::QueryBuilder;
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::estate::{EstateError, failure};
+use crate::estate::EstateError;
+
+/// Rows kept from one list, including the regions mapped to one estate.
+const LIST_ROWS: usize = 4096;
+/// One past [`LIST_ROWS`]. A longer result is refused, not truncated.
+const LIST_FETCH: i64 = 4097;
+/// SQLite TEXT cells, and the same size refused on write. MySQL's
+/// `EstateName` is `varchar(64)`, so a name between 65 and 255 bytes is
+/// refused by that column and not by this bound.
+const TEXT_BYTES: i64 = 255;
+const SETTINGS: &str = "estate_settings";
+const COLUMNS: [&str; 28] = [
+    "EstateID",
+    "EstateName",
+    "AllowLandmark",
+    "AllowParcelChanges",
+    "AllowSetHome",
+    "ParentEstateID",
+    "BillableFactor",
+    "PricePerMeter",
+    "RedirectGridX",
+    "RedirectGridY",
+    "UseGlobalTime",
+    "FixedSun",
+    "SunPosition",
+    "AllowVoice",
+    "AllowDirectTeleport",
+    "DenyAnonymous",
+    "DenyIdentified",
+    "DenyTransacted",
+    "AbuseEmailToEstateOwner",
+    "BlockDwell",
+    "EstateSkipScripts",
+    "ResetHomeOnTeleport",
+    "TaxFree",
+    "PublicAccess",
+    "AbuseEmail",
+    "EstateOwner",
+    "DenyMinors",
+    "AllowEnviromentOverride",
+];
 
 /// One `estateban` row. Pin8 stores empty host columns and reads them back as
 /// `0.0.0.0`, so those columns are not part of the estate.
@@ -44,7 +120,7 @@ pub struct StoredEstate {
     pub price_per_meter: i32,
     pub redirect_grid_x: i32,
     pub redirect_grid_y: i32,
-    pub billable_factor: f64,
+    pub billable_factor: f32,
     pub sun_position: f64,
     pub allow_landmark: bool,
     pub allow_parcel_changes: bool,
@@ -73,14 +149,19 @@ pub struct StoredEstate {
     pub bans: Vec<EstateBan>,
 }
 
-/// Write `estate` the way that backend's `StoreEstateSettings` and
-/// `LinkRegion` do. The store must already be at the pinned `EstateStore`
-/// migration. A missing settings row is inserted; a later write updates it
-/// and replaces every list.
+/// Write `estate` the way that backend's `StoreEstateSettings` does. The
+/// store must already be at the pinned `EstateStore` migration. This writes
+/// the settings row and the lists. It does not write `estate_map`; that is
+/// [`link_region`]. SQLite and PostgreSQL only update. A missing settings row
+/// is [`EstateError::Missing`] after the lists are replaced. MySQL uses
+/// `REPLACE`, which inserts when the row is absent.
 pub async fn write_estate(pool: &Pool, estate: &StoredEstate) -> Result<(), EstateError> {
     if estate.estate_id == 0 {
-        return Err(failure("an estate write needs an EstateID"));
+        return Err(EstateError::Refused);
     }
+    estate_i32(estate.estate_id)?;
+    parent_i32(estate.parent_estate_id)?;
+    within_write(estate)?;
     if let Some(sqlite) = pool.sqlite() {
         write_sqlite(sqlite, estate).await
     } else if let Some(mysql) = pool.mysql() {
@@ -88,14 +169,31 @@ pub async fn write_estate(pool: &Pool, estate: &StoredEstate) -> Result<(), Esta
     } else if let Some(postgres) = pool.postgres() {
         write_postgres(postgres, estate).await
     } else {
-        Err(failure(
-            "the estate store is not SQLite, MySQL or PostgreSQL",
-        ))
+        Err(EstateError::Refused)
+    }
+}
+
+/// Replace `estate_map` for `region` the way `LinkRegion` does. `regions` on
+/// [`StoredEstate`] stays the read side.
+pub async fn link_region(pool: &Pool, region: Uuid, estate_id: u32) -> Result<(), EstateError> {
+    if estate_id == 0 {
+        return Err(EstateError::Refused);
+    }
+    let id = estate_i32(estate_id)?;
+    if let Some(sqlite) = pool.sqlite() {
+        link_sqlite(sqlite, region, &estate_id.to_string()).await
+    } else if let Some(mysql) = pool.mysql() {
+        link_mysql(mysql, region, id).await
+    } else if let Some(postgres) = pool.postgres() {
+        link_postgres(postgres, region, id).await
+    } else {
+        Err(EstateError::Refused)
     }
 }
 
 /// The estate mapped to `region`, or `None` when the map has no row.
-/// Lists are ordered by uuid text, then ban time, matching a sorted Pin8 dump.
+/// List order is the order the store returned. A list longer than
+/// [`LIST_ROWS`], or a SQLite TEXT cell longer than [`TEXT_BYTES`], is refused.
 pub async fn load_estate(pool: &Pool, region: Uuid) -> Result<Option<StoredEstate>, EstateError> {
     if let Some(sqlite) = pool.sqlite() {
         load_sqlite(sqlite, region).await
@@ -104,22 +202,66 @@ pub async fn load_estate(pool: &Pool, region: Uuid) -> Result<Option<StoredEstat
     } else if let Some(postgres) = pool.postgres() {
         load_postgres(postgres, region).await
     } else {
-        Err(failure(
-            "the estate store is not SQLite, MySQL or PostgreSQL",
-        ))
+        Err(EstateError::Refused)
     }
 }
 
 fn db(error: sqlx::Error) -> EstateError {
-    failure(error.to_string())
+    EstateError::Database(error)
 }
 
 fn estate_i32(id: u32) -> Result<i32, EstateError> {
-    i32::try_from(id).map_err(|_| failure("EstateID does not fit a signed 32-bit column"))
+    i32::try_from(id).map_err(|_| EstateError::Refused)
 }
 
 fn parent_i32(id: u32) -> Result<i32, EstateError> {
-    i32::try_from(id).map_err(|_| failure("ParentEstateID does not fit a signed 32-bit column"))
+    i32::try_from(id).map_err(|_| EstateError::Refused)
+}
+
+fn within_write(estate: &StoredEstate) -> Result<(), EstateError> {
+    let longest = (estate.name.len() as u64).max(estate.abuse_email.len() as u64);
+    if longest > TEXT_BYTES as u64 {
+        return Err(text_limit(longest));
+    }
+    let lists = [
+        estate.managers.len(),
+        estate.users.len(),
+        estate.groups.len(),
+        estate.allowed_experiences.len(),
+        estate.key_experiences.len(),
+        estate.blocked_experiences.len(),
+        estate.bans.len(),
+    ];
+    if let Some(observed) = lists.into_iter().find(|len| *len > LIST_ROWS) {
+        return Err(list_limit(observed as u64));
+    }
+    Ok(())
+}
+
+fn list_limit(observed: u64) -> EstateError {
+    ferroan_diag::refuse(
+        ferroan_diag::ESTATE_LIST_ROWS,
+        ferroan_diag::Kind::Hard,
+        LIST_ROWS as u64,
+        observed,
+        "estate",
+    );
+    EstateError::Limit(ferroan_diag::ESTATE_LIST_ROWS)
+}
+
+fn text_limit(observed: u64) -> EstateError {
+    ferroan_diag::refuse(
+        ferroan_diag::ESTATE_TEXT_BYTES,
+        ferroan_diag::Kind::Hard,
+        TEXT_BYTES as u64,
+        observed,
+        "estate",
+    );
+    EstateError::Limit(ferroan_diag::ESTATE_TEXT_BYTES)
+}
+
+fn bad(table: &'static str, column: &'static str) -> EstateError {
+    EstateError::BadCell { table, column }
 }
 
 fn uuid_text(id: Uuid) -> String {
@@ -127,10 +269,11 @@ fn uuid_text(id: Uuid) -> String {
 }
 
 async fn write_sqlite(pool: &sqlx::SqlitePool, estate: &StoredEstate) -> Result<(), EstateError> {
-    let id = i64::from(estate.estate_id);
+    let id = i64::from(estate_i32(estate.estate_id)?);
     let parent = i64::from(parent_i32(estate.parent_estate_id)?);
-    // `sqlite3_changes` ignores an UPDATE that stores the same values, so a
-    // second write of an unchanged estate must not fall through to INSERT.
+    // A missing settings row is reported and not inserted. `sqlite3_changes`
+    // counts a matched row even when the stored values do not change, so this
+    // lookup is not a workaround for that count.
     let present = sqlx::query("SELECT 1 FROM estate_settings WHERE EstateID = ?1")
         .bind(id)
         .fetch_optional(pool)
@@ -141,21 +284,6 @@ async fn write_sqlite(pool: &sqlx::SqlitePool, estate: &StoredEstate) -> Result<
         push_sqlite_assignments(&mut update, estate, parent);
         update.push(" WHERE EstateID = ").push_bind(id);
         update.build().execute(pool).await.map_err(db)?;
-    } else {
-        let mut insert = QueryBuilder::new(
-            "INSERT INTO estate_settings (EstateID, EstateName, AllowLandmark, \
-             AllowParcelChanges, AllowSetHome, ParentEstateID, BillableFactor, \
-             PricePerMeter, RedirectGridX, RedirectGridY, UseGlobalTime, FixedSun, \
-             SunPosition, AllowVoice, AllowDirectTeleport, DenyAnonymous, \
-             DenyIdentified, DenyTransacted, AbuseEmailToEstateOwner, BlockDwell, \
-             EstateSkipScripts, ResetHomeOnTeleport, TaxFree, PublicAccess, \
-             AbuseEmail, EstateOwner, DenyMinors, AllowEnviromentOverride) VALUES (",
-        );
-        insert.push_bind(id);
-        insert.push(", ");
-        push_sqlite_values(&mut insert, estate, parent);
-        insert.push(")");
-        insert.build().execute(pool).await.map_err(db)?;
     }
     let id_text = estate.estate_id.to_string();
     save_sqlite_bans(pool, &id_text, &estate.bans).await?;
@@ -183,8 +311,8 @@ async fn write_sqlite(pool: &sqlx::SqlitePool, estate: &StoredEstate) -> Result<
         &estate.blocked_experiences,
     )
     .await?;
-    for region in &estate.regions {
-        link_sqlite(pool, *region, &id_text).await?;
+    if present.is_none() {
+        return Err(EstateError::Missing);
     }
     Ok(())
 }
@@ -206,7 +334,7 @@ fn push_sqlite_assignments(
         .push(", ParentEstateID = ")
         .push_bind(parent)
         .push(", BillableFactor = ")
-        .push_bind(estate.billable_factor)
+        .push_bind(f64::from(estate.billable_factor))
         .push(", PricePerMeter = ")
         .push_bind(i64::from(estate.price_per_meter))
         .push(", RedirectGridX = ")
@@ -248,67 +376,6 @@ fn push_sqlite_assignments(
         .push(", DenyMinors = ")
         .push_bind(i64::from(estate.deny_minors))
         .push(", AllowEnviromentOverride = ")
-        .push_bind(i64::from(estate.allow_environment_override));
-}
-
-fn push_sqlite_values(
-    query: &mut QueryBuilder<'_, sqlx::Sqlite>,
-    estate: &StoredEstate,
-    parent: i64,
-) {
-    query
-        .push_bind(estate.name.clone())
-        .push(", ")
-        .push_bind(i64::from(estate.allow_landmark))
-        .push(", ")
-        .push_bind(i64::from(estate.allow_parcel_changes))
-        .push(", ")
-        .push_bind(i64::from(estate.allow_set_home))
-        .push(", ")
-        .push_bind(parent)
-        .push(", ")
-        .push_bind(estate.billable_factor)
-        .push(", ")
-        .push_bind(i64::from(estate.price_per_meter))
-        .push(", ")
-        .push_bind(i64::from(estate.redirect_grid_x))
-        .push(", ")
-        .push_bind(i64::from(estate.redirect_grid_y))
-        .push(", ")
-        .push_bind(i64::from(estate.use_global_time))
-        .push(", ")
-        .push_bind(i64::from(estate.fixed_sun))
-        .push(", ")
-        .push_bind(estate.sun_position)
-        .push(", ")
-        .push_bind(i64::from(estate.allow_voice))
-        .push(", ")
-        .push_bind(i64::from(estate.allow_direct_teleport))
-        .push(", ")
-        .push_bind(i64::from(estate.deny_anonymous))
-        .push(", ")
-        .push_bind(i64::from(estate.deny_identified))
-        .push(", ")
-        .push_bind(i64::from(estate.deny_transacted))
-        .push(", ")
-        .push_bind(i64::from(estate.abuse_email_to_estate_owner))
-        .push(", ")
-        .push_bind(i64::from(estate.block_dwell))
-        .push(", ")
-        .push_bind(i64::from(estate.estate_skip_scripts))
-        .push(", ")
-        .push_bind(i64::from(estate.reset_home_on_teleport))
-        .push(", ")
-        .push_bind(i64::from(estate.tax_free))
-        .push(", ")
-        .push_bind(i64::from(estate.public_access))
-        .push(", ")
-        .push_bind(estate.abuse_email.clone())
-        .push(", ")
-        .push_bind(uuid_text(estate.owner))
-        .push(", ")
-        .push_bind(i64::from(estate.deny_minors))
-        .push(", ")
         .push_bind(i64::from(estate.allow_environment_override));
 }
 
@@ -386,7 +453,7 @@ async fn link_sqlite(
         .map_err(db)?
         .rows_affected();
     if inserted == 0 {
-        return Err(failure("estate_map insert did not write a row"));
+        return Err(EstateError::Refused);
     }
     tx.commit().await.map_err(db)?;
     Ok(())
@@ -428,9 +495,6 @@ async fn write_mysql(pool: &sqlx::MySqlPool, estate: &StoredEstate) -> Result<()
         &estate.blocked_experiences,
     )
     .await?;
-    for region in &estate.regions {
-        link_mysql(pool, *region, id).await?;
-    }
     Ok(())
 }
 
@@ -450,7 +514,7 @@ fn push_mysql_values(
         .push(", ")
         .push_bind(parent)
         .push(", ")
-        .push_bind(estate.billable_factor)
+        .push_bind(f64::from(estate.billable_factor))
         .push(", ")
         .push_bind(estate.price_per_meter)
         .push(", ")
@@ -567,7 +631,7 @@ async fn link_mysql(
         .map_err(db)?
         .rows_affected();
     if inserted == 0 {
-        return Err(failure("estate_map insert did not write a row"));
+        return Err(EstateError::Refused);
     }
     tx.commit().await.map_err(db)?;
     Ok(())
@@ -586,22 +650,6 @@ async fn write_postgres(pool: &sqlx::PgPool, estate: &StoredEstate) -> Result<()
         push_postgres_assignments(&mut update, estate, parent);
         update.push(" WHERE \"EstateID\" = ").push_bind(id);
         update.build().execute(pool).await.map_err(db)?;
-    } else {
-        let mut insert = QueryBuilder::new(
-            "INSERT INTO estate_settings (\"EstateID\", \"EstateName\", \"AllowLandmark\", \
-             \"AllowParcelChanges\", \"AllowSetHome\", \"ParentEstateID\", \"BillableFactor\", \
-             \"PricePerMeter\", \"RedirectGridX\", \"RedirectGridY\", \"UseGlobalTime\", \
-             \"FixedSun\", \"SunPosition\", \"AllowVoice\", \"AllowDirectTeleport\", \
-             \"DenyAnonymous\", \"DenyIdentified\", \"DenyTransacted\", \
-             \"AbuseEmailToEstateOwner\", \"BlockDwell\", \"EstateSkipScripts\", \
-             \"ResetHomeOnTeleport\", \"TaxFree\", \"PublicAccess\", \"AbuseEmail\", \
-             \"EstateOwner\", \"DenyMinors\", \"AllowEnviromentOverride\") VALUES (",
-        );
-        insert.push_bind(id);
-        insert.push(", ");
-        push_postgres_values(&mut insert, estate, parent);
-        insert.push(")");
-        insert.build().execute(pool).await.map_err(db)?;
     }
     save_postgres_bans(pool, id, &estate.bans).await?;
     save_postgres_ids(pool, "estate_managers", id, &estate.managers).await?;
@@ -622,8 +670,8 @@ async fn write_postgres(pool: &sqlx::PgPool, estate: &StoredEstate) -> Result<()
         &estate.blocked_experiences,
     )
     .await?;
-    for region in &estate.regions {
-        link_postgres(pool, *region, id).await?;
+    if present.is_none() {
+        return Err(EstateError::Missing);
     }
     Ok(())
 }
@@ -645,7 +693,7 @@ fn push_postgres_assignments(
         .push(", \"ParentEstateID\" = ")
         .push_bind(parent)
         .push(", \"BillableFactor\" = ")
-        .push_bind(estate.billable_factor)
+        .push_bind(f64::from(estate.billable_factor))
         .push(", \"PricePerMeter\" = ")
         .push_bind(estate.price_per_meter)
         .push(", \"RedirectGridX\" = ")
@@ -687,67 +735,6 @@ fn push_postgres_assignments(
         .push(", \"DenyMinors\" = ")
         .push_bind(estate.deny_minors)
         .push(", \"AllowEnviromentOverride\" = ")
-        .push_bind(estate.allow_environment_override);
-}
-
-fn push_postgres_values(
-    query: &mut QueryBuilder<'_, sqlx::Postgres>,
-    estate: &StoredEstate,
-    parent: i32,
-) {
-    query
-        .push_bind(estate.name.clone())
-        .push(", ")
-        .push_bind(estate.allow_landmark)
-        .push(", ")
-        .push_bind(estate.allow_parcel_changes)
-        .push(", ")
-        .push_bind(estate.allow_set_home)
-        .push(", ")
-        .push_bind(parent)
-        .push(", ")
-        .push_bind(estate.billable_factor)
-        .push(", ")
-        .push_bind(estate.price_per_meter)
-        .push(", ")
-        .push_bind(estate.redirect_grid_x)
-        .push(", ")
-        .push_bind(estate.redirect_grid_y)
-        .push(", ")
-        .push_bind(estate.use_global_time)
-        .push(", ")
-        .push_bind(estate.fixed_sun)
-        .push(", ")
-        .push_bind(estate.sun_position)
-        .push(", ")
-        .push_bind(estate.allow_voice)
-        .push(", ")
-        .push_bind(estate.allow_direct_teleport)
-        .push(", ")
-        .push_bind(estate.deny_anonymous)
-        .push(", ")
-        .push_bind(estate.deny_identified)
-        .push(", ")
-        .push_bind(estate.deny_transacted)
-        .push(", ")
-        .push_bind(estate.abuse_email_to_estate_owner)
-        .push(", ")
-        .push_bind(estate.block_dwell)
-        .push(", ")
-        .push_bind(estate.estate_skip_scripts)
-        .push(", ")
-        .push_bind(estate.reset_home_on_teleport)
-        .push(", ")
-        .push_bind(estate.tax_free)
-        .push(", ")
-        .push_bind(estate.public_access)
-        .push(", ")
-        .push_bind(estate.abuse_email.clone())
-        .push(", ")
-        .push_bind(estate.owner)
-        .push(", ")
-        .push_bind(estate.deny_minors)
-        .push(", ")
         .push_bind(estate.allow_environment_override);
 }
 
@@ -822,7 +809,7 @@ async fn link_postgres(
             .map_err(db)?
             .rows_affected();
     if inserted == 0 {
-        return Err(failure("estate_map insert did not write a row"));
+        return Err(EstateError::Refused);
     }
     tx.commit().await.map_err(db)?;
     Ok(())
@@ -832,10 +819,10 @@ const SQLITE_SELECT: &str = "SELECT \
     CAST(s.EstateID AS TEXT), CAST(s.EstateName AS TEXT), \
     CAST(s.AllowLandmark AS TEXT), CAST(s.AllowParcelChanges AS TEXT), \
     CAST(s.AllowSetHome AS TEXT), CAST(s.ParentEstateID AS TEXT), \
-    CAST(s.BillableFactor AS TEXT), CAST(s.PricePerMeter AS TEXT), \
+    s.BillableFactor, CAST(s.PricePerMeter AS TEXT), \
     CAST(s.RedirectGridX AS TEXT), CAST(s.RedirectGridY AS TEXT), \
     CAST(s.UseGlobalTime AS TEXT), CAST(s.FixedSun AS TEXT), \
-    CAST(s.SunPosition AS TEXT), CAST(s.AllowVoice AS TEXT), \
+    s.SunPosition, CAST(s.AllowVoice AS TEXT), \
     CAST(s.AllowDirectTeleport AS TEXT), CAST(s.DenyAnonymous AS TEXT), \
     CAST(s.DenyIdentified AS TEXT), CAST(s.DenyTransacted AS TEXT), \
     CAST(s.AbuseEmailToEstateOwner AS TEXT), CAST(s.BlockDwell AS TEXT), \
@@ -851,6 +838,7 @@ async fn load_sqlite(
     pool: &sqlx::SqlitePool,
     region: Uuid,
 ) -> Result<Option<StoredEstate>, EstateError> {
+    sqlite_settings_text(pool, region).await?;
     let row = sqlx::query(SQLITE_SELECT)
         .bind(uuid_text(region))
         .fetch_optional(pool)
@@ -859,80 +847,104 @@ async fn load_sqlite(
     let Some(row) = row else {
         return Ok(None);
     };
-    let cells = sqlite_cells(&row)?;
-    let id = parse_i32(&cells[0])?;
+    let (cells, billable, sun) = sqlite_cells(&row)?;
+    let id = parse_i32(&cells[0], SETTINGS, COLUMNS[0])?;
     finish(
         cells,
         EstateLists {
-            regions: read_sqlite_ids(
-                pool,
-                "SELECT CAST(RegionID AS TEXT) AS id FROM estate_map WHERE EstateID = ?1",
-                id,
-            )
-            .await?,
-            managers: read_sqlite_ids(
-                pool,
-                "SELECT CAST(uuid AS TEXT) AS id FROM estate_managers WHERE EstateID = ?1",
-                id,
-            )
-            .await?,
-            users: read_sqlite_ids(
-                pool,
-                "SELECT CAST(uuid AS TEXT) AS id FROM estate_users WHERE EstateID = ?1",
-                id,
-            )
-            .await?,
-            groups: read_sqlite_ids(
-                pool,
-                "SELECT CAST(uuid AS TEXT) AS id FROM estate_groups WHERE EstateID = ?1",
-                id,
-            )
-            .await?,
-            allowed: read_sqlite_ids(
-                pool,
-                "SELECT CAST(uuid AS TEXT) AS id FROM estate_allowed_experiences WHERE EstateID = ?1",
-                id,
-            )
-            .await?,
-            keys: read_sqlite_ids(
-                pool,
-                "SELECT CAST(uuid AS TEXT) AS id FROM estate_key_experiences WHERE EstateID = ?1",
-                id,
-            )
-            .await?,
-            blocked: read_sqlite_ids(
-                pool,
-                "SELECT CAST(uuid AS TEXT) AS id FROM estate_blocked_experiences WHERE EstateID = ?1",
-                id,
-            )
-            .await?,
+            regions: read_sqlite_ids(pool, "estate_map", "RegionID", id).await?,
+            managers: read_sqlite_ids(pool, "estate_managers", "uuid", id).await?,
+            users: read_sqlite_ids(pool, "estate_users", "uuid", id).await?,
+            groups: read_sqlite_ids(pool, "estate_groups", "uuid", id).await?,
+            allowed: read_sqlite_ids(pool, "estate_allowed_experiences", "uuid", id).await?,
+            keys: read_sqlite_ids(pool, "estate_key_experiences", "uuid", id).await?,
+            blocked: read_sqlite_ids(pool, "estate_blocked_experiences", "uuid", id).await?,
             bans: read_sqlite_bans(pool, id).await?,
         },
+        Some((billable, sun)),
     )
     .map(Some)
 }
 
-fn sqlite_cells(row: &sqlx::sqlite::SqliteRow) -> Result<[String; 28], EstateError> {
+async fn sqlite_settings_text(pool: &sqlx::SqlitePool, region: Uuid) -> Result<(), EstateError> {
+    let row: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT coalesce(length(CAST(s.EstateName AS BLOB)),0), \
+         coalesce(length(CAST(s.AbuseEmail AS BLOB)),0), \
+         coalesce(length(CAST(s.EstateOwner AS BLOB)),0) \
+         FROM estate_map AS m \
+         LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID \
+         WHERE s.EstateID IS NOT NULL AND m.RegionID = ?1",
+    )
+    .bind(uuid_text(region))
+    .fetch_optional(pool)
+    .await
+    .map_err(db)?;
+    if let Some((name, email, owner)) = row {
+        let longest = name.max(email).max(owner);
+        if longest > TEXT_BYTES {
+            return Err(text_limit(longest as u64));
+        }
+    }
+    Ok(())
+}
+
+async fn sqlite_column_bytes(
+    pool: &sqlx::SqlitePool,
+    table: &'static str,
+    column: &'static str,
+    estate_id: i64,
+) -> Result<(), EstateError> {
+    let sql = format!(
+        "SELECT coalesce(max(length(CAST({column} AS BLOB))),0) FROM {table} WHERE EstateID = ?1"
+    );
+    let (longest,): (i64,) = sqlx::query_as(&sql)
+        .bind(estate_id)
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
+    if longest > TEXT_BYTES {
+        return Err(text_limit(longest as u64));
+    }
+    Ok(())
+}
+
+fn sqlite_cells(row: &sqlx::sqlite::SqliteRow) -> Result<([String; 28], f64, f64), EstateError> {
     let mut cells = std::array::from_fn(|_| String::new());
     for (index, cell) in cells.iter_mut().enumerate() {
-        let value: Option<String> = row.try_get(index).map_err(db)?;
+        if index == 6 || index == 12 {
+            continue;
+        }
+        let value: Option<String> = row
+            .try_get(index)
+            .map_err(|_| bad(SETTINGS, COLUMNS[index]))?;
         *cell = value.unwrap_or_default();
     }
-    Ok(cells)
+    let billable: f64 = row.try_get(6).map_err(|_| bad(SETTINGS, COLUMNS[6]))?;
+    let sun: f64 = row.try_get(12).map_err(|_| bad(SETTINGS, COLUMNS[12]))?;
+    Ok((cells, billable, sun))
 }
 
 async fn read_sqlite_ids(
     pool: &sqlx::SqlitePool,
-    sql: &str,
+    table: &'static str,
+    column: &'static str,
     estate_id: i32,
 ) -> Result<Vec<Uuid>, EstateError> {
-    let rows: Vec<(Option<String>,)> = sqlx::query_as(sql)
-        .bind(i64::from(estate_id))
+    let id = i64::from(estate_id);
+    sqlite_column_bytes(pool, table, column, id).await?;
+    let sql = format!(
+        "SELECT CAST({column} AS TEXT) AS id FROM {table} WHERE EstateID = ?1 LIMIT {LIST_FETCH}"
+    );
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&sql)
+        .bind(id)
         .fetch_all(pool)
         .await
         .map_err(db)?;
+    if rows.len() > LIST_ROWS {
+        return Err(list_limit(rows.len() as u64));
+    }
     rows.into_iter()
-        .map(|(text,)| parse_uuid(text.as_deref().unwrap_or_default()))
+        .map(|(text,)| parse_uuid(text.as_deref().unwrap_or_default(), table, column))
         .collect()
 }
 
@@ -940,20 +952,34 @@ async fn read_sqlite_bans(
     pool: &sqlx::SqlitePool,
     estate_id: i32,
 ) -> Result<Vec<EstateBan>, EstateError> {
-    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let id = i64::from(estate_id);
+    sqlite_column_bytes(pool, "estateban", "bannedUUID", id).await?;
+    sqlite_column_bytes(pool, "estateban", "banningUUID", id).await?;
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!(
         "SELECT CAST(bannedUUID AS TEXT), CAST(banningUUID AS TEXT), CAST(banTime AS TEXT) \
-         FROM estateban WHERE EstateID = ?1",
-    )
-    .bind(i64::from(estate_id))
+         FROM estateban WHERE EstateID = ?1 LIMIT {LIST_FETCH}"
+    ))
+    .bind(id)
     .fetch_all(pool)
     .await
     .map_err(db)?;
+    if rows.len() > LIST_ROWS {
+        return Err(list_limit(rows.len() as u64));
+    }
     rows.into_iter()
         .map(|(banned, banner, time)| {
             Ok(EstateBan {
-                banned: parse_uuid(banned.as_deref().unwrap_or_default())?,
-                banner: parse_uuid(banner.as_deref().unwrap_or_default())?,
-                time: parse_i32(time.as_deref().unwrap_or_default())?,
+                banned: parse_uuid(
+                    banned.as_deref().unwrap_or_default(),
+                    "estateban",
+                    "bannedUUID",
+                )?,
+                banner: parse_uuid(
+                    banner.as_deref().unwrap_or_default(),
+                    "estateban",
+                    "banningUUID",
+                )?,
+                time: parse_i32(time.as_deref().unwrap_or_default(), "estateban", "banTime")?,
             })
         })
         .collect()
@@ -991,103 +1017,58 @@ async fn load_mysql(
         return Ok(None);
     };
     let cells = mysql_cells(&row)?;
-    let id = parse_i32(&cells[0])?;
+    let id = parse_i32(&cells[0], SETTINGS, COLUMNS[0])?;
     finish(
         cells,
         EstateLists {
-            regions: read_mysql_ids(
-                pool,
-                "SELECT CAST(RegionID AS CHAR) AS id FROM estate_map WHERE EstateID = ?",
-                id,
-            )
-            .await?,
-            managers: read_mysql_ids(
-                pool,
-                "SELECT CAST(uuid AS CHAR) AS id FROM estate_managers WHERE EstateID = ?",
-                id,
-            )
-            .await?,
-            users: read_mysql_ids(
-                pool,
-                "SELECT CAST(uuid AS CHAR) AS id FROM estate_users WHERE EstateID = ?",
-                id,
-            )
-            .await?,
-            groups: read_mysql_ids(
-                pool,
-                "SELECT CAST(uuid AS CHAR) AS id FROM estate_groups WHERE EstateID = ?",
-                id,
-            )
-            .await?,
-            allowed: read_mysql_ids(
-                pool,
-                "SELECT CAST(uuid AS CHAR) AS id FROM estate_allowed_experiences WHERE EstateID = ?",
-                id,
-            )
-            .await?,
-            keys: read_mysql_ids(
-                pool,
-                "SELECT CAST(uuid AS CHAR) AS id FROM estate_key_experiences WHERE EstateID = ?",
-                id,
-            )
-            .await?,
-            blocked: read_mysql_ids(
-                pool,
-                "SELECT CAST(uuid AS CHAR) AS id FROM estate_blocked_experiences WHERE EstateID = ?",
-                id,
-            )
-            .await?,
+            regions: read_mysql_ids(pool, "estate_map", "RegionID", id).await?,
+            managers: read_mysql_ids(pool, "estate_managers", "uuid", id).await?,
+            users: read_mysql_ids(pool, "estate_users", "uuid", id).await?,
+            groups: read_mysql_ids(pool, "estate_groups", "uuid", id).await?,
+            allowed: read_mysql_ids(pool, "estate_allowed_experiences", "uuid", id).await?,
+            keys: read_mysql_ids(pool, "estate_key_experiences", "uuid", id).await?,
+            blocked: read_mysql_ids(pool, "estate_blocked_experiences", "uuid", id).await?,
             bans: read_mysql_bans(pool, id).await?,
         },
+        None,
     )
     .map(Some)
 }
 
 fn mysql_cells(row: &sqlx::mysql::MySqlRow) -> Result<[String; 28], EstateError> {
-    let mut cells = std::array::from_fn(|_| String::new());
-    for (index, cell) in cells.iter_mut().enumerate() {
-        let value: Option<String> = row.try_get(index).map_err(db)?;
-        *cell = value.unwrap_or_default();
-    }
-    Ok(cells)
+    text_cells(|index| row.try_get(index))
 }
 
 async fn read_mysql_ids(
     pool: &sqlx::MySqlPool,
-    sql: &str,
+    table: &'static str,
+    column: &'static str,
     estate_id: i32,
 ) -> Result<Vec<Uuid>, EstateError> {
-    let rows: Vec<(Option<String>,)> = sqlx::query_as(sql)
+    let sql = format!(
+        "SELECT CAST({column} AS CHAR) AS id FROM {table} WHERE EstateID = ? LIMIT {LIST_FETCH}"
+    );
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&sql)
         .bind(estate_id)
         .fetch_all(pool)
         .await
         .map_err(db)?;
-    rows.into_iter()
-        .map(|(text,)| parse_uuid(text.as_deref().unwrap_or_default()))
-        .collect()
+    bounded_ids(rows, table, column)
 }
 
 async fn read_mysql_bans(
     pool: &sqlx::MySqlPool,
     estate_id: i32,
 ) -> Result<Vec<EstateBan>, EstateError> {
-    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!(
         "SELECT CAST(bannedUUID AS CHAR), CAST(banningUUID AS CHAR), CAST(banTime AS CHAR) \
-         FROM estateban WHERE EstateID = ?",
-    )
+         FROM estateban WHERE EstateID = ? LIMIT {LIST_FETCH}"
+    ))
     .bind(estate_id)
     .fetch_all(pool)
     .await
     .map_err(db)?;
-    rows.into_iter()
-        .map(|(banned, banner, time)| {
-            Ok(EstateBan {
-                banned: parse_uuid(banned.as_deref().unwrap_or_default())?,
-                banner: parse_uuid(banner.as_deref().unwrap_or_default())?,
-                time: parse_i32(time.as_deref().unwrap_or_default())?,
-            })
-        })
-        .collect()
+    bounded_bans(rows)
 }
 
 const POSTGRES_SELECT: &str = "SELECT \
@@ -1122,100 +1103,104 @@ async fn load_postgres(
         return Ok(None);
     };
     let cells = postgres_cells(&row)?;
-    let id = parse_i32(&cells[0])?;
+    let id = parse_i32(&cells[0], SETTINGS, COLUMNS[0])?;
     finish(
         cells,
         EstateLists {
-            regions: read_postgres_ids(
-                pool,
-                "SELECT \"RegionID\"::text AS id FROM estate_map WHERE \"EstateID\" = $1",
-                id,
-            )
-            .await?,
-            managers: read_postgres_ids(
-                pool,
-                "SELECT uuid::text AS id FROM estate_managers WHERE \"EstateID\" = $1",
-                id,
-            )
-            .await?,
-            users: read_postgres_ids(
-                pool,
-                "SELECT uuid::text AS id FROM estate_users WHERE \"EstateID\" = $1",
-                id,
-            )
-            .await?,
-            groups: read_postgres_ids(
-                pool,
-                "SELECT uuid::text AS id FROM estate_groups WHERE \"EstateID\" = $1",
-                id,
-            )
-            .await?,
-            allowed: read_postgres_ids(
-                pool,
-                "SELECT uuid::text AS id FROM estate_allowed_experiences WHERE \"EstateID\" = $1",
-                id,
-            )
-            .await?,
-            keys: read_postgres_ids(
-                pool,
-                "SELECT uuid::text AS id FROM estate_key_experiences WHERE \"EstateID\" = $1",
-                id,
-            )
-            .await?,
-            blocked: read_postgres_ids(
-                pool,
-                "SELECT uuid::text AS id FROM estate_blocked_experiences WHERE \"EstateID\" = $1",
-                id,
-            )
-            .await?,
+            regions: read_postgres_ids(pool, "estate_map", "RegionID", id).await?,
+            managers: read_postgres_ids(pool, "estate_managers", "uuid", id).await?,
+            users: read_postgres_ids(pool, "estate_users", "uuid", id).await?,
+            groups: read_postgres_ids(pool, "estate_groups", "uuid", id).await?,
+            allowed: read_postgres_ids(pool, "estate_allowed_experiences", "uuid", id).await?,
+            keys: read_postgres_ids(pool, "estate_key_experiences", "uuid", id).await?,
+            blocked: read_postgres_ids(pool, "estate_blocked_experiences", "uuid", id).await?,
             bans: read_postgres_bans(pool, id).await?,
         },
+        None,
     )
     .map(Some)
 }
 
 fn postgres_cells(row: &sqlx::postgres::PgRow) -> Result<[String; 28], EstateError> {
-    let mut cells = std::array::from_fn(|_| String::new());
-    for (index, cell) in cells.iter_mut().enumerate() {
-        let value: Option<String> = row.try_get(index).map_err(db)?;
-        *cell = value.unwrap_or_default();
-    }
-    Ok(cells)
+    text_cells(|index| row.try_get(index))
 }
 
 async fn read_postgres_ids(
     pool: &sqlx::PgPool,
-    sql: &str,
+    table: &'static str,
+    column: &'static str,
     estate_id: i32,
 ) -> Result<Vec<Uuid>, EstateError> {
-    let rows: Vec<(Option<String>,)> = sqlx::query_as(sql)
+    let sql = format!(
+        "SELECT \"{column}\"::text AS id FROM {table} WHERE \"EstateID\" = $1 LIMIT {LIST_FETCH}"
+    );
+    let rows: Vec<(Option<String>,)> = sqlx::query_as(&sql)
         .bind(estate_id)
         .fetch_all(pool)
         .await
         .map_err(db)?;
-    rows.into_iter()
-        .map(|(text,)| parse_uuid(text.as_deref().unwrap_or_default()))
-        .collect()
+    bounded_ids(rows, table, column)
 }
 
 async fn read_postgres_bans(
     pool: &sqlx::PgPool,
     estate_id: i32,
 ) -> Result<Vec<EstateBan>, EstateError> {
-    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(&format!(
         "SELECT \"bannedUUID\"::text, \"banningUUID\"::text, \"banTime\"::text \
-         FROM estateban WHERE \"EstateID\" = $1",
-    )
+         FROM estateban WHERE \"EstateID\" = $1 LIMIT {LIST_FETCH}"
+    ))
     .bind(estate_id)
     .fetch_all(pool)
     .await
     .map_err(db)?;
+    bounded_bans(rows)
+}
+
+fn text_cells(
+    get: impl Fn(usize) -> Result<Option<String>, sqlx::Error>,
+) -> Result<[String; 28], EstateError> {
+    let mut cells = std::array::from_fn(|_| String::new());
+    for (index, cell) in cells.iter_mut().enumerate() {
+        let value = get(index).map_err(|_| bad(SETTINGS, COLUMNS[index]))?;
+        *cell = value.unwrap_or_default();
+    }
+    Ok(cells)
+}
+
+fn bounded_ids(
+    rows: Vec<(Option<String>,)>,
+    table: &'static str,
+    column: &'static str,
+) -> Result<Vec<Uuid>, EstateError> {
+    if rows.len() > LIST_ROWS {
+        return Err(list_limit(rows.len() as u64));
+    }
+    rows.into_iter()
+        .map(|(text,)| parse_uuid(text.as_deref().unwrap_or_default(), table, column))
+        .collect()
+}
+
+fn bounded_bans(
+    rows: Vec<(Option<String>, Option<String>, Option<String>)>,
+) -> Result<Vec<EstateBan>, EstateError> {
+    if rows.len() > LIST_ROWS {
+        return Err(list_limit(rows.len() as u64));
+    }
     rows.into_iter()
         .map(|(banned, banner, time)| {
             Ok(EstateBan {
-                banned: parse_uuid(banned.as_deref().unwrap_or_default())?,
-                banner: parse_uuid(banner.as_deref().unwrap_or_default())?,
-                time: parse_i32(time.as_deref().unwrap_or_default())?,
+                banned: parse_uuid(
+                    banned.as_deref().unwrap_or_default(),
+                    "estateban",
+                    "bannedUUID",
+                )?,
+                banner: parse_uuid(
+                    banner.as_deref().unwrap_or_default(),
+                    "estateban",
+                    "banningUUID",
+                )?,
+                time: parse_i32(time.as_deref().unwrap_or_default(), "estateban", "banTime")?,
             })
         })
         .collect()
@@ -1232,110 +1217,103 @@ struct EstateLists {
     bans: Vec<EstateBan>,
 }
 
-fn finish(cells: [String; 28], lists: EstateLists) -> Result<StoredEstate, EstateError> {
-    let EstateLists {
-        mut regions,
-        mut managers,
-        mut users,
-        mut groups,
-        mut allowed,
-        mut keys,
-        mut blocked,
-        mut bans,
-    } = lists;
-    sort_ids(&mut regions);
-    sort_ids(&mut managers);
-    sort_ids(&mut users);
-    sort_ids(&mut groups);
-    sort_ids(&mut allowed);
-    sort_ids(&mut keys);
-    sort_ids(&mut blocked);
-    bans.sort_by(|left, right| {
-        uuid_text(left.banned)
-            .cmp(&uuid_text(right.banned))
-            .then(left.time.cmp(&right.time))
-            .then(uuid_text(left.banner).cmp(&uuid_text(right.banner)))
-    });
+fn finish(
+    cells: [String; 28],
+    lists: EstateLists,
+    reals: Option<(f64, f64)>,
+) -> Result<StoredEstate, EstateError> {
+    let (billable, sun) = match reals {
+        Some((billable, sun)) => (f32_factor(billable)?, finite_sun(sun)?),
+        None => (
+            f32_factor(parse_f64(&cells[6], SETTINGS, COLUMNS[6])?)?,
+            finite_sun(parse_f64(&cells[12], SETTINGS, COLUMNS[12])?)?,
+        ),
+    };
+    let column = |index: usize| COLUMNS[index];
     Ok(StoredEstate {
-        estate_id: parse_u32(&cells[0])?,
-        regions,
-        name: cells[1].trim().to_owned(),
-        allow_landmark: flag(&cells[2])?,
-        allow_parcel_changes: flag(&cells[3])?,
-        allow_set_home: flag(&cells[4])?,
-        parent_estate_id: parse_u32(&cells[5])?,
-        billable_factor: parse_f64(&cells[6])?,
-        price_per_meter: parse_i32(&cells[7])?,
-        redirect_grid_x: parse_i32(&cells[8])?,
-        redirect_grid_y: parse_i32(&cells[9])?,
-        use_global_time: flag(&cells[10])?,
-        fixed_sun: flag(&cells[11])?,
-        sun_position: parse_f64(&cells[12])?,
-        allow_voice: flag(&cells[13])?,
-        allow_direct_teleport: flag(&cells[14])?,
-        deny_anonymous: flag(&cells[15])?,
-        deny_identified: flag(&cells[16])?,
-        deny_transacted: flag(&cells[17])?,
-        abuse_email_to_estate_owner: flag(&cells[18])?,
-        block_dwell: flag(&cells[19])?,
-        estate_skip_scripts: flag(&cells[20])?,
-        reset_home_on_teleport: flag(&cells[21])?,
-        tax_free: flag(&cells[22])?,
-        public_access: flag(&cells[23])?,
-        abuse_email: cells[24].trim().to_owned(),
-        owner: parse_uuid(&cells[25])?,
-        deny_minors: flag(&cells[26])?,
-        allow_environment_override: flag(&cells[27])?,
-        managers,
-        users,
-        groups,
-        allowed_experiences: allowed,
-        key_experiences: keys,
-        blocked_experiences: blocked,
-        bans,
+        estate_id: parse_u32(&cells[0], SETTINGS, column(0))?,
+        regions: lists.regions,
+        name: cells[1].clone(),
+        allow_landmark: flag(&cells[2], SETTINGS, column(2))?,
+        allow_parcel_changes: flag(&cells[3], SETTINGS, column(3))?,
+        allow_set_home: flag(&cells[4], SETTINGS, column(4))?,
+        parent_estate_id: parse_u32(&cells[5], SETTINGS, column(5))?,
+        billable_factor: billable,
+        price_per_meter: parse_i32(&cells[7], SETTINGS, column(7))?,
+        redirect_grid_x: parse_i32(&cells[8], SETTINGS, column(8))?,
+        redirect_grid_y: parse_i32(&cells[9], SETTINGS, column(9))?,
+        use_global_time: flag(&cells[10], SETTINGS, column(10))?,
+        fixed_sun: flag(&cells[11], SETTINGS, column(11))?,
+        sun_position: sun,
+        allow_voice: flag(&cells[13], SETTINGS, column(13))?,
+        allow_direct_teleport: flag(&cells[14], SETTINGS, column(14))?,
+        deny_anonymous: flag(&cells[15], SETTINGS, column(15))?,
+        deny_identified: flag(&cells[16], SETTINGS, column(16))?,
+        deny_transacted: flag(&cells[17], SETTINGS, column(17))?,
+        abuse_email_to_estate_owner: flag(&cells[18], SETTINGS, column(18))?,
+        block_dwell: flag(&cells[19], SETTINGS, column(19))?,
+        estate_skip_scripts: flag(&cells[20], SETTINGS, column(20))?,
+        reset_home_on_teleport: flag(&cells[21], SETTINGS, column(21))?,
+        tax_free: flag(&cells[22], SETTINGS, column(22))?,
+        public_access: flag(&cells[23], SETTINGS, column(23))?,
+        abuse_email: cells[24].clone(),
+        owner: parse_uuid(&cells[25], SETTINGS, column(25))?,
+        deny_minors: flag(&cells[26], SETTINGS, column(26))?,
+        allow_environment_override: flag(&cells[27], SETTINGS, column(27))?,
+        managers: lists.managers,
+        users: lists.users,
+        groups: lists.groups,
+        allowed_experiences: lists.allowed,
+        key_experiences: lists.keys,
+        blocked_experiences: lists.blocked,
+        bans: lists.bans,
     })
 }
 
-fn sort_ids(ids: &mut [Uuid]) {
-    ids.sort_by_key(|id| uuid_text(*id));
-}
-
-fn flag(text: &str) -> Result<bool, EstateError> {
-    match text.trim().to_ascii_lowercase().as_str() {
-        "1" | "t" | "true" => Ok(true),
-        "0" | "f" | "false" => Ok(false),
-        other => Err(failure(format!("bad estate flag {other}"))),
+fn f32_factor(value: f64) -> Result<f32, EstateError> {
+    let factor = value as f32;
+    if factor.is_finite() {
+        Ok(factor)
+    } else {
+        Err(bad(SETTINGS, "BillableFactor"))
     }
 }
 
-fn parse_u32(text: &str) -> Result<u32, EstateError> {
-    text.trim()
-        .parse()
-        .map_err(|_| failure(format!("bad estate integer {text}")))
-}
-
-fn parse_i32(text: &str) -> Result<i32, EstateError> {
-    text.trim()
-        .parse()
-        .map_err(|_| failure(format!("bad estate integer {text}")))
-}
-
-fn parse_f64(text: &str) -> Result<f64, EstateError> {
-    let value: f64 = text
-        .trim()
-        .parse()
-        .map_err(|_| failure(format!("bad estate number {text}")))?;
+fn finite_sun(value: f64) -> Result<f64, EstateError> {
     if value.is_finite() {
         Ok(value)
     } else {
-        Err(failure(format!("bad estate number {text}")))
+        Err(bad(SETTINGS, "SunPosition"))
     }
 }
 
-fn parse_uuid(text: &str) -> Result<Uuid, EstateError> {
-    text.trim()
-        .parse()
-        .map_err(|_| failure(format!("bad estate uuid {text}")))
+fn flag(text: &str, table: &'static str, column: &'static str) -> Result<bool, EstateError> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "1" | "t" | "true" => Ok(true),
+        "0" | "f" | "false" => Ok(false),
+        _ => Err(bad(table, column)),
+    }
+}
+
+fn parse_u32(text: &str, table: &'static str, column: &'static str) -> Result<u32, EstateError> {
+    text.trim().parse().map_err(|_| bad(table, column))
+}
+
+fn parse_i32(text: &str, table: &'static str, column: &'static str) -> Result<i32, EstateError> {
+    text.trim().parse().map_err(|_| bad(table, column))
+}
+
+fn parse_f64(text: &str, table: &'static str, column: &'static str) -> Result<f64, EstateError> {
+    let value: f64 = text.trim().parse().map_err(|_| bad(table, column))?;
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(bad(table, column))
+    }
+}
+
+fn parse_uuid(text: &str, table: &'static str, column: &'static str) -> Result<Uuid, EstateError> {
+    text.trim().parse().map_err(|_| bad(table, column))
 }
 
 #[cfg(test)]
@@ -1399,15 +1377,15 @@ mod tests {
         StoredEstate {
             estate_id: 120,
             regions: vec![region],
-            name: "North Estate".to_owned(),
+            name: " North Estate ".to_owned(),
             owner: Uuid::from_u128(1),
-            abuse_email: "abuse@example.com".to_owned(),
+            abuse_email: " abuse@example.com ".to_owned(),
             parent_estate_id: 7,
             price_per_meter: 3,
             redirect_grid_x: 4,
             redirect_grid_y: 5,
             billable_factor: 1.5,
-            sun_position: 1.25,
+            sun_position: 1.0 / 3.0,
             allow_landmark: false,
             allow_parcel_changes: false,
             allow_set_home: false,
@@ -1415,7 +1393,7 @@ mod tests {
             fixed_sun: true,
             allow_voice: false,
             allow_direct_teleport: false,
-            deny_anonymous: true,
+            deny_anonymous: false,
             deny_identified: true,
             deny_transacted: true,
             abuse_email_to_estate_owner: true,
@@ -1426,18 +1404,75 @@ mod tests {
             public_access: false,
             deny_minors: true,
             allow_environment_override: true,
-            managers: vec![Uuid::from_u128(0x10), Uuid::from_u128(0x11)],
-            users: vec![Uuid::from_u128(0x20)],
-            groups: vec![Uuid::from_u128(0x30)],
+            managers: vec![Uuid::from_u128(0x11), Uuid::from_u128(0x10)],
+            users: vec![Uuid::from_u128(0x21), Uuid::from_u128(0x20)],
+            groups: vec![Uuid::from_u128(0x31), Uuid::from_u128(0x30)],
             allowed_experiences: vec![Uuid::from_u128(0x40)],
             key_experiences: vec![Uuid::from_u128(0x50)],
             blocked_experiences: vec![Uuid::from_u128(0x60)],
+            bans: vec![
+                EstateBan {
+                    banned: Uuid::from_u128(0x72),
+                    banner: Uuid::from_u128(0x73),
+                    time: 1_700_000_001,
+                },
+                EstateBan {
+                    banned: Uuid::from_u128(0x70),
+                    banner: Uuid::from_u128(0x71),
+                    time: 1_700_000_000,
+                },
+            ],
+        }
+    }
+
+    fn flipped(estate: &StoredEstate) -> StoredEstate {
+        StoredEstate {
+            estate_id: estate.estate_id,
+            regions: estate.regions.clone(),
+            name: " Decoy Estate ".to_owned(),
+            owner: Uuid::from_u128(2),
+            abuse_email: " decoy@example.com ".to_owned(),
+            parent_estate_id: estate.parent_estate_id + 1,
+            price_per_meter: estate.price_per_meter + 1,
+            redirect_grid_x: estate.redirect_grid_x + 1,
+            redirect_grid_y: estate.redirect_grid_y + 1,
+            billable_factor: estate.billable_factor + 1.0,
+            sun_position: estate.sun_position + 1.0,
+            allow_landmark: !estate.allow_landmark,
+            allow_parcel_changes: !estate.allow_parcel_changes,
+            allow_set_home: !estate.allow_set_home,
+            use_global_time: !estate.use_global_time,
+            fixed_sun: !estate.fixed_sun,
+            allow_voice: !estate.allow_voice,
+            allow_direct_teleport: !estate.allow_direct_teleport,
+            deny_anonymous: !estate.deny_anonymous,
+            deny_identified: !estate.deny_identified,
+            deny_transacted: !estate.deny_transacted,
+            abuse_email_to_estate_owner: !estate.abuse_email_to_estate_owner,
+            block_dwell: !estate.block_dwell,
+            estate_skip_scripts: !estate.estate_skip_scripts,
+            reset_home_on_teleport: !estate.reset_home_on_teleport,
+            tax_free: !estate.tax_free,
+            public_access: !estate.public_access,
+            deny_minors: !estate.deny_minors,
+            allow_environment_override: !estate.allow_environment_override,
+            managers: vec![Uuid::from_u128(0xa1)],
+            users: vec![Uuid::from_u128(0xa2)],
+            groups: vec![Uuid::from_u128(0xa3)],
+            allowed_experiences: vec![Uuid::from_u128(0xa4)],
+            key_experiences: vec![Uuid::from_u128(0xa5)],
+            blocked_experiences: vec![Uuid::from_u128(0xa6)],
             bans: vec![EstateBan {
-                banned: Uuid::from_u128(0x70),
-                banner: Uuid::from_u128(0x71),
-                time: 1_700_000_000,
+                banned: Uuid::from_u128(0xa7),
+                banner: Uuid::from_u128(0xa8),
+                time: 42,
             }],
         }
+    }
+
+    async fn count(sqlite: &sqlx::SqlitePool, sql: &str) -> i64 {
+        let (count,): (i64,) = sqlx::query_as(sql).fetch_one(sqlite).await.unwrap();
+        count
     }
 
     async fn open_pool(path: &std::path::Path) -> Pool {
@@ -1457,7 +1492,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_write_replaces_the_lists_and_the_region_map() {
+    async fn a_missing_settings_row_is_reported_and_a_full_write_restores_every_field() {
         let path = std::env::temp_dir().join(format!(
             "ferroan-estate-write-{}-{}.db",
             std::process::id(),
@@ -1470,29 +1505,58 @@ mod tests {
         let pool = open_pool(&path).await;
         let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0001);
         let sqlite = pool.sqlite().unwrap();
-        sqlx::query("INSERT INTO estate_map (RegionID, EstateID) VALUES (?1, 7)")
+        let estate = sample(region);
+        let missing = write_estate(&pool, &estate).await.unwrap_err();
+        assert!(matches!(missing, EstateError::Missing));
+        assert_eq!(
+            count(sqlite, "SELECT COUNT(*) FROM estate_settings").await,
+            0
+        );
+        assert_eq!(
+            count(sqlite, "SELECT COUNT(*) FROM estate_managers").await,
+            estate.managers.len() as i64
+        );
+        assert_eq!(
+            count(sqlite, "SELECT COUNT(*) FROM estateban").await,
+            estate.bans.len() as i64
+        );
+        sqlx::query("INSERT INTO estate_settings (EstateID) VALUES (120)")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        link_region(&pool, region, estate.estate_id).await.unwrap();
+        let decoy = flipped(&estate);
+        write_estate(&pool, &decoy).await.unwrap();
+        let loaded = load_estate(&pool, region).await.unwrap().unwrap();
+        assert_eq!(loaded, decoy);
+        assert_eq!(loaded.managers, decoy.managers);
+        write_estate(&pool, &estate).await.unwrap();
+        let restored = load_estate(&pool, region).await.unwrap().unwrap();
+        assert_eq!(restored, estate);
+        assert_eq!(restored.name, " North Estate ");
+        assert_eq!(restored.abuse_email, " abuse@example.com ");
+        assert_eq!(restored.billable_factor, 1.5f32);
+        assert_eq!(restored.sun_position, 1.0 / 3.0);
+        assert!(restored.tax_free);
+        assert_eq!(restored.managers, estate.managers);
+        assert_eq!(restored.bans, estate.bans);
+        sqlx::query("UPDATE estate_map SET EstateID = 7 WHERE RegionID = ?1")
             .bind(uuid_text(region))
             .execute(sqlite)
             .await
             .unwrap();
-        let mut estate = sample(region);
-        estate.managers.push(Uuid::from_u128(0xff));
-        estate.name = "Decoy Estate".to_owned();
         write_estate(&pool, &estate).await.unwrap();
-        estate.managers.pop();
-        estate.name = "North Estate".to_owned();
-        write_estate(&pool, &estate).await.unwrap();
-        let loaded = load_estate(&pool, region).await.unwrap().unwrap();
-        assert_eq!(loaded, estate);
-        write_estate(&pool, &estate).await.unwrap();
-        let again = load_estate(&pool, region).await.unwrap().unwrap();
-        assert_eq!(again, estate);
-        let mapped: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM estate_map WHERE RegionID = ?1")
-            .bind(uuid_text(region))
-            .fetch_one(sqlite)
-            .await
-            .unwrap();
-        assert_eq!(mapped.0, 1);
+        let (mapped,): (i64,) =
+            sqlx::query_as("SELECT EstateID FROM estate_map WHERE RegionID = ?1")
+                .bind(uuid_text(region))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert_eq!(mapped, 7);
+        link_region(&pool, region, estate.estate_id).await.unwrap();
+        let linked = load_estate(&pool, region).await.unwrap().unwrap();
+        assert_eq!(linked.regions, vec![region]);
+        assert_eq!(linked.estate_id, 120);
         drop(pool);
         let connection = format!("Data Source={};Version=3", path.display());
         let access = crate::estate::open_estate(&connection, region)
@@ -1507,7 +1571,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unset_estate_id_is_refused() {
+    async fn an_unset_or_oversized_estate_id_is_refused() {
         let path = std::env::temp_dir().join(format!(
             "ferroan-estate-zero-{}-{}.db",
             std::process::id(),
@@ -1521,7 +1585,104 @@ mod tests {
         let mut estate = sample(Uuid::from_u128(1));
         estate.estate_id = 0;
         let error = write_estate(&pool, &estate).await.unwrap_err();
-        assert!(error.to_string().contains("EstateID"));
+        assert!(matches!(error, EstateError::Refused));
+        estate.estate_id = (i32::MAX as u32) + 1;
+        let error = write_estate(&pool, &estate).await.unwrap_err();
+        assert!(matches!(error, EstateError::Refused));
+        drop(pool);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_list_or_text_cell_is_refused_on_write_and_on_load() {
+        let path = std::env::temp_dir().join(format!(
+            "ferroan-estate-limit-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let pool = open_pool(&path).await;
+        let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0002);
+        let sqlite = pool.sqlite().unwrap();
+        let mut estate = sample(region);
+        estate.managers = (0..=LIST_ROWS)
+            .map(|index| Uuid::from_u128(index as u128))
+            .collect();
+        let error = write_estate(&pool, &estate).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_LIST_ROWS)
+        ));
+        assert_eq!(
+            count(sqlite, "SELECT COUNT(*) FROM estate_managers").await,
+            0
+        );
+        estate.managers.clear();
+        estate.name = "n".repeat(TEXT_BYTES as usize + 1);
+        let error = write_estate(&pool, &estate).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_TEXT_BYTES)
+        ));
+        assert!(!error.to_string().contains(&estate.name));
+        sqlx::query("INSERT INTO estate_settings (EstateID, EstateName) VALUES (120, ?1)")
+            .bind("ok")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        link_region(&pool, region, 120).await.unwrap();
+        let blob = "a".repeat(TEXT_BYTES as usize + 1);
+        sqlx::query("UPDATE estate_settings SET EstateName = ?1 WHERE EstateID = 120")
+            .bind(&blob)
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_TEXT_BYTES)
+        ));
+        assert!(!error.to_string().contains(&blob));
+        sqlx::query("UPDATE estate_settings SET EstateName = 'ok' WHERE EstateID = 120")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        for index in 0..=LIST_ROWS {
+            sqlx::query("INSERT INTO estate_users (EstateID, uuid) VALUES (120, ?1)")
+                .bind(uuid_text(Uuid::from_u128(index as u128)))
+                .execute(sqlite)
+                .await
+                .unwrap();
+        }
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_LIST_ROWS)
+        ));
+        sqlx::query("DELETE FROM estate_users")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let estate = sample(region);
+        write_estate(&pool, &estate).await.unwrap();
+        let bad_cell = "not-a-number";
+        sqlx::query("UPDATE estate_settings SET PricePerMeter = ?1 WHERE EstateID = 120")
+            .bind(bad_cell)
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::BadCell {
+                table: "estate_settings",
+                column: "PricePerMeter",
+            }
+        ));
+        assert!(!error.to_string().contains(bad_cell));
         drop(pool);
         let _ = std::fs::remove_file(&path);
     }

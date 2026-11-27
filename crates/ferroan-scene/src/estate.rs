@@ -66,12 +66,27 @@ pub struct EstateAccess {
     pub allow_environment_override: bool,
 }
 
+/// A refused estate request, a missing settings row, or a store read that
+/// cannot be used. `Database`'s display does not include the driver text.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct EstateError(String);
-
-pub(crate) fn failure(message: impl Into<String>) -> EstateError {
-    EstateError(message.into())
+pub enum EstateError {
+    /// Estate id 0, an id past `i32::MAX`, a backend this call does not open,
+    /// or a link that wrote no row.
+    #[error("the estate store refused the request")]
+    Refused,
+    /// SQLite and PostgreSQL update a settings row and do not insert one.
+    /// The lists for that id were still replaced.
+    #[error("no row")]
+    Missing,
+    #[error("estate store database error")]
+    Database(#[source] sqlx::Error),
+    #[error("estate store cell {table}.{column} is not usable")]
+    BadCell {
+        table: &'static str,
+        column: &'static str,
+    },
+    #[error("estate store exceeded {0}")]
+    Limit(&'static str),
 }
 
 /// `None` when the file is absent or this region has no `estate_map` row.
@@ -80,14 +95,13 @@ pub async fn open_estate(
     connection: &str,
     region: Uuid,
 ) -> Result<Option<EstateAccess>, EstateError> {
-    let path =
-        ferroan_db::sqlite_filename(connection).map_err(|error| EstateError(error.to_string()))?;
+    let path = ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
     if !path.exists() {
         return Ok(None);
     }
     let pool = Pool::open(Backend::Sqlite, connection, &["EstateStore"])
         .await
-        .map_err(|error| EstateError(error.to_string()))?;
+        .map_err(|_| EstateError::Refused)?;
     let result = read_estate(&pool, region).await;
     pool.close().await;
     result
@@ -238,14 +252,14 @@ fn manager_id(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
 
 async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, EstateError> {
     let Some(sqlite) = pool.sqlite() else {
-        return Err(EstateError("connection is not SQLite".to_owned()));
+        return Err(EstateError::Refused);
     };
     let estate: Option<(i64,)> =
         sqlx::query_as("SELECT EstateID FROM estate_map WHERE lower(RegionID) = ?1 LIMIT 1")
             .bind(region.as_hyphenated().to_string())
             .fetch_optional(sqlite)
             .await
-            .map_err(|error| EstateError(error.to_string()))?;
+            .map_err(EstateError::Database)?;
     let Some((estate,)) = estate else {
         return Ok(None);
     };
@@ -255,7 +269,7 @@ async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, 
     .bind(estate)
     .fetch_optional(sqlite)
     .await
-    .map_err(|error| EstateError(error.to_string()))?;
+    .map_err(EstateError::Database)?;
     let (owner, tax_free, allow_environment_override) = match settings {
         Some((text, tax, environment)) => (parse_agent(&text), tax != 0, environment != 0),
         None => (None, false, false),
@@ -267,7 +281,7 @@ async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, 
     .bind(i64::try_from(MAX_ESTATE_MANAGERS).unwrap_or(i64::MAX))
     .fetch_all(sqlite)
     .await
-    .map_err(|error| EstateError(error.to_string()))?;
+    .map_err(EstateError::Database)?;
     let mut managers = Vec::new();
     for (text,) in rows {
         let Some(id) = parse_agent(&text) else {
