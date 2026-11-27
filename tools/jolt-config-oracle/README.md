@@ -11,12 +11,14 @@ The config command calls `JoltConfig.FromConfig`, `EffectivePhysicsStepRate`,
 module. The file command calls private `JoltScene.NoteDilationSample`
 (`JoltScene.cs` 2928-2942) by reflection on `new JoltScene()` and reads the
 private dilation fields back. It does not call `Initialise`. It also compiles
-`JoltCharacter` and writes `fixtures/jolt-file/character`. A later row can add
-its own fixture in this producer. The producer compiles the Jolt project, so
-the Pin8 files that project contains are the files those rows name.
+`JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
+`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. A later row
+can add its own fixture in this producer. The producer compiles the Jolt
+project, so the Pin8 files that project contains are the files those rows name.
 
 Neither command copies those sources, loads joltc, or starts a region. The
-project references the Jolt project so the call is the module's own method.
+project references the Jolt project and the Meshing project so each call
+is that module's own method.
 Build output goes under `.scratch/jolt-config-oracle/`. The pin is
 `FERROAN_REF` or `~/Git/reference`, and that checkout stays read-only. The
 project sets `UseSharedCompilation` to false. Temporary ini files for the
@@ -114,6 +116,22 @@ The same object pair is held inside 0.13 s and sent at
 Bits `3E4CCCCD` play and `3E4CCCCC` do not. A second touch does not play.
 Script events stay unsubscribed. Ordinary check does not dispatch. The
 capture still does not load joltc.
+The same file command calls private `CreateMeshFromPrimMesher` on
+`new Meshmerizer()` and writes `fixtures/jolt-file/mesh/decode.txt`. The
+triangle block is the old physics shape, then `physics_mesh`, then medium
+LOD, then high LOD. `physics_convex` is a separate read and is not scaled.
+At size bits `40000000 40400000 40800000` the four triangle blocks differ:
+`40000000`/`40400000`, `40800000`/`40C00000`, `40C00000`/`41100000` and
+`41000000`/`41400000`. A second submesh is `41200000` and `41700000`.
+Convex corners stay at `00000000` and `3F800000`. A missing domain is ±0.5
+(`BF000000`, `3F000000`) and ushort 32768 snaps to `00000000`. A hull count
+of 0 stores 256 points. An offset of the string `12`, and a real offset of
+11.5, both mean twelve bytes. A collapsed corner is not stored. `NoGeometry` is
+skipped. A header that does not parse returns an empty mesh. A non-map, an
+empty sculpt, a zero size, a negative offset after the header end, a bad
+deflate, and convex with no triangle source return none. A bad convex
+deflate keeps the triangle. The Rust replay matches those bits. The capture
+runs before the final native proof. No body is cooked.
 
 No native code is started. The fixture records the same proof at
 `before_construct`, after construction and after the calls:

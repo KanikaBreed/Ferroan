@@ -18,9 +18,10 @@
 //! P3.6 replays the buoyancy boundary, the gravity factor, the vehicle
 //! override and the child forward. P3.18a replays one frame of actor sets.
 //! A successful contact is delivered or held, and a sound is the absolute
-//! speed past 0.2 m/s. Unsafe is allowed in `native`, and in
-//! `ferroan-scripting` once that crate exists. The workspace forbids it
-//! everywhere else.
+//! speed past 0.2 m/s. P3.11a decodes a mesh asset. Triangles come from the
+//! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
+//! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
+//! exists. The workspace forbids it everywhere else.
 
 #![deny(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -31,6 +32,7 @@ mod collision;
 mod dilation;
 mod gravity;
 mod jolt_config;
+mod mesh;
 #[allow(unsafe_code)]
 mod native;
 mod substep;
@@ -65,6 +67,7 @@ pub use jolt_config::{
     BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,
     startup_physics_warning,
 };
+pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
     JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
 };
