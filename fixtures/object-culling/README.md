@@ -2,7 +2,7 @@
 
 The estate owner and a second viewer logged in to Pin8 on the [Q65b stored-object scene](../prim-updates/README.md). `ObjectsCullingByDistance` is on and `SupportViewerObjectsCache` is off. Draw drops to 32 while both stand beside the objects, both teleport to (5, 5, 30), then draw rises to 512 and the objects are sent again.
 
-That landing is past 170 m from every stored root, so the seven roots share one distance-priority bucket. The kill order is the scene walk. A landing near (20, 20) straddles the 160 m bucket and the two viewers disagree on the order.
+That landing is past 170 m from every stored root, so the seven roots share one distance-priority bucket. The kill order is the scene walk. A landing near (20, 20) straddles the 160 m static bucket: some roots are inside it and some are past it, and each viewer's distance picks the queue. Run 28064-1185840 showed that. The owner kill was 1, 3, 6, 4, 5, 7, 8 and the observer kill was 1, 3, 4, 5, 6, 7, 8. The same queue stays in scene-walk order. `object-culling-edge` records a range edge near (215, 128, 40) at draw 32 and that 160 m landing.
 
 Each file is the message body after the id, or one `ObjectData` block. Sequence numbers stay in the capture.
 
