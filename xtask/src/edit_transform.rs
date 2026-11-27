@@ -33,11 +33,18 @@ const PRIM_TERSE_LEN: usize = 44;
 struct Bodies {
     distinct: Vec<Vec<u8>>,
     packets: usize,
+    /// Sequence-stream ids of the packets counted here. Capture records have no address.
+    circuits: Vec<u32>,
 }
 
 impl Bodies {
     fn push_packet(&mut self) {
         self.packets += 1;
+    }
+
+    fn push_packet_on(&mut self, circuit: u32) {
+        self.packets += 1;
+        self.circuits.push(circuit);
     }
 
     fn push_body(&mut self, bytes: Vec<u8>) {
@@ -59,6 +66,12 @@ struct Captured {
     other_terse: usize,
     physics: usize,
     properties: usize,
+    /// CRC of every rez full block, before the move. Both blocks share one value.
+    rez_crcs: Vec<u32>,
+    /// CRC of every rotation full block, before aliasing.
+    rotate_crcs: Vec<u32>,
+    /// CRC of every scale full block, before aliasing.
+    scale_crcs: Vec<u32>,
 }
 
 pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
@@ -108,25 +121,36 @@ fn select(udp: &[Record], http: &[Record]) -> Result<Captured, String> {
     let mut terse = Bodies {
         distinct: Vec::new(),
         packets: 0,
+        circuits: Vec::new(),
     };
     let mut rotate_owner = Bodies {
         distinct: Vec::new(),
         packets: 0,
+        circuits: Vec::new(),
     };
     let mut rotate_observer = Bodies {
         distinct: Vec::new(),
         packets: 0,
+        circuits: Vec::new(),
     };
     let mut scale_owner = Bodies {
         distinct: Vec::new(),
         packets: 0,
+        circuits: Vec::new(),
     };
     let mut scale_observer = Bodies {
         distinct: Vec::new(),
         packets: 0,
+        circuits: Vec::new(),
     };
     let mut move_full = 0;
     let mut other_terse = 0;
+    let mut rez_crcs = Vec::new();
+    let mut rotate_crcs = Vec::new();
+    let mut scale_crcs = Vec::new();
+    // Both circuits start at sequence 0. A packet joins the stream that expects
+    // its sequence. Two streams waiting on the same sequence take the first.
+    let mut streams = Vec::new();
     for (index, record) in udp.iter().enumerate() {
         if record.kind != Kind::UdpOut {
             continue;
@@ -135,12 +159,13 @@ fn select(udp: &[Record], http: &[Record]) -> Result<Captured, String> {
         if packet.resent() {
             continue;
         }
+        let circuit = note_circuit(&mut streams, packet.sequence);
         if packet.id == ImprovedTerseObjectUpdate::ID {
             let Some(bytes) = terse_hit(&packet, &record.bytes, local_id)? else {
                 continue;
             };
             if index > edits.position && index < edits.rotation {
-                terse.push_packet();
+                terse.push_packet_on(circuit);
                 terse.push_body(bytes);
             } else {
                 other_terse += 1;
@@ -150,14 +175,24 @@ fn select(udp: &[Record], http: &[Record]) -> Result<Captured, String> {
             if hits.is_empty() {
                 continue;
             }
-            if index > edits.position && index < edits.rotation {
+            if index < edits.position {
+                rez_crcs.extend(hits.iter().map(|hit| hit.crc));
+            } else if index > edits.position && index < edits.rotation {
                 move_full += hits.len();
             } else if index > edits.rotation && index < edits.scale {
+                rotate_crcs.extend(hits.iter().map(|hit| hit.crc));
                 push_full(&mut rotate_owner, &mut rotate_observer, hits)?;
             } else if index > edits.scale {
+                scale_crcs.extend(hits.iter().map(|hit| hit.crc));
                 push_full(&mut scale_owner, &mut scale_observer, hits)?;
             }
         }
+    }
+    if streams.len() != 2 {
+        return Err(format!(
+            "outbound sequences formed {} circuits",
+            streams.len()
+        ));
     }
     let physics = physics_count(http, local_id)?;
     let properties = property_count(udp, prim)?;
@@ -171,7 +206,28 @@ fn select(udp: &[Record], http: &[Record]) -> Result<Captured, String> {
         other_terse,
         physics,
         properties,
+        rez_crcs,
+        rotate_crcs,
+        scale_crcs,
     })
+}
+
+/// The next sequence each outbound circuit expects. Returns that circuit's index.
+fn note_circuit(streams: &mut Vec<u32>, seq: u32) -> u32 {
+    let mut waiting = streams
+        .iter()
+        .enumerate()
+        .filter(|(_, next)| **next == seq)
+        .map(|(index, _)| index);
+    let index = if let Some(first) = waiting.next() {
+        // Several streams can expect this sequence. The earliest one takes it.
+        first
+    } else {
+        streams.push(seq);
+        streams.len() - 1
+    };
+    streams[index] = seq.wrapping_add(1);
+    u32::try_from(index).unwrap_or(u32::MAX)
 }
 
 struct Edits {
@@ -318,6 +374,7 @@ fn terse_hit(
 struct FullHit {
     you_owner: bool,
     bytes: Vec<u8>,
+    crc: u32,
 }
 
 fn full_hits(
@@ -333,8 +390,10 @@ fn full_hits(
             continue;
         }
         let you_owner = block.update_flags & YOU_OWNER != 0;
+        let crc = block.crc;
         hits.push(FullHit {
             you_owner,
+            crc,
             bytes: alias_block(block, owner, prim)?,
         });
     }
@@ -662,15 +721,21 @@ fn local_id_in(xml: &[u8]) -> Result<u32, String> {
 
 fn expect_shape(captured: &Captured) -> Result<(), String> {
     let mut problems = Vec::new();
-    if captured.terse.packets != 2 || captured.terse.distinct.len() != 1 {
+    if captured.terse.packets != 2
+        || captured.terse.distinct.len() != 1
+        || captured.terse.circuits.len() != 2
+        || captured.terse.circuits[0] == captured.terse.circuits[1]
+    {
         problems.push(format!(
-            "move terse: {} packets, {} bodies",
+            "move terse: {} packets, {} bodies, circuits {:?}",
             captured.terse.packets,
-            captured.terse.distinct.len()
+            captured.terse.distinct.len(),
+            captured.terse.circuits
         ));
     } else if let Err(error) = expect_terse(&captured.terse.distinct[0]) {
         problems.push(error);
     }
+    expect_crcs(&mut problems, captured);
     expect_full(
         &mut problems,
         "rotate owner",
@@ -718,6 +783,33 @@ fn expect_shape(captured: &Captured) -> Result<(), String> {
         Ok(())
     } else {
         Err(problems.join("; "))
+    }
+}
+
+fn expect_crcs(problems: &mut Vec<String>, captured: &Captured) {
+    if captured.rez_crcs.is_empty()
+        || captured
+            .rez_crcs
+            .iter()
+            .any(|crc| *crc != captured.rez_crcs[0])
+    {
+        problems.push(format!("rez crc {:?}", captured.rez_crcs));
+        return;
+    }
+    let rez = captured.rez_crcs[0];
+    let turn = rez.wrapping_add(2);
+    if captured.rotate_crcs.is_empty() || captured.rotate_crcs.iter().any(|crc| *crc != turn) {
+        problems.push(format!(
+            "rotation crc {:?} expected {turn}",
+            captured.rotate_crcs
+        ));
+    }
+    let scale = turn.wrapping_add(1);
+    if captured.scale_crcs.is_empty() || captured.scale_crcs.iter().any(|crc| *crc != scale) {
+        problems.push(format!(
+            "scale crc {:?} expected {scale}",
+            captured.scale_crcs
+        ));
     }
 }
 

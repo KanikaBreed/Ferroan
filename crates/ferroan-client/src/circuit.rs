@@ -375,7 +375,7 @@ pub enum SceneCall {
     ObjectDescription(Vec<(u32, String)>),
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
-    /// `MultipleObjectUpdate`. One post, no answer. A mismatched agent or session is dropped.
+    /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
     MultipleObjectUpdate(Vec<ObjectEdit>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
@@ -1616,13 +1616,8 @@ impl State {
                 self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
             }
         } else if packet.id == MultipleObjectUpdate::ID {
-            if let Ok(request) = packet.decode::<MultipleObjectUpdate>()
-                && same_agent(
-                    request.agent_data.agent_id,
-                    request.agent_data.session_id,
-                    expect,
-                )
-            {
+            // HandleMultipleObjUpdate does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<MultipleObjectUpdate>() {
                 let edits = request
                     .object_data
                     .iter()

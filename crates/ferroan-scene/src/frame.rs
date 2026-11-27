@@ -2803,7 +2803,8 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
-        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live)
+        let posed = self.objects.posed_root_positions();
+        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed)
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -3302,15 +3303,17 @@ impl Scene {
         .unwrap_or(false)
     }
 
-    /// `HandleMultipleObjUpdate`. Empty data is skipped. A missing part is a
-    /// ghost: that viewer alone is told to kill it. An unknown type is ignored.
+    /// `HandleMultipleObjUpdate`. A missing part is a ghost: that viewer alone
+    /// is told to kill it, including when the block's data is empty. Empty
+    /// data for a part this region has is skipped. A short block and an
+    /// unknown type are ignored.
     fn change_objects(&self, agent: Uuid, edits: &[PrimEdit]) {
         for edit in edits {
-            if edit.data.is_empty() {
-                continue;
-            }
             if !self.objects.contains(edit.local_id) {
                 self.kill_ghost(agent, edit.local_id);
+                continue;
+            }
+            if edit.data.is_empty() {
                 continue;
             }
             let Some(change) = object_change::decode(edit.kind, &edit.data) else {
@@ -7867,6 +7870,191 @@ mod tests {
         );
     }
 
+    /// A stored box that has been moved is traced and prioritised where it is now.
+    #[test]
+    fn a_moved_stored_prim_is_traced_at_its_new_place() {
+        let owner = Uuid::from_u128(76);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = [180.0, 40.0, 22.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let placed = [200.0, 40.0, 22.0];
+        frame
+            .object_change(owner, vec![prim_edit(stored_id, 1, placed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == placed
+        });
+        let priority = frame
+            .objects
+            .initial_parts()
+            .into_iter()
+            .find_map(|(entity, id, _)| (id == stored_id).then_some(entity))
+            .expect("stored part");
+        let PriorityEntity::Prim { position, .. } = priority else {
+            panic!("stored part is not a prim");
+        };
+        assert_eq!(position, placed);
+        let mut ray = rez::tests_request(0.5, 0);
+        ray.ray_start = [200.0, 40.0, 40.0];
+        ray.ray_end = [200.0, 40.0, 10.0];
+        ray.ray_target = Uuid::from_u128(9);
+        frame.object_add(owner, ray).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+        let hit_id = frame.objects.runtime_ids()[0];
+        // An unknown target lands on the intersection. The box centre is 22,
+        // so the top face is 22.25. A stale pose at x=180 would miss.
+        assert_eq!(
+            frame.objects.view(hit_id).unwrap().part.group_position,
+            [200.0, 40.0, 22.25]
+        );
+    }
+
+    /// The parcel owner may cross onto land that forbids prim entry.
+    /// The prim is counted on the parcel it now occupies. A stranger snaps back.
+    #[test]
+    fn an_owner_crosses_a_parcel_that_forbids_prim_entry() {
+        let owner = Uuid::from_u128(77);
+        let stranger = Uuid::from_u128(78);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let mut owned = crate::xml::blank_part();
+        owned.uuid = Uuid::from_u128(8);
+        owned.owner_id = owner;
+        owned.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        owned.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        owned.group_position = [6.0, 2.0, 30.0];
+        owned.shape.pcode = 9;
+        owned.shape.scale = [1.0, 1.0, 1.0];
+        let mut foreign = crate::xml::blank_part();
+        foreign.uuid = Uuid::from_u128(9);
+        foreign.owner_id = stranger;
+        foreign.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        foreign.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        foreign.group_position = [20.0, 2.0, 30.0];
+        foreign.shape.pcode = 9;
+        foreign.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_east_west(owner, flags)),
+            Arc::new(vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![owned],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![foreign],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, _owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, _stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([32.0, 32.0, 25.0]));
+        login(&frame, stranger, pose_at([24.0, 32.0, 25.0]));
+        let owned_id = frame.stored_groups()[0].parts[0].local_id;
+        let foreign_id = frame.stored_groups()[1].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = |west: f32, east: f32| {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west,
+                        south: 0.0,
+                        east,
+                        north: 8.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let west_before = ask(0.0, 8.0);
+        let east_before = ask(132.0, 140.0);
+        assert!(
+            west_before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{west_before}"
+        );
+        assert!(
+            west_before.contains("<key>OtherPrims</key><integer>1</integer>"),
+            "{west_before}"
+        );
+        assert!(
+            east_before.contains("<key>OwnerPrims</key><integer />"),
+            "{east_before}"
+        );
+        let crossed = [140.0, 2.0, 30.0];
+        frame
+            .object_change(owner, vec![prim_edit(owned_id, 9, crossed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(owned_id).unwrap().part.group_position == crossed
+        });
+        let west_after = ask(0.0, 8.0);
+        let east_after = ask(132.0, 140.0);
+        assert!(
+            west_after.contains("<key>OwnerPrims</key><integer />"),
+            "{west_after}"
+        );
+        assert!(
+            west_after.contains("<key>OtherPrims</key><integer>1</integer>"),
+            "{west_after}"
+        );
+        assert!(
+            east_after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{east_after}"
+        );
+        let stayed = [20.0, 2.0, 30.0];
+        frame
+            .object_change(stranger, vec![prim_edit(foreign_id, 9, [150.0, 2.0, 30.0])])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(
+            frame.objects.view(foreign_id).unwrap().part.group_position,
+            stayed
+        );
+    }
+
     /// ParcelProperties counts a rezzed prim, including when it is selected.
     #[test]
     fn a_rezzed_prim_is_counted_on_the_next_parcel_properties() {
@@ -8070,12 +8258,20 @@ mod tests {
         let _ = full_flags(&stranger_feed, stranger);
 
         let moved = [140.0, 130.0, 22.25];
+        // The rez already stamped the clock. The move has to stamp it again.
+        let ticks_before = frame.objects.changed_ticks_for_test(local_id);
         frame
             .object_change(owner, vec![prim_edit(local_id, 1, moved)])
             .unwrap();
         wait_until(&frame, |frame| {
             frame.objects.view(local_id).unwrap().part.group_position == moved
         });
+        assert!(frame.objects.changed_ticks_for_test(local_id) > ticks_before);
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+        );
         let owner_move = prim_terses(&owner_feed);
         let stranger_move = prim_terses(&stranger_feed);
         assert_eq!(owner_move.len(), 1);
@@ -8120,11 +8316,6 @@ mod tests {
         let owner_scale = full_blocks(&owner_feed, owner);
         assert_eq!(owner_scale.len(), 1);
         assert_eq!(owner_scale[0].scale.to_array(), [1.5, 0.5, 2.0]);
-        assert!(
-            !frame
-                .objects
-                .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
-        );
 
         frame
             .object_change(stranger, vec![prim_edit(local_id, 4, [3.0, 3.0, 3.0])])
@@ -8137,12 +8328,14 @@ mod tests {
         assert_eq!(kept.part.shape.scale, [1.5, 0.5, 2.0]);
         assert_eq!(kept.part.group_position, moved);
 
+        assert_eq!(frame.objects.changed_ticks_for_test(stored_id), 0);
         frame
             .object_change(owner, vec![prim_edit(stored_id, 1, [8.0, 2.0, 30.0])])
             .unwrap();
         wait_until(&frame, |frame| {
             frame.objects.parts_of(stored_id).unwrap().0.group_position == [8.0, 2.0, 30.0]
         });
+        assert!(frame.objects.changed_ticks_for_test(stored_id) > 0);
         assert!(
             !frame
                 .objects
@@ -8158,6 +8351,59 @@ mod tests {
                 |packet| matches!(packet, AvatarPacket::Kill(ids) if ids.as_slice() == [u32::MAX]),
             )
         });
+
+        // An empty block still names a missing part (TB186). The other viewer is not told.
+        let missing = u32::MAX - 1;
+        let _ = owner_feed.take_avatar_packets(8);
+        let _ = stranger_feed.take_avatar_packets(8);
+        frame
+            .object_change(
+                owner,
+                vec![crate::object_change::PrimEdit {
+                    local_id: missing,
+                    kind: 1,
+                    data: Vec::new(),
+                }],
+            )
+            .unwrap();
+        wait_until(&frame, |_frame| {
+            owner_feed.take_avatar_packets(8).iter().any(
+                |packet| matches!(packet, AvatarPacket::Kill(ids) if ids.as_slice() == [missing]),
+            )
+        });
+        assert!(
+            !stranger_feed
+                .take_avatar_packets(8)
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::Kill(ids) if ids.contains(&missing)))
+        );
+
+        // Empty or short data for a part this region has is not applied.
+        frame
+            .object_change(
+                owner,
+                vec![crate::object_change::PrimEdit {
+                    local_id,
+                    kind: 1,
+                    data: Vec::new(),
+                }],
+            )
+            .unwrap();
+        frame
+            .object_change(
+                owner,
+                vec![crate::object_change::PrimEdit {
+                    local_id,
+                    kind: 1,
+                    data: vec![1, 2, 3],
+                }],
+            )
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(
+            frame.objects.view(local_id).unwrap().part.group_position,
+            moved
+        );
     }
 
     fn prim_edit(local_id: u32, kind: u8, value: [f32; 3]) -> crate::object_change::PrimEdit {
@@ -8174,7 +8420,14 @@ mod tests {
 
     fn drain_updates(feed: &ViewerFeed) -> Vec<crate::terse::ViewerUpdate> {
         let mut updates = Vec::new();
-        feed.drain_pass(false, || true, |update| updates.push(update));
+        feed.drain_pass(
+            false,
+            &mut updates,
+            |_| true,
+            |updates, update| {
+                updates.push(update);
+            },
+        );
         updates
     }
 
