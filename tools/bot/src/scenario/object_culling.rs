@@ -7,7 +7,9 @@
 //! (5, 5, 30), then draw rises to 512 and the objects are sent again.
 //! That landing is past 170 m from every stored root, so the roots share one
 //! distance-priority bucket and the kill order is the scene walk. A landing
-//! near (20, 20) straddles the 160 m bucket and the two viewers disagree.
+//! near (20, 20) straddles the 160 m static bucket (run 28064-1185840: the
+//! owner kill was 1, 3, 6, 4, 5, 7, 8 and the observer kill was 1, 3, 4, 5,
+//! 6, 7, 8). `object-culling-edge` records that landing and a range edge.
 //! Pin8 `c401bceecd`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,17 +24,17 @@ use super::{Harness, PRIM_CAPTURE_COUNT, leave};
 use crate::session::Session;
 use crate::world::{self, PCODE_AVATAR};
 
-const STEP: Duration = Duration::from_millis(100);
-const NEAR_DRAW: f32 = 32.0;
-const FAR_DRAW: f32 = 512.0;
-const STAMP_STEPS: u32 = 15;
+pub(super) const STEP: Duration = Duration::from_millis(100);
+pub(super) const NEAR_DRAW: f32 = 32.0;
+pub(super) const FAR_DRAW: f32 = 512.0;
+pub(super) const STAMP_STEPS: u32 = 15;
 /// Roots in the stored scene. The mesh child is not one.
-const FAMILY_ROOTS: usize = PRIM_CAPTURE_COUNT - 1;
+pub(super) const FAMILY_ROOTS: usize = PRIM_CAPTURE_COUNT - 1;
 
-struct Part {
-    local_id: u32,
-    full_id: Uuid,
-    parent_id: u32,
+pub(super) struct Part {
+    pub(super) local_id: u32,
+    pub(super) full_id: Uuid,
+    pub(super) parent_id: u32,
 }
 
 pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
@@ -84,7 +86,7 @@ async fn capture(owner: &mut Session, observer: &mut Session) -> Result<(), Stri
     wait_return(owner, observer).await
 }
 
-async fn wait_ready(
+pub(super) async fn wait_ready(
     owner: &mut Session,
     observer: &mut Session,
 ) -> Result<(BTreeMap<Uuid, Part>, (Vec3, u64), (Vec3, u64)), String> {
@@ -131,7 +133,7 @@ fn agree(owner: &BTreeMap<Uuid, Part>, observer: &BTreeMap<Uuid, Part>) -> Resul
     Ok(())
 }
 
-fn root_ids(parts: &BTreeMap<Uuid, Part>) -> Result<BTreeSet<u32>, String> {
+pub(super) fn root_ids(parts: &BTreeMap<Uuid, Part>) -> Result<BTreeSet<u32>, String> {
     let roots: BTreeSet<u32> = parts
         .values()
         .filter(|part| part.parent_id == 0)
@@ -248,7 +250,11 @@ async fn wait_return(owner: &mut Session, observer: &mut Session) -> Result<(), 
     ))
 }
 
-async fn set_draw(session: &mut Session, position: Vec3, far: f32) -> Result<(), String> {
+pub(super) async fn set_draw(
+    session: &mut Session,
+    position: Vec3,
+    far: f32,
+) -> Result<(), String> {
     let mut update = world::agent_update(session.agent(), position, glam::Quat::IDENTITY, 0);
     update.agent_data.far = far;
     session
@@ -281,7 +287,7 @@ fn take_parts(session: &mut Session, parts: &mut BTreeMap<Uuid, Part>) -> Result
     Ok(())
 }
 
-fn take_object(
+pub(super) fn take_object(
     packet: &ferroan_protocol::IncomingPacket,
     parts: &mut BTreeMap<Uuid, Part>,
 ) -> Result<(), String> {
@@ -338,13 +344,13 @@ fn take_landing(
     }
 }
 
-fn noted_root(session: &mut Session, roots: &BTreeSet<u32>) -> bool {
+pub(super) fn noted_root(session: &mut Session, roots: &BTreeSet<u32>) -> bool {
     let mut seen = BTreeSet::new();
     note_kills(session, roots, &mut seen);
     !seen.is_empty()
 }
 
-fn note_kills(session: &mut Session, roots: &BTreeSet<u32>, seen: &mut BTreeSet<u32>) {
+pub(super) fn note_kills(session: &mut Session, roots: &BTreeSet<u32>, seen: &mut BTreeSet<u32>) {
     while let Some(packet) = session.poll_inbox() {
         for id in world::killed(&packet) {
             if roots.contains(&id) {
@@ -354,7 +360,10 @@ fn note_kills(session: &mut Session, roots: &BTreeSet<u32>, seen: &mut BTreeSet<
     }
 }
 
-async fn drive_both(session: &mut Session, observer: &mut Session) -> Result<(), String> {
+pub(super) async fn drive_both(
+    session: &mut Session,
+    observer: &mut Session,
+) -> Result<(), String> {
     session
         .drive(STEP)
         .await

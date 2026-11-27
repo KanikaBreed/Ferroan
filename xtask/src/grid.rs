@@ -1055,7 +1055,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         patch_materials: row.patch_materials,
         basic_physics: spec.basic_physics && !ferroan,
         groups_uri: groups_uri.clone(),
-        objects_culling: scenario == "object-culling",
+        objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
     };
     if row.runner == ferroan_bot::register::Runner::Handoff {
         if docker {
@@ -1361,6 +1361,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectCulling {
         let fixture = object_culling::extract(&root, ferroan)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::ObjectCullingEdge {
+        let fixture = object_culling::extract_edge(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::PrimArrival {
         let fixture =

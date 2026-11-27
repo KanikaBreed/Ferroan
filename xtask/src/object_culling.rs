@@ -12,10 +12,7 @@ use std::path::Path;
 
 use ferroan_bot::scenario::PRIM_CAPTURE_COUNT;
 use ferroan_capture::{Kind, Record, read_capture};
-use ferroan_protocol::msgs::{
-    KillObject, ObjectUpdate,
-    object_update::{ObjectData, RegionData},
-};
+use ferroan_protocol::msgs::{KillObject, ObjectUpdate, object_update::ObjectData};
 use ferroan_protocol::{IncomingPacket, Msg, PacketFlags, Reader, Writer, parse_packet};
 use uuid::Uuid;
 
@@ -46,6 +43,7 @@ struct PartPair {
 struct StoredKill {
     ids: Vec<u32>,
     body: Vec<u8>,
+    acks: Vec<u32>,
 }
 
 pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
@@ -73,29 +71,225 @@ fn fixture_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/object-culling")
 }
 
-fn select(udp: &[Record]) -> Result<Captured, String> {
+/// The range-edge and 160 m captures. Each viewer's kill packets and re-entry
+/// part numbers are compared in arrival order.
+pub(super) fn extract_edge(root: &Path, ferroan: bool) -> Result<String, String> {
+    let udp = read_capture(&bounded(&root.join("capture-udp.cap"), LIMIT)?)
+        .map_err(|error| error.to_string())?;
+    let orders = edge_orders(&udp)?;
+    if ferroan {
+        compare_orders(&edge_fixture_dir(), &orders)?;
+        return Ok(
+            "object-culling-edge: each viewer's kill and re-entry order matches the fixture".into(),
+        );
+    }
+    let dir = root.join("object-culling-edge");
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    write_orders(&dir, &orders)?;
+    Ok(format!(
+        "object-culling-edge: owner kills [{}], observer kills [{}]; fixture in {}",
+        orders.owner_kills,
+        orders.other_kills,
+        dir.display()
+    ))
+}
+
+fn edge_fixture_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/object-culling-edge")
+}
+
+struct Orders {
+    owner_kills: String,
+    other_kills: String,
+    owner_returns: String,
+    other_returns: String,
+}
+
+/// Owner and observer alternate because the bot finishes one viewer before it
+/// moves the other, and a stored wave fits in one `KillObject`. An appended
+/// ack of an inbound sequence that belongs to one agent labels that packet.
+/// A mix of labeled and unlabeled kills is refused. When nothing is labeled,
+/// the alternation stands: the capture records no socket, and a reliable
+/// `KillObject` often carries no acks.
+fn edge_orders(udp: &[Record]) -> Result<Orders, String> {
     let aliases = aliases()?;
-    let mut local_by_full = BTreeMap::<Uuid, u32>::new();
-    let mut kills = Vec::<StoredKill>::new();
-    let mut parts: BTreeMap<u32, Vec<Vec<u8>>> = BTreeMap::new();
-    let mut seen_kill = false;
-    for record in udp {
-        if record.kind != Kind::UdpOut {
-            continue;
-        }
-        let packet = parse_packet(&record.bytes).map_err(|error| error.to_string())?;
-        if packet.resent() {
-            continue;
-        }
-        if packet.id == ObjectUpdate::ID {
-            read_update(&packet, &aliases, &mut local_by_full, seen_kill, &mut parts)?;
-        } else if packet.id == KillObject::ID
-            && let Some(kill) = kill_body(&packet, &record.bytes, &local_by_full, &aliases)?
-        {
-            seen_kill = true;
-            kills.push(kill);
+    let walked = walk(udp)?;
+    if walked.kills.is_empty() || walked.kills.len() % 2 != 0 {
+        let lists: Vec<Vec<u32>> = walked.kills.iter().map(|kill| kill.ids.clone()).collect();
+        return Err(format!(
+            "expected owner and observer kill waves in pairs, found {}: {lists:?}",
+            walked.kills.len()
+        ));
+    }
+    let sequences = inbound_agents(udp);
+    let mut labeled = 0usize;
+    let mut owner_kills = Vec::new();
+    let mut other_kills = Vec::new();
+    for (index, kill) in walked.kills.iter().enumerate() {
+        let from_ack = kill_viewer(&kill.acks, &sequences, aliases.owner)?;
+        let alternate_owner = index % 2 == 0;
+        let owner = match from_ack {
+            Some(owner) => {
+                labeled += 1;
+                owner
+            }
+            None => alternate_owner,
+        };
+        let line = kill
+            .ids
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        if owner {
+            owner_kills.push(line);
+        } else {
+            other_kills.push(line);
         }
     }
+    if labeled != 0 && labeled != walked.kills.len() {
+        return Err("some KillObject datagrams carry a viewer ack and some do not".into());
+    }
+    if walked.owner_returns.is_empty() || walked.other_returns.is_empty() {
+        return Err("a viewer did not receive a re-entry".into());
+    }
+    Ok(Orders {
+        owner_kills: owner_kills.join("\n") + "\n",
+        other_kills: other_kills.join("\n") + "\n",
+        owner_returns: join_ids(&walked.owner_returns),
+        other_returns: join_ids(&walked.other_returns),
+    })
+}
+
+fn join_ids(ids: &[u32]) -> String {
+    ids.iter()
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
+        + "\n"
+}
+
+/// Inbound sequence numbers that carry one agent id. A sequence both viewers
+/// have used is left out: an ack of it cannot name a circuit.
+fn inbound_agents(udp: &[Record]) -> BTreeMap<u32, Uuid> {
+    let mut map = BTreeMap::new();
+    let mut ambiguous = BTreeSet::new();
+    for record in udp {
+        if record.kind != Kind::UdpIn {
+            continue;
+        }
+        let Ok(packet) = parse_packet(&record.bytes) else {
+            continue;
+        };
+        let Some(agent) = inbound_agent(&packet) else {
+            continue;
+        };
+        if ambiguous.contains(&packet.sequence) {
+            continue;
+        }
+        match map.get(&packet.sequence).copied() {
+            Some(seen) if seen != agent => {
+                map.remove(&packet.sequence);
+                ambiguous.insert(packet.sequence);
+            }
+            Some(_) => {}
+            None => {
+                map.insert(packet.sequence, agent);
+            }
+        }
+    }
+    map
+}
+
+fn inbound_agent(packet: &IncomingPacket) -> Option<Uuid> {
+    use ferroan_protocol::msgs::{AgentUpdate, TeleportLocationRequest, UseCircuitCode};
+    if packet.id == AgentUpdate::ID {
+        return packet
+            .decode::<AgentUpdate>()
+            .ok()
+            .map(|message| message.agent_data.agent_id);
+    }
+    if packet.id == UseCircuitCode::ID {
+        return packet
+            .decode::<UseCircuitCode>()
+            .ok()
+            .map(|message| message.circuit_code.id);
+    }
+    if packet.id == TeleportLocationRequest::ID {
+        return packet
+            .decode::<TeleportLocationRequest>()
+            .ok()
+            .map(|message| message.agent_data.agent_id);
+    }
+    None
+}
+
+/// `Some(true)` is the estate owner. `Some(false)` is the other viewer.
+/// `None` is an ack list that names nobody.
+fn kill_viewer(
+    acks: &[u32],
+    sequences: &BTreeMap<u32, Uuid>,
+    owner: Uuid,
+) -> Result<Option<bool>, String> {
+    let mut found: Option<Uuid> = None;
+    for ack in acks {
+        let Some(agent) = sequences.get(ack).copied() else {
+            continue;
+        };
+        match found {
+            Some(seen) if seen != agent => {
+                return Err(format!(
+                    "KillObject acks name two viewers, {seen} and {agent}"
+                ));
+            }
+            Some(_) => {}
+            None => found = Some(agent),
+        }
+    }
+    Ok(found.map(|agent| agent == owner))
+}
+
+fn write_orders(dir: &Path, orders: &Orders) -> Result<(), String> {
+    for (name, text) in [
+        ("owner-kills.txt", &orders.owner_kills),
+        ("other-kills.txt", &orders.other_kills),
+        ("owner-returns.txt", &orders.owner_returns),
+        ("other-returns.txt", &orders.other_returns),
+    ] {
+        fs::write(dir.join(name), text).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn compare_orders(dir: &Path, orders: &Orders) -> Result<(), String> {
+    for (name, text) in [
+        ("owner-kills.txt", &orders.owner_kills),
+        ("other-kills.txt", &orders.other_kills),
+        ("owner-returns.txt", &orders.owner_returns),
+        ("other-returns.txt", &orders.other_returns),
+    ] {
+        let path = dir.join(name);
+        let fixture = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+        let fixture = fixture.replace("\r\n", "\n");
+        if fixture != *text {
+            return Err(format!(
+                "{name} differs from the fixture\ncaptured:\n{text}fixture:\n{fixture}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn select(udp: &[Record]) -> Result<Captured, String> {
+    let walked = walk(udp)?;
+    let mut kills = walked.kills;
+    if walked.owner_returns != walked.other_returns {
+        return Err(format!(
+            "viewers disagree on re-entry order: owner {:?}, observer {:?}",
+            walked.owner_returns, walked.other_returns
+        ));
+    }
+    let parts = walked.parts;
     if kills.len() != 2 || kills[0].body != kills[1].body {
         let lists: Vec<Vec<u32>> = kills.iter().map(|kill| kill.ids.clone()).collect();
         return Err(format!(
@@ -106,6 +300,7 @@ fn select(udp: &[Record]) -> Result<Captured, String> {
     let StoredKill {
         ids: kill_ids,
         body: kill,
+        acks: _,
     } = kills.remove(0);
     if kill_ids.len() != ROOTS.len()
         || BTreeSet::from_iter(kill_ids.iter().copied()) != BTreeSet::from(ROOTS)
@@ -128,31 +323,68 @@ fn select(udp: &[Record]) -> Result<Captured, String> {
     })
 }
 
+struct Walked {
+    kills: Vec<StoredKill>,
+    owner_returns: Vec<u32>,
+    other_returns: Vec<u32>,
+    parts: BTreeMap<u32, Vec<Vec<u8>>>,
+}
+
+/// Outbound packets in capture order. Re-entry blocks stay in the order each
+/// viewer received them. `ObjectYouOwner` tells the viewers apart. A stored
+/// kill is attributed later, from appended acks or from the bot's alternation.
+fn walk(udp: &[Record]) -> Result<Walked, String> {
+    let aliases = aliases()?;
+    let mut local_by_full = BTreeMap::<Uuid, u32>::new();
+    let mut walked = Walked {
+        kills: Vec::new(),
+        owner_returns: Vec::new(),
+        other_returns: Vec::new(),
+        parts: BTreeMap::new(),
+    };
+    for record in udp {
+        if record.kind != Kind::UdpOut {
+            continue;
+        }
+        let packet = parse_packet(&record.bytes).map_err(|error| error.to_string())?;
+        if packet.resent() {
+            continue;
+        }
+        if packet.id == ObjectUpdate::ID {
+            read_update(
+                &packet,
+                &record.bytes,
+                &aliases,
+                &mut local_by_full,
+                &mut walked,
+            )?;
+        } else if packet.id == KillObject::ID
+            && let Some(kill) = kill_body(&packet, &record.bytes, &local_by_full, &aliases)?
+        {
+            walked.kills.push(kill);
+        }
+    }
+    Ok(walked)
+}
+
 fn read_update(
     packet: &IncomingPacket,
+    bytes: &[u8],
     aliases: &Aliases,
     local_by_full: &mut BTreeMap<Uuid, u32>,
-    seen_kill: bool,
-    parts: &mut BTreeMap<u32, Vec<Vec<u8>>>,
+    walked: &mut Walked,
 ) -> Result<(), String> {
-    let mut reader = Reader::new(&packet.body);
-    RegionData::decode(&mut reader).map_err(|error| error.to_string())?;
-    let count = reader.u8().map_err(|error| error.to_string())?;
-    for _ in 0..count {
-        let start = packet.body.len() - reader.remaining();
-        let mut block = ObjectData::decode(&mut reader).map_err(|error| error.to_string())?;
-        let end = packet.body.len() - reader.remaining();
+    // The whole datagram, as `KillObject` does. A changed header byte fails
+    // here, before any alias is applied.
+    let message = proven::<ObjectUpdate>(packet, bytes)?;
+    for mut block in message.object_data {
         if block.p_code == 47 {
             continue;
         }
         if !packet.reliable() || packet.flags & PacketFlags::ZEROCODED == 0 {
             return Err("full prim update must be reliable and zero-coded".into());
         }
-        let mut writer = Writer::new();
-        block.encode(&mut writer);
-        if writer.buf != packet.body[start..end] {
-            return Err("decoded prim does not reproduce the C# block bytes".into());
-        }
+        let you = block.update_flags & YOU_OWNER != 0;
         match local_by_full.get(&block.full_id) {
             Some(seen) if *seen != block.id => {
                 return Err(format!("stored part {} changed local id", block.full_id));
@@ -162,7 +394,7 @@ fn read_update(
                 local_by_full.insert(block.full_id, block.id);
             }
         }
-        if !seen_kill {
+        if walked.kills.is_empty() {
             continue;
         }
         let number = alias_of(block.full_id, aliases)?;
@@ -181,10 +413,12 @@ fn read_update(
         }
         let mut aliased = Writer::new();
         block.encode(&mut aliased);
-        parts.entry(number).or_default().push(aliased.buf);
-    }
-    if reader.remaining() != 0 {
-        return Err("trailing ObjectUpdate bytes".into());
+        walked.parts.entry(number).or_default().push(aliased.buf);
+        if you {
+            walked.owner_returns.push(number);
+        } else {
+            walked.other_returns.push(number);
+        }
     }
     Ok(())
 }
@@ -221,6 +455,7 @@ fn kill_body(
     Ok(Some(StoredKill {
         ids,
         body: body_bytes(&message),
+        acks: packet.acks.clone(),
     }))
 }
 
@@ -368,4 +603,161 @@ fn compare(dir: &Path, captured: &Captured) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_protocol::msgs::object_update::RegionData;
+    use ferroan_protocol::{build_packet, msgs::AgentUpdate};
+
+    fn store(number: u128) -> Uuid {
+        Uuid::from_u128(0x6500_0000_0000_4000_8000_0000_0000_0000 | number)
+    }
+
+    fn empty_walk() -> Walked {
+        Walked {
+            kills: Vec::new(),
+            owner_returns: Vec::new(),
+            other_returns: Vec::new(),
+            parts: BTreeMap::new(),
+        }
+    }
+
+    fn full_update(local_id: u32, full_id: Uuid, you: bool, sequence: u32) -> Record {
+        let message = ObjectUpdate {
+            region_data: RegionData {
+                region_handle: 0,
+                time_dilation: u16::MAX,
+            },
+            object_data: vec![ObjectData {
+                id: local_id,
+                full_id,
+                p_code: 9,
+                update_flags: if you { YOU_OWNER } else { 0 },
+                ..ObjectData::default()
+            }],
+            ..ObjectUpdate::default()
+        };
+        let mut bytes = Vec::new();
+        build_packet(&message, sequence, true, false, &[], &mut bytes);
+        Record {
+            kind: Kind::UdpOut,
+            time_ms: u64::from(sequence),
+            bytes,
+        }
+    }
+
+    #[test]
+    fn a_changed_object_update_byte_is_refused() {
+        let record = full_update(11, store(1), true, 4);
+        let packet = parse_packet(&record.bytes).unwrap();
+        let aliases = aliases().unwrap();
+        let mut local_by_full = BTreeMap::new();
+        let mut walked = empty_walk();
+        read_update(
+            &packet,
+            &record.bytes,
+            &aliases,
+            &mut local_by_full,
+            &mut walked,
+        )
+        .unwrap();
+
+        let mut changed = record.bytes.clone();
+        changed[5] = 1;
+        changed.insert(6, 42);
+        let packet = parse_packet(&changed).unwrap();
+        let error = read_update(
+            &packet,
+            &changed,
+            &aliases,
+            &mut BTreeMap::new(),
+            &mut empty_walk(),
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("does not re-encode byte for byte"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn reentry_order_follows_each_viewer_and_is_not_sorted() {
+        let mut records = vec![
+            full_update(80, store(8), true, 1),
+            full_update(10, store(1), false, 2),
+        ];
+        let kill = KillObject {
+            object_data: vec![
+                ferroan_protocol::msgs::kill_object::ObjectData { id: 80 },
+                ferroan_protocol::msgs::kill_object::ObjectData { id: 10 },
+            ],
+            omitted_trailing_blocks: 0,
+        };
+        let mut bytes = Vec::new();
+        build_packet(&kill, 3, true, false, &[], &mut bytes);
+        records.push(Record {
+            kind: Kind::UdpOut,
+            time_ms: 3,
+            bytes: bytes.clone(),
+        });
+        records.push(Record {
+            kind: Kind::UdpOut,
+            time_ms: 4,
+            bytes,
+        });
+        // Owner sees 8 then 1. The observer sees 1 then 8. A map keyed by
+        // part number would have published 1 then 8 for both.
+        records.push(full_update(80, store(8), true, 5));
+        records.push(full_update(10, store(1), true, 6));
+        records.push(full_update(10, store(1), false, 7));
+        records.push(full_update(80, store(8), false, 8));
+        let walked = walk(&records).unwrap();
+        assert_eq!(walked.owner_returns, vec![8, 1]);
+        assert_eq!(walked.other_returns, vec![1, 8]);
+        assert_eq!(walked.kills.len(), 2);
+        assert_eq!(walked.kills[0].ids, vec![8, 1]);
+    }
+
+    #[test]
+    fn an_appended_ack_names_the_viewers_kill() {
+        let owner = parse_uuid(OWNER, "harness owner").unwrap();
+        let other = Uuid::from_u128(9);
+        let mut inbound = AgentUpdate::default();
+        inbound.agent_data.agent_id = owner;
+        let mut bytes = Vec::new();
+        build_packet(&inbound, 9, true, false, &[], &mut bytes);
+        let mut records = vec![Record {
+            kind: Kind::UdpIn,
+            time_ms: 1,
+            bytes,
+        }];
+        let mut inbound = AgentUpdate::default();
+        inbound.agent_data.agent_id = other;
+        let mut bytes = Vec::new();
+        build_packet(&inbound, 4, true, false, &[], &mut bytes);
+        records.push(Record {
+            kind: Kind::UdpIn,
+            time_ms: 2,
+            bytes,
+        });
+        let sequences = inbound_agents(&records);
+        assert_eq!(kill_viewer(&[9], &sequences, owner).unwrap(), Some(true));
+        assert_eq!(kill_viewer(&[4], &sequences, owner).unwrap(), Some(false));
+        assert_eq!(kill_viewer(&[1], &sequences, owner).unwrap(), None);
+        records.push(Record {
+            kind: Kind::UdpIn,
+            time_ms: 3,
+            bytes: {
+                let mut inbound = AgentUpdate::default();
+                inbound.agent_data.agent_id = other;
+                let mut bytes = Vec::new();
+                build_packet(&inbound, 9, true, false, &[], &mut bytes);
+                bytes
+            },
+        });
+        let sequences = inbound_agents(&records);
+        assert_eq!(kill_viewer(&[9], &sequences, owner).unwrap(), None);
+    }
 }

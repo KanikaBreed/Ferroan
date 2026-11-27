@@ -82,6 +82,7 @@ pub enum Bot {
     MaterialOverride,
     ObjectProperties,
     ObjectCulling,
+    ObjectCullingEdge,
     Stored(Stored),
     Avatars,
     Animations,
@@ -115,6 +116,7 @@ pub enum Compare {
     MaterialOverride,
     ObjectProperties,
     ObjectCulling,
+    ObjectCullingEdge,
     Report,
     Ferrobot,
     /// Ferroan prints the proxy report. C# finishes the capture.
@@ -392,6 +394,11 @@ const HELP_OBJECT_CULLING: &str = concat!(
     "       cargo xtask live run object-culling grid --physics basicphysics\n",
 );
 
+const HELP_OBJECT_CULLING_EDGE: &str = concat!(
+    "       cargo xtask live run object-culling-edge grid --region ferroan\n",
+    "       cargo xtask live run object-culling-edge grid --physics basicphysics\n",
+);
+
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
 
 const HELP_LOGIN: &str = "       cargo xtask live run login grid --region ferroan\n";
@@ -647,6 +654,15 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .home(Store::Prim)
     .help(106, HELP_OBJECT_CULLING),
+    row(
+        "object-culling-edge",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(25),
+        Bot::ObjectCullingEdge,
+        Compare::ObjectCullingEdge,
+    )
+    .home(Store::Prim)
+    .help(107, HELP_OBJECT_CULLING_EDGE),
     row(
         "object-cross",
         Flags::Pin8,
@@ -972,7 +988,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties and object-culling scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling and object-culling-edge scenarios"
         );
     }
 }
