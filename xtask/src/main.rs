@@ -137,6 +137,7 @@ mod nodelay;
 mod oar;
 mod oracle;
 mod oracle_reference;
+mod owner_lookups;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
@@ -231,6 +232,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask oar-owners generate|verify
+       cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -238,6 +240,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>]
        cargo xtask live group-memberships
+       cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check
        cargo xtask live memory [--bulk]
        cargo xtask live diag [url...]
@@ -289,6 +292,12 @@ fn main() -> ExitCode {
         ["permissions", "verify"] => access_oracle::run("permissions", "PermissionsOracle", false),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
         ["oar-owners", "verify"] => access_oracle::run("oar-owners", "OarOwnersOracle", false),
+        ["creator-name", "generate"] => {
+            access_oracle::run("creator-name", "CreatorNameOracle", true)
+        }
+        ["creator-name", "verify"] => {
+            access_oracle::run("creator-name", "CreatorNameOracle", false)
+        }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
         ["check", "--docs-only"] => check(true),

@@ -95,6 +95,7 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     GroupMemberships,
+    OwnerLookups,
     Build,
     Up {
         ferroan_assets: bool,
@@ -214,6 +215,7 @@ fn execute(command: Command) -> ExitCode {
     match command {
         Command::Build => live::build(),
         Command::GroupMemberships => live::finish(crate::group_memberships::run()),
+        Command::OwnerLookups => live::finish(crate::owner_lookups::run()),
         Command::Up { ferroan_assets } => live::up(ferroan_assets),
         Command::UpGrid { bind } => {
             let Some(bind) = bind else {
@@ -327,6 +329,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
     match args {
         ["build"] => Ok(Command::Build),
         ["group-memberships"] => Ok(Command::GroupMemberships),
+        ["owner-lookups"] => Ok(Command::OwnerLookups),
         ["up"] => Ok(Command::Up {
             ferroan_assets: false,
         }),
