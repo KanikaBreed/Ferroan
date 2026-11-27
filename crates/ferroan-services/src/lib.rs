@@ -3,8 +3,8 @@
 
 //! Grid services. This crate holds the asset service, the user-account
 //! service (including user aliases), authentication, the grid-user service,
-//! the Null, MySQL and PostgreSQL Presence stores, the raw avatar service,
-//! and the viewer bake read.
+//! the Null, MySQL and PostgreSQL Presence stores, the agent preferences
+//! service, the raw avatar service, and the viewer bake read.
 //!
 //! `ferroan-robust` serves a service when its ini section is present.
 //! Inventory and the other Robust services are later work. Asset HTTP bodies
@@ -15,6 +15,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 pub mod account;
+pub mod agentprefs;
 pub mod alias;
 pub mod appearance;
 pub mod asset;
@@ -28,6 +29,7 @@ pub mod presence;
 mod shard_header;
 
 pub use account::AccountHttp;
+pub use agentprefs::AgentPreferencesHttp;
 pub use alias::AliasHttp;
 pub use appearance::{AppearanceHttp, AppearanceRoute};
 pub use auth::{AuthError, AuthHttp, authorization_router, open_authorization};
