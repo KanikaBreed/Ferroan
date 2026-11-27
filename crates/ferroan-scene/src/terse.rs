@@ -791,6 +791,14 @@ impl ViewerFeed {
         self.land_pass.swap(false, Ordering::AcqRel)
     }
 
+    /// The next dequeue is an `UpdateProbe`. The sender uses this to keep
+    /// filling a probe datagram that already spent its one reliable slot.
+    pub fn next_is_probe(&self) -> bool {
+        self.queue()
+            .peek()
+            .is_some_and(|queued| queued.flags & crate::entity_queue::UPDATE_PROBE != 0)
+    }
+
     fn queue(&self) -> MutexGuard<'_, EntityUpdateQueue> {
         self.queue
             .lock()
@@ -959,7 +967,8 @@ impl ViewerFeed {
         });
     }
 
-    /// `RequestPrim`: queue the part's existing full flags. A probe still
+    /// `RequestPrim`: queue a full update. `MaterialOvr` follows
+    /// `RenderMaterials` being present, not the arrival flags. A probe still
     /// waiting stays a probe, matching `EntityUpdates.UpdateFromNew`.
     pub(crate) fn request_stored(&self, viewer: &PriorityViewer, ids: &[u32]) {
         let mut queued = false;

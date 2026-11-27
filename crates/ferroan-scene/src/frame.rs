@@ -726,6 +726,8 @@ struct Viewer {
     last: LastSent,
     coarse: CoarseState,
     /// True before any reply, and while handshake bit 1 (value 2) is set.
+    /// Pin8 starts `m_viewerHandShakeFlags` at 0. This starts set. The
+    /// difference is not on the wire: `SendInitialData` waits for the first reply.
     cache_empty: bool,
 }
 
@@ -1616,6 +1618,7 @@ fn answer(
                     initial: InitialData::default(),
                     last: LastSent::default(),
                     coarse: CoarseState::default(),
+                    // Set before any reply. Pin8's flags start at 0; see `Viewer`.
                     cache_empty: true,
                 },
             );

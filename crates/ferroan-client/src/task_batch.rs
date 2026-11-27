@@ -25,7 +25,8 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (ProcessEntityUpdates' full and terse budgets and full packet assembly)
+//     (ProcessEntityUpdates' full and terse budgets, full packet assembly,
+//      and the ObjectUpdateCached assembly at 5528–5602)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPZeroEncoder.cs (Position, ZeroCount and Finish)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -124,6 +125,17 @@ impl TaskBatch {
         self.budget > 0 && self.slots > 0
     }
 
+    /// Room for the next dequeued update. A probe that continues an open
+    /// datagram already spent that datagram's one reliable slot.
+    pub fn accepts(&self, next_is_probe: bool) -> bool {
+        self.budget > 0 && (self.slots > 0 || (next_is_probe && self.probe_datagram_open()))
+    }
+
+    fn probe_datagram_open(&self) -> bool {
+        let count = self.probes.len();
+        count > 0 && count % PROBES_PER_PACKET != 0
+    }
+
     pub fn push_terse(&mut self, block: [u8; AVATAR_TERSE_LEN]) {
         self.slots -= 1;
         self.budget -= 63 + if self.terse.is_empty() { 18 } else { 0 };
@@ -175,8 +187,12 @@ impl TaskBatch {
 
     /// One cached probe. The first probe of this callback costs 18, then each
     /// record costs 12. The 18 is once for the list, not once per packet.
+    /// One reliable slot covers the datagram, which holds 98 records. Pin8
+    /// has no per-record window charge (`LLClientView.cs` 5528–5602).
     pub fn push_probe(&mut self, id: u32, crc: u32, update_flags: u32) {
-        self.slots -= 1;
+        if self.probes.len() % PROBES_PER_PACKET == 0 {
+            self.slots -= 1;
+        }
         self.budget -= 12 + if self.probes.is_empty() { 18 } else { 0 };
         self.probes.push(ProbeRecord {
             id,
@@ -924,6 +940,16 @@ mod tests {
         assert_eq!(counts[1][0].id, 98);
         let mut one = TaskBatch::new(7, 100, 2);
         one.push_probe(4, 6509, 1);
+        // One slot carries the whole datagram. A second record does not
+        // spend another, and the 99th needs a new slot.
+        let mut packed = TaskBatch::new(1, 10_000, 1);
+        let mut packed_count = 0u32;
+        while packed.accepts(true) && packed_count < 200 {
+            packed.push_probe(packed_count, 1, 1);
+            packed_count += 1;
+        }
+        assert_eq!(packed_count, PROBES_PER_PACKET as u32);
+        assert_eq!(packed.finish().probes.len(), 1);
         let TaskPackets { probes, .. } = one.finish();
         assert_eq!(probes.len(), 1);
         let empty = TaskBatch::new(7, 100, 2);

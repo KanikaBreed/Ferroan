@@ -471,13 +471,15 @@ async fn wait_for_stored_prims(session: &mut Session, count: usize) -> Result<()
 /// `ObjectUpdateCompressed`.
 async fn probes_scenario(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let probes = COMPRESSED_STORE_PARTS - 1;
+    let row = crate::register::get("prim-probes").ok_or("prim-probes is not registered")?;
+    let flags = crate::session::handshake_flags(row.cache_empty);
     let (mut session, _) = enter_prepared(
         http,
         harness,
         &harness.owner,
         "last",
         ArrivalThrottle::Default,
-        |session| session.set_handshake_flags(crate::session::PROBE_HANDSHAKE_FLAGS),
+        |session| session.set_handshake_flags(flags),
     )
     .await?;
     let result = wait_for_probes_and_request(&mut session, probes).await;

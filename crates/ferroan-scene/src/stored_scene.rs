@@ -640,13 +640,21 @@ impl StoredScene {
 
 
     /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
+    /// `Scene.PacketHandlers.cs` 177–181 adds `MaterialOvr` whenever
+    /// `RenderMaterials` is not null, including an empty override list and a
+    /// reflection probe. Arrival's flags omit that bit for those parts.
     pub(crate) fn request_update(&self, id: u32) -> Option<(PriorityEntity, u32)> {
         if self.hidden(id) {
             return None;
         }
         let prepared = self.by_local_id.get(&id).map(|index| &self.parts[*index])?;
         let (entity, _) = prepared_entity(&self.groups, prepared);
-        Some((entity, prepared.flags))
+        let part = &self.groups[prepared.group].parts[prepared.part];
+        let mut flags = prepared.flags & !MATERIAL_OVR;
+        if part.shape.materials.is_some() {
+            flags |= MATERIAL_OVR;
+        }
+        Some((entity, flags))
     }
 
     pub(crate) fn view(&self, id: u32) -> Option<PartView> {

@@ -50,6 +50,15 @@ const HANDSHAKE_FLAGS: u32 = 0x4 | 0x1 | 0x2;
 /// `HANDSHAKE_FLAGS` with the empty-cache bit clear. This is not a captured
 /// Firestorm mask. `GetViewerCaps` treats bit 1 (value 2) as `cacheEmpty`.
 pub const PROBE_HANDSHAKE_FLAGS: u32 = 0x4 | 0x1;
+
+/// Handshake flags for a scenario row. The empty-cache bit follows `cache_empty`.
+pub fn handshake_flags(cache_empty: bool) -> u32 {
+    if cache_empty {
+        HANDSHAKE_FLAGS
+    } else {
+        PROBE_HANDSHAKE_FLAGS
+    }
+}
 /// `GenericStreamingMessage` method for a glTF material override.
 const MATERIAL_OVERRIDE_METHOD: u16 = 16757;
 const WINDOW_HEIGHT: u16 = 1080;
@@ -949,6 +958,10 @@ mod tests {
         ));
         assert_eq!(session.handshake_flags, PROBE_HANDSHAKE_FLAGS);
         assert_eq!(PROBE_HANDSHAKE_FLAGS, HANDSHAKE_FLAGS & !0x2);
+        let row = crate::register::get("prim-probes").unwrap();
+        assert!(!row.cache_empty);
+        assert_eq!(handshake_flags(row.cache_empty), PROBE_HANDSHAKE_FLAGS);
+        assert_eq!(handshake_flags(true), HANDSHAKE_FLAGS);
         region.abort();
     }
 

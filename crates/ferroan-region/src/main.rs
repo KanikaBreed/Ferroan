@@ -1599,7 +1599,7 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.drain_pass(
             supports_animations,
             batch,
-            |batch| batch.has_room(),
+            |batch| batch.accepts(self.feed.next_is_probe()),
             |batch, update| match update {
                 ViewerUpdate::Terse(block) => batch.push_terse(block),
                 ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
@@ -4622,6 +4622,13 @@ mod tests {
         assert!(packet.reliable());
         assert_eq!(packet.flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
         let update = packet.decode::<ObjectUpdateCached>().unwrap();
+        assert!(
+            update
+                .object_data
+                .iter()
+                .all(|block| block.update_flags != 0),
+            "each probe carries GenerateClientFlags, not a zero word"
+        );
         let mut crcs: Vec<u32> = update.object_data.iter().map(|block| block.crc).collect();
         crcs.sort();
         assert_eq!(crcs, vec![6509, 6511]);
@@ -4672,6 +4679,66 @@ mod tests {
         assert!(probes.is_empty());
         assert!(compressed.is_empty());
         assert!(!full.is_empty());
+    }
+
+    /// Arrival omits `MaterialOvr` for a reflection probe and for an empty
+    /// override list. `RequestPrim` adds it whenever `RenderMaterials` is
+    /// present (`Scene.PacketHandlers.cs` 177–181), and a PBR viewer then
+    /// gets the streaming body, including `{'id':…,'od':[],'te':[]}`.
+    #[tokio::test]
+    async fn a_request_sends_materials_for_a_probe_and_an_empty_override_list() {
+        let mut group = xml_linkset();
+        group.parts[0].shape.extra_params = vec![1, 0x90, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        group.parts[0].shape.materials = Some(ferroan_scene::RenderMaterials {
+            overrides: Some(vec![ferroan_scene::MaterialOverride {
+                te_index: 0,
+                data: "{}".into(),
+            }]),
+        });
+        group.parts[1].shape.materials = Some(ferroan_scene::RenderMaterials {
+            overrides: Some(Vec::new()),
+        });
+        let (frame, viewer, feed) = arrive_stored(group, 0x7).await;
+        let mut parts = Vec::new();
+        while let Some(update) = feed.take_update() {
+            let ferroan_scene::terse::ViewerUpdate::Full { part, queued, .. } = update else {
+                panic!("the empty-cache bit keeps the arrival on the full update");
+            };
+            assert_eq!(queued.flags & ferroan_scene::MATERIAL_OVR, 0);
+            let empty = part
+                .shape
+                .materials
+                .as_ref()
+                .and_then(|materials| materials.overrides.as_ref())
+                .is_some_and(|entries| entries.is_empty());
+            parts.push((part.local_id, part.shape.pcode, empty));
+        }
+        assert_eq!(parts.len(), 2);
+        let ids: Vec<u32> = parts.iter().map(|(id, _, _)| *id).collect();
+        frame
+            .request_objects(viewer, ids)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let ferroan_client::TaskPackets { materials, .. } =
+            drain_scene_pbr(feed, viewer, true, true);
+        assert_eq!(materials.len(), 2);
+        for (id, pcode, empty) in parts {
+            let faces = if empty {
+                Vec::new()
+            } else {
+                vec![ferroan_client::Face {
+                    te_index: 0,
+                    data: "{}",
+                }]
+            };
+            let body = ferroan_client::material_packet(id, pcode, Some(&faces)).unwrap();
+            assert!(
+                materials.contains(&body),
+                "missing material body for local id {id}"
+            );
+        }
     }
 
     fn xml_linkset() -> ferroan_scene::ObjectGroup {
@@ -4752,12 +4819,21 @@ mod tests {
         viewer: Uuid,
         viewer_objects_cache: bool,
     ) -> ferroan_client::TaskPackets {
+        drain_scene_pbr(feed, viewer, viewer_objects_cache, false)
+    }
+
+    fn drain_scene_pbr(
+        feed: Arc<ferroan_scene::terse::ViewerFeed>,
+        viewer: Uuid,
+        viewer_objects_cache: bool,
+        supports_pbr: bool,
+    ) -> ferroan_client::TaskPackets {
         let scene_feed = SceneFeed {
             feed,
             viewer,
             region_handle: 7,
             object_animations: Arc::default(),
-            supports_pbr: Arc::default(),
+            supports_pbr: Arc::new(supports_pbr.into()),
             viewer_objects_cache,
             events: None,
         };
