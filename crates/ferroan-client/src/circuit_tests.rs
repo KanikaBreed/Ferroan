@@ -3329,7 +3329,7 @@ async fn a_queued_probe_payload_is_reliable_and_plain() {
         })
         .expect("probe datagram");
     assert!(payload.reliable);
-    assert_eq!(payload.coding, Coding::Plain);
+    assert!(payload.coding == Coding::Plain);
 }
 
 /// A circuit whose reliable window is full takes no avatar packets: they stay

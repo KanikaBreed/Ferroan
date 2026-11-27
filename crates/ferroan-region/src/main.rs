@@ -4701,17 +4701,22 @@ mod tests {
         let (frame, viewer, feed) = arrive_stored(group, 0x7).await;
         let mut parts = Vec::new();
         while let Some(update) = feed.take_update() {
-            let ferroan_scene::terse::ViewerUpdate::Full { part, queued, .. } = update else {
-                panic!("the empty-cache bit keeps the arrival on the full update");
-            };
-            assert_eq!(queued.flags & ferroan_scene::MATERIAL_OVR, 0);
-            let empty = part
-                .shape
-                .materials
-                .as_ref()
-                .and_then(|materials| materials.overrides.as_ref())
-                .is_some_and(|entries| entries.is_empty());
-            parts.push((part.local_id, part.shape.pcode, empty));
+            match update {
+                ferroan_scene::terse::ViewerUpdate::Terse(_) => {}
+                ferroan_scene::terse::ViewerUpdate::Full { part, queued, .. } => {
+                    assert_eq!(queued.flags & ferroan_scene::MATERIAL_OVR, 0);
+                    let empty = part
+                        .shape
+                        .materials
+                        .as_ref()
+                        .and_then(|materials| materials.overrides.as_ref())
+                        .is_some_and(|entries| entries.is_empty());
+                    parts.push((part.local_id, part.shape.pcode, empty));
+                }
+                ferroan_scene::terse::ViewerUpdate::Probe { .. } => {
+                    panic!("the empty-cache bit keeps the arrival on the full update");
+                }
+            }
         }
         assert_eq!(parts.len(), 2);
         let ids: Vec<u32> = parts.iter().map(|(id, _, _)| *id).collect();
