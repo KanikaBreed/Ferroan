@@ -389,6 +389,7 @@ fn start(
             parcel_seed: None,
             store,
             patch_materials: false,
+            viewer_cache: false,
             basic_physics: !ferroan,
             groups_uri: None,
             objects_culling: false,
