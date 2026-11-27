@@ -133,7 +133,7 @@ impl TaskBatch {
 
     fn probe_datagram_open(&self) -> bool {
         let count = self.probes.len();
-        count > 0 && count % PROBES_PER_PACKET != 0
+        count > 0 && !count.is_multiple_of(PROBES_PER_PACKET)
     }
 
     pub fn push_terse(&mut self, block: [u8; AVATAR_TERSE_LEN]) {
@@ -190,7 +190,7 @@ impl TaskBatch {
     /// One reliable slot covers the datagram, which holds 98 records. Pin8
     /// has no per-record window charge (`LLClientView.cs` 5528–5602).
     pub fn push_probe(&mut self, id: u32, crc: u32, update_flags: u32) {
-        if self.probes.len() % PROBES_PER_PACKET == 0 {
+        if self.probes.len().is_multiple_of(PROBES_PER_PACKET) {
             self.slots -= 1;
         }
         self.budget -= 12 + if self.probes.is_empty() { 18 } else { 0 };
