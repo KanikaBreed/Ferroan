@@ -10,6 +10,12 @@ compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
 compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleProperties.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleParamCodes.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleSettings.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleLimits.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/HalcyonVehicleLaws.cs
 
 note-dilation
 character
@@ -21,3 +27,4 @@ collision
 mesh
 rings
 crossing
+vehicle

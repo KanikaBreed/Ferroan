@@ -13,6 +13,7 @@
 // actor sets, then decodes mesh assets through CreateMeshFromPrimMesher,
 // then calls TryGetPrimProfileRings for one cut box,
 // then calls CrossingFailure and LeaveOutOfBounds,
+// then calls VehicleController type, preset and parameter mutation,
 // before the final native proof. The physics scene is
 // constructed and never initialised, so
 // JoltNative stays unloaded and Foundation.Init is not called.
@@ -82,7 +83,8 @@ static class FileOracle
             || first.Collision != second.Collision
             || first.Mesh != second.Mesh
             || first.Rings != second.Rings
-            || first.Crossing != second.Crossing)
+            || first.Crossing != second.Crossing
+            || first.Vehicle != second.Vehicle)
             throw new InvalidOperationException(CaseId + " differed between two reads");
         RejectMachinePaths(first.Calls, reference);
         RejectMachinePaths(first.Result, reference);
@@ -97,6 +99,7 @@ static class FileOracle
         RejectMachinePaths(first.Mesh, reference);
         RejectMachinePaths(first.Rings, reference);
         RejectMachinePaths(first.Crossing, reference);
+        RejectMachinePaths(first.Vehicle, reference);
 
         var manifest = new StringBuilder();
         manifest.Append(FormatLine).Append('\n');
@@ -111,6 +114,12 @@ static class FileOracle
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleProperties.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleParamCodes.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleSettings.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleLimits.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/HalcyonVehicleLaws.cs\n");
         manifest.Append('\n');
         manifest.Append(CaseId).Append('\n');
         manifest.Append("character\n");
@@ -122,6 +131,7 @@ static class FileOracle
         manifest.Append("mesh\n");
         manifest.Append("rings\n");
         manifest.Append("crossing\n");
+        manifest.Append("vehicle\n");
 
         string caseDir = Path.Combine(directory, CaseId);
         Directory.CreateDirectory(caseDir);
@@ -156,6 +166,9 @@ static class FileOracle
         string crossingDir = Path.Combine(directory, "crossing");
         Directory.CreateDirectory(crossingDir);
         File.WriteAllText(Path.Combine(crossingDir, "edge.txt"), first.Crossing);
+        string vehicleDir = Path.Combine(directory, "vehicle");
+        Directory.CreateDirectory(vehicleDir);
+        File.WriteAllText(Path.Combine(vehicleDir, "params.txt"), first.Vehicle);
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
     }
 
@@ -205,10 +218,11 @@ static class FileOracle
         string mesh = MeshOracle.Capture();
         string rings = RingsOracle.Capture();
         string crossing = CrossingOracle.Capture();
+        string vehicle = VehicleParamsOracle.Capture();
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, crossing);
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, crossing, vehicle);
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -693,7 +707,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Crossing);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Crossing, string Vehicle);
 
     static string AnalyticText(string directory)
     {

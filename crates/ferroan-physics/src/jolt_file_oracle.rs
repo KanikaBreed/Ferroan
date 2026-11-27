@@ -13,7 +13,8 @@
 //! the collision compile; `collision` replays that fixture. The manifest
 //! also names the mesh compile; `mesh` replays that fixture. It names the
 //! profile-ring compile; `rings` replays that fixture. It names the crossing
-//! compile; `crossing` replays that fixture.
+//! compile; `crossing` replays that fixture. It names the vehicle compile;
+//! `vehicle_params` replays that fixture.
 
 use std::path::PathBuf;
 
@@ -68,6 +69,30 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
             .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n")
     );
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n"));
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleProperties.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleParamCodes.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleSettings.cs\n")
+    );
+    assert!(
+        manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleLimits.cs\n")
+    );
+    assert!(
+        manifest.contains(
+            "compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/HalcyonVehicleLaws.cs\n"
+        )
+    );
     assert!(manifest.lines().any(|line| line == "note-dilation"));
     assert!(manifest.lines().any(|line| line == "character"));
     assert!(manifest.lines().any(|line| line == "stats"));
@@ -78,6 +103,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "mesh"));
     assert!(manifest.lines().any(|line| line == "rings"));
     assert!(manifest.lines().any(|line| line == "crossing"));
+    assert!(manifest.lines().any(|line| line == "vehicle"));
 
     let calls = std::fs::read_to_string(root.join("note-dilation/calls.txt")).expect("calls");
     assert_eq!(calls, expected_calls());

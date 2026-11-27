@@ -25,6 +25,10 @@
 //! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
 //! linear velocity and unparks. Out of bounds clamps Z and zeros both
 //! velocities. A crossing that succeeds is Phase 4.
+//! P3.19 stores a vehicle type, its documented and legacy presets, and script
+//! parameter changes for both behaviour modes. The clamps, the per-axis times,
+//! and flag add and remove are the stored result. No body is stepped. The
+//! replay is P3.20a.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -45,6 +49,7 @@ mod prim_rings;
 mod substep;
 mod terrain;
 mod thread;
+mod vehicle_params;
 
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
@@ -85,6 +90,7 @@ pub use prim_rings::{CutBox, PrimRings, cut_box_rings};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::pad_heightfield;
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
+pub use vehicle_params::VehicleParams;
 
 #[cfg(test)]
 mod character_oracle;

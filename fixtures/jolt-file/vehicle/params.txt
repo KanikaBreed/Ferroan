@@ -1,0 +1,259 @@
+format 1
+byte_order little-endian
+source VehicleController.cs 411-423 462-505 513-849 3648-4107
+law HalcyonVehicleLaws.MaxWindEfficiency
+simulated false
+ground 3F800000
+case documented-inworldz-none
+op preset documented inworldz 0
+state 63E7689F868C2CA6EF4282C7ADFE876020E8EC52207FB3238C82134667278E1A
+case documented-inworldz-sled
+op preset documented inworldz 1
+state 136ADF499E7E55DF8217CC8DBB5A3C03FFFB58A919D56810556EFBE597E6639F
+show documented-inworldz-sled hover_timescale 447A0000
+case documented-inworldz-car
+op preset documented inworldz 2
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+show documented-inworldz-car linear_friction 42C80000 40000000 447A0000
+show documented-inworldz-car flags 00000063
+case documented-inworldz-boat
+op preset documented inworldz 3
+state 6734F775B2DE9602011DB2198B7C4C312B1B7854CEE43902BD76F006CD6F6629
+show documented-inworldz-boat buoyancy 3F800000
+show documented-inworldz-boat flags 00000065
+show documented-inworldz-boat hover_timescale 40000000
+show documented-inworldz-boat linear_friction 41200000 40400000 40000000
+case documented-inworldz-airplane
+op preset documented inworldz 4
+state 5B6F45AA898EBA0535AE4E1C40676A5AD84662413C2B97EC3A4AB33EB2E164F1
+show documented-inworldz-airplane flags 00000002
+show documented-inworldz-airplane banking_efficiency 3F800000
+case documented-inworldz-balloon
+op preset documented inworldz 5
+state AE526A68218CDFB5D65D958D53A2D3CF47C8E8487EF1A335EE097178662905ED
+show documented-inworldz-balloon flags 00100000
+show documented-inworldz-balloon wind 3DCCCCCD 3DCCCCCD 3DCCCCCD
+case documented-inworldz-sailboat
+op preset documented inworldz 10001
+state 833203D95EC83DEAE95E42F2897CF676886D603054374020268D70349C2721CA
+show documented-inworldz-sailboat buoyancy 00000000
+case documented-inworldz-motorcycle
+op preset documented inworldz 10002
+state 15EE6FDFA9CA22139052F05751863D4D1D01DB83AF8760C6E6FA220E6B2C7A81
+case documented-secondlife-none
+op preset documented secondlife 0
+state B48E887087F0627E4E99F245391D6D25AC88BBCDFB960D9D9AD2CA8739A61B1B
+case documented-secondlife-sled
+op preset documented secondlife 1
+state 9B7185115D4B4801B293BB73E609CC7DABF5F6431BBD3446041CD4B7C5CD3FEE
+case documented-secondlife-car
+op preset documented secondlife 2
+state 02D6D37242A1AE9106286B34154988BFFB1F72FF77F8A9FB83279F9FE01B4C44
+case documented-secondlife-boat
+op preset documented secondlife 3
+state 0984063DA40E264DA5EB94ECFCD387BD4F1D13C8BC96377E10D2F3A77A53331A
+case documented-secondlife-airplane
+op preset documented secondlife 4
+state E22D9CD7696F2CCC7802DFCEAA7453F9DB5BC4092D2E49FA6435FB332222140D
+case documented-secondlife-balloon
+op preset documented secondlife 5
+state A8E6D0A77C73B2BC46CD4C9DB1718B6055A1E8610C17B30086998EC0758F40E5
+show documented-secondlife-balloon flags 00000000
+case documented-secondlife-sailboat
+op preset documented secondlife 10001
+state 352BC9E1318E043202B75F262654380F1130073DBC6B72E502711CAE1A6965DE
+show documented-secondlife-sailboat buoyancy 3F800000
+case documented-secondlife-motorcycle
+op preset documented secondlife 10002
+state 069A0D7184831CFE2EB7BC09C563571692C6EBF53A028BF64373FC361CCD3566
+case legacy-inworldz-car
+op preset legacy inworldz 2
+state 88D19DF8FC059A8FCB48CC057E0B930CF8AF3129E409D003B00A42E8FF1B40C0
+show legacy-inworldz-car linear_friction 42C80000 3DCCCCCD 41200000
+case legacy-secondlife-car
+op preset legacy secondlife 2
+state E26CA9ACE5A367A6A7FAB578874FC59E855697DEE028BEDDD50CE9505D2E2200
+case buoyancy-high-inworldz
+op float documented inworldz 3 27 42200000
+state 0C9FD1D84C688AC2078730921DE3DE238248EF93838C2005942F91778F894AAE
+show buoyancy-high-inworldz buoyancy 41F00000
+case buoyancy-high-secondlife
+op float documented secondlife 3 27 42200000
+state 0984063DA40E264DA5EB94ECFCD387BD4F1D13C8BC96377E10D2F3A77A53331A
+show buoyancy-high-secondlife buoyancy 3F800000
+case buoyancy-low-inworldz
+op float documented inworldz 3 27 C0A00000
+state 48FE6D99AC21C7DDE034B9113A909266B52E22CBDFCCFFF8B3A6F2737B57E7B6
+show buoyancy-low-inworldz buoyancy C0000000
+case buoyancy-low-secondlife
+op float documented secondlife 3 27 C0A00000
+state 35D8224E52BA2FDE18212A4852B9E656D9FAD03ED226A1D6E65210952CB64FA1
+show buoyancy-low-secondlife buoyancy BF800000
+case buoyancy-nan-inworldz
+op float documented inworldz 3 27 FFC00000
+state 6734F775B2DE9602011DB2198B7C4C312B1B7854CEE43902BD76F006CD6F6629
+show buoyancy-nan-inworldz buoyancy 3F800000
+case buoyancy-inf-inworldz
+op float documented inworldz 3 27 7F800000
+state 6734F775B2DE9602011DB2198B7C4C312B1B7854CEE43902BD76F006CD6F6629
+case hover-height-low
+op float documented inworldz 2 24 C47A0000
+state 3BACE47D798476FD6C0B950DA3B05A3125224FB4E6B37CF262B405F03062DA42
+case hover-height-high
+op float documented inworldz 2 24 469C4000
+state EEC22795B7E5628151523581DDF6D5F7A7D5DDE6DB69F50B20060AE8D867387C
+case inverted-low
+op float documented inworldz 2 11006 C1A00000
+state 597145F5B1B55F680F01ED16CFBCD12339981CA435D5FFF4F104C696591A775E
+case inverted-high
+op float documented inworldz 2 11006 41A00000
+state B5B365179332C5A9D8C1371D7469945F2EB7F5F2855F670D31F4A6CBC24C5A98
+case efficiency-high
+op float documented inworldz 2 28 40000000
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+case banking-low
+op float documented inworldz 2 38 C0000000
+state F9AE3A5EC487B7FBB45936752DC26D36D6A6F4C1C2EF5CE6BF8FF532FB6306D2
+case banking-mix-high
+op float documented inworldz 2 39 40000000
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+case friction-scalar-low
+op float documented inworldz 2 16 00000000
+state 5AD11D42F98EE0CF4623BFB9B8E2B03306F2072427AED7882131D7B23FB2CDBC
+show friction-scalar-low linear_friction 3C7F9724 3C7F9724 3C7F9724
+case hover-timescale-high
+op float documented inworldz 2 26 461C4000
+state 8BAB487F88D526E0DB87AD61291C3C228E5A4F1A53883C095E4AE928A5B222C7
+case attract-high
+op float documented inworldz 2 37 461C4000
+state 568377E8E31660F4E22B6C7AA7F3F3732A760E1653CB0985581D58A1BCE69664
+case decay-high-inworldz
+op float documented inworldz 2 31 459C4000
+state 6F315715F4E4EC62DA01FF94131DBD5EC11314D81875286827C10EF02504E992
+show decay-high-inworldz linear_decay 447A0000 447A0000 447A0000
+case decay-high-secondlife
+op float documented secondlife 2 31 459C4000
+state 17B52B24A7E066F1D4FD564BE1F665007FA6425D6CCBA6DA05DF7FE5FAAD8238
+show decay-high-secondlife linear_decay 42F00000 42F00000 42F00000
+case offset-high
+op float documented inworldz 2 20 437A0000
+state 5F85A7E369C930DE1792B971B1AB756B26003C7F36495F29EAC8BBCBBAD053B5
+show offset-high linear_offset 42C80000 42C80000 42C80000
+case motor-scalar-high
+op float documented inworldz 2 18 43960000
+state E978545C7640C6A16ACFEE1F7870056729AA6FDF1F8826A5A64B02A002F1BAA8
+show motor-scalar-high linear_motor 43480000 43480000 43480000
+case mouselook-low
+op float documented inworldz 2 11001 00000000
+state 2EC2D6C45354E1730DDDE78EF0912670ED717043A8B4AE8CFCFDE2C4093E4D92
+show mouselook-low mouselook_azimuth 3DC90FDB
+case disable-above
+op float documented inworldz 2 11004 42C60000
+state C34CA6CD273AF8858E0673A50DAE7A1BEF52C5E5373C0AF8E631DFA288479204
+show disable-above disable_above 42C60000
+case hover-legacy-inworldz
+op float documented inworldz 3 25 00000000
+state 9982DFFA340E1768AF2CE72469B251580776525A92A7683FE47068AC7C90F56D
+show hover-legacy-inworldz hover_timescale 43960000
+show hover-legacy-inworldz hover_efficiency 00000000
+case hover-legacy-secondlife
+op float documented secondlife 3 25 00000000
+state 77B9F2D81B02A1CE9C46E97F26F1DA329D05998E269DEECBB2BEA2B2C94DE1BC
+show hover-legacy-secondlife hover_timescale 40000000
+show hover-legacy-secondlife hover_efficiency 00000000
+case angular-scalar-inworldz
+op float documented inworldz 2 19 41A00000
+state AF28C25F06B9A4C5FC4016FEAB788CCCF0342DBC1D464D0C9AB1182743005B0A
+show angular-scalar-inworldz angular_motor 41490FDB 41490FDB 41490FDB
+case angular-scalar-secondlife
+op float documented secondlife 2 19 41A00000
+state 16FD52C556CD29E12AC3FA947DB2D2EE5F335FA6AC4E0E395CCB933BE003EC94
+show angular-scalar-secondlife angular_motor 40E82A94 40E82A94 40E82A94
+case friction-vector
+op vector documented inworldz 2 16 3A83126F 40000000 459C4000
+state 4A67E1F746278682E33A58985E7F161D56155A2EEB70B039760991705428C2E4
+show friction-vector linear_friction 3C7F9724 40000000 447A0000
+case angular-diagonal-inworldz
+op vector documented inworldz 2 19 41A00000 41A00000 41A00000
+state AF28C25F06B9A4C5FC4016FEAB788CCCF0342DBC1D464D0C9AB1182743005B0A
+show angular-diagonal-inworldz angular_motor 41490FDB 41490FDB 41490FDB
+case angular-diagonal-secondlife
+op vector documented secondlife 2 19 41A00000 41A00000 41A00000
+state 16FD52C556CD29E12AC3FA947DB2D2EE5F335FA6AC4E0E395CCB933BE003EC94
+show angular-diagonal-secondlife angular_motor 40E82A94 40E82A94 40E82A94
+case motor-vector
+op vector documented inworldz 2 18 C3960000 00000000 41200000
+state F5F5A1F14DFB0664C19ACC81A918EF02DDA2210A13D9103163374AB89B2133F2
+show motor-vector linear_motor C3480000 00000000 41200000
+case timescale-vector-inworldz
+op vector documented inworldz 2 30 3A83126F 40000000 459C4000
+state A4A0891F55F7127D29C9B40B1DD67B6342F4C5B8E59993F22C9801179C504FCF
+show timescale-vector-inworldz linear_timescale 3C7F9724 40000000 447A0000
+case timescale-vector-secondlife
+op vector documented secondlife 2 30 3A83126F 40000000 459C4000
+state 02D6D37242A1AE9106286B34154988BFFB1F72FF77F8A9FB83279F9FE01B4C44
+show timescale-vector-secondlife linear_timescale 3F800000 3F800000 3F800000
+case decay-vector-inworldz
+op vector documented inworldz 2 31 3A83126F 42480000 459C4000
+state 30ADFE6971B84E6EC7C3435352D01BF99D5B3E3738ED5B2FCFA86D27A49838B5
+case decay-vector-secondlife
+op vector documented secondlife 2 31 3A83126F 42480000 459C4000
+state 02D6D37242A1AE9106286B34154988BFFB1F72FF77F8A9FB83279F9FE01B4C44
+case wind-inworldz
+op vector documented inworldz 2 12001 41400000 C1400000 3F000000
+state A0FD9F0D377B486121FFCB161FFFD114029AAA9A01F2A8B3F1ACA938E964D9DF
+show wind-inworldz wind 41200000 C1200000 3F000000
+case wind-secondlife
+op vector documented secondlife 2 12001 41400000 C1400000 3F000000
+state 02D6D37242A1AE9106286B34154988BFFB1F72FF77F8A9FB83279F9FE01B4C44
+show wind-secondlife wind 00000000 00000000 00000000
+case vector-nan
+op vector documented inworldz 2 16 FFC00000 3F800000 3F800000
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+show vector-nan linear_friction 42C80000 40000000 447A0000
+case block-exit
+op vector documented inworldz 2 45 3F800000 40000000 40400000
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+show block-exit linear_friction 42C80000 40000000 447A0000
+case reference-normalize
+op rotation documented inworldz 2 44 3F800000 40000000 40400000 40800000
+state D812542588E7B3ED78C89941D6E6DA2317D20D04F30503C9AB0957E94E5798E2
+show reference-normalize reference 3E3AF4BA 3EBAF4BA 3F0C378B 3F3AF4BA
+case reference-nan
+op rotation documented inworldz 2 44 FFC00000 00000000 00000000 3F800000
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+show reference-nan reference 00000000 00000000 00000000 3F800000
+case reference-zero
+op rotation documented inworldz 2 44 00000000 00000000 00000000 00000000
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+show reference-zero reference 00000000 00000000 00000000 3F800000
+case roll-frame
+op rotation documented inworldz 2 46 3F800000 00000000 00000000 3F800000
+state 579D12C6F422CE2A8BD2604ABDE7EA29A3A19CD2AD223E85C8DE9FAD84E95C1B
+show roll-frame reference 00000000 00000000 00000000 3F800000
+case flags-wind-bit
+op flags documented inworldz 4 131072 set
+state A95542ACC3D22E93774ED61EF3B25D2BEDE432B1A1D5ED0A49DABAD154A0083C
+show flags-wind-bit flags 00100002
+case flags-remove-roll
+op flags documented inworldz 4 2 remove
+state E72AE9A7605CD3A68EFCC351040CBAFE2661B83A95747A3AF5D7B55D5C2CB301
+show flags-remove-roll flags 00000000
+case flags-all-set
+op flags documented inworldz 4 -1 set
+state CAB8DCB8299D93CFA5E477FB29698080E9D972A167829F2BA9B761D811D32F36
+show flags-all-set flags FFFFFFFF
+case flags-all-remove
+op flags documented inworldz 4 -1 remove
+state E72AE9A7605CD3A68EFCC351040CBAFE2661B83A95747A3AF5D7B55D5C2CB301
+show flags-all-remove flags 00000000
+case flags-remove-one
+op flags documented inworldz 2 1 remove
+state 89BA390A7DC3F4DCFF176F7E4AAF29508C6E5F7F558BA9426345E95C906821F2
+show flags-remove-one flags 00000062
+case unknown-type
+op preset documented inworldz 99
+state 63E7689F868C2CA6EF4282C7ADFE876020E8EC52207FB3238C82134667278E1A
+show unknown-type type 0
+show unknown-type flags 00000000
+digest 9A77B91B2D0ECDF4C3E97C0959D7C89206EEB1DE14E39B00F4AE1E4B1534DFCD
