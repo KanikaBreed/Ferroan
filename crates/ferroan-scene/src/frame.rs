@@ -4725,6 +4725,7 @@ mod tests {
             None,
             &[],
             0,
+            no_physics(),
         ));
         let (_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
         {
