@@ -8,6 +8,7 @@ compile OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs
+compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
 
 note-dilation
 character
@@ -17,3 +18,4 @@ heightfield
 gravity
 collision
 mesh
+rings

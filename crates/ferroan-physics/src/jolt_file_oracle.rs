@@ -11,7 +11,8 @@
 //! field `SetTerrain` stores; `pad_heightfield` replays it. It names the
 //! gravity matrix; `gravity` replays that fixture. The manifest also names
 //! the collision compile; `collision` replays that fixture. The manifest
-//! also names the mesh compile; `mesh` replays that fixture.
+//! also names the mesh compile; `mesh` replays that fixture. It names the
+//! profile-ring compile; `rings` replays that fixture.
 
 use std::path::PathBuf;
 
@@ -61,6 +62,10 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(
         manifest.contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n")
     );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n")
+    );
     assert!(manifest.lines().any(|line| line == "note-dilation"));
     assert!(manifest.lines().any(|line| line == "character"));
     assert!(manifest.lines().any(|line| line == "stats"));
@@ -69,6 +74,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "gravity"));
     assert!(manifest.lines().any(|line| line == "collision"));
     assert!(manifest.lines().any(|line| line == "mesh"));
+    assert!(manifest.lines().any(|line| line == "rings"));
 
     let calls = std::fs::read_to_string(root.join("note-dilation/calls.txt")).expect("calls");
     assert_eq!(calls, expected_calls());

@@ -20,6 +20,8 @@
 //! A successful contact is delivered or held, and a sound is the absolute
 //! speed past 0.2 m/s. P3.11a decodes a mesh asset. Triangles come from the
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
+//! P3.7a extrudes one cut box's profile and path rings and its indexed
+//! triangles. Vertices and triangles stop at `physics.prim-points`.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -35,6 +37,7 @@ mod jolt_config;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
+mod prim_rings;
 mod substep;
 mod terrain;
 mod thread;
@@ -71,6 +74,7 @@ pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
     JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
 };
+pub use prim_rings::{CutBox, PrimRings, cut_box_rings};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::pad_heightfield;
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
