@@ -3,13 +3,15 @@
 
 //! A second culling capture on the stored prim scene.
 //!
-//! Draw is 32. The owner, then the observer, teleports to (215, 128, 40),
-//! where the 80 m range falls between the roots at x 130 and x 140. Draw
-//! rises to 512 and the killed groups return. Each viewer then teleports to
-//! (20, 20, 30) and draw drops to 32. That landing straddles the 160 m static
-//! priority bucket. A root in a better bucket is sent before an earlier one.
-//! The owner finishes before the observer starts, and the capture keeps each
-//! order.
+//! Draw is 32. Both viewers fly, then the owner and the observer teleport to
+//! (214.5, 128, 40). Flight holds that height. The terrain there is about
+//! 2 m, and from the ground the 80 m range reaches every stored root. At
+//! z 40 the linkset is outside the range and the tree is inside. Draw rises
+//! to 512 and the killed groups return. Each viewer then stops flying,
+//! teleports to (20, 20, 30), stands on the ground, and draw drops to 32.
+//! Distances from that stand straddle the 160 m static priority bucket. A
+//! root in a better bucket is sent before an earlier one. The owner finishes
+//! before the observer starts, and the capture keeps each order.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
@@ -19,13 +21,17 @@ use uuid::Uuid;
 
 use super::object_culling::{
     self, FAR_DRAW, NEAR_DRAW, STAMP_STEPS, drive_both, note_kills, noted_root, root_ids, set_draw,
-    take_object, wait_ready,
+    set_motion, take_object, wait_ready,
 };
 use super::{Harness, PRIM_CAPTURE_COUNT, leave};
 use crate::session::Session;
 use crate::world;
 
-const EDGE: Vec3 = Vec3::new(215.0, 128.0, 40.0);
+/// `AgentControlFlags.AGENT_CONTROL_FLY` (`motion.rs` `CONTROL_FLY`).
+const CONTROL_FLY: u32 = 1 << 13;
+/// Drives after a pose change, long enough for the region heartbeat to apply it.
+const HOLD_STEPS: u32 = 10;
+const EDGE: Vec3 = Vec3::new(214.5, 128.0, 40.0);
 const STRADDLE: Vec3 = Vec3::new(20.0, 20.0, 30.0);
 
 pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
@@ -59,6 +65,17 @@ async fn capture(owner: &mut Session, observer: &mut Session) -> Result<(), Stri
             return Err("objects left view before the range-edge teleport".into());
         }
     }
+    // Flight keeps the edge landing at z 40. The fly flag is a control change,
+    // so the update is movement-significant and the region starts flying.
+    set_motion(owner, owner_here.0, NEAR_DRAW, CONTROL_FLY).await?;
+    set_motion(observer, observer_here.0, NEAR_DRAW, CONTROL_FLY).await?;
+    hold(
+        owner,
+        observer,
+        &roots,
+        "objects left view when flight started",
+    )
+    .await?;
 
     let owner_hop = teleport_one(owner, observer, owner_here.1, EDGE, &roots).await?;
     let owner_edge = owner_hop.landed;
@@ -77,10 +94,20 @@ async fn capture(owner: &mut Session, observer: &mut Session) -> Result<(), Stri
     let missing = missing_parts(&parts, &owner_partial);
     wait_return(owner, observer, &missing).await?;
 
+    // `set_draw` sends no fly flag, so this update lands them. Draw is still
+    // 512 while they stand, and the drop to 32 is the check that straddles
+    // the 160 m bucket from the ground.
     let owner_far = teleport_one(owner, observer, owner_here.1, STRADDLE, &roots).await?;
     if !owner_far.mover_kills.is_empty() {
         return Err("draw 512 killed a root at the 160 m landing".into());
     }
+    hold(
+        owner,
+        observer,
+        &roots,
+        "draw 512 killed a root while standing at the 160 m landing",
+    )
+    .await?;
     set_draw(owner, owner_far.landed, NEAR_DRAW).await?;
     wait_every_root(owner, observer, &roots).await?;
 
@@ -88,8 +115,30 @@ async fn capture(owner: &mut Session, observer: &mut Session) -> Result<(), Stri
     if !observer_far.mover_kills.is_empty() {
         return Err("draw 512 killed a root at the observer's 160 m landing".into());
     }
+    hold(
+        observer,
+        owner,
+        &roots,
+        "draw 512 killed a root while the observer stood at the 160 m landing",
+    )
+    .await?;
     set_draw(observer, observer_far.landed, NEAR_DRAW).await?;
     wait_every_root(observer, owner, &roots).await?;
+    Ok(())
+}
+
+async fn hold(
+    mover: &mut Session,
+    other: &mut Session,
+    roots: &BTreeSet<u32>,
+    early: &str,
+) -> Result<(), String> {
+    for _ in 0..HOLD_STEPS {
+        drive_both(mover, other).await?;
+        if noted_root(mover, roots) || noted_root(other, roots) {
+            return Err(early.into());
+        }
+    }
     Ok(())
 }
 

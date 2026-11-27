@@ -2,7 +2,7 @@
 
 The estate owner and a second viewer logged in on the [stored-object scene](../prim-updates/README.md). `ObjectsCullingByDistance` is on and `SupportViewerObjectsCache` is off.
 
-Draw is 32 beside the objects. The owner, then the observer, teleports to (215, 128, 40). The range is 80 m, and the stored roots sit between x 130 and x 140 at y 128, z 40, so the edge falls between roots. Draw rises to 512 and the killed groups return. Each viewer then teleports to (20, 20, 30) and draw drops to 32. Distances from that landing straddle the 160 m static priority bucket. A root in a better bucket is sent before an earlier one.
+Draw is 32 beside the objects. Both viewers fly, then the owner and the observer teleport to (214.5, 128, 40). Flight holds that height. The terrain there is about 2 m, and from the ground the 80 m range reaches every stored root. At z 40 the linkset is outside the range and the tree is inside. Draw rises to 512 and the killed groups return. Each viewer then stops flying, teleports to (20, 20, 30), and stands on the ground before draw drops to 32. Distances from that stand straddle the 160 m static priority bucket. A root in a better bucket is sent before an earlier one.
 
 The bot finishes one viewer before it moves the other. Each file is that viewer's packets in arrival order. A kill line is the aliased root ids in one `KillObject`. A return line is the aliased part numbers of the re-entry blocks.
 

@@ -255,7 +255,19 @@ pub(super) async fn set_draw(
     position: Vec3,
     far: f32,
 ) -> Result<(), String> {
-    let mut update = world::agent_update(session.agent(), position, glam::Quat::IDENTITY, 0);
+    set_motion(session, position, far, 0).await
+}
+
+/// One `AgentUpdate`. `controls` is the viewer control-flag word (`CONTROL_FLY`
+/// is `1 << 13`). A far change under 32 m is not movement-significant on its
+/// own; a control-flag change is.
+pub(super) async fn set_motion(
+    session: &mut Session,
+    position: Vec3,
+    far: f32,
+    controls: u32,
+) -> Result<(), String> {
+    let mut update = world::agent_update(session.agent(), position, glam::Quat::IDENTITY, controls);
     update.agent_data.far = far;
     session
         .send(&update, true)
