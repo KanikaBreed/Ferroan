@@ -1,8 +1,8 @@
 # Distance culling, cache off
 
-The estate owner and a second viewer logged in to Pin8 on the [Q65b stored-object scene](../prim-updates/README.md). `ObjectsCullingByDistance` is on and `SupportViewerObjectsCache` is off. Draw drops to 32 while both stand beside the objects, both teleport to (5, 5, 30), then draw rises to 512 and the objects are sent again.
+The estate owner and a second viewer logged in to Pin9 on the [Q65b stored-object scene](../prim-updates/README.md). `ObjectsCullingByDistance` is on and `SupportViewerObjectsCache` is off. Draw drops to 32 while both stand beside the objects, both teleport to (5, 5, 30), then draw rises to 512 and the objects are sent again.
 
-That landing is past 170 m from every stored root, so the seven roots share one distance-priority bucket. The kill order is the scene walk. A landing near (20, 20) straddles the 160 m static bucket: some roots are inside it and some are past it, and each viewer's distance picks the queue. Run 28064-1185840 showed that. The owner kill was 1, 3, 6, 4, 5, 7, 8 and the observer kill was 1, 3, 4, 5, 6, 7, 8. The same queue stays in scene-walk order. `object-culling-edge` records a range edge near (215, 128, 40) at draw 32 and that 160 m landing.
+That landing is past 170 m from every stored root, so the seven roots share one distance-priority bucket. The kill order is the scene walk. A landing near (20, 20) straddles the 160 m static bucket: some roots are inside it and some are past it, and each viewer's distance picks the queue. Run 28064-1185840 showed that. The owner kill was 1, 3, 6, 4, 5, 7, 8 and the observer kill was 1, 3, 4, 5, 6, 7, 8. The same queue stays in scene-walk order. `object-culling-edge` flies to (214.5, 128, 40) at draw 32, where the linkset leaves and the tree stays, and then records that 160 m landing from the ground.
 
 Each file is the message body after the id, or one `ObjectData` block. Sequence numbers stay in the capture.
 
@@ -30,7 +30,7 @@ The child of the linkset is part 2. It is not a kill target. The kill lists the 
 
 Before any alias is applied, the harness re-encodes each datagram and requires the captured bytes. The published kill is the message after the id. Each re-entry file is one `ObjectData` block. Prim and owner UUIDs use the Q65b map. A kill local id uses the alias of the part whose full update carried that live id. An avatar logout kill is left out.
 
-Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`. `CheckGroupsInView` (`LLClientView.cs` 5857–5973) kills a root that leaves and, with the cache off, sends a full update for each part that enters. The update loop (`LLClientView.cs` 5160–5180) drops a part that is outside the view. `SendInitialData` (`ScenePresence.cs` 4349–4358) uses that check instead of sending every part. `SendKillObject` (`LLClientView.cs` 2374) puts the ids in one reliable packet.
+Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. `CheckGroupsInView` (`LLClientView.cs` 5857–5973) kills a root that leaves and, with the cache off, sends a full update for each part that enters. The update loop (`LLClientView.cs` 5160–5180) drops a part that is outside the view. `SendInitialData` (`ScenePresence.cs` 4349–4358) uses that check instead of sending every part. `SendKillObject` (`LLClientView.cs` 2374) puts the ids in one reliable packet.
 
 ## What the capture proves
 
@@ -42,8 +42,8 @@ These bytes are the Q65b scene after the uuid alias in [map.json](../prim-update
 
 ## Reproduce
 
-Build Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` with `cargo xtask live build`. Run `cargo xtask live run object-culling grid --physics basicphysics` under the shared live lock with a free port base and `UseSharedCompilation=false`. The home region reopens a copy of the scene with `ObjectsCullingByDistance=true` and `SupportViewerObjectsCache=false`. The harness prints the kill ids, the part count and the scratch directory. Copy `kill.bin` and the sixteen part files here.
+Build Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4` with `cargo xtask live build`. Run `cargo xtask live run object-culling grid --physics basicphysics` under the shared live lock with a free port base and `UseSharedCompilation=false`. The home region reopens a copy of the scene with `ObjectsCullingByDistance=true` and `SupportViewerObjectsCache=false`. The harness prints the kill ids, the part count and the scratch directory. Run 28064-2678684 wrote these seventeen files.
 
 ## Ferroan compare
 
-`cargo xtask live run object-culling grid --region ferroan` runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The compare checks these seventeen bodies and does not publish new files.
+`cargo xtask live run object-culling grid --region ferroan` runs under the shared live lock with a free port base and `UseSharedCompilation=false`. Run 28064-2681375 checked these seventeen bodies and did not publish new files.

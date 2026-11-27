@@ -9,8 +9,8 @@
 //! distance-priority bucket and the kill order is the scene walk. A landing
 //! near (20, 20) straddles the 160 m static bucket (run 28064-1185840: the
 //! owner kill was 1, 3, 6, 4, 5, 7, 8 and the observer kill was 1, 3, 4, 5,
-//! 6, 7, 8). `object-culling-edge` records that landing and a range edge.
-//! Pin8 `c401bceecd`.
+//! 6, 7, 8). `object-culling-edge` flies to that range edge and records this
+//! landing from the ground. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
