@@ -724,6 +724,54 @@ mod tests {
     }
 
     #[test]
+    fn a_group_move_or_turn_without_edit_or_move_is_dropped() {
+        let decision = EditDecision {
+            can_edit: false,
+            can_move: false,
+            can_entry: true,
+        };
+        let mut parts = [root([1.0, 2.0, 3.0], [1.0; 3])];
+        let moved = run(&mut parts, 9, &le3([8.0, 2.0, 3.0]), decision, NONPHYS);
+        let turned = run(&mut parts, 0x0A, &le3([0.0, 0.0, 0.5]), decision, NONPHYS);
+        assert!(!moved.changed && moved.offers.is_empty());
+        assert!(!turned.changed && turned.offers.is_empty());
+        assert_eq!(parts[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(parts[0].rotation, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn an_equal_rotation_sends_nothing() {
+        let mut parts = [
+            root([1.0, 2.0, 3.0], [1.0; 3]),
+            child([1.0, 0.0, 0.0], [1.0; 3]),
+        ];
+        let group = run(&mut parts, 0x0A, &le3([0.0, 0.0, 0.0]), edit(), NONPHYS);
+        assert!(!group.changed && group.offers.is_empty());
+        assert_eq!(parts[0].rotation, [0.0, 0.0, 0.0, 1.0]);
+        let change = decode(2, &le3([0.0, 0.0, 0.0])).expect("child rotation");
+        let child = apply(&mut parts, 2, change, edit(), NONPHYS, REGION, false);
+        assert!(!child.changed && child.offers.is_empty());
+        assert_eq!(parts[1].rotation, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    /// Pin8 drops this edit (TB185). Ferroan sends it and marks the group changed (D134).
+    #[test]
+    fn a_child_position_with_the_same_rotation_still_moves() {
+        let mut parts = [
+            root([10.0, 0.0, 0.0], [1.0; 3]),
+            child([1.0, 0.0, 0.0], [1.0; 3]),
+        ];
+        let mut data = le3([2.0, 0.0, 0.0]);
+        data.extend(le3([0.0, 0.0, 0.0]));
+        let change = decode(3, &data).expect("position and rotation");
+        let applied = apply(&mut parts, 2, change, edit(), NONPHYS, REGION, false);
+        assert_eq!(parts[1].offset, [2.0, 0.0, 0.0]);
+        assert_eq!(parts[1].rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert!(applied.changed);
+        assert_eq!(applied.offers, vec![Offer::Terse(2)]);
+    }
+
+    #[test]
     fn a_group_move_without_entry_snaps_back_and_one_with_entry_moves() {
         let refused = EditDecision {
             can_edit: false,

@@ -389,17 +389,17 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
 /// `CreatePartImprovedTerseBlock` (`LLClientView.cs` 7170), without the size
 /// byte and the empty texture entry. The root writes `AbsolutePosition`. A
 /// child writes `OffsetPosition`. An attached root writes `AttachedPos`.
-pub fn prim_block(part: &crate::ObjectPart) -> [u8; PRIM_TERSE_LEN] {
+/// `attachment_point` is `ParentGroup.AttachmentPoint`, the root's shape
+/// state, written for every part of the linkset.
+pub fn prim_block(part: &crate::ObjectPart, attachment_point: u8) -> [u8; PRIM_TERSE_LEN] {
     let mut out = [0u8; PRIM_TERSE_LEN];
     out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
-    let attachment = part.shape.pcode == 9 && part.shape.state != 0;
-    if part.parent_id == 0 && attachment {
-        let point = part.shape.state;
-        out[4] = point.rotate_right(4);
+    if attachment_point != 0 {
+        out[4] = attachment_point.rotate_right(4);
     }
     let position = if part.parent_id != 0 {
         part.offset
-    } else if attachment {
+    } else if attachment_point != 0 {
         part.attached_pos
     } else {
         part.group_position
@@ -1021,7 +1021,8 @@ impl ViewerFeed {
                 let classified = classify(queued.flags, true);
                 // An animation rides on the full update. A terse-only word does not.
                 if classified.field == Some(FieldPacket::Terse) && !classified.animations {
-                    return Some(ViewerUpdate::PrimTerse(prim_block(&view.part)));
+                    let point = self.objects.attachment_point(queued.local_id);
+                    return Some(ViewerUpdate::PrimTerse(prim_block(&view.part, point)));
                 }
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
@@ -1182,7 +1183,7 @@ mod tests {
         part.shape.state = 0;
         part.group_position = [128.0, 130.0, 22.25];
         part.rotation = [0.0, 0.0, 0.0, 1.0];
-        let block = prim_block(&part);
+        let block = prim_block(&part, 0);
         assert_eq!(u32::from_le_bytes(block[0..4].try_into().unwrap()), 7);
         assert_eq!(block[4], 0);
         assert_eq!(block[5], 0);
@@ -1198,6 +1199,68 @@ mod tests {
         assert_eq!(
             &block[30..38],
             &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f, 0xff, 0xff]
+        );
+    }
+
+    /// `ParentGroup.AttachmentPoint` is the root's shape state on every part.
+    #[test]
+    fn a_child_of_an_attachment_writes_the_root_attachment_byte() {
+        use uuid::Uuid;
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0x12;
+        root.attached_pos = [1.0, 2.0, 3.0];
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        child.shape.pcode = 9;
+        child.offset = [4.0, 5.0, 6.0];
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+        let point = 0x12u8.rotate_right(4);
+        feed.offer_terse(1, child_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("child terse missing");
+        };
+        assert_eq!(block[4], point);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [4.0, 5.0, 6.0]
+        );
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert_eq!(block[4], point);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [1.0, 2.0, 3.0]
         );
     }
 

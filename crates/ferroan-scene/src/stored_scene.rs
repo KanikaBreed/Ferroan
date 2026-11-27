@@ -654,19 +654,30 @@ impl StoredScene {
     }
 
     pub(crate) fn initial_parts(&self) -> impl Iterator<Item = (PriorityEntity, u32, u32)> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let runtime = self.runtime();
         let mut out = Vec::new();
         for prepared in &self.parts {
             let group = &self.groups[prepared.group];
             let root = &group.parts[0];
             let part = &group.parts[prepared.part];
-            if self.hidden(part.local_id) {
+            if hidden.contains(&part.local_id) {
                 continue;
             }
+            let position = runtime
+                .posed
+                .get(&root.local_id)
+                .map(|posed| posed.part.group_position)
+                .unwrap_or(root.group_position);
             out.push((
                 PriorityEntity::Prim {
                     id: part.uuid,
                     linkset: root.uuid,
-                    position: root.group_position,
+                    position,
                     attachment: false,
                     physical: prepared.physical_root,
                 },
@@ -674,7 +685,6 @@ impl StoredScene {
                 prepared.flags,
             ));
         }
-        let runtime = self.runtime();
         for prim in runtime.parts.values() {
             out.push((
                 PriorityEntity::Prim {
@@ -1236,8 +1246,9 @@ impl StoredScene {
     }
 
     /// World poses for the geometric rez ray. Hidden parts are skipped.
-    /// Runtime prims are their own roots. Poses are taken under the runtime
-    /// lock, and that lock is dropped before the stored walk.
+    /// Runtime prims are their own roots. A stored part that has been moved
+    /// uses its posed overlay. The arcs are cloned under the runtime lock,
+    /// and that lock is dropped before the stored walk.
     pub(crate) fn trace_parts(&self) -> Vec<crate::obb::TracePart> {
         let hidden = self
             .removed
@@ -1245,28 +1256,36 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         let mut out = Vec::with_capacity(self.parts.len());
-        {
+        let posed = {
             let runtime = self.runtime();
             out.reserve(runtime.parts.len());
             for prim in runtime.parts.values() {
                 out.push(pose_of(&prim.part, &prim.part));
             }
-        }
+            runtime
+                .posed
+                .iter()
+                .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
+                .collect::<HashMap<_, _>>()
+        };
         for group in self.groups.iter() {
             let Some(root) = group.parts.first() else {
                 continue;
             };
+            let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
             for part in &group.parts {
                 if hidden.contains(&part.local_id) {
                     continue;
                 }
-                out.push(pose_of(part, root));
+                let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
+                out.push(pose_of(part_ref, root_part));
             }
         }
         out
     }
 
-    /// World pose of one part, when the scene still has it.
+    /// World pose of one part, when the scene still has it. A moved stored
+    /// part uses the posed overlay, including its root.
     pub(crate) fn trace_of(&self, uuid: Uuid) -> Option<crate::obb::TracePart> {
         if uuid.is_nil() {
             return None;
@@ -1278,11 +1297,42 @@ impl StoredScene {
             let &index = self.by_local_id.get(&local_id)?;
             let entry = &self.parts[index];
             let group = &self.groups[entry.group];
-            return Some(pose_of(&group.parts[entry.part], &group.parts[0]));
+            let root_id = group.parts[0].local_id;
+            let runtime = self.runtime();
+            let posed_part = runtime
+                .posed
+                .get(&local_id)
+                .map(|posed| Arc::clone(&posed.part));
+            let posed_root = runtime
+                .posed
+                .get(&root_id)
+                .map(|posed| Arc::clone(&posed.part));
+            drop(runtime);
+            let part = posed_part.as_deref().unwrap_or(&group.parts[entry.part]);
+            let root = posed_root.as_deref().unwrap_or(&group.parts[0]);
+            return Some(pose_of(part, root));
         }
         let runtime = self.runtime();
         let prim = runtime.parts.values().find(|prim| prim.part.uuid == uuid)?;
         Some(pose_of(&prim.part, &prim.part))
+    }
+
+    /// `ParentGroup.AttachmentPoint`: the root's shape state, for every part.
+    pub(crate) fn attachment_point(&self, local_id: u32) -> u8 {
+        self.parts_of(local_id)
+            .map(|(_, root)| root.shape.state)
+            .unwrap_or(0)
+    }
+
+    /// Posed root positions. Parcel counts use these instead of the startup snapshot.
+    pub(crate) fn posed_root_positions(&self) -> HashMap<u32, [f32; 3]> {
+        let runtime = self.runtime();
+        runtime
+            .posed
+            .iter()
+            .filter(|(_, posed)| posed.part.parent_id == 0)
+            .map(|(id, posed)| (*id, posed.part.group_position))
+            .collect()
     }
 
     /// The addressed part, its root, and every other part of the linkset.

@@ -357,6 +357,25 @@ mod tests {
         StoredPrimUpdate::from_store(part, &LinksetUpdateFlags::from_parts(part, &[]), 1, 1)
     }
 
+    #[test]
+    fn revise_increments_the_wire_crc() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 4;
+        part.uuid = Uuid::from_u128(4);
+        part.owner_id = Uuid::from_u128(1);
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5, 0.5, 0.5];
+        let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &linkset, 4, false).unwrap();
+        let crc = update.block.crc;
+        part.group_position = [1.0, 0.0, 0.0];
+        let rotated = update.revise(&part, &linkset, 4).unwrap();
+        assert_eq!(rotated.block.crc, crc.wrapping_add(1));
+        part.shape.scale = [1.5, 0.5, 2.0];
+        let scaled = rotated.revise(&part, &linkset, 4).unwrap();
+        assert_eq!(scaled.block.crc, crc.wrapping_add(2));
+    }
+
     const FIXTURE: &str = "../../fixtures/prim-updates";
     async fn load_capture_store() -> Vec<ObjectGroup> {
         let copy = CopiedStore::new("prim-updates/scene.db");

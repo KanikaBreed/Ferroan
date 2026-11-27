@@ -2331,6 +2331,122 @@ mod tests {
         assert_eq!(&packets.terse[0][0..4], &local_id.to_le_bytes());
     }
 
+    /// The task drain sends a prim terse block. Emptying that arm leaves the batch without it.
+    #[tokio::test]
+    async fn a_task_drain_sends_the_prim_terse_block() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{AvatarLook, ObjectStoreKind, Presence, PrimEdit, ViewerLink};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-prim-terse-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let root = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.parent_id == 0 && !(part.shape.pcode == 9 && part.shape.state != 0))
+            .expect("stored root")
+            .clone();
+        let local_id = root.local_id;
+        let owner = root.owner_id;
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Edit".into(),
+                last_name: "Resident".into(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+        };
+        frame.attach(owner, link).unwrap().wait().await.unwrap();
+        let pose = Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame.post_login(owner, pose).unwrap().wait().await.unwrap();
+        let moved_x = if root.group_position[0] < 200.0 {
+            root.group_position[0] + 5.0
+        } else {
+            root.group_position[0] - 5.0
+        };
+        let mut data = Vec::new();
+        for axis in [moved_x, root.group_position[1], root.group_position[2]] {
+            data.extend(axis.to_le_bytes());
+        }
+        frame
+            .object_change(
+                owner,
+                vec![PrimEdit {
+                    local_id,
+                    kind: 1,
+                    data,
+                }],
+            )
+            .unwrap();
+        let scene = SceneFeed {
+            object_animations: Arc::new(AtomicBool::new(false)),
+            supports_pbr: Arc::new(AtomicBool::new(false)),
+            viewer: owner,
+            feed: Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut found = Vec::new();
+        loop {
+            if feed.has_updates() {
+                let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 32);
+                found.extend(packets.terse.into_iter().filter(|block| {
+                    block.len() == ferroan_scene::terse::PRIM_TERSE_LEN
+                        && block[..4] == local_id.to_le_bytes()
+                }));
+            }
+            if !found.is_empty() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no prim terse block arrived"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(found.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     async fn elapse(duration: Duration) {
         tokio::time::pause();
         tokio::time::advance(duration).await;
