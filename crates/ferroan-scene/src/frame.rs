@@ -697,7 +697,10 @@ struct Avatar {
     pose: Presence,
     body: Body,
     gate: ChildGate,
-    /// `ScenePresence.currentParcelUUID`. Absent until a parcel is sent.
+    /// `ScenePresence.currentParcelUUID`. Stamped at `CompleteMovement`
+    /// from the parcel under the avatar, and again when a land update or a
+    /// move of more than half a metre names a different parcel. Absent when
+    /// no land is loaded or the position has none.
     parcel: Option<Uuid>,
     /// `ScenePresence.posLastMove`. Starts at the pose this avatar was built with.
     last_move: [f32; 3],
@@ -1720,6 +1723,9 @@ fn answer(
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
             let pose = avatar.pose;
+            // The fields, not the property: no parcel-cross check. The sends
+            // below read the parcel (`ScenePresence.cs` 2407–2422, then 2482).
+            scene.stamp_arrival_parcel(agent);
             scene.announce(agent);
             // The parcel element follows `AgentMovementComplete`. The circuit
             // posts `InitialLand` after that datagram (`ScenePresence.cs` 2441,
@@ -2619,6 +2625,10 @@ fn update_presences(scene: &mut Scene) {
     }
     for (avatar_agent, local_id) in due {
         for (viewer_agent, viewer) in &scene.viewers {
+            // `SendTerseUpdateToAgent` returns when the avatar is hidden.
+            if scene.hides_from(avatar_agent, *viewer_agent) {
+                continue;
+            }
             let looker = PriorityViewer {
                 agent_id: *viewer_agent,
                 position: scene
@@ -2817,13 +2827,72 @@ impl Scene {
         }
     }
 
+    /// `CompleteMovement` writes the parcel fields before any avatar send
+    /// (`ScenePresence.cs` 2407–2422). A missing land channel leaves the id
+    /// clear. This is not the property setter, so it does not run the
+    /// parcel-cross check.
+    fn stamp_arrival_parcel(&mut self, agent: Uuid) {
+        let position = {
+            let Some(avatar) = self.presences.get(&agent) else {
+                return;
+            };
+            if avatar.body.is_child() {
+                return;
+            }
+            avatar.pose.position
+        };
+        let id = self.parcels.as_ref().and_then(|parcels| {
+            parcels
+                .at_metres(position[0], position[1])
+                .map(|parcel| parcel.id)
+        });
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.parcel = id;
+        }
+    }
+
+    /// `ParcelHideThisAvatar`: the subject's parcel has `SeeAVs` off and the
+    /// viewer's parcel id differs. The subject's own viewer shares the id.
+    /// `IsViewerUIGod` is not stored; a viewer here is not one.
+    fn hides_from(&self, subject: Uuid, viewer: Uuid) -> bool {
+        if subject == viewer {
+            return false;
+        }
+        let Some(parcel_id) = self
+            .presences
+            .get(&subject)
+            .and_then(|avatar| avatar.parcel)
+        else {
+            return false;
+        };
+        let hides = self.parcels.as_ref().is_some_and(|parcels| {
+            parcels
+                .parcels()
+                .iter()
+                .any(|parcel| parcel.id == parcel_id && !parcel.see_avs)
+        });
+        if !hides {
+            return false;
+        }
+        self.presences.get(&viewer).and_then(|avatar| avatar.parcel) != Some(parcel_id)
+    }
+
+    /// `SendKillTo`: attachment root local ids, then the avatar. No worn
+    /// attachment is on the avatar, so the list is the avatar's local id.
+    fn kill_hidden(&self, subject: Uuid, viewer: Uuid) {
+        let Some(local_id) = self.viewers.get(&subject).map(|viewer| viewer.local_id) else {
+            return;
+        };
+        self.send(&viewer, AvatarPacket::Kill(vec![local_id]));
+    }
+
     /// `CompleteMovement`: the avatar's full update to every other viewer
-    /// (`SendInitialAvatarDataToAllAgents`), then its appearance and its
-    /// animations to each (`SendAppearanceToAgentNF`,
-    /// `SendAnimPackToAgentNF`). Its own viewer gets the full update and the
-    /// appearance from its circuit, with the arrival packet, and its
-    /// animations here (`SendAnimPackToAgent`): the circuit takes this feed
-    /// only after it has queued those two.
+    /// (`SendInitialAvatarDataToAllAgents`), then a kill when that viewer
+    /// cannot see it, then its appearance and its animations to each viewer
+    /// who can (`SendAppearanceToAgentNF`, `SendAnimPackToAgentNF`). Its own
+    /// viewer gets the full update and the appearance from its circuit, with
+    /// the arrival packet, and its animations here (`SendAnimPackToAgent`):
+    /// the circuit takes this feed only after it has queued those two.
     fn announce(&self, agent: Uuid) {
         let Some(full) = self.full_of(agent) else {
             return;
@@ -2844,8 +2913,14 @@ impl Scene {
             .collect();
         for other in &others {
             self.send(other, AvatarPacket::Full(full.clone()));
+            if self.hides_from(agent, *other) {
+                self.kill_hidden(agent, *other);
+            }
         }
         for other in &others {
+            if self.hides_from(agent, *other) {
+                continue;
+            }
             self.send(
                 other,
                 AvatarPacket::Appearance {
@@ -2872,8 +2947,9 @@ impl Scene {
 
     /// `ScenePresenceAnimator.SendAnimPack` for every avatar whose animator
     /// owes one: a root's set to every open viewer, its own and children
-    /// included (`ForEachScenePresence`). A child owes nothing and sends
-    /// nothing (`IsChildAgent`).
+    /// included (`ForEachScenePresence`), except a viewer outside a parcel
+    /// that hides the avatar. A child owes nothing and sends nothing
+    /// (`IsChildAgent`).
     fn send_animation_packs(&mut self) {
         let mut due = Vec::new();
         for (agent, avatar) in &mut self.presences {
@@ -2893,7 +2969,7 @@ impl Scene {
         });
         for (agent, animations) in due {
             for (viewer, _) in &order {
-                if self.is_open(viewer) {
+                if self.is_open(viewer) && !self.hides_from(agent, *viewer) {
                     self.send(
                         viewer,
                         AvatarPacket::Animations {
@@ -2907,11 +2983,11 @@ impl Scene {
     }
 
     /// `SendOtherAgentsAvatarFullToMe`: every other root avatar's full update,
-    /// then its appearance, then its animations, to this viewer. A root then
-    /// arms one child pass, which is `EnableChildAgents` inside
-    /// `SendInitialData` (`ScenePresence.cs` 4395–4407), after the handshake
-    /// reply, the seeds and four more frames. A border crossing is a separate
-    /// site.
+    /// then a kill when this viewer cannot see it, then its appearance and
+    /// its animations when it can. A root then arms one child pass, which is
+    /// `EnableChildAgents` inside `SendInitialData` (`ScenePresence.cs`
+    /// 4395–4407), after the handshake reply, the seeds and four more frames.
+    /// A border crossing is a separate site.
     fn send_initial_data(&mut self, agent: Uuid) {
         // ScenePresence.cs 4337 logs before the teleport-flag check.
         tracing::info!("SendInitialData for \"{agent}\"");
@@ -2936,6 +3012,10 @@ impl Scene {
             };
             let look = Arc::clone(&full.look);
             self.send(&agent, AvatarPacket::Full(full));
+            if self.hides_from(other, agent) {
+                self.kill_hidden(other, agent);
+                continue;
+            }
             self.send(&agent, AvatarPacket::Appearance { agent: other, look });
             if let Some(animations) = self.animations_of(other) {
                 self.send(
@@ -5846,6 +5926,103 @@ mod tests {
                 ('F', there.as_u128()),
                 ('A', there.as_u128()),
                 ('M', there.as_u128())
+            ]
+        );
+    }
+
+    /// An avatar on a `SeeAVs`-off parcel is sent, then killed, to a viewer
+    /// on another parcel. That viewer gets no appearance and no animation.
+    /// A viewer on the same parcel gets the full update, the appearance and
+    /// the animations. `SendInitialData` uses the same split.
+    #[tokio::test]
+    async fn a_hidden_parcel_kills_the_avatar_for_a_viewer_outside_it() {
+        let parcels = region_parcel_map().await;
+        assert!(!parcels.at_metres(10.0, 2.0).unwrap().see_avs);
+        assert!(parcels.at_metres(128.0, 128.0).unwrap().see_avs);
+        assert_eq!(
+            parcels.at_metres(10.0, 2.0).unwrap().id,
+            parcels.at_metres(11.0, 2.0).unwrap().id
+        );
+        let parcels = Arc::new(parcels);
+        let mut scene = scene_with(&parcels);
+        let outside = Uuid::from_u128(70);
+        let inside = Uuid::from_u128(71);
+        let also = Uuid::from_u128(72);
+        let (outside_feed, _) = open_viewer(&mut scene, outside, true);
+        let (inside_feed, _) = open_viewer(&mut scene, inside, true);
+        let (also_feed, _) = open_viewer(&mut scene, also, true);
+        arrive_in(&mut scene, outside, [128.0, 128.0, 25.0]);
+        // That arrival was announced on the other open circuits.
+        let _ = outside_feed.take_avatar_packets(usize::MAX);
+        let _ = inside_feed.take_avatar_packets(usize::MAX);
+        let _ = also_feed.take_avatar_packets(usize::MAX);
+        arrive_in(&mut scene, inside, [10.0, 2.0, 25.0]);
+        let inside_local = scene.viewers[&inside].local_id;
+        assert_eq!(
+            packet_kinds(&outside_feed),
+            [('F', inside.as_u128()), ('K', u128::from(inside_local))]
+        );
+        // A normal login does not send the avatars already there
+        // (`SendOtherAgentsAvatarFullToMe` runs only for a cross).
+        assert_eq!(packet_kinds(&inside_feed), [('M', inside.as_u128())]);
+        // No parcel yet is `UUID.Zero`, which differs, so this viewer is killed too.
+        assert_eq!(
+            packet_kinds(&also_feed),
+            [('F', inside.as_u128()), ('K', u128::from(inside_local))]
+        );
+        let dance = Uuid::from_u128(0xda);
+        apply(
+            Inbound::Animations {
+                agent: inside,
+                changes: vec![(dance, true)],
+            },
+            &mut scene,
+        );
+        scene.send_animation_packs();
+        assert!(packet_kinds(&outside_feed).is_empty());
+        assert!(packet_kinds(&also_feed).is_empty());
+        assert_eq!(
+            packet_kinds(&inside_feed)
+                .iter()
+                .filter(|(kind, id)| *kind == 'M' && *id == inside.as_u128())
+                .count(),
+            1
+        );
+        arrive_in(&mut scene, also, [11.0, 2.0, 25.0]);
+        let also_local = scene.viewers[&also].local_id;
+        assert_eq!(
+            packet_kinds(&inside_feed),
+            [
+                ('F', also.as_u128()),
+                ('A', also.as_u128()),
+                ('M', also.as_u128())
+            ]
+        );
+        assert_eq!(
+            packet_kinds(&outside_feed),
+            [('F', also.as_u128()), ('K', u128::from(also_local))]
+        );
+        assert_eq!(packet_kinds(&also_feed), [('M', also.as_u128())]);
+        scene.send_initial_data(outside);
+        assert_eq!(
+            packet_kinds(&outside_feed),
+            [
+                ('F', inside.as_u128()),
+                ('K', u128::from(inside_local)),
+                ('F', also.as_u128()),
+                ('K', u128::from(also_local))
+            ]
+        );
+        scene.send_initial_data(inside);
+        assert_eq!(
+            packet_kinds(&inside_feed),
+            [
+                ('F', outside.as_u128()),
+                ('A', outside.as_u128()),
+                ('M', outside.as_u128()),
+                ('F', also.as_u128()),
+                ('A', also.as_u128()),
+                ('M', also.as_u128())
             ]
         );
     }
