@@ -15,7 +15,7 @@ use std::process::ExitCode;
 #[cfg(target_os = "linux")]
 use std::fs;
 #[cfg(target_os = "linux")]
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 #[cfg(target_os = "linux")]
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 #[cfg(target_os = "linux")]
@@ -241,7 +241,9 @@ fn fold_none(body: &str) -> String {
 }
 
 /// Login and logout are the current time, or the epoch when that field was
-/// never set. Both spellings of the epoch fold to one token (D37).
+/// never set. Both spellings of the epoch fold to one token (D37). Text that
+/// is not one of those spellings is left unchanged, so it does not compare
+/// equal to a real clock.
 #[cfg(any(target_os = "linux", test))]
 fn fold_griduser_xml(body: &str) -> String {
     let folded = fold_tag(body, "Login");
@@ -263,7 +265,7 @@ fn fold_tag(body: &str, tag: &str) -> String {
         let text = &rest[value_at..value_at + end];
         out.push_str(&rest[..start]);
         out.push_str(&open);
-        out.push_str(time_token(text));
+        out.push_str(&time_token(text));
         out.push_str(&close);
         rest = &rest[value_at + end + close.len()..];
     }
@@ -272,30 +274,125 @@ fn fold_tag(body: &str, tag: &str) -> String {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn time_token(text: &str) -> &'static str {
+fn time_token(text: &str) -> String {
     if text.is_empty() {
-        return "";
+        return String::new();
     }
     if text.bytes().all(|byte| byte.is_ascii_digit()) {
-        return match text.parse::<i64>() {
-            Ok(0) => "epoch",
-            Ok(value) if value >= 1_000_000_000 => "clock",
-            _ => "epoch",
+        return match text.parse::<u64>() {
+            Ok(0) => "epoch".to_string(),
+            Ok(value) if value >= 1_000_000_000 => "clock".to_string(),
+            _ => text.to_string(),
         };
     }
+    match clock_instant(text) {
+        Some(true) => "epoch".to_string(),
+        Some(false) => "clock".to_string(),
+        None => text.to_string(),
+    }
+}
+
+/// `Some(true)` is the epoch. `Some(false)` is another valid clock.
+/// `None` is not a supported spelling.
+#[cfg(any(target_os = "linux", test))]
+fn clock_instant(text: &str) -> Option<bool> {
     let compact: String = text
         .chars()
-        .filter(|c| !c.is_whitespace())
+        .filter(|ch| !ch.is_whitespace())
         .collect::<String>()
         .to_ascii_lowercase();
     if compact == "01/01/197000:00:00"
         || compact == "1/1/197012:00:00am"
         || compact == "1970-01-0100:00:00"
     {
-        "epoch"
-    } else {
-        "clock"
+        return Some(true);
     }
+    let spaced: String = text
+        .chars()
+        .map(|ch| match ch {
+            '\u{202f}' | '\u{00a0}' => ' ',
+            _ => ch,
+        })
+        .collect();
+    let spaced = spaced.trim();
+    parse_invariant_clock(spaced).or_else(|| parse_en_us_clock(spaced))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_invariant_clock(text: &str) -> Option<bool> {
+    let (date, time) = text.split_once(' ')?;
+    if time.contains(' ') {
+        return None;
+    }
+    let (month, day, year) = slash_date(date)?;
+    let (hour, minute, second) = hms(time)?;
+    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    Some(year == 1970 && month == 1 && day == 1 && hour == 0 && minute == 0 && second == 0)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_en_us_clock(text: &str) -> Option<bool> {
+    let (date, rest) = text.split_once(' ')?;
+    let (time, suffix) = rest.split_once(' ')?;
+    if !suffix.eq_ignore_ascii_case("am") && !suffix.eq_ignore_ascii_case("pm") {
+        return None;
+    }
+    let (month, day, year) = slash_date(date)?;
+    let (hour, minute, second) = hms(time)?;
+    if month == 0
+        || month > 12
+        || day == 0
+        || day > 31
+        || hour == 0
+        || hour > 12
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    Some(
+        year == 1970
+            && month == 1
+            && day == 1
+            && hour == 12
+            && minute == 0
+            && second == 0
+            && suffix.eq_ignore_ascii_case("am"),
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn slash_date(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.split('/');
+    let month = digits(parts.next()?)?;
+    let day = digits(parts.next()?)?;
+    let year = digits(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((month, day, year))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn hms(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.split(':');
+    let hour = digits(parts.next()?)?;
+    let minute = digits(parts.next()?)?;
+    let second = digits(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((hour, minute, second))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn digits(text: &str) -> Option<u32> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -351,13 +448,17 @@ fn compare_sqlite(spec: SqliteCompare) -> Result<usize, String> {
     Ok(csharp.len())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn clip(text: &str) -> String {
-    if text.len() <= 2000 {
-        text.to_string()
-    } else {
-        format!("{}…", &text[..2000])
+    const LIMIT: usize = 2000;
+    if text.len() <= LIMIT {
+        return text.to_string();
     }
+    let mut end = LIMIT;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 #[cfg(target_os = "linux")]
@@ -669,6 +770,9 @@ fn spawn_running(
 #[cfg(target_os = "linux")]
 fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), String> {
     let started = std::time::Instant::now();
+    let cap = ferroan_http::MAX_QUERY_BYTES;
+    let mut carried = String::new();
+    let mut offset = 0u64;
     loop {
         if server
             .child
@@ -678,8 +782,19 @@ fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), St
         {
             return Err(format!("the service exited\n{}", tail(log)));
         }
-        if fs::read_to_string(log).unwrap_or_default().contains(needle) {
-            return Ok(());
+        match read_log_since(log, offset, cap) {
+            Ok(None) => {}
+            Ok(Some((next, chunk))) => {
+                if next < offset {
+                    carried.clear();
+                }
+                offset = next;
+                carried.push_str(&chunk);
+                if carried.contains(needle) {
+                    return Ok(());
+                }
+            }
+            Err(error) => return Err(format!("{error}\n{}", tail(log))),
         }
         if started.elapsed() > Duration::from_secs(60) {
             return Err(format!(
@@ -689,6 +804,35 @@ fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), St
         }
         thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// New log bytes since `offset`, stopping at `http.query-bytes`.
+#[cfg(target_os = "linux")]
+fn read_log_since(path: &Path, offset: u64, cap: usize) -> Result<Option<(u64, String)>, String> {
+    let Ok(mut file) = fs::File::open(path) else {
+        return Ok(None);
+    };
+    let len = file
+        .metadata()
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?
+        .len();
+    if len > cap as u64 {
+        return Err(format!(
+            "service log exceeds http.query-bytes ({cap} bytes)"
+        ));
+    }
+    if len < offset {
+        return Ok(Some((0, String::new())));
+    }
+    if len == offset {
+        return Ok(None);
+    }
+    file.seek(std::io::SeekFrom::Start(offset))
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let mut bytes = vec![0u8; (len - offset) as usize];
+    file.read_exact(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    Ok(Some((len, String::from_utf8_lossy(&bytes).into_owned())))
 }
 
 #[cfg(target_os = "linux")]
@@ -787,12 +931,28 @@ fn stop_running(owned: &mut Running) {
 
 #[cfg(target_os = "linux")]
 fn tail(path: &Path) -> String {
-    let Ok(bytes) = fs::read(path) else {
+    const LIMIT: usize = 2000;
+    let Ok(mut file) = fs::File::open(path) else {
         return format!("missing {}", path.display());
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let start = text.len().saturating_sub(2000);
-    text[start..].to_string()
+    let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+        return format!("missing {}", path.display());
+    };
+    let start = len.saturating_sub(LIMIT as u64);
+    if file.seek(std::io::SeekFrom::Start(start)).is_err() {
+        return format!("missing {}", path.display());
+    }
+    let mut bytes = [0u8; LIMIT];
+    let Ok(read) = file.read(&mut bytes) else {
+        return format!("missing {}", path.display());
+    };
+    let mut skip = 0;
+    if start > 0 {
+        while skip < read && (bytes[skip] & 0b1100_0000) == 0b1000_0000 {
+            skip += 1;
+        }
+    }
+    String::from_utf8_lossy(&bytes[skip..read]).into_owned()
 }
 
 #[cfg(target_os = "linux")]
@@ -826,36 +986,44 @@ fn shared_engine(engine: Engine) -> Result<String, String> {
     let run = live::scratch_run().join(format!("presence-{}", engine.label()));
     fs::create_dir_all(&run)
         .map_err(|error| format!("could not create {}: {error}", run.display()))?;
-    let left = format!("q26fp_{}_c", engine.label());
-    let right = format!("q26fp_{}_r", engine.label());
-    let shared = format!("q26fp_{}_s", engine.label());
-    prepare_database(engine, &left)?;
-    prepare_database(engine, &right)?;
-    prepare_database(engine, &shared)?;
+    let names = presence_database_names(engine.label(), std::process::id());
+    let mut created = Vec::new();
     let outcome = (|| {
-        seed_session(engine, &left)?;
-        seed_session(engine, &right)?;
-        let csharp = presence_sequence(engine, &left, "csharp", &run)?;
-        let ferroan = presence_sequence(engine, &right, "ferroan", &run)?;
+        for name in &names {
+            create_database(engine, name)?;
+            created.push(name.clone());
+            install_presence_schema(engine, name)?;
+        }
+        let [left, right, shared] = &names;
+        seed_session(engine, left)?;
+        seed_session(engine, right)?;
+        let csharp = presence_sequence(engine, left, "csharp", &run)?;
+        let ferroan = presence_sequence(engine, right, "ferroan", &run)?;
         if csharp != ferroan {
             return Err(format!(
                 "separate {} rows differ\ncsharp:\n{csharp}\nferroan:\n{ferroan}",
                 engine.label()
             ));
         }
-        seed_session(engine, &shared)?;
-        shared_report(engine, &shared, &run)?;
+        seed_session(engine, shared)?;
+        shared_report(engine, shared, &run)?;
         Ok(format!(
             "{}: separate rows match and the shared table was read from the other side",
             engine.label()
         ))
     })();
-    for name in [&left, &right, &shared] {
+    for name in &created {
         if let Err(error) = drop_database(engine, name) {
             eprintln!("live: presence cleanup {name}: {error}");
         }
     }
     outcome
+}
+
+/// One database per side, plus the shared table, named for this process.
+#[cfg(any(target_os = "linux", test))]
+fn presence_database_names(label: &str, run_id: u32) -> [String; 3] {
+    ["c", "r", "s"].map(|role| format!("q26fp_{label}_{run_id}_{role}"))
 }
 
 #[cfg(target_os = "linux")]
@@ -1136,49 +1304,47 @@ fn ferroan_connection(engine: Engine, database: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn prepare_database(engine: Engine, name: &str) -> Result<(), String> {
+fn create_database(engine: Engine, name: &str) -> Result<(), String> {
     if !valid_db_name(name) {
         return Err(format!("refusing database name {name}"));
     }
     match engine {
-        Engine::Mysql => {
-            docker_mysql(&format!(
-                "DROP DATABASE IF EXISTS {name}; CREATE DATABASE {name} CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci; GRANT ALL ON {name}.* TO 'ferroan'@'%'; FLUSH PRIVILEGES;"
-            ))?;
-            docker_mysql_db(
-                name,
-                "CREATE TABLE migrations (name varchar(100), version int);\n\
-                 INSERT INTO migrations VALUES ('migrations', 1), ('Presence', 4);\n\
-                 CREATE TABLE Presence (\n\
-                   UserID varchar(255) NOT NULL,\n\
-                   RegionID char(36) NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n\
-                   SessionID char(36) NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n\
-                   SecureSessionID char(36) NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n\
-                   LastSeen timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,\n\
-                   UNIQUE KEY SessionID (SessionID)\n\
-                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3;",
-            )
-        }
-        Engine::Postgres => {
-            docker_psql(
-                "postgres",
-                &format!("DROP DATABASE IF EXISTS {name} WITH (FORCE);"),
-            )?;
-            docker_psql("postgres", &format!("CREATE DATABASE {name};"))?;
-            docker_psql(
-                name,
-                "CREATE TABLE migrations (name varchar(100), version int);\n\
-                 INSERT INTO migrations VALUES ('migrations', 1), ('Presence', 4);\n\
-                 CREATE TABLE presence (\n\
-                   \"UserID\" character varying(255) NOT NULL,\n\
-                   \"RegionID\" uuid NOT NULL,\n\
-                   \"SessionID\" uuid NOT NULL,\n\
-                   \"SecureSessionID\" uuid NOT NULL,\n\
-                   \"LastSeen\" timestamp without time zone\n\
-                 );\n\
-                 CREATE UNIQUE INDEX sessionid ON presence (\"SessionID\");",
-            )
-        }
+        Engine::Mysql => docker_mysql(&format!(
+            "CREATE DATABASE {name} CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci; GRANT ALL ON {name}.* TO 'ferroan'@'%'; FLUSH PRIVILEGES;"
+        )),
+        Engine::Postgres => docker_psql("postgres", &format!("CREATE DATABASE {name};")),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn install_presence_schema(engine: Engine, name: &str) -> Result<(), String> {
+    match engine {
+        Engine::Mysql => docker_mysql_db(
+            name,
+            "CREATE TABLE migrations (name varchar(100), version int);\n\
+             INSERT INTO migrations VALUES ('migrations', 1), ('Presence', 4);\n\
+             CREATE TABLE Presence (\n\
+               UserID varchar(255) NOT NULL,\n\
+               RegionID char(36) NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n\
+               SessionID char(36) NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n\
+               SecureSessionID char(36) NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000',\n\
+               LastSeen timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,\n\
+               UNIQUE KEY SessionID (SessionID)\n\
+             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3;",
+        ),
+        Engine::Postgres => docker_psql(
+            name,
+            "CREATE TABLE migrations (name varchar(100), version int);\n\
+             INSERT INTO migrations VALUES ('migrations', 1), ('Presence', 4);\n\
+             CREATE TABLE presence (\n\
+               \"UserID\" character varying(255) NOT NULL,\n\
+               \"RegionID\" uuid NOT NULL,\n\
+               \"SessionID\" uuid NOT NULL,\n\
+               \"SecureSessionID\" uuid NOT NULL,\n\
+               \"LastSeen\" timestamp without time zone\n\
+             );\n\
+             CREATE UNIQUE INDEX sessionid ON presence (\"SessionID\");",
+        ),
     }
 }
 
@@ -1240,7 +1406,7 @@ fn drop_database(engine: Engine, name: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn valid_db_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40
@@ -1349,29 +1515,81 @@ fn docker_exec(container: &str, args: &[&str], mysql_password: bool) -> Result<S
         command.arg("-e").arg("MYSQL_PWD=ferroan");
     }
     command.arg(container).args(args);
-    let output = command
-        .output()
-        .map_err(|error| format!("could not run docker: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let (stdout, stderr, status) = capped_command(&mut command)?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         return Err(format!(
             "docker exec failed: {}",
             stderr.chars().take(500).collect::<String>()
         ));
     }
-    if output.stdout.len() > ferroan_http::MAX_QUERY_BYTES {
-        return Err(format!(
-            "docker output exceeds http.query-bytes ({})",
-            ferroan_http::MAX_QUERY_BYTES
-        ));
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
+}
+
+/// Read both pipes until `http.query-bytes`. Past that, drain and refuse.
+#[cfg(target_os = "linux")]
+fn capped_command(
+    command: &mut Command,
+) -> Result<(Vec<u8>, Vec<u8>, std::process::ExitStatus), String> {
+    let cap = ferroan_http::MAX_QUERY_BYTES;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not run command: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "command has no stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "command has no stderr".to_string())?;
+    let out_thread = thread::spawn(move || read_capped(stdout, cap));
+    let err_thread = thread::spawn(move || read_capped(stderr, cap));
+    let status = child
+        .wait()
+        .map_err(|error| format!("could not wait for command: {error}"))?;
+    let stdout = out_thread
+        .join()
+        .map_err(|_| "stdout reader stopped".to_string())?;
+    let stderr = err_thread
+        .join()
+        .map_err(|_| "stderr reader stopped".to_string())?;
+    Ok((stdout?, stderr?, status))
+}
+
+#[cfg(target_os = "linux")]
+fn read_capped(mut reader: impl Read, cap: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = match reader.read(&mut buf) {
+            Ok(0) => return Ok(out),
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("could not read command output: {error}")),
+        };
+        if out.len().saturating_add(read) > cap {
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            return Err(format!("command output exceeds http.query-bytes ({cap})"));
+        }
+        out.extend_from_slice(&buf[..read]);
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        agentprefs_forms, fold_griduser_xml, griduser_forms, presence_null_forms, time_token,
+        agentprefs_forms, clip, fold_griduser_xml, griduser_forms, presence_database_names,
+        presence_null_forms, time_token, valid_db_name,
     };
 
     #[test]
@@ -1429,7 +1647,32 @@ mod tests {
             "<Login>clock</Login><Logout>epoch</Logout>"
         );
         assert_eq!(time_token("01/01/1970 00:00:00"), "epoch");
+        assert_eq!(time_token("1/1/1970 12:00:00 AM"), "epoch");
+        assert_eq!(time_token("1970-01-01 00:00:00"), "epoch");
         assert_eq!(time_token("1700000000"), "clock");
         assert_eq!(time_token("0"), "epoch");
+        assert_eq!(time_token("11/22/2026 5:14:43 AM"), "clock");
+        assert_ne!(time_token("not-a-date"), "clock");
+        assert_ne!(time_token("11/22/2026 99:99:99 AM"), "clock");
+        assert_ne!(time_token("999999999999999999999"), "epoch");
+        assert_ne!(time_token("12"), "clock");
+
+        let mut body = "a".repeat(1999);
+        body.push('é');
+        body.push_str("tail");
+        let clipped = clip(&body);
+        assert!(clipped.ends_with('…'));
+        assert!(!clipped.contains('é'));
+    }
+
+    #[test]
+    fn presence_databases_are_named_for_the_run() {
+        let first = presence_database_names("mysql", 4242);
+        let second = presence_database_names("mysql", 4243);
+        assert_ne!(first, second);
+        assert!(first.iter().all(|name| valid_db_name(name)));
+        assert!(second.iter().all(|name| valid_db_name(name)));
+        assert!(first.iter().all(|name| name.contains("_4242_")));
+        assert!(!first.iter().any(|name| name == "q26fp_mysql_c"));
     }
 }
