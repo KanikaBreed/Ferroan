@@ -64,6 +64,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::fs;
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1434,8 +1435,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         smoke_logs,
         redaction,
         memory,
+        griduser_note,
     ) {
-        (Ok(mut report), Ok(()), Ok(()), Ok(lines), Ok(smoke), Ok(()), Ok(memory)) => {
+        (
+            Ok(mut report),
+            Ok(()),
+            Ok(()),
+            Ok(lines),
+            Ok(smoke),
+            Ok(()),
+            Ok(memory),
+            Ok(griduser_note),
+        ) => {
             for line in memory {
                 report.lines.push('\n');
                 report.lines.push_str(&line);
@@ -1454,7 +1465,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             }
             report
         }
-        (report, relay, cleanup, scrape, smoke, redaction, memory) => {
+        (report, relay, cleanup, scrape, smoke, redaction, memory, griduser_note) => {
             let mut parts = [
                 report.err(),
                 relay.err(),
@@ -1463,6 +1474,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 smoke.err(),
                 redaction.err(),
                 memory.err(),
+                griduser_note.err(),
             ]
             .into_iter()
             .flatten()
@@ -2370,21 +2382,61 @@ fn copy_sqlite_fixture(name: &str, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn griduser_snapshot(scenario: &str, rust_griduser: bool, root: &Path) -> Option<String> {
+fn griduser_snapshot(
+    scenario: &str,
+    rust_griduser: bool,
+    root: &Path,
+) -> Result<Option<String>, String> {
     if !matches!(scenario, "login" | "hop" | "teleport") {
-        return None;
+        return Ok(None);
     }
     let path = if rust_griduser {
         root.join("griduser.db")
     } else {
         root.join("robust.db")
     };
-    let line = match folded_griduser_rows(&path) {
-        Ok(rows) => format!("griduser rows: {rows}"),
-        Err(error) => format!("griduser rows: {error}"),
-    };
+    let rows = folded_griduser_rows(&path)?;
+    let user = live::ESTATE_OWNER;
+    if !rows.contains(user) {
+        return Err(format!("griduser snapshot is missing {user}: {rows}"));
+    }
+    if scenario == "hop" {
+        let saved = live::live_root().join("griduser-hop-csharp.txt");
+        if rust_griduser {
+            let csharp = fs::read_to_string(&saved).map_err(|error| {
+                format!(
+                    "missing C# hop griduser observation {}: {error}",
+                    saved.display()
+                )
+            })?;
+            compare_griduser_observations(csharp.trim(), &rows, user)?;
+        } else if let Err(error) = fs::write(&saved, &rows) {
+            return Err(format!(
+                "could not record the C# hop griduser row {}: {error}",
+                saved.display()
+            ));
+        }
+    }
+    let line = format!("griduser rows: {rows}");
     println!("{line}");
-    Some(line)
+    Ok(Some(line))
+}
+
+/// Both hop observations, after clock folding. The estate owner has to be in
+/// each row. A different position, region or user fails the run.
+fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Result<(), String> {
+    if !csharp.contains(user) {
+        return Err(format!("C# hop griduser row is missing {user}"));
+    }
+    if !ferroan.contains(user) {
+        return Err(format!("Ferroan hop griduser row is missing {user}"));
+    }
+    if csharp != ferroan {
+        return Err(format!(
+            "hop griduser rows differ\ncsharp:\n{csharp}\nferroan:\n{ferroan}"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -2392,34 +2444,83 @@ fn folded_griduser_rows(path: &Path) -> Result<String, String> {
     if !path.is_file() {
         return Err(format!("missing {}", path.display()));
     }
-    let output = std::process::Command::new("sqlite3")
-        .arg(path)
-        .arg("-separator")
-        .arg("|")
-        .arg(
-            "SELECT UserID, IFNULL(HomeRegionID,''), IFNULL(HomePosition,''), IFNULL(HomeLookAt,''), \
+    let mut command = Command::new("sqlite3");
+    command.arg(path).arg("-separator").arg("|").arg(
+        "SELECT UserID, IFNULL(HomeRegionID,''), IFNULL(HomePosition,''), IFNULL(HomeLookAt,''), \
              IFNULL(LastRegionID,''), IFNULL(LastPosition,''), IFNULL(LastLookAt,''), \
              IFNULL(Online,''), IFNULL(Login,'0'), IFNULL(Logout,'0') \
              FROM GridUser ORDER BY UserID;",
-        )
-        .output()
-        .map_err(|error| format!("sqlite3: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    );
+    let (stdout, stderr, status) = capped_output(&mut command)?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
         return Err(stderr.chars().take(300).collect());
     }
-    if output.stdout.len() > ferroan_http::MAX_QUERY_BYTES {
-        return Err(format!(
-            "griduser rows exceed http.query-bytes ({})",
-            ferroan_http::MAX_QUERY_BYTES
-        ));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = String::from_utf8_lossy(&stdout);
     let rows: Vec<String> = text.lines().map(fold_griduser_row).collect();
     if rows.is_empty() {
         Ok("(none)".to_string())
     } else {
         Ok(rows.join(" ;; "))
+    }
+}
+
+/// Read both pipes until `http.query-bytes`. Past that, drain and refuse.
+#[cfg(target_os = "linux")]
+fn capped_output(
+    command: &mut Command,
+) -> Result<(Vec<u8>, Vec<u8>, std::process::ExitStatus), String> {
+    let cap = ferroan_http::MAX_QUERY_BYTES;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not run command: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "command has no stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "command has no stderr".to_string())?;
+    let out_thread = thread::spawn(move || read_capped(stdout, cap));
+    let err_thread = thread::spawn(move || read_capped(stderr, cap));
+    let status = child
+        .wait()
+        .map_err(|error| format!("could not wait for command: {error}"))?;
+    let stdout = out_thread
+        .join()
+        .map_err(|_| "stdout reader stopped".to_string())?;
+    let stderr = err_thread
+        .join()
+        .map_err(|_| "stderr reader stopped".to_string())?;
+    Ok((stdout?, stderr?, status))
+}
+
+#[cfg(target_os = "linux")]
+fn read_capped(mut reader: impl Read, cap: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = match reader.read(&mut buf) {
+            Ok(0) => return Ok(out),
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("could not read command output: {error}")),
+        };
+        if out.len().saturating_add(read) > cap {
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            return Err(format!("command output exceeds http.query-bytes ({cap})"));
+        }
+        out.extend_from_slice(&buf[..read]);
     }
 }
 
@@ -3303,6 +3404,20 @@ fn request_count(path: &Path, passwords: &[String]) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hop_griduser_comparison_rejects_a_moved_position() {
+        let user = "4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55";
+        let row = format!(
+            "{user}|00000000-0000-0000-0000-000000000000|<0,0,0>|<0,0,0>|c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33|<128, 128, 26.031271>|<1, 0, 0>|False|clock|clock"
+        );
+        assert!(compare_griduser_observations(&row, &row, user).is_ok());
+        let moved = row.replace("<128, 128, 26.031271>", "<128, 128, 30>");
+        let error = compare_griduser_observations(&row, &moved, user).expect_err("moved");
+        assert!(error.contains("differ"), "{error}");
+        assert!(compare_griduser_observations("missing table", &row, user).is_err());
+        assert!(compare_griduser_observations("(none)", "(none)", user).is_err());
+    }
 
     /// A stand-in server whose stop finds its upstream gone, as the C#
     /// neighbour's late CloseAgent does. On drop it calls `upstream_was_gone`,

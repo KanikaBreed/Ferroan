@@ -286,6 +286,8 @@ jobs:
         run: cargo xtask live compare presence
       - name: Compare C# and Ferroan agent-preference services
         run: cargo xtask live compare agentprefs
+      - name: Record the C# hop grid-user row
+        run: cargo xtask live run hop grid
       - name: Check a region change with the Rust grid-user service
         run: cargo xtask live run hop grid --rust griduser
       - name: Check login with the Rust agent-preference service
