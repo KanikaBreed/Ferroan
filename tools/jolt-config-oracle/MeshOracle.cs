@@ -103,7 +103,9 @@ static class MeshOracle
         Case(text, "offset-string", size, OffsetEncoded(OSD.FromString("12"), triangle));
         Case(text, "offset-real", size, OffsetEncoded(OSD.FromReal(11.5), triangle));
         // Invariant Double.TryParse accepts the thousands separator, then Floor.
+        // Group width is not fixed: "1,02,4" is the same integer as "1,024".
         Case(text, "offset-grouped", size, OffsetEncoded(OSD.FromString("1,024"), triangle));
+        Case(text, "offset-irregular", size, OffsetEncoded(OSD.FromString("1,02,4"), triangle));
         return text.ToString();
     }
 

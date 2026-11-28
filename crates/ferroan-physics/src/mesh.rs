@@ -580,9 +580,9 @@ fn string_as_i32(text: &str) -> i32 {
 
 /// Invariant `Double.TryParse`: `NumberStyles.Float | AllowThousands`.
 ///
-/// Grouped digits use a comma. Every group after the first has three digits,
-/// and the first has one, two or three. The comma is only legal in the
-/// integer part.
+/// A comma is a group separator only in the integer portion, and only after
+/// a digit. Later groups may be empty or any width, and a trailing comma is
+/// kept. A leading comma, or a comma in the fraction or the exponent, fails.
 fn invariant_float(text: &str) -> Option<f64> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -600,37 +600,23 @@ fn strip_invariant_groups(text: &str) -> Option<String> {
         out.push(bytes[0] as char);
         index = 1;
     }
-    let mut groups = Vec::new();
-    let mut current = 0usize;
-    let mut comma = false;
+    let mut seen_digit = false;
     while index < bytes.len() {
         let byte = bytes[index];
         if byte.is_ascii_digit() {
-            current += 1;
+            seen_digit = true;
             out.push(byte as char);
             index += 1;
             continue;
         }
         if byte == b',' {
-            if current == 0 {
+            if !seen_digit {
                 return None;
             }
-            comma = true;
-            groups.push(current);
-            current = 0;
             index += 1;
             continue;
         }
         break;
-    }
-    if comma {
-        groups.push(current);
-        if groups.len() < 2 || groups[0] == 0 || groups[0] > 3 {
-            return None;
-        }
-        if groups[1..].iter().any(|group| *group != 3) {
-            return None;
-        }
     }
     if index < bytes.len() {
         let rest = &text[index..];
@@ -735,6 +721,7 @@ mod tests {
         assert_ne!(tri("medium-lod"), tri("high-lod"));
         assert_eq!(tri("offset-string"), tri("offset-real"));
         assert_eq!(tri("offset-grouped"), tri("offset-string"));
+        assert_eq!(tri("offset-irregular"), tri("offset-grouped"));
         assert_eq!(tri("offset-string"), tri("physics-shape"));
         assert_eq!(tri("high-lod"), tri("hull-zero"));
         assert_eq!(tri("physics-shape"), tri("bad-convex"));
@@ -867,7 +854,12 @@ mod tests {
         assert_eq!(super::as_i32(&Llsd::String("1,024.9".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("+1,024".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("-1,024.2".to_string())), -1025);
-        assert_eq!(super::as_i32(&Llsd::String("10,24".to_string())), 0);
+        assert_eq!(super::as_i32(&Llsd::String("10,24".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("1,02,4".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("1,,024".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("1024,".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String(",1024".to_string())), 0);
+        assert_eq!(super::as_i32(&Llsd::String("1.0,24".to_string())), 0);
         assert_eq!(super::as_i32(&Llsd::String("1,024e0".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("nope".to_string())), 0);
         assert_eq!(super::as_i32(&Llsd::Integer(7)), 7);
