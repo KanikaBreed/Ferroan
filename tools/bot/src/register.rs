@@ -133,9 +133,9 @@ pub enum Compare {
     /// Walk, texture, inventory, assets and caps use this.
     Region,
     /// A C# run finishes the capture, as [`Compare::Region`] does on C#.
-    /// Build, `all`, store-handoff, prim-load and the parcel overlays use
-    /// this. Those rows deny the Ferroan region. Child-view uses it too, and
-    /// its home region may be Ferroan.
+    /// Build and `all` accept a Ferroan target. A Ferroan finish with no
+    /// child observation does not inherit the login compare. Store-handoff,
+    /// prim-load and the parcel overlays still deny it. Child-view uses it too.
     Finish,
 }
 
@@ -466,7 +466,7 @@ pub const SCENARIOS: &[Scenario] = &[
     row(
         "build",
         Flags::Any,
-        Ferroan::Deny,
+        Ferroan::Allow(26),
         Bot::Build,
         Compare::Finish,
     )
@@ -513,10 +513,16 @@ pub const SCENARIOS: &[Scenario] = &[
     .inventory_probe()
     .standalone()
     .help(160, HELP_ASSETS),
-    row("all", Flags::Any, Ferroan::Deny, Bot::All, Compare::Finish)
-        .sequence(Sequence::Append(&["neighbour"]))
-        .standalone()
-        .help(110, HELP_ALL),
+    row(
+        "all",
+        Flags::Any,
+        Ferroan::Allow(27),
+        Bot::All,
+        Compare::Finish,
+    )
+    .sequence(Sequence::Append(&["neighbour"]))
+    .standalone()
+    .help(110, HELP_ALL),
     row(
         "caps",
         Flags::Any,
@@ -988,7 +994,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling and object-culling-edge scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling, object-culling-edge, build and all scenarios"
         );
     }
 }

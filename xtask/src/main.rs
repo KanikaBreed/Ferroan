@@ -129,6 +129,7 @@ mod ferrobot;
 mod ferrobot_build;
 mod fixture_oracle;
 mod fsasset_live;
+mod gate;
 mod grid;
 mod grid_smoke;
 mod grid_state;
@@ -259,6 +260,7 @@ usage: cargo xtask check [--docs-only]
 ";
     const TAIL: &str = "       cargo xtask live compare <service> [--db sqlite|mysql|pgsql]
        cargo xtask live compare region
+       cargo xtask live gate
        cargo xtask live assets [--db sqlite|mysql|pgsql]
        cargo xtask live assets --backend xasset --db mysql|pgsql
        cargo xtask live accounts [--db sqlite|mysql|pgsql]
