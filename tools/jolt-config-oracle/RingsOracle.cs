@@ -1,12 +1,13 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Calls pinned TryGetPrimProfileRings (Meshmerizer.cs 786-814) for one
-// straight cut box, and PrimMesh.ExtrudeLinear (PrimMesher.cs 2196, Extrude
-// at 1703) for the indexed triangles. The profile cut is ProfileBegin 9375,
-// the value CreateMesh uses for a box with a cut. No body is cooked.
+// Calls pinned TryGetPrimProfileRings (Meshmerizer.cs 786-814) and private
+// ExtrudePrimShape (Meshmerizer.cs 821) by reflection for one straight cut
+// box. Faces are that mesh after Scale. The straight-box arm is not copied.
+// The profile cut is ProfileBegin 9375. No body is cooked.
 
 using System.Globalization;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using OpenMetaverse;
@@ -39,7 +40,7 @@ static class RingsOracle
         if (!mesher.TryGetPrimProfileRings("cut-box", shape, size, lod, out PrimProfileRings rings))
             throw new InvalidOperationException("cut box rings failed");
 
-        PrimMesh mesh = ExtrudeCutBox(shape);
+        PrimMesh mesh = ExtrudePinned(mesher, "cut-box", shape, lod);
         mesh.Scale(size.X, size.Y, size.Z);
         if (mesh.coords.Count != rings.Vertices.Count)
             throw new InvalidOperationException("cut box vertex count differs");
@@ -128,47 +129,30 @@ static class RingsOracle
     }
 
     /// <summary>
-    /// The straight-box arm of ExtrudePrimShape (Meshmerizer.cs 821-911).
+    /// Calls private ExtrudePrimShape and reads the out PrimMesh.
     /// </summary>
-    static PrimMesh ExtrudeCutBox(PrimitiveBaseShape primShape)
+    static PrimMesh ExtrudePinned(Meshmerizer mesher, string name, PrimitiveBaseShape shape, float lod)
     {
-        float pathShearX = primShape.PathShearX < 128 ? (float)primShape.PathShearX * 0.01f : (float)(primShape.PathShearX - 256) * 0.01f;
-        float pathShearY = primShape.PathShearY < 128 ? (float)primShape.PathShearY * 0.01f : (float)(primShape.PathShearY - 256) * 0.01f;
-        float pathBegin = (float)primShape.PathBegin * 2.0e-5f;
-        float pathEnd = 1.0f - (float)primShape.PathEnd * 2.0e-5f;
-        float pathScaleX = (float)(primShape.PathScaleX - 100) * 0.01f;
-        float pathScaleY = (float)(primShape.PathScaleY - 100) * 0.01f;
-        float profileBegin = (float)primShape.ProfileBegin * 2.0e-5f;
-        float profileEnd = 1.0f - (float)primShape.ProfileEnd * 2.0e-5f;
-        float profileHollow = (float)primShape.ProfileHollow * 2.0e-5f;
-        if (profileHollow > 0.95f)
-            profileHollow = 0.95f;
-
-        int sides = 4;
-        if ((primShape.ProfileCurve & 0x07) == (byte)ProfileShape.EquilateralTriangle)
-            sides = 3;
-        else if ((primShape.ProfileCurve & 0x07) == (byte)ProfileShape.Circle
-            || (primShape.ProfileCurve & 0x07) == (byte)ProfileShape.HalfCircle)
-            throw new InvalidOperationException("cut box is a square profile");
-
-        int hollowSides = sides;
-        if (primShape.HollowShape == HollowShape.Circle || primShape.HollowShape == HollowShape.Square || primShape.HollowShape == HollowShape.Triangle)
-            throw new InvalidOperationException("cut box hollow shape is Same");
-
-        if (primShape.PathCurve != (byte)Extrusion.Straight)
-            throw new InvalidOperationException("cut box path is straight");
-
-        var primMesh = new PrimMesh(sides, profileBegin, profileEnd, profileHollow, hollowSides);
-        primMesh.topShearX = pathShearX;
-        primMesh.topShearY = pathShearY;
-        primMesh.pathCutBegin = pathBegin;
-        primMesh.pathCutEnd = pathEnd;
-        primMesh.twistBegin = primShape.PathTwistBegin * 18 / 10;
-        primMesh.twistEnd = primShape.PathTwist * 18 / 10;
-        primMesh.taperX = pathScaleX;
-        primMesh.taperY = pathScaleY;
-        primMesh.ExtrudeLinear();
-        return primMesh;
+        MethodInfo method = typeof(Meshmerizer).GetMethod(
+            "ExtrudePrimShape",
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("ExtrudePrimShape was not found");
+        object[] args = { name, shape, lod, null };
+        object result;
+        try
+        {
+            result = method.Invoke(mesher, args)
+                ?? throw new InvalidOperationException("ExtrudePrimShape returned null");
+        }
+        catch (TargetInvocationException exception)
+        {
+            throw exception.InnerException ?? exception;
+        }
+        if (result is not bool extruded || !extruded)
+            throw new InvalidOperationException("ExtrudePrimShape failed");
+        if (args[3] is not PrimMesh mesh)
+            throw new InvalidOperationException("ExtrudePrimShape did not return a mesh");
+        return mesh;
     }
 
     static string Digest(PrimProfileRings rings, PrimMesh mesh)
