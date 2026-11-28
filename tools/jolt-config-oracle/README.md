@@ -187,7 +187,7 @@ name is `det-886e0886-linux-x64`, which must equal `BaselineCheck.KeyFor` of
 the loaded build. Any other native prints `SKIPPED` and exits 3, and that
 result does not pass.
 The command clears `JOLT_HARNESS_PHYSICS_RATE` before it builds the harness
-options. It does not patch the pin and it does not start a region.
+options. The same command then runs one harness scene for create-time body flags and writes `body-flags.txt`: a static box, an inert physical box, a phantom falling through a static box, a volume-detect overlap with no collision subscription, and a selected physical box. It does not patch the pin and it does not start a region.
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

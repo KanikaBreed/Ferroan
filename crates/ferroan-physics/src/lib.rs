@@ -8,6 +8,9 @@
 //! reads `[Jolt]` and warns once when `[Startup] physics` is not `Jolt`.
 //! P3.1 binds Jolt through `oxijolt-sys` from this crate only. P3.2a pads the
 //! heightfield samples the way `SetTerrain` does, before the native cook.
+//! P3.5 creates a body asleep. A physical body wakes on the next simulate
+//! unless it is selected, and a selected body stays kinematic. Volume detect
+//! is the sensor layer. A phantom touches terrain only.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
 //! and reads the pose after the reply. P3.3b replays the dilation window and
 //! the stats
@@ -27,6 +30,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod analytic;
+mod body_flags;
 mod character;
 mod collision;
 mod dilation;
@@ -42,6 +46,9 @@ mod thread;
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
     free_flight,
+};
+pub use body_flags::{
+    BodyLayer, BodyMotion, CreatedBody, FlagBody, Wake, activate_pending, create_body,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,
