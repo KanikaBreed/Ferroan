@@ -30,7 +30,6 @@ use crate::substep::{MAX_STEPS_PER_FRAME, SubstepAccumulator};
 
 const SCENE: &str = "[JOLT SCENE]";
 const METRICS: &str = "[JOLT METRICS]";
-const REGION: &str = "North";
 const INTERVAL_SECONDS: i64 = 30;
 const AUTO_MAX_THREADS: i32 = 4;
 const MAX_JOB_POOLS: i32 = 64;
@@ -56,6 +55,105 @@ pub const READ_ONLY_COMMANDS: [&str; 12] = [
 const USAGE: &str = "jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus";
 
 const DESCRIPTION: &str = "Jolt physics diagnostics for the current region: capacity and step metrics, terrain and ray probes, avatar, sit, vehicle and reload status. None of them changes the region.";
+
+/// One region's console. The charframe deadline stays after the command
+/// returns. `TraceCharFrame` reads that stored step.
+#[derive(Clone, Debug)]
+pub struct JoltConsole {
+    region: String,
+    step: i64,
+    char_frame_until: i64,
+    char_jump_trace: bool,
+}
+
+impl JoltConsole {
+    #[must_use]
+    pub fn new(region: impl Into<String>) -> Self {
+        Self {
+            region: region.into(),
+            step: 0,
+            char_frame_until: -1,
+            char_jump_trace: false,
+        }
+    }
+
+    #[must_use]
+    pub fn region(&self) -> &str {
+        &self.region
+    }
+
+    pub fn set_step(&mut self, step: i64) {
+        self.step = step;
+    }
+
+    #[must_use]
+    pub fn char_frame_until(&self) -> i64 {
+        self.char_frame_until
+    }
+
+    #[must_use]
+    pub fn char_jump_trace(&self) -> bool {
+        self.char_jump_trace
+    }
+
+    /// `jolt charframe [secs]`. A missing or unparsable token uses 20 seconds.
+    /// The deadline is kept on this console.
+    pub fn charframe(&mut self, seconds: Option<&str>) -> String {
+        let secs = seconds
+            .and_then(|text| text.parse::<i32>().ok())
+            .unwrap_or(20);
+        self.char_frame_until = self.step + (f64::from(secs) / FRAME_STEP).ceil() as i64;
+        self.char_jump_trace = true;
+        format!(
+            "{SCENE} --- region '{}' ---\n{SCENE} [charframe]+[charjump] on for ~{secs}s (until step {}). Walk/jump now; trace goes to the log at Debug.",
+            self.region, self.char_frame_until
+        )
+    }
+
+    /// `TraceCharFrame`. A step past the stored deadline clears the jump
+    /// trace. The deadline stays.
+    pub fn trace_char_frame(&mut self) -> bool {
+        if self.step <= self.char_frame_until {
+            self.char_jump_trace
+        } else {
+            self.char_jump_trace = false;
+            false
+        }
+    }
+}
+
+/// Numbers a metrics line prints. Process RSS and the thread count stay masked.
+#[derive(Clone, Debug)]
+pub struct MetricSnapshot {
+    pub regions: i32,
+    pub ema_ms: f64,
+    pub last_ms: f64,
+    pub active: i32,
+    pub init_rss_mb: f64,
+    pub steps: i64,
+    pub sum_ms: f64,
+    pub interval: Option<MetricInterval>,
+}
+
+/// One finished metrics interval for a region.
+#[derive(Clone, Debug)]
+pub struct MetricInterval {
+    pub seconds: f64,
+    pub heartbeats: i64,
+    pub heartbeat_max_ms: f64,
+    pub step_max_ms: f64,
+    pub pool_waits: i64,
+    pub pool_ms: f64,
+    pub pool_max_ms: f64,
+    pub held_by: &'static str,
+    pub lock_waits: i64,
+    pub lock_ms: f64,
+    pub lock_max_ms: f64,
+    pub gap_max_ms: f64,
+    pub frame_ms: f64,
+    pub script_refused: i64,
+    pub simulator_refused: i64,
+}
 
 /// How `[Jolt] ThreadCount` was chosen.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,16 +232,24 @@ enum Steps {
 /// The fixture body the pinned formatters produce, with process RSS and the
 /// process thread count already masked.
 pub fn jolt_console_text() -> String {
+    let region = "North";
     let mut cases = Vec::new();
     cases.push(("register", register_text()));
     cases.push((
         "capacity-quiet",
-        render(&quiet(), SceneBuffers::new(0, 0), Steps::Heartbeat, None),
+        render(
+            region,
+            &quiet(),
+            SceneBuffers::new(0, 0),
+            Steps::Heartbeat,
+            None,
+        ),
     ));
     let limited = pool_limit_reason(4);
     cases.push((
         "capacity-busy",
         render(
+            region,
             &busy(limited),
             SceneBuffers::new(8, 2),
             fixed_steps(45.0, Some(100.0)),
@@ -153,6 +259,7 @@ pub fn jolt_console_text() -> String {
     cases.push((
         "capacity-deterministic",
         render(
+            region,
             &deterministic(),
             SceneBuffers::new(1, 0),
             fixed_steps(11.5, None),
@@ -160,27 +267,30 @@ pub fn jolt_console_text() -> String {
         ),
     ));
     let base = quiet();
-    cases.push(("warning-none", text_or_null(warning(&base, &base, 10.0))));
+    cases.push((
+        "warning-none",
+        text_or_null(warning(region, &base, &base, 10.0)),
+    ));
     cases.push((
         "warning-contact",
-        text_or_null(warning(&base, &contact_full(), 10.0)),
+        text_or_null(warning(region, &base, &contact_full(), 10.0)),
     ));
     cases.push((
         "warning-manifold-refused",
-        text_or_null(warning(&base, &manifold_refused(), 10.0)),
+        text_or_null(warning(region, &base, &manifold_refused(), 10.0)),
     ));
     cases.push((
         "warning-refused",
-        text_or_null(warning(&base, &refused_only(), 10.0)),
+        text_or_null(warning(region, &base, &refused_only(), 10.0)),
     ));
     cases.push((
         "warning-all-flags",
-        text_or_null(warning(&base, &all_flags(), 10.0)),
+        text_or_null(warning(region, &base, &all_flags(), 10.0)),
     ));
-    cases.push(("gate-under", text_or_null(gate(39.0, 200.0, 0, 1))));
-    cases.push(("gate-edge", text_or_null(gate(40.0, 200.0, 0, 1))));
-    cases.push(("gate-over", text_or_null(gate(50.0, 200.0, 1, 2))));
-    cases.push(("gate-no-frame", text_or_null(gate(50.0, 0.0, 0, 1))));
+    cases.push(("gate-under", text_or_null(gate(region, 39.0, 200.0, 0, 1))));
+    cases.push(("gate-edge", text_or_null(gate(region, 40.0, 200.0, 0, 1))));
+    cases.push(("gate-over", text_or_null(gate(region, 50.0, 200.0, 1, 2))));
+    cases.push(("gate-no-frame", text_or_null(gate(region, 50.0, 0.0, 0, 1))));
     cases.push(("threads-automatic", threads_how(&base)));
     cases.push(("threads-set", threads_how(&busy(limited))));
     cases.push(("threads-deterministic", threads_how(&deterministic())));
@@ -195,15 +305,18 @@ pub fn jolt_console_text() -> String {
     cases.push(("pool-limit-four", text_or_null(pool_limit_warning(4))));
     cases.push(("pool-limit-clamp", text_or_null(pool_limit_warning(100))));
     cases.push(("pool-limit-unset", text_or_null(pool_limit_warning(0))));
-    cases.push(("metrics-before", metrics_command(false)));
-    cases.push(("metrics-init", metrics_init()));
-    cases.push(("metrics-after", metrics_command(true)));
-    cases.push(("charframe-default", charframe(10, None)));
-    cases.push(("charframe-one", charframe(0, Some(1))));
-    cases.push(("charframe-bad", charframe(4, None)));
-    cases.push(("charframe-zero", charframe(7, Some(0))));
-    cases.push(("charframe-negative", charframe(100, Some(-5))));
-    cases.push(("usage-unknown", usage_unknown()));
+    cases.push(("metrics-before", metrics_command(region, &metrics_before())));
+    cases.push(("metrics-init", metrics_init(region, 2.0)));
+    cases.push(("metrics-after", metrics_command(region, &metrics_after())));
+    cases.push(("charframe-default", charframe_record(region, 10, None).0));
+    cases.push(("charframe-one", charframe_record(region, 0, Some("1")).0));
+    cases.push(("charframe-bad", charframe_record(region, 4, Some("nope")).0));
+    cases.push(("charframe-zero", charframe_record(region, 7, Some("0")).0));
+    cases.push((
+        "charframe-negative",
+        charframe_record(region, 100, Some("-5")).0,
+    ));
+    cases.push(("usage-unknown", usage_unknown(region)));
     cases.push(("no-backend", format!("{SCENE} no backend.")));
     cases.push(("wrong-scene", String::new()));
     format_cases(&cases)
@@ -242,13 +355,19 @@ fn register_text() -> String {
     text
 }
 
-fn render(stats: &Counts, buffers: SceneBuffers, steps: Steps, interval: Option<&str>) -> String {
+fn render(
+    region: &str,
+    stats: &Counts,
+    buffers: SceneBuffers,
+    steps: Steps,
+    interval: Option<&str>,
+) -> String {
     let mut text = String::new();
     let line = |text: &mut String, row: String| {
         text.push_str(&row);
         text.push('\n');
     };
-    line(&mut text, format!("{SCENE} capacity for '{REGION}':"));
+    line(&mut text, format!("{SCENE} capacity for '{region}':"));
     line(
         &mut text,
         format!(
@@ -383,7 +502,7 @@ fn render(stats: &Counts, buffers: SceneBuffers, steps: Steps, interval: Option<
     text
 }
 
-fn warning(prev: &Counts, cur: &Counts, seconds: f64) -> Option<String> {
+fn warning(region: &str, prev: &Counts, cur: &Counts, seconds: f64) -> Option<String> {
     let mut dropped = Vec::new();
     let mut keys = Vec::new();
     let mut flag = |name: &str, delta: i64, key: &str| {
@@ -420,7 +539,7 @@ fn warning(prev: &Counts, cur: &Counts, seconds: f64) -> Option<String> {
         return None;
     }
     let span = format!("{}s", fmt_0(seconds));
-    let mut text = format!("{SCENE} {REGION}:");
+    let mut text = format!("{SCENE} {region}:");
     if !dropped.is_empty() {
         text.push_str(" collisions dropped (");
         text.push_str(&dropped.join(", "));
@@ -441,12 +560,18 @@ fn warning(prev: &Counts, cur: &Counts, seconds: f64) -> Option<String> {
     Some(text)
 }
 
-fn gate(wait_ms: f64, frame_ms: f64, pool_index: i32, job_pools: i32) -> Option<String> {
+fn gate(
+    region: &str,
+    wait_ms: f64,
+    frame_ms: f64,
+    pool_index: i32,
+    job_pools: i32,
+) -> Option<String> {
     if frame_ms <= 0.0 || wait_ms <= GATE_FRACTION * frame_ms {
         return None;
     }
     Some(format!(
-        "{SCENE} {REGION}: waited {} ms of {} ms frame time ({}) for Jolt job pool {pool_index} of {job_pools} (one physics update at a time per pool) - raise [Jolt] JobPools",
+        "{SCENE} {region}: waited {} ms of {} ms frame time ({}) for Jolt job pool {pool_index} of {job_pools} (one physics update at a time per pool) - raise [Jolt] JobPools",
         fmt_0(wait_ms),
         fmt_0(frame_ms),
         fmt_pct(wait_ms / frame_ms)
@@ -522,67 +647,118 @@ fn pool_limit_warning(requested: i32) -> Option<String> {
     ))
 }
 
-fn metrics_command(after_step: bool) -> String {
-    let report = if after_step {
-        format!(
-            "{METRICS} process RSS=# MB, threads=#, regions=1 | {REGION}: step~{}ms (last {}), active=4, initRSSd={}MB, steps=1 | whole-process step-sum~{}ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)",
-            fmt_2(2.5),
-            fmt_2(2.5),
-            fmt_1(2.0),
-            fmt_2(2.5)
-        )
-    } else {
-        format!(
-            "{METRICS} process RSS=# MB, threads=#, regions=0 | whole-process step-sum~{}ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)",
-            fmt_2(0.0)
-        )
-    };
-    let interval = if after_step {
-        format!(
-            "{METRICS} last {}s | {REGION}: heartbeats=1, heartbeat max={}ms, step max={}ms, pool waits=2 total={}ms max={}ms held by South, lock waits=1 total={}ms max={}ms, heartbeat gap max={}ms (frame {}ms), ray casts refused script=7 simulator=8",
-            fmt_1(30.001),
-            fmt_2(2.5),
-            fmt_2(1.5),
-            fmt_1(4.0),
-            fmt_2(3.25),
-            fmt_1(0.5),
-            fmt_2(0.5),
-            fmt_1(12.0),
-            fmt_1(90.0)
-        )
-    } else {
-        format!(
-            "{METRICS} no interval has finished yet (one closes about every {INTERVAL_SECONDS} s)"
-        )
-    };
-    format!("{SCENE} --- region '{REGION}' ---\n{report}\n{interval}")
+fn metrics_before() -> MetricSnapshot {
+    MetricSnapshot {
+        regions: 0,
+        ema_ms: 0.0,
+        last_ms: 0.0,
+        active: 0,
+        init_rss_mb: 0.0,
+        steps: 0,
+        sum_ms: 0.0,
+        interval: None,
+    }
 }
 
-fn metrics_init() -> String {
+fn metrics_after() -> MetricSnapshot {
+    MetricSnapshot {
+        regions: 1,
+        ema_ms: 2.5,
+        last_ms: 2.5,
+        active: 4,
+        init_rss_mb: 2.0,
+        steps: 1,
+        sum_ms: 2.5,
+        interval: Some(MetricInterval {
+            seconds: 30.001,
+            heartbeats: 1,
+            heartbeat_max_ms: 2.5,
+            step_max_ms: 1.5,
+            pool_waits: 2,
+            pool_ms: 4.0,
+            pool_max_ms: 3.25,
+            held_by: "South",
+            lock_waits: 1,
+            lock_ms: 0.5,
+            lock_max_ms: 0.5,
+            gap_max_ms: 12.0,
+            frame_ms: 90.0,
+            script_refused: 7,
+            simulator_refused: 8,
+        }),
+    }
+}
+
+fn metrics_command(region: &str, snap: &MetricSnapshot) -> String {
+    let report = if snap.regions == 0 {
+        format!(
+            "{METRICS} process RSS=# MB, threads=#, regions=0 | whole-process step-sum~{}ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)",
+            fmt_2(snap.sum_ms)
+        )
+    } else {
+        format!(
+            "{METRICS} process RSS=# MB, threads=#, regions={} | {region}: step~{}ms (last {}), active={}, initRSSd={}MB, steps={} | whole-process step-sum~{}ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)",
+            snap.regions,
+            fmt_2(snap.ema_ms),
+            fmt_2(snap.last_ms),
+            snap.active,
+            fmt_1(snap.init_rss_mb),
+            snap.steps,
+            fmt_2(snap.sum_ms)
+        )
+    };
+    let interval = match &snap.interval {
+        Some(row) => format!(
+            "{METRICS} last {}s | {region}: heartbeats={}, heartbeat max={}ms, step max={}ms, pool waits={} total={}ms max={}ms held by {}, lock waits={} total={}ms max={}ms, heartbeat gap max={}ms (frame {}ms), ray casts refused script={} simulator={}",
+            fmt_1(row.seconds),
+            row.heartbeats,
+            fmt_2(row.heartbeat_max_ms),
+            fmt_2(row.step_max_ms),
+            row.pool_waits,
+            fmt_1(row.pool_ms),
+            fmt_2(row.pool_max_ms),
+            row.held_by,
+            row.lock_waits,
+            fmt_1(row.lock_ms),
+            fmt_2(row.lock_max_ms),
+            fmt_1(row.gap_max_ms),
+            fmt_1(row.frame_ms),
+            row.script_refused,
+            row.simulator_refused
+        ),
+        None => format!(
+            "{METRICS} no interval has finished yet (one closes about every {INTERVAL_SECONDS} s)"
+        ),
+    };
+    format!("{SCENE} --- region '{region}' ---\n{report}\n{interval}")
+}
+
+fn metrics_init(region: &str, rss_mb: f64) -> String {
     format!(
-        "{METRICS} region '{REGION}': backend-init RSS delta = {} MB; process threads now = #.",
-        fmt_1(2.0)
+        "{METRICS} region '{region}': backend-init RSS delta = {} MB; process threads now = #.",
+        fmt_1(rss_mb)
     )
 }
 
-fn charframe(step: i64, secs: Option<i32>) -> String {
-    let secs = secs.unwrap_or(20);
-    let until = step + (f64::from(secs) / FRAME_STEP).ceil() as i64;
-    // The command sets the flag. TraceCharFrame keeps it on the until step and
-    // clears it on the next step. No avatar is logged.
-    let trace_command = true;
-    let trace_at_until = window_flag(until, until, trace_command);
-    let trace_past = window_flag(until + 1, until, trace_command);
-    format!(
-        "until {until}\ntrace_command {}\ntrace_at_until {}\ntrace_past {}\n{SCENE} --- region '{REGION}' ---\n{SCENE} [charframe]+[charjump] on for ~{secs}s (until step {until}). Walk/jump now; trace goes to the log at Debug.",
+/// The command, then `TraceCharFrame` on the stored deadline and the next
+/// step. The deadline remains on the returned console.
+fn charframe_record(region: &str, step: i64, seconds: Option<&str>) -> (String, JoltConsole) {
+    let mut console = JoltConsole::new(region);
+    console.set_step(step);
+    let spoken = console.charframe(seconds);
+    let until = console.char_frame_until();
+    let trace_command = console.char_jump_trace();
+    console.set_step(until);
+    let trace_at_until = console.trace_char_frame();
+    console.set_step(until + 1);
+    let trace_past = console.trace_char_frame();
+    let text = format!(
+        "until {until}\ntrace_command {}\ntrace_at_until {}\ntrace_past {}\n{spoken}",
         bool_word(trace_command),
         bool_word(trace_at_until),
         bool_word(trace_past)
-    )
-}
-
-fn window_flag(step: i64, until: i64, flag: bool) -> bool {
-    step <= until && flag
+    );
+    (text, console)
 }
 
 fn bool_word(value: bool) -> &'static str {
@@ -625,8 +801,8 @@ fn sample_steps(rate_hz: f32, frame: Option<f64>) -> (i64, i64) {
     }
 }
 
-fn usage_unknown() -> String {
-    format!("{SCENE} --- region '{REGION}' ---\nUsage: {USAGE}")
+fn usage_unknown(region: &str) -> String {
+    format!("{SCENE} --- region '{region}' ---\nUsage: {USAGE}")
 }
 
 fn text_or_null(value: Option<String>) -> String {
@@ -844,7 +1020,9 @@ impl SceneBuffers {
 
 #[cfg(test)]
 mod tests {
-    use super::jolt_console_text;
+    use super::{
+        MetricInterval, MetricSnapshot, charframe_record, jolt_console_text, metrics_command,
+    };
     use sha2::{Digest, Sha256};
     use std::path::PathBuf;
 
@@ -880,6 +1058,67 @@ mod tests {
         assert!(payload.contains("body_queries not_called\n"));
         assert!(payload.contains("one per heartbeat"));
         assert_eq!(payload.matches("name ").count(), 12);
+
+        let (north, north_window) = charframe_record("North", 10, None);
+        let (south, south_window) = charframe_record("South", 3, Some("2"));
+        assert_ne!(north, south);
+        assert!(south.contains("region 'South'"));
+        assert_eq!(north_window.char_frame_until(), 231);
+        assert_ne!(
+            north_window.char_frame_until(),
+            south_window.char_frame_until()
+        );
+        assert!(!north_window.char_jump_trace());
+        assert_eq!(north_window.region(), "North");
+        assert_eq!(south_window.region(), "South");
+
+        let quiet = metrics_command("North", &metrics_before_view());
+        let east = metrics_command(
+            "East",
+            &MetricSnapshot {
+                regions: 1,
+                ema_ms: 9.0,
+                last_ms: 8.0,
+                active: 2,
+                init_rss_mb: 1.0,
+                steps: 3,
+                sum_ms: 9.0,
+                interval: Some(MetricInterval {
+                    seconds: 12.0,
+                    heartbeats: 4,
+                    heartbeat_max_ms: 1.0,
+                    step_max_ms: 1.0,
+                    pool_waits: 0,
+                    pool_ms: 0.0,
+                    pool_max_ms: 0.0,
+                    held_by: "East",
+                    lock_waits: 0,
+                    lock_ms: 0.0,
+                    lock_max_ms: 0.0,
+                    gap_max_ms: 1.0,
+                    frame_ms: 90.0,
+                    script_refused: 0,
+                    simulator_refused: 1,
+                }),
+            },
+        );
+        assert_ne!(quiet, east);
+        assert!(east.contains("region 'East'"));
+        assert!(east.contains("step~9.00ms"));
+        assert!(quiet.contains("regions=0"));
+    }
+
+    fn metrics_before_view() -> MetricSnapshot {
+        MetricSnapshot {
+            regions: 0,
+            ema_ms: 0.0,
+            last_ms: 0.0,
+            active: 0,
+            init_rss_mb: 0.0,
+            steps: 0,
+            sum_ms: 0.0,
+            interval: None,
+        }
     }
 
     fn hex(bytes: &[u8]) -> String {

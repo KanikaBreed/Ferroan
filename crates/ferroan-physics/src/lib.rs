@@ -57,7 +57,9 @@ pub use collision::{
     Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
 };
-pub use console_cmds::{READ_ONLY_COMMANDS, jolt_console_text};
+pub use console_cmds::{
+    JoltConsole, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS, jolt_console_text,
+};
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,
