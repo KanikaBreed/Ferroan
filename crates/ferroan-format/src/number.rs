@@ -18,8 +18,9 @@
 //! The active patterns are en-US on .NET 10.0.14: currency `$#` and `-$#`,
 //! percent `#%` and `-#%`, number `-#`, two currency fraction digits, and
 //! three fraction digits for fixed, number and percent. Infinity is `∞`.
-//! A float is rounded ties-to-even. A 32-bit integer rounds ties away from zero.
-//! Custom numeric patterns are a later row and render as the value's default text.
+//! A float is rounded ties-to-even, including the last digit of its shortest
+//! spelling. A 32-bit integer rounds ties away from zero. Custom numeric
+//! patterns are a later row and render as the value's default text.
 
 use crate::{FORMAT_PRECISION_LIMIT, FormatError, Value};
 
@@ -325,7 +326,7 @@ fn format_f64(value: f64, spec: &Spec) -> Result<String, FormatError> {
     }
     match spec {
         Spec::Bad => Err(bad()),
-        Spec::Custom => Ok(shortest(value, 'E')),
+        Spec::Custom => shortest(value, 'E'),
         Spec::Standard { letter, precision } => {
             check_precision(*precision)?;
             let exp_char = if letter.is_ascii_uppercase() {
@@ -346,7 +347,7 @@ fn format_f64(value: f64, spec: &Spec) -> Result<String, FormatError> {
                 'p' => format_percent(value, precision.unwrap_or(PERCENT_DIGITS)),
                 'g' | 'r' => {
                     if *letter == 'R' || *letter == 'r' || precision.unwrap_or(0) == 0 {
-                        Ok(shortest(value, exp_char))
+                        shortest(value, exp_char)
                     } else {
                         format_general(value, precision.unwrap_or(0), exp_char)
                     }
@@ -585,35 +586,106 @@ fn strip_zeros(digits: &str) -> String {
     text
 }
 
-fn shortest(value: f64, exp_char: char) -> String {
+/// Significant digits a finite binary64 value needs in order to round-trip.
+const ROUND_TRIP_DIGITS: u32 = 17;
+
+/// Shortest decimal that parses back to `value`.
+///
+/// A tie between two last digits keeps the even digit. `G`, `g`, `R`, `r`
+/// and the default spelling share this path. `R` and `r` ignore precision.
+fn shortest(value: f64, exp_char: char) -> Result<String, FormatError> {
     if value.is_nan() {
-        return "NaN".to_string();
+        return Ok("NaN".to_string());
     }
     if value.is_infinite() {
-        return non_finite(value);
+        return Ok(non_finite(value));
     }
     if value == 0.0 {
-        return if value.is_sign_negative() {
+        return Ok(if value.is_sign_negative() {
             "-0".to_string()
         } else {
             "0".to_string()
-        };
+        });
     }
-    let neg = value.is_sign_negative();
-    let sci = format!("{:e}", value.abs());
-    let Some((coeff, exp)) = sci.split_once('e') else {
-        return if neg { format!("-{sci}") } else { sci };
-    };
-    let Ok(exp) = exp.parse::<i32>() else {
-        return if neg { format!("-{sci}") } else { sci };
-    };
+    let (digits, exp) = shortest_digits(value)?;
     let body = if exp >= 17 || exp <= -5 {
-        let digits: String = coeff.chars().filter(|ch| *ch != '.').collect();
-        general_sci(false, &strip_zeros(&digits), exp, exp_char)
+        general_sci(false, &digits, exp, exp_char)
     } else {
-        fixed_from_coeff(coeff, exp)
+        fixed_from_coeff(&dotted(&digits)?, exp)
     };
-    if neg { format!("-{body}") } else { body }
+    if value.is_sign_negative() {
+        Ok(format!("-{body}"))
+    } else {
+        Ok(body)
+    }
+}
+
+fn shortest_digits(value: f64) -> Result<(String, i32), FormatError> {
+    let (sig, exp2) = decompose(value)?;
+    let exponent = floor_log10(sig, exp2)?;
+    for sigs in 1..=ROUND_TRIP_DIGITS {
+        let Ok(width) = i32::try_from(sigs) else {
+            return Err(FormatError::Internal);
+        };
+        let Some(ten_pow) = width
+            .checked_sub(1)
+            .and_then(|place| place.checked_sub(exponent))
+        else {
+            return Err(FormatError::Internal);
+        };
+        let scaled = scale_round(sig, exp2, ten_pow)?;
+        let mut digits = scaled.to_dec();
+        let mut exp = exponent;
+        let places = usize::try_from(sigs).unwrap_or(usize::MAX);
+        if digits.len() > places {
+            exp = match exp.checked_add(1) {
+                Some(next) => next,
+                None => return Err(FormatError::Internal),
+            };
+            digits = "1".to_string();
+        }
+        if candidate_matches(value, &digits, exp)? {
+            return Ok((digits, exp));
+        }
+    }
+    Err(FormatError::Internal)
+}
+
+fn dotted(digits: &str) -> Result<String, FormatError> {
+    let mut chars = digits.chars();
+    let Some(first) = chars.next() else {
+        return Err(FormatError::Internal);
+    };
+    let rest: String = chars.collect();
+    if rest.is_empty() {
+        Ok(first.to_string())
+    } else {
+        Ok(format!("{first}.{rest}"))
+    }
+}
+
+fn candidate_matches(value: f64, digits: &str, exp: i32) -> Result<bool, FormatError> {
+    let mut text = String::new();
+    if value.is_sign_negative() {
+        text.push('-');
+    }
+    let mut chars = digits.chars();
+    let Some(first) = chars.next() else {
+        return Err(FormatError::Internal);
+    };
+    text.push(first);
+    let rest: String = chars.collect();
+    if !rest.is_empty() {
+        text.push('.');
+        text.push_str(&rest);
+    }
+    text.push('e');
+    text.push_str(&exp.to_string());
+    let parsed = match text.parse::<f64>() {
+        Ok(parsed) => parsed,
+        Err(_) => return Err(FormatError::Internal),
+    };
+    Ok(parsed.to_bits() == value.to_bits())
 }
 
 fn fixed_from_coeff(coeff: &str, exp: i32) -> String {
@@ -1037,6 +1109,13 @@ mod tests {
         assert_eq!(float_bits(0x8000000000000000, "P"), "-0.000%");
         assert_eq!(float_bits(0x7FF0000000000000, "F"), "∞");
         assert_eq!(float_bits(0xFFF0000000000000, "C"), "-∞");
+        assert_eq!(float_bits(0x42DB4A193EF19228, "G"), "120020260341320.62");
+        assert_eq!(float_bits(0x42DB4A193EF19228, "g"), "120020260341320.62");
+        assert_eq!(float_bits(0x42DB4A193EF19228, "R"), "120020260341320.62");
+        assert_eq!(float_bits(0x42DB4A193EF19228, "r"), "120020260341320.62");
+        assert_eq!(float_bits(0x42DB4A193EF19228, "R17"), "120020260341320.62");
+        assert_eq!(float_bits(0x42DB4A193EF19228, ""), "120020260341320.62");
+        assert_eq!(float_bits(0xC2DB4A193EF19228, "G"), "-120020260341320.62");
         assert_eq!(float_bits(0x3FB999999999999A, ""), "0.1");
         assert_eq!(float_bits(0x3FB999999999999A, "G17"), "0.10000000000000001");
         assert_eq!(float_bits(0x3FB999999999999A, "F"), "0.100");

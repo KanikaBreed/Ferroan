@@ -40,6 +40,11 @@ pub const FORMAT_CHAR_LIMIT: u32 = 65_536;
 /// .NET accepts a longer run and may build a huge string. Ferroan refuses it.
 pub const FORMAT_PRECISION_LIMIT: u32 = 999;
 
+/// Most UTF-16 code units [`render`] will append. A field width may parse at
+/// a million units; this bound stops that width, and repeated fields, from
+/// building one unbounded result. A result of this length still renders.
+pub const FORMAT_OUTPUT_LIMIT: u32 = 65_536;
+
 /// One piece of a format [`parse`] accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Piece {
@@ -205,13 +210,15 @@ pub enum Value {
 ///
 /// Returns [`FormatError::ArgIndex`] when a hole index is outside `args`,
 /// [`FormatError::Invalid`] for a bad standard specifier, [`FormatError::Limit`]
-/// when a precision is above [`FORMAT_PRECISION_LIMIT`], or
+/// when a precision is above [`FORMAT_PRECISION_LIMIT`] or the rendered text
+/// would pass [`FORMAT_OUTPUT_LIMIT`] UTF-16 code units, or
 /// [`FormatError::Internal`] if digit generation cannot finish.
 pub fn render(parsed: &Parsed, args: &[Value]) -> Result<String, FormatError> {
     let mut out = String::new();
+    let mut units = 0u64;
     for piece in &parsed.pieces {
         match piece {
-            Piece::Literal(text) => out.push_str(text),
+            Piece::Literal(text) => append_text(&mut out, &mut units, text)?,
             Piece::Hole {
                 index,
                 alignment,
@@ -224,21 +231,60 @@ pub fn render(parsed: &Parsed, args: &[Value]) -> Result<String, FormatError> {
                     return Err(FormatError::ArgIndex { parsed: None });
                 };
                 let text = number::format_value(&args[slot], format.as_deref())?;
-                pad(&mut out, &text, *alignment);
+                append_padded(&mut out, &mut units, &text, *alignment)?;
             }
         }
     }
     Ok(out)
 }
 
-fn pad(out: &mut String, text: &str, alignment: i32) {
-    let width = usize::try_from(alignment.unsigned_abs()).unwrap_or(usize::MAX);
-    let units = text.encode_utf16().count();
-    if width <= units {
-        out.push_str(text);
-        return;
+fn output_limit(observed: u64) -> FormatError {
+    ferroan_diag::refuse(
+        ferroan_diag::FORMAT_OUTPUT_CHARS,
+        ferroan_diag::Kind::Hard,
+        u64::from(FORMAT_OUTPUT_LIMIT),
+        observed,
+        "format.render",
+    );
+    FormatError::Limit {
+        id: ferroan_diag::FORMAT_OUTPUT_CHARS,
     }
-    let spaces = width - units;
+}
+
+fn reserve(units: u64, extra: u64) -> Result<u64, FormatError> {
+    let next = units.saturating_add(extra);
+    if next > u64::from(FORMAT_OUTPUT_LIMIT) {
+        Err(output_limit(next))
+    } else {
+        Ok(next)
+    }
+}
+
+fn append_text(out: &mut String, units: &mut u64, text: &str) -> Result<(), FormatError> {
+    let next = reserve(*units, utf16_len(text))?;
+    out.push_str(text);
+    *units = next;
+    Ok(())
+}
+
+fn append_padded(
+    out: &mut String,
+    units: &mut u64,
+    text: &str,
+    alignment: i32,
+) -> Result<(), FormatError> {
+    let width = u64::from(alignment.unsigned_abs());
+    let text_units = utf16_len(text);
+    let added = width.max(text_units);
+    let next = reserve(*units, added)?;
+    if width <= text_units {
+        out.push_str(text);
+        *units = next;
+        return Ok(());
+    }
+    let Ok(spaces) = usize::try_from(width - text_units) else {
+        return Err(FormatError::Internal);
+    };
     if alignment < 0 {
         out.push_str(text);
         out.extend(std::iter::repeat_n(' ', spaces));
@@ -246,6 +292,8 @@ fn pad(out: &mut String, text: &str, alignment: i32) {
         out.extend(std::iter::repeat_n(' ', spaces));
         out.push_str(text);
     }
+    *units = next;
+    Ok(())
 }
 
 fn utf16_len(text: &str) -> u64 {

@@ -6,7 +6,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ferroan_format::{FormatError, Parsed, Piece, Value, accept, parse, render};
+use ferroan_format::{
+    FORMAT_OUTPUT_LIMIT, FormatError, Parsed, Piece, Value, accept, parse, render,
+};
 use sha2::{Digest, Sha256};
 
 fn fixture(name: &str) -> PathBuf {
@@ -338,6 +340,51 @@ fn precision_above_999_is_a_ferroan_limit() {
         Err(FormatError::Invalid { message }) => {
             assert_eq!(message, "Format specifier was invalid.");
         }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn rendered_output_stops_at_the_char_budget() {
+    let cap = usize::try_from(FORMAT_OUTPUT_LIMIT).unwrap();
+    let text = "a".repeat(cap);
+    let parsed = parse(Some("{0}")).unwrap();
+    assert_eq!(render(&parsed, &[Value::Text(text)]).unwrap().len(), cap);
+    match render(&parsed, &[Value::Text("a".repeat(cap + 1))]) {
+        Err(FormatError::Limit { id }) => assert_eq!(id, ferroan_diag::FORMAT_OUTPUT_CHARS),
+        other => panic!("{other:?}"),
+    }
+
+    let at = format!("{{0,{cap}}}");
+    let parsed = parse(Some(&at)).unwrap();
+    assert_eq!(
+        render(&parsed, &[Value::Integer(1)])
+            .unwrap()
+            .chars()
+            .count(),
+        cap
+    );
+    let past = format!("{{0,{}}}", cap + 1);
+    let parsed = parse(Some(&past)).unwrap();
+    match render(&parsed, &[Value::Integer(1)]) {
+        Err(FormatError::Limit { id }) => assert_eq!(id, ferroan_diag::FORMAT_OUTPUT_CHARS),
+        other => panic!("{other:?}"),
+    }
+
+    let half = cap / 2;
+    let both = format!("{{0,{half}}}{{1,{half}}}");
+    let parsed = parse(Some(&both)).unwrap();
+    assert_eq!(
+        render(&parsed, &[Value::Integer(1), Value::Integer(2)])
+            .unwrap()
+            .chars()
+            .count(),
+        cap
+    );
+    let over = format!("{{0,{half}}}{{1,{}}}", half + 1);
+    let parsed = parse(Some(&over)).unwrap();
+    match render(&parsed, &[Value::Integer(1), Value::Integer(2)]) {
+        Err(FormatError::Limit { id }) => assert_eq!(id, ferroan_diag::FORMAT_OUTPUT_CHARS),
         other => panic!("{other:?}"),
     }
 }
