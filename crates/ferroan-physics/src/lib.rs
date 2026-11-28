@@ -35,6 +35,7 @@
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
 //! P3.7a extrudes one cut box's profile and path rings and its indexed
 //! triangles. P3.7b extrudes the uncut straight box, prism and cylinder.
+//! P3.68 extrudes a torus, a square tube on that hole, and the sphere.
 //! Vertices and triangles stop at `physics.prim-points`.
 //! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
 //! linear velocity and unparks. Out of bounds clamps Z and zeros both
@@ -128,7 +129,9 @@ pub use physics_enabled::{
     Interval, console_physics, estate_physics, estate_scripts, interval_frame,
     physics_enabled_text, startup_override,
 };
-pub use prim_rings::{CutBox, PrimRings, StraightPrim, cut_box_rings, straight_rings};
+pub use prim_rings::{
+    CircularPrim, CutBox, PrimRings, StraightPrim, circular_rings, cut_box_rings, straight_rings,
+};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::{TerrainOwner, pad_heightfield};
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};

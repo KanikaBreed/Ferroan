@@ -34,6 +34,7 @@ collision
 mesh
 rings
 straight
+circular
 crossing
 vehicle
 console

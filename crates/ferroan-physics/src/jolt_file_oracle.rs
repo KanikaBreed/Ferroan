@@ -13,7 +13,8 @@
 //! the collision compile; `collision` replays that fixture. The manifest
 //! also names the mesh compile; `mesh` replays that fixture. It names the
 //! profile-ring compile; `rings` replays that fixture. `straight` is the
-//! uncut box, prism and cylinder. It names the crossing
+//! uncut box, prism and cylinder. `circular` is the torus, the tube and the
+//! sphere. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
 //! `vehicle_params` replays that fixture. It names the console compile;
 //! `console_cmds` replays that fixture. It names the physics-enabled
@@ -124,6 +125,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "mesh"));
     assert!(manifest.lines().any(|line| line == "rings"));
     assert!(manifest.lines().any(|line| line == "straight"));
+    assert!(manifest.lines().any(|line| line == "circular"));
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
     assert!(manifest.lines().any(|line| line == "console"));
@@ -146,6 +148,17 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(straight.contains("path linear\n"));
     assert!(
         !straight.contains("/home") && !straight.contains("/mnt") && !straight.contains("/tmp")
+    );
+
+    let circular = std::fs::read_to_string(root.join("circular/extrude.txt")).expect("circular");
+    assert!(circular.starts_with("format 1\n"), "{circular}");
+    assert!(circular.contains("case torus\n"));
+    assert!(circular.contains("case tube\n"));
+    assert!(circular.contains("case sphere\n"));
+    assert!(circular.contains("path circular\n"));
+    assert!(circular.contains("bottom_cap none\n"));
+    assert!(
+        !circular.contains("/home") && !circular.contains("/mnt") && !circular.contains("/tmp")
     );
 
     let wire = std::fs::read_to_string(root.join("note-dilation/wire.txt")).expect("wire");
