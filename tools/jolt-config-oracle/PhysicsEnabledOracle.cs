@@ -55,6 +55,8 @@ static class PhysicsEnabledOracle
         EstateWithCommands(text);
         ConsoleKey(text, "console-false", "false");
         ConsoleKey(text, "console-bad", "nope");
+        // bool.TryParse trims NUL. The scene starts with physics enabled.
+        ConsoleKey(text, "console-nul-false", "\0false\0");
         FrameOn(text);
         string payload = text.ToString();
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));

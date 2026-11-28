@@ -64,13 +64,14 @@
 //! The estate debug request stores `DisablePhysics` and, when the scene
 //! commands module is present, sets the physics key to the opposite flag
 //! (`EstateManagementModule.cs` 1637 and 1650-1654). The console key parses
-//! with `bool.TryParse` and leaves the flag unchanged when the token does not
-//! parse (`SceneCommandsModule.cs` 195-199).
+//! with `bool.TryParse`, which trims whitespace and NUL, and leaves the flag
+//! unchanged when the token does not parse (`SceneCommandsModule.cs` 195-199).
 //!
 //! One frame with the flag clear does not call simulate. A scheduled object
 //! update and a presence update still run. A pending ray and the pose stay as
-//! they were. That frame is not one physics step. A separate scene that was
-//! never disabled does simulate. Turning physics back on is P3.59.
+//! they were. That frame is not one physics step. The region frame applies
+//! the same gate to its physics worker. A separate scene that was never
+//! disabled does simulate. Turning physics back on is P3.59.
 
 /// One scene frame. `simulate_calls` is `UpdatePhysics`. `physics_steps` is
 /// the step that simulate would have taken. Object and presence updates are
@@ -126,8 +127,11 @@ pub fn console_physics(before: bool, token: &str) -> bool {
     }
 }
 
-/// One `Scene.Update` frame. Physics off skips simulate and leaves the ray
-/// and the pose. Objects and presences still run when they are scheduled.
+/// One `Scene.Update` frame as the file capture records it. Physics off
+/// skips simulate and leaves the ray and the pose. The enabled capture
+/// drains the ray because that scene's simulate does. The region frame does
+/// not drain a pending ray; that is P3.59. Objects and presences still run
+/// when they are scheduled.
 pub fn interval_frame(
     physics_enabled: bool,
     pending_rays: u32,
@@ -209,6 +213,8 @@ pub fn physics_enabled_text() -> String {
 
     push_console(&mut text, "console-false", true, "false");
     push_console(&mut text, "console-bad", true, "nope");
+    // `bool.TryParse` trims NUL. The scene starts enabled.
+    push_console(&mut text, "console-nul-false", true, "\0false\0");
 
     let on = interval_frame(true, rays_before, pose_before, true, true);
     text.push_str("case frame-on\n");
@@ -263,9 +269,10 @@ fn word(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
 
-/// `bool.TryParse`: trim, then ordinal case-insensitive `true` or `false`.
+/// `bool.TryParse`: trim whitespace and NUL from both ends, then an ordinal
+/// case-insensitive `true` or `false`. An internal NUL does not parse.
 fn parse_bool(token: &str) -> Option<bool> {
-    let token = token.trim();
+    let token = token.trim_matches(|ch: char| ch.is_whitespace() || ch == '\0');
     if token.eq_ignore_ascii_case("true") {
         Some(true)
     } else if token.eq_ignore_ascii_case("false") {
@@ -310,6 +317,13 @@ mod tests {
         assert!(!super::estate_physics(true, true, true));
         assert!(!super::console_physics(true, "false"));
         assert!(super::console_physics(true, "nope"));
+        assert!(payload.contains("case console-nul-false\n"));
+        assert!(payload.contains("token \u{0}false\u{0}\n"));
+        assert!(!super::console_physics(true, "\0false\0"));
+        assert!(super::console_physics(false, "\0True\0"));
+        assert!(super::console_physics(true, "fa\0lse"));
+        assert!(super::console_physics(true, "no"));
+        assert!(super::console_physics(true, "0"));
     }
 
     fn hex(bytes: &[u8]) -> String {
