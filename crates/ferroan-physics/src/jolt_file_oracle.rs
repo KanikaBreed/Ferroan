@@ -14,7 +14,8 @@
 //! also names the mesh compile; `mesh` replays that fixture. It names the
 //! profile-ring compile; `rings` replays that fixture. `straight` is the
 //! uncut box, prism and cylinder. `circular` is the torus, the tube and the
-//! sphere. It names the crossing
+//! sphere. `hollow` is the hollow box, the cut hollow box, the circle with a
+//! square hole, and the hollow torus. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
 //! `vehicle_params` replays that fixture. It names the console compile;
 //! `console_cmds` replays that fixture. It names the physics-enabled
@@ -126,6 +127,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "rings"));
     assert!(manifest.lines().any(|line| line == "straight"));
     assert!(manifest.lines().any(|line| line == "circular"));
+    assert!(manifest.lines().any(|line| line == "hollow"));
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
     assert!(manifest.lines().any(|line| line == "console"));
@@ -160,6 +162,17 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(
         !circular.contains("/home") && !circular.contains("/mnt") && !circular.contains("/tmp")
     );
+
+    let hollow = std::fs::read_to_string(root.join("hollow/extrude.txt")).expect("hollow");
+    assert!(hollow.starts_with("format 1\n"), "{hollow}");
+    assert!(hollow.contains("case box-hollow\n"));
+    assert!(hollow.contains("case box-cut-hollow\n"));
+    assert!(hollow.contains("case circle-square-hollow\n"));
+    assert!(hollow.contains("case torus-hollow\n"));
+    assert!(hollow.contains("path mixed\n"));
+    assert!(hollow.contains("bottom_cap per-case\n"));
+    assert!(hollow.contains("hollow 27500\n"));
+    assert!(!hollow.contains("/home") && !hollow.contains("/mnt") && !hollow.contains("/tmp"));
 
     let wire = std::fs::read_to_string(root.join("note-dilation/wire.txt")).expect("wire");
     assert!(wire.starts_with("format 1\n"), "{wire}");

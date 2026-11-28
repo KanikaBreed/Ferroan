@@ -35,6 +35,7 @@ mesh
 rings
 straight
 circular
+hollow
 crossing
 vehicle
 console
