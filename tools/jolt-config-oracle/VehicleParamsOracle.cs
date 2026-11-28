@@ -134,6 +134,32 @@ static class VehicleParamsOracle
         var unknown = Open(VehiclePresetSet.Documented, VehicleBehaviour.InWorldz, 99);
         Emit("unknown-type", "preset documented inworldz 99", unknown, VehicleBehaviour.InWorldz, VehiclePresetSet.Documented);
 
+        // The constructor installs None before the host assigns Settings.
+        var fresh = new VehicleController(new StillBody());
+        fresh.GroundGravityFactor = 1f;
+        Emit("fresh-none", "fresh documented secondlife 0", fresh, VehicleBehaviour.SecondLife, VehiclePresetSet.Documented);
+
+        var linearCap = OpenLimited(VehiclePresetSet.Documented, VehicleBehaviour.InWorldz, (int)Vehicle.TYPE_CAR, 10f, 120f, false);
+        linearCap.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(20f, 0f, 0f));
+        Emit(
+            "linear-cap",
+            "cap documented inworldz 2 maxlinear 10 vector " + ((int)Vehicle.LINEAR_MOTOR_DIRECTION).ToString(CultureInfo.InvariantCulture) + " " + Bits(20f) + " " + Bits(0f) + " " + Bits(0f),
+            linearCap,
+            VehicleBehaviour.InWorldz,
+            VehiclePresetSet.Documented);
+
+        var decayCap = OpenLimited(VehiclePresetSet.Documented, VehicleBehaviour.InWorldz, (int)Vehicle.TYPE_CAR, 200f, 30f, true);
+        decayCap.ProcessFloatVehicleParam(Vehicle.LINEAR_MOTOR_DECAY_TIMESCALE, 5000f);
+        Emit(
+            "decay-cap",
+            "cap documented inworldz 2 maxdecay 30 decayset float " + ((int)Vehicle.LINEAR_MOTOR_DECAY_TIMESCALE).ToString(CultureInfo.InvariantCulture) + " " + Bits(5000f),
+            decayCap,
+            VehicleBehaviour.InWorldz,
+            VehiclePresetSet.Documented);
+
+        float negZero = BitConverter.Int32BitsToSingle(unchecked((int)0x80000000));
+        Float("angular-neg-zero", VehicleBehaviour.InWorldz, "inworldz", (int)Vehicle.TYPE_CAR, (int)Vehicle.ANGULAR_DEFLECTION_EFFICIENCY, negZero, Emit);
+
         text.Append("digest ").Append(Hex(sha.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
@@ -178,6 +204,22 @@ static class VehicleParamsOracle
         {
             Presets = presets,
             Behaviour = behaviour,
+        };
+        controller.GroundGravityFactor = 1f;
+        controller.ProcessTypeChange((Vehicle)typeCode);
+        return controller;
+    }
+
+    static VehicleController OpenLimited(VehiclePresetSet presets, VehicleBehaviour behaviour, int typeCode, float maxLinear, float maxDecay, bool decaySet)
+    {
+        var controller = new VehicleController(new StillBody());
+        controller.Settings = new VehicleSettings
+        {
+            Presets = presets,
+            Behaviour = behaviour,
+            MaxLinearSpeed = maxLinear,
+            MaxDecayTimescale = maxDecay,
+            MaxDecayTimescaleSet = decaySet,
         };
         controller.GroundGravityFactor = 1f;
         controller.ProcessTypeChange((Vehicle)typeCode);
@@ -349,6 +391,19 @@ static class VehicleParamsOracle
             case "unknown-type":
                 One(text, name, "type", ((int)controller.Type).ToString(CultureInfo.InvariantCulture));
                 One(text, name, "flags", FlagsOf(controller).ToString("X8"));
+                break;
+            case "fresh-none":
+                One(text, name, "hover_timescale", Bits(controller.GetFloatParam(VehFloatParam.HoverTimescale)));
+                Vec(text, name, "linear_timescale", controller, VehVectorParam.LinearMotorTimescale);
+                break;
+            case "linear-cap":
+                Vec(text, name, "linear_motor", controller, VehVectorParam.LinearMotorDirection);
+                break;
+            case "decay-cap":
+                Vec(text, name, "linear_decay", controller, VehVectorParam.LinearMotorDecayTimescale);
+                break;
+            case "angular-neg-zero":
+                One(text, name, "angular_efficiency", Bits(controller.GetFloatParam(VehFloatParam.AngularDeflectionEfficiency)));
                 break;
         }
     }

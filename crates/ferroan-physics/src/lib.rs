@@ -90,7 +90,7 @@ pub use prim_rings::{CutBox, PrimRings, cut_box_rings};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::pad_heightfield;
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
-pub use vehicle_params::VehicleParams;
+pub use vehicle_params::{VehicleLimits, VehicleParams};
 
 #[cfg(test)]
 mod character_oracle;

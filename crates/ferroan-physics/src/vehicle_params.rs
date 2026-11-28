@@ -83,20 +83,69 @@
 //! A motor direction is stored. The motor step that would follow it is
 //! P3.20a. The region defaults are `VehiclePresetSet.Documented`,
 //! `VehicleBehaviour.InWorldz` and ground gravity factor 1. Both behaviours
-//! are accepted. Limits are the `VehicleSettings` defaults.
+//! are accepted. A new controller already holds the None preset. Clamps are
+//! the region's `VehicleSettings`, which P3.2c resolves into `JoltConfig`.
 
-use crate::jolt_config::{VehicleBehaviour, VehiclePresetSet};
+use crate::jolt_config::{JoltConfig, VehicleBehaviour, VehiclePresetSet};
 
-const MIN_TIMESCALE: f32 = 0.0156;
-const MAX_TIMESCALE: f32 = 1000.0;
-const MAX_DECAY_TIMESCALE: f32 = 120.0;
-const MAX_HOVER_TIMESCALE: f32 = 300.0;
-const MAX_ATTRACT_TIMESCALE: f32 = 500.0;
-const MAX_LINEAR_SPEED: f32 = 200.0;
-const MAX_MOTOR_OFFSET: f32 = 100.0;
-const MIN_HOVER_HEIGHT: f32 = -128.0;
-const MAX_HOVER_HEIGHT: f32 = 10_000.0;
+/// `VehicleLimits.MaxTimescale`. An unset InWorldz decay cap uses this
+/// constant, not the configured `MaxTimescale`.
+const LIMIT_MAX_TIMESCALE: f32 = 1000.0;
 const MAX_WIND: f32 = 10.0;
+
+/// Clamps from `VehicleSettings`. Defaults are the property initializers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VehicleLimits {
+    pub max_linear_speed: f32,
+    pub max_angular_speed: f32,
+    pub min_timescale: f32,
+    pub max_timescale: f32,
+    pub max_decay_timescale: f32,
+    pub max_decay_timescale_set: bool,
+    pub max_hover_timescale: f32,
+    pub max_attract_timescale: f32,
+    pub max_motor_offset: f32,
+    pub min_hover_height: f32,
+    pub max_hover_height: f32,
+}
+
+impl Default for VehicleLimits {
+    fn default() -> Self {
+        Self {
+            max_linear_speed: 200.0,
+            max_angular_speed: (std::f64::consts::PI * 4.0) as f32,
+            min_timescale: 0.0156,
+            max_timescale: LIMIT_MAX_TIMESCALE,
+            max_decay_timescale: 120.0,
+            max_decay_timescale_set: false,
+            max_hover_timescale: 300.0,
+            max_attract_timescale: 500.0,
+            max_motor_offset: 100.0,
+            min_hover_height: -128.0,
+            max_hover_height: 10_000.0,
+        }
+    }
+}
+
+impl VehicleLimits {
+    /// `JoltConfig.ToVehicleSettings` for the clamps this store applies.
+    #[must_use]
+    pub fn from_config(config: &JoltConfig) -> Self {
+        Self {
+            max_linear_speed: config.vehicle_max_linear_speed,
+            max_angular_speed: config.vehicle_max_angular_speed,
+            min_timescale: config.vehicle_min_timescale,
+            max_timescale: config.vehicle_max_timescale,
+            max_decay_timescale: config.vehicle_max_decay_timescale,
+            max_decay_timescale_set: config.vehicle_max_decay_timescale_set,
+            max_hover_timescale: config.vehicle_max_hover_timescale,
+            max_attract_timescale: config.vehicle_max_attract_timescale,
+            max_motor_offset: config.vehicle_max_motor_offset,
+            min_hover_height: config.vehicle_min_hover_height,
+            max_hover_height: config.vehicle_max_hover_height,
+        }
+    }
+}
 
 const F_ANG_DEF_EFF: usize = 0;
 const F_ANG_DEF_TS: usize = 1;
@@ -197,6 +246,7 @@ pub struct VehicleParams {
     ground_gravity_factor: f32,
     type_code: i32,
     flags: i32,
+    limits: VehicleLimits,
     floats: [f32; FLOATS],
     vecs: [[f32; 3]; VECS],
     reference: [f32; 4],
@@ -255,24 +305,29 @@ struct Documented {
 }
 
 impl VehicleParams {
-    /// Settings for a controller that has not yet taken a type. Ground gravity
-    /// is the host's `GroundGravityFactor`.
+    /// A constructed controller. The constructor installs the None preset
+    /// before the host replaces `Settings`. Ground gravity is the host's
+    /// `GroundGravityFactor`. `limits` are the region's `VehicleSettings`.
     #[must_use]
     pub fn new(
         presets: VehiclePresetSet,
         behaviour: VehicleBehaviour,
         ground_gravity_factor: f32,
+        limits: VehicleLimits,
     ) -> Self {
-        Self {
+        let mut store = Self {
             behaviour,
             presets,
             ground_gravity_factor,
             type_code: 0,
             flags: 0,
+            limits,
             floats: [0.0; FLOATS],
             vecs: [[0.0; 3]; VECS],
             reference: [0.0, 0.0, 0.0, 1.0],
-        }
+        };
+        store.set_type(0);
+        store
     }
 
     pub fn type_code(&self) -> i32 {
@@ -327,20 +382,22 @@ impl VehicleParams {
                 self.floats[F_ANG_DEF_EFF] = clamp_f(value, 0.0, 1.0);
             }
             P_ANGULAR_DEFLECTION_TIMESCALE => {
-                self.floats[F_ANG_DEF_TS] = clamp_f(value, MIN_TIMESCALE, MAX_TIMESCALE);
+                self.floats[F_ANG_DEF_TS] =
+                    clamp_f(value, self.limits.min_timescale, self.limits.max_timescale);
             }
             P_ANGULAR_MOTOR_DECAY => {
-                let held = clamp_f(value, MIN_TIMESCALE, self.effective_max_decay());
+                let held = clamp_f(value, self.limits.min_timescale, self.effective_max_decay());
                 self.vecs[V_ANG_DECAY] = [held, held, held];
             }
             P_ANGULAR_MOTOR_TIMESCALE => {
-                let held = clamp_f(value, MIN_TIMESCALE, MAX_TIMESCALE);
+                let held = clamp_f(value, self.limits.min_timescale, self.limits.max_timescale);
                 self.vecs[V_ANG_TS] = [held, held, held];
             }
             P_BANKING_EFFICIENCY => self.floats[F_BANK_EFF] = clamp_f(value, -1.0, 1.0),
             P_BANKING_MIX => self.floats[F_BANK_MIX] = clamp_f(value, 0.0, 1.0),
             P_BANKING_TIMESCALE => {
-                self.floats[F_BANK_TS] = clamp_f(value, MIN_TIMESCALE, MAX_TIMESCALE);
+                self.floats[F_BANK_TS] =
+                    clamp_f(value, self.limits.min_timescale, self.limits.max_timescale);
             }
             P_BUOYANCY => {
                 self.floats[F_BUOY] = if self.inworldz() {
@@ -363,53 +420,78 @@ impl VehicleParams {
             P_INVERTED_BANKING => self.floats[F_INV_BANK] = clamp_f(value, -10.0, 10.0),
             P_HOVER_EFFICIENCY => self.floats[F_HOVER_EFF] = clamp_f(value, 0.0, 1.0),
             P_HOVER_HEIGHT => {
-                self.floats[F_HOVER_H] = clamp_f(value, MIN_HOVER_HEIGHT, MAX_HOVER_HEIGHT);
+                self.floats[F_HOVER_H] = clamp_f(
+                    value,
+                    self.limits.min_hover_height,
+                    self.limits.max_hover_height,
+                );
             }
             P_HOVER_TIMESCALE => {
-                self.floats[F_HOVER_TS] = clamp_f(value, MIN_TIMESCALE, MAX_HOVER_TIMESCALE);
+                self.floats[F_HOVER_TS] = clamp_f(
+                    value,
+                    self.limits.min_timescale,
+                    self.limits.max_hover_timescale,
+                );
             }
             P_LINEAR_DEFLECTION_EFFICIENCY => {
                 self.floats[F_LIN_DEF_EFF] = clamp_f(value, 0.0, 1.0);
             }
             P_LINEAR_DEFLECTION_TIMESCALE => {
-                self.floats[F_LIN_DEF_TS] = clamp_f(value, MIN_TIMESCALE, MAX_TIMESCALE);
+                self.floats[F_LIN_DEF_TS] =
+                    clamp_f(value, self.limits.min_timescale, self.limits.max_timescale);
             }
             P_LINEAR_MOTOR_DECAY => {
-                let held = clamp_f(value, MIN_TIMESCALE, self.effective_max_decay());
+                let held = clamp_f(value, self.limits.min_timescale, self.effective_max_decay());
                 self.vecs[V_LIN_DECAY] = [held, held, held];
             }
             P_LINEAR_MOTOR_TIMESCALE => {
-                let held = clamp_f(value, MIN_TIMESCALE, MAX_TIMESCALE);
+                let held = clamp_f(value, self.limits.min_timescale, self.limits.max_timescale);
                 self.vecs[V_LIN_TS] = [held, held, held];
             }
             P_ATTRACTION_EFFICIENCY => self.floats[F_ATTR_EFF] = clamp_f(value, 0.0, 1.0),
             P_ATTRACTION_TIMESCALE => {
-                self.floats[F_ATTR_TS] = clamp_f(value, MIN_TIMESCALE, MAX_ATTRACT_TIMESCALE);
+                self.floats[F_ATTR_TS] = clamp_f(
+                    value,
+                    self.limits.min_timescale,
+                    self.limits.max_attract_timescale,
+                );
             }
             P_ANGULAR_FRICTION => {
-                let held = clamp_f(value, MIN_TIMESCALE, MAX_TIMESCALE);
+                let held = clamp_f(value, self.limits.min_timescale, self.limits.max_timescale);
                 self.vecs[V_ANG_FRIC] = [held, held, held];
             }
             P_ANGULAR_MOTOR => {
-                let held = held_angular(self.inworldz(), [value, value, value]);
+                let held = held_angular(
+                    self.inworldz(),
+                    [value, value, value],
+                    self.limits.max_angular_speed,
+                );
                 self.vecs[V_ANG_DIR] = held;
             }
             P_LINEAR_FRICTION => {
-                let held = clamp_f(value, MIN_TIMESCALE, MAX_TIMESCALE);
+                let held = clamp_f(value, self.limits.min_timescale, self.limits.max_timescale);
                 self.vecs[V_LIN_FRIC] = [held, held, held];
             }
             P_LINEAR_MOTOR => {
-                let held = clamp_f(value, -MAX_LINEAR_SPEED, MAX_LINEAR_SPEED);
+                let held = clamp_f(
+                    value,
+                    -self.limits.max_linear_speed,
+                    self.limits.max_linear_speed,
+                );
                 self.vecs[V_LIN_DIR] = [held, held, held];
             }
             P_LINEAR_OFFSET => {
-                let held = clamp_f(value, -MAX_MOTOR_OFFSET, MAX_MOTOR_OFFSET);
+                let held = clamp_f(
+                    value,
+                    -self.limits.max_motor_offset,
+                    self.limits.max_motor_offset,
+                );
                 self.vecs[V_LIN_OFF] = [held, held, held];
             }
             _ => {}
         }
         if hover_was_on && self.hover_off_by_legacy() {
-            self.floats[F_HOVER_TS] = MAX_HOVER_TIMESCALE;
+            self.floats[F_HOVER_TS] = self.limits.max_hover_timescale;
         }
     }
 
@@ -421,36 +503,43 @@ impl VehicleParams {
         }
         match param {
             P_ANGULAR_FRICTION => {
-                self.vecs[V_ANG_FRIC] = held_times(value, MAX_TIMESCALE);
+                self.vecs[V_ANG_FRIC] =
+                    held_times(value, self.limits.min_timescale, self.limits.max_timescale);
             }
             P_ANGULAR_MOTOR => {
-                value = held_angular(self.inworldz(), value);
+                value = held_angular(self.inworldz(), value, self.limits.max_angular_speed);
                 self.vecs[V_ANG_DIR] = value;
             }
             P_LINEAR_FRICTION => {
-                self.vecs[V_LIN_FRIC] = held_times(value, MAX_TIMESCALE);
+                self.vecs[V_LIN_FRIC] =
+                    held_times(value, self.limits.min_timescale, self.limits.max_timescale);
             }
             P_LINEAR_MOTOR => {
-                self.vecs[V_LIN_DIR] = held_linear(value);
+                self.vecs[V_LIN_DIR] = held_linear(value, self.limits.max_linear_speed);
             }
             P_LINEAR_OFFSET => {
+                let cap = self.limits.max_motor_offset;
                 self.vecs[V_LIN_OFF] = [
-                    clamp_f(value[0], -MAX_MOTOR_OFFSET, MAX_MOTOR_OFFSET),
-                    clamp_f(value[1], -MAX_MOTOR_OFFSET, MAX_MOTOR_OFFSET),
-                    clamp_f(value[2], -MAX_MOTOR_OFFSET, MAX_MOTOR_OFFSET),
+                    clamp_f(value[0], -cap, cap),
+                    clamp_f(value[1], -cap, cap),
+                    clamp_f(value[2], -cap, cap),
                 ];
             }
             P_LINEAR_MOTOR_TIMESCALE if self.inworldz() => {
-                self.vecs[V_LIN_TS] = held_times(value, MAX_TIMESCALE);
+                self.vecs[V_LIN_TS] =
+                    held_times(value, self.limits.min_timescale, self.limits.max_timescale);
             }
             P_ANGULAR_MOTOR_TIMESCALE if self.inworldz() => {
-                self.vecs[V_ANG_TS] = held_times(value, MAX_TIMESCALE);
+                self.vecs[V_ANG_TS] =
+                    held_times(value, self.limits.min_timescale, self.limits.max_timescale);
             }
             P_LINEAR_MOTOR_DECAY if self.inworldz() => {
-                self.vecs[V_LIN_DECAY] = held_times(value, self.effective_max_decay());
+                self.vecs[V_LIN_DECAY] =
+                    held_times(value, self.limits.min_timescale, self.effective_max_decay());
             }
             P_ANGULAR_MOTOR_DECAY if self.inworldz() => {
-                self.vecs[V_ANG_DECAY] = held_times(value, self.effective_max_decay());
+                self.vecs[V_ANG_DECAY] =
+                    held_times(value, self.limits.min_timescale, self.effective_max_decay());
             }
             P_LINEAR_WIND if self.inworldz() => {
                 self.vecs[V_LIN_WIND] = held_wind(value);
@@ -489,15 +578,17 @@ impl VehicleParams {
     }
 
     fn effective_max_decay(&self) -> f32 {
-        if self.inworldz() {
-            MAX_TIMESCALE
+        // VehicleSettings.EffectiveMaxDecayTimescale. An unset InWorldz cap is
+        // VehicleLimits.MaxTimescale, not the configured MaxTimescale.
+        if self.limits.max_decay_timescale_set || !self.inworldz() {
+            self.limits.max_decay_timescale
         } else {
-            MAX_DECAY_TIMESCALE
+            LIMIT_MAX_TIMESCALE
         }
     }
 
     fn hover_commanded(&self) -> bool {
-        self.floats[F_HOVER_TS] < MAX_HOVER_TIMESCALE && !self.hover_off_by_legacy()
+        self.floats[F_HOVER_TS] < self.limits.max_hover_timescale && !self.hover_off_by_legacy()
     }
 
     fn hover_off_by_legacy(&self) -> bool {
@@ -980,28 +1071,53 @@ fn code_of(kind: Kind) -> i32 {
     }
 }
 
+/// `Math.Max(min, Math.Min(value, max))`. Equal signed zeros take the
+/// non-negative zero from `Max` and the negative zero from `Min`.
 fn clamp_f(value: f32, min: f32, max: f32) -> f32 {
-    value.clamp(min, max)
+    dotnet_max(min, dotnet_min(value, max))
 }
 
-fn held_times(value: [f32; 3], longest: f32) -> [f32; 3] {
+fn dotnet_min(left: f32, right: f32) -> f32 {
+    if left < right {
+        left
+    } else if right < left {
+        right
+    } else if left.to_bits() == 0x8000_0000 || right.to_bits() == 0x8000_0000 {
+        -0.0
+    } else {
+        left
+    }
+}
+
+fn dotnet_max(left: f32, right: f32) -> f32 {
+    if left > right {
+        left
+    } else if right > left {
+        right
+    } else if left.to_bits() == 0 || right.to_bits() == 0 {
+        0.0
+    } else {
+        left
+    }
+}
+
+fn held_times(value: [f32; 3], shortest: f32, longest: f32) -> [f32; 3] {
     [
-        clamp_f(value[0], MIN_TIMESCALE, longest),
-        clamp_f(value[1], MIN_TIMESCALE, longest),
-        clamp_f(value[2], MIN_TIMESCALE, longest),
+        clamp_f(value[0], shortest, longest),
+        clamp_f(value[1], shortest, longest),
+        clamp_f(value[2], shortest, longest),
     ]
 }
 
-fn held_linear(value: [f32; 3]) -> [f32; 3] {
+fn held_linear(value: [f32; 3], cap: f32) -> [f32; 3] {
     [
-        clamp_f(value[0], -MAX_LINEAR_SPEED, MAX_LINEAR_SPEED),
-        clamp_f(value[1], -MAX_LINEAR_SPEED, MAX_LINEAR_SPEED),
-        clamp_f(value[2], -MAX_LINEAR_SPEED, MAX_LINEAR_SPEED),
+        clamp_f(value[0], -cap, cap),
+        clamp_f(value[1], -cap, cap),
+        clamp_f(value[2], -cap, cap),
     ]
 }
 
-fn held_angular(inworldz: bool, value: [f32; 3]) -> [f32; 3] {
-    let cap = max_angular();
+fn held_angular(inworldz: bool, value: [f32; 3], cap: f32) -> [f32; 3] {
     if inworldz {
         return [
             clamp_f(value[0], -cap, cap),
@@ -1073,10 +1189,6 @@ fn pi_f() -> f32 {
     std::f64::consts::PI as f32
 }
 
-fn max_angular() -> f32 {
-    (std::f64::consts::PI * 4.0) as f32
-}
-
 fn threshold_mouselook() -> f32 {
     (std::f64::consts::PI / 32.0) as f32
 }
@@ -1088,8 +1200,9 @@ fn threshold_bank() -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        F_BANK_EFF, F_BUOY, F_DISABLE_ABOVE, F_HOVER_EFF, F_HOVER_TS, F_MOUSE_AZ, V_ANG_DIR,
-        V_LIN_DECAY, V_LIN_DIR, V_LIN_FRIC, V_LIN_OFF, V_LIN_TS, V_LIN_WIND, VehicleParams,
+        F_ANG_DEF_EFF, F_BANK_EFF, F_BUOY, F_DISABLE_ABOVE, F_HOVER_EFF, F_HOVER_TS, F_MOUSE_AZ,
+        V_ANG_DIR, V_LIN_DECAY, V_LIN_DIR, V_LIN_FRIC, V_LIN_OFF, V_LIN_TS, V_LIN_WIND,
+        VehicleLimits, VehicleParams,
     };
     use crate::jolt_config::{VehicleBehaviour, VehiclePresetSet};
     use sha2::{Digest, Sha256};
@@ -1212,8 +1325,9 @@ mod tests {
             other => panic!("behaviour {other}"),
         };
         let type_code: i32 = parts[3].parse().expect("type");
-        let mut store = VehicleParams::new(presets, behaviour, 1.0);
+        let mut store = VehicleParams::new(presets, behaviour, 1.0, VehicleLimits::default());
         match parts[0] {
+            "fresh" => {}
             "preset" => store.set_type(type_code),
             "float" => {
                 store.set_type(type_code);
@@ -1243,6 +1357,49 @@ mod tests {
                 let script: i32 = parts[4].parse().expect("flags");
                 store.set_flags(script, parts[5] == "remove");
             }
+            "cap" => {
+                let mut limits = VehicleLimits::default();
+                let mut index = 4;
+                while index < parts.len() {
+                    match parts[index] {
+                        "maxlinear" => {
+                            limits.max_linear_speed = parts[index + 1].parse().expect("linear");
+                            index += 2;
+                        }
+                        "maxdecay" => {
+                            limits.max_decay_timescale = parts[index + 1].parse().expect("decay");
+                            index += 2;
+                        }
+                        "decayset" => {
+                            limits.max_decay_timescale_set = true;
+                            index += 1;
+                        }
+                        "vector" => {
+                            store.limits = limits;
+                            store.set_type(type_code);
+                            store.set_vector(
+                                parts[index + 1].parse().expect("param"),
+                                [
+                                    word(parts[index + 2]),
+                                    word(parts[index + 3]),
+                                    word(parts[index + 4]),
+                                ],
+                            );
+                            break;
+                        }
+                        "float" => {
+                            store.limits = limits;
+                            store.set_type(type_code);
+                            store.set_float(
+                                parts[index + 1].parse().expect("param"),
+                                word(parts[index + 2]),
+                            );
+                            break;
+                        }
+                        other => panic!("cap {other}"),
+                    }
+                }
+            }
             other => panic!("op {other}"),
         }
         store
@@ -1265,6 +1422,7 @@ mod tests {
             "wind" => bits3(store.vector_at(V_LIN_WIND)),
             "linear_offset" => bits3(store.vector_at(V_LIN_OFF)),
             "linear_motor" => bits3(store.vector_at(V_LIN_DIR)),
+            "angular_efficiency" => bits1(store.float_at(F_ANG_DEF_EFF)),
             "reference" => bits4(store.reference_frame()),
             other => panic!("field {other}"),
         }
