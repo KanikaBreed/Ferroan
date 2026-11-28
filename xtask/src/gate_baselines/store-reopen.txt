@@ -1,0 +1,9 @@
+pin9: Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs:425-481
+pin9: Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs:1072-1072
+pin9: Source/OpenSim.Data.MySQL/MySQLSimulationData.cs:772-941
+pin9: Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs:710-897
+scenario: store-reopen
+observe: a stopped C# store reopened on each backend, parcels, handshake, estate, and environment
+member: sqlite
+member: mysql
+member: pgsql

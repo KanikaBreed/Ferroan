@@ -1,0 +1,10 @@
+pin9: Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs:503-506
+pin9: Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs:1184-1257
+pin9: Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs:688-775
+scenario: oar-replace
+observe: replace saves settings and resends the handshake, saves the telehub during placement, and restarts each stopped store
+member: settings-handshake
+member: telehub-save
+member: terrain-rows
+member: about-land
+member: restart
