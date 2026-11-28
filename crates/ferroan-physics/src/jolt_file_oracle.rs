@@ -12,7 +12,8 @@
 //! gravity matrix; `gravity` replays that fixture. The manifest also names
 //! the collision compile; `collision` replays that fixture. The manifest
 //! also names the mesh compile; `mesh` replays that fixture. It names the
-//! profile-ring compile; `rings` replays that fixture. It names the crossing
+//! profile-ring compile; `rings` replays that fixture. `straight` is the
+//! uncut box, prism and cylinder. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
 //! `vehicle_params` replays that fixture. It names the console compile;
 //! `console_cmds` replays that fixture. It names the physics-enabled
@@ -122,6 +123,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "collision"));
     assert!(manifest.lines().any(|line| line == "mesh"));
     assert!(manifest.lines().any(|line| line == "rings"));
+    assert!(manifest.lines().any(|line| line == "straight"));
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
     assert!(manifest.lines().any(|line| line == "console"));
@@ -135,6 +137,16 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
 
     let native = std::fs::read_to_string(root.join("note-dilation/native.txt")).expect("native");
     assert_eq!(native, expected_native());
+
+    let straight = std::fs::read_to_string(root.join("straight/extrude.txt")).expect("straight");
+    assert!(straight.starts_with("format 1\n"), "{straight}");
+    assert!(straight.contains("case box\n"));
+    assert!(straight.contains("case prism\n"));
+    assert!(straight.contains("case cylinder\n"));
+    assert!(straight.contains("path linear\n"));
+    assert!(
+        !straight.contains("/home") && !straight.contains("/mnt") && !straight.contains("/tmp")
+    );
 
     let wire = std::fs::read_to_string(root.join("note-dilation/wire.txt")).expect("wire");
     assert!(wire.starts_with("format 1\n"), "{wire}");
