@@ -78,24 +78,29 @@ async fn replay(http: &AgentPreferencesHttp, data: &str) {
             .unwrap();
         let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(hex, step["reply"].as_str().unwrap(), "{label}");
+        if let Some(stored) = step.get("stored") {
+            assert_row(http, label, stored).await;
+        }
     }
     for row in fixture["rows"].as_array().expect("rows") {
-        let id: Uuid = row["principal"].as_str().unwrap().parse().unwrap();
-        let found = http.service().stored(id).await.unwrap();
-        if row["found"].as_bool().unwrap() {
-            let principal = row["principal"].as_str().unwrap();
-            assert!(found.is_some(), "{principal}");
-            let data = found.unwrap();
-            let expected = row["data"]
-                .as_object()
-                .unwrap()
-                .iter()
-                .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_string()))
-                .collect::<BTreeMap<_, _>>();
-            assert_eq!(data, expected, "{}", row["principal"]);
-        } else {
-            assert!(found.is_none());
-        }
+        assert_row(http, row["principal"].as_str().unwrap(), row).await;
+    }
+}
+
+async fn assert_row(http: &AgentPreferencesHttp, label: &str, row: &Value) {
+    let id: Uuid = row["principal"].as_str().unwrap().parse().unwrap();
+    let found = http.service().stored(id).await.unwrap();
+    if row["found"].as_bool().unwrap() {
+        assert!(found.is_some(), "{label}");
+        let expected = row["data"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_string()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(found.unwrap(), expected, "{label}");
+    } else {
+        assert!(found.is_none(), "{label}");
     }
 }
 

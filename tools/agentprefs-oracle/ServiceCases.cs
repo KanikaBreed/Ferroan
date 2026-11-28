@@ -41,14 +41,15 @@ static class ServiceCases
         section.Set("ConnectionString", ado);
         section.Set("Realm", "AgentPrefs");
         var service = new AgentPreferencesService(config);
+        IAgentPreferencesData plugin = Open(backend, ado);
         var server = new BaseHttpServer(port) { ListenIPAddress = IPAddress.Loopback };
         server.AddStreamHandler(new AgentPreferencesServerPostHandler(service, ServiceAuth.Create(config, "AgentPreferencesService")));
         server.Start(false, false);
-        var steps = new List<object>();
+        var steps = new List<JsonObject>();
         try
         {
             using var client = new HttpClient(new SocketsHttpHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(10) };
-            void Post(string label, string body, bool shard = false)
+            void Post(string label, string body, bool shard = false, string watch = null)
             {
                 using var request = new HttpRequestMessage(HttpMethod.Post, "http://127.0.0.1:" + port + "/agentprefs");
                 request.Content = new StringContent(body, Encoding.UTF8, "application/x-www-form-urlencoded");
@@ -56,15 +57,18 @@ static class ServiceCases
                     request.Headers.TryAddWithoutValidation("X-SecondLife-Shard", "fixture");
                 using var response = client.Send(request);
                 byte[] reply = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-                steps.Add(new
+                var step = new JsonObject
                 {
-                    label,
-                    body,
-                    shard,
-                    status = (int)response.StatusCode,
-                    contentType = response.Content.Headers.ContentType?.ToString() ?? "",
-                    reply = Convert.ToHexStringLower(reply),
-                });
+                    ["label"] = label,
+                    ["body"] = body,
+                    ["shard"] = shard,
+                    ["status"] = (int)response.StatusCode,
+                    ["contentType"] = response.Content.Headers.ContentType?.ToString() ?? "",
+                    ["reply"] = Convert.ToHexStringLower(reply),
+                };
+                if (watch != null)
+                    step["stored"] = Snapshot(plugin, watch);
+                steps.Add(step);
             }
 
             string Set(string id, string access, string hover, string language, string visible, string everyone, string group, string next) =>
@@ -98,13 +102,21 @@ static class ServiceCases
             Post("get after whitespace", "METHOD=getagentprefs&UserID=" + AgentA);
             Post("shard refused", "METHOD=getagentprefs&UserID=" + AgentA, true);
             Post("empty body", "");
+            string braced = "{" + AgentA + "}";
+            Post("braced principal rejected", Set(braced, "Z", "9", "es", "True", "1", "1", "1"), watch: AgentA);
+            Post("braced user rejected", "METHOD=getagentprefs&UserID=" + braced, watch: AgentA);
+            Post("set negative zero", Set(AgentA, "A", "-0", "fr", "True", "7", "2", "4"), watch: AgentA);
+            Post("get negative zero", "METHOD=getagentprefs&UserID=" + AgentA, watch: AgentA);
+            Post("set grouped hover", Set(AgentA, "A", "1,234.5", "fr", "True", "7", "2", "4"), watch: AgentA);
+            Post("get grouped hover", "METHOD=getagentprefs&UserID=" + AgentA, watch: AgentA);
+            Post("set small hover", Set(AgentA, "A", "0.00001", "fr", "True", "7", "2", "4"), watch: AgentA);
+            Post("get small hover", "METHOD=getagentprefs&UserID=" + AgentA, watch: AgentA);
         }
         finally
         {
             server.Stop();
         }
 
-        IAgentPreferencesData plugin = Open(backend, ado);
         JsonArray rows = new();
         foreach (var id in new[] { AgentA, AgentB })
         {
@@ -141,6 +153,14 @@ static class ServiceCases
         "mysql" => new OpenSim.Data.MySQL.MySQLAgentPreferencesData(ado, "AgentPrefs"),
         _ => new OpenSim.Data.PGSQL.PGSQLAgentPreferencesData(ado, "AgentPrefs"),
     };
+
+    static JsonObject Snapshot(IAgentPreferencesData plugin, string id)
+    {
+        var row = plugin.GetPrefs(UUID.Parse(id));
+        return row == null
+            ? new JsonObject { ["principal"] = id, ["found"] = false }
+            : new JsonObject { ["principal"] = id, ["found"] = true, ["data"] = Map(row.Data) };
+    }
 
     static JsonObject Map(Dictionary<string, string> data)
     {

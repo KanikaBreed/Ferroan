@@ -157,29 +157,50 @@ pub fn stored_keys() -> &'static [&'static str] {
     &KEYS
 }
 
+/// OpenMetaverse `UUID.TryParse`: skip leading ASCII spaces, then either 36
+/// characters with hyphens at indexes 8, 13, 18 and 23, or 32 hex digits.
+/// Only ASCII spaces may follow. Braces, a URN and any other whitespace fail.
 pub fn parse_uuid(raw: &str) -> Option<Uuid> {
-    let trimmed = raw.trim();
-    let text = trimmed
-        .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-        .unwrap_or(trimmed);
-    let text = text.trim_matches(' ');
-    if !matches!(text.len(), 32 | 36) {
+    let rest = raw.trim_start_matches(' ');
+    let chars: Vec<char> = rest.chars().collect();
+    if chars.len() < 32 {
         return None;
     }
-    Uuid::parse_str(text).ok()
+    let hyphenated = chars[8] == '-';
+    let body_len = if hyphenated { 36 } else { 32 };
+    if chars.len() < body_len {
+        return None;
+    }
+    if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
+        return None;
+    }
+    if chars[body_len..].iter().any(|ch| *ch != ' ') {
+        return None;
+    }
+    let mut body = String::with_capacity(body_len);
+    for (index, ch) in chars.into_iter().take(body_len).enumerate() {
+        let hyphen_slot = hyphenated && matches!(index, 8 | 13 | 18 | 23);
+        if !hyphen_slot && !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        body.push(ch);
+    }
+    Uuid::parse_str(&body).ok()
 }
 
+/// `float.Parse` for en-US and the invariant culture: the six number
+/// whitespace characters, a leading sign, and commas anywhere in the integer
+/// part after the first digit.
 pub fn parse_f32(raw: &str) -> Option<f32> {
-    let text = raw.trim();
+    let text = trim_number_whitespace(raw);
     match text.to_ascii_lowercase().as_str() {
-        "infinity" | "+infinity" => return Some(f32::INFINITY),
-        "-infinity" => return Some(f32::NEG_INFINITY),
-        "nan" => return Some(f32::NAN),
-        "inf" | "+inf" | "-inf" => return None,
+        "∞" | "+∞" => return Some(f32::INFINITY),
+        "-∞" => return Some(f32::NEG_INFINITY),
+        "infinity" | "+infinity" | "-infinity" | "inf" | "+inf" | "-inf" => return None,
         _ => {}
     }
-    text.parse().ok()
+    let collapsed = strip_group_commas(text)?;
+    collapsed.parse().ok()
 }
 
 pub fn parse_i32(raw: &str) -> Option<i32> {
@@ -194,15 +215,120 @@ pub fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
-/// `float.ToString()` and `double.ToString()` for the values this service stores.
+/// `float.ToString()` in the en-US general format. Below `1e-4` the spelling
+/// is scientific, as in `1E-05`. Negative zero stays `-0`.
 pub fn float_text(value: f32) -> String {
-    let text = format!("{value}");
-    if text == "-0" { "0".to_string() } else { text }
+    general_number(
+        value.is_nan(),
+        value.is_infinite(),
+        value.is_sign_negative(),
+        value == 0.0,
+        &format!("{value:?}"),
+        &format!("{value}"),
+    )
 }
 
+/// `double.ToString()` for a value read back from the hover column.
 pub fn double_text(value: f64) -> String {
-    let text = format!("{value}");
-    if text == "-0" { "0".to_string() } else { text }
+    general_number(
+        value.is_nan(),
+        value.is_infinite(),
+        value.is_sign_negative(),
+        value == 0.0,
+        &format!("{value:?}"),
+        &format!("{value}"),
+    )
+}
+
+fn general_number(
+    nan: bool,
+    infinite: bool,
+    negative: bool,
+    zero: bool,
+    debug: &str,
+    display: &str,
+) -> String {
+    if nan {
+        return "NaN".to_string();
+    }
+    if infinite {
+        return if negative {
+            "-∞".to_string()
+        } else {
+            "∞".to_string()
+        };
+    }
+    if zero {
+        return if negative {
+            "-0".to_string()
+        } else {
+            "0".to_string()
+        };
+    }
+    scientific_below_1e_4(debug).unwrap_or_else(|| display.to_string())
+}
+
+/// Rewrite Rust's `1e-5` debug spelling to `1E-05` when the exponent is below -4.
+fn scientific_below_1e_4(debug: &str) -> Option<String> {
+    let (body, exponent) = debug.split_once('e')?;
+    let exponent: i32 = exponent.parse().ok()?;
+    if exponent >= -4 {
+        return None;
+    }
+    let mut text = String::from(body);
+    text.push('E');
+    text.push('-');
+    let magnitude = exponent.unsigned_abs();
+    if magnitude < 10 {
+        text.push('0');
+    }
+    text.push_str(&magnitude.to_string());
+    Some(text)
+}
+
+fn trim_number_whitespace(raw: &str) -> &str {
+    raw.trim_matches(|ch: char| matches!(ch, ' ' | '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r'))
+}
+
+/// Drop commas in the integer part. A comma before the first digit, or after
+/// the decimal point or exponent marker, is rejected.
+fn strip_group_commas(text: &str) -> Option<String> {
+    if !text.contains(',') {
+        return Some(text.to_string());
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut saw_digit = false;
+    let mut past_integer = false;
+    let mut chars = text.chars();
+    if let Some(sign) = chars.next() {
+        if matches!(sign, '+' | '-') {
+            out.push(sign);
+        } else if sign == ',' {
+            return None;
+        } else {
+            push_number_char(sign, &mut out, &mut saw_digit, &mut past_integer);
+        }
+    }
+    for ch in chars {
+        if ch == ',' {
+            if !saw_digit || past_integer {
+                return None;
+            }
+            continue;
+        }
+        push_number_char(ch, &mut out, &mut saw_digit, &mut past_integer);
+    }
+    if saw_digit { Some(out) } else { None }
+}
+
+fn push_number_char(ch: char, out: &mut String, saw_digit: &mut bool, past_integer: &mut bool) {
+    if matches!(ch, '.' | 'e' | 'E') {
+        *past_integer = true;
+    }
+    if ch.is_ascii_digit() {
+        *saw_digit = true;
+    }
+    out.push(ch);
 }
 
 fn language_public(text: &str) -> Option<bool> {
@@ -257,5 +383,59 @@ mod tests {
         assert_eq!(parse_i32(" 7 "), Some(7));
         assert_eq!(parse_f32("1.25"), Some(1.25));
         assert_eq!(parse_f32("inf"), None);
+    }
+
+    #[test]
+    fn uuid_syntax_matches_openmetaverse() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        assert_eq!(
+            parse_uuid(id).map(|id| id.to_string()),
+            Some(id.to_string())
+        );
+        assert_eq!(
+            parse_uuid(&format!("  {id}  ")).map(|id| id.to_string()),
+            Some(id.to_string())
+        );
+        assert_eq!(
+            parse_uuid("11111111111141118111111111111111").map(|id| id.to_string()),
+            Some(id.to_string())
+        );
+        assert!(parse_uuid(&format!("{{{id}}}")).is_none());
+        assert!(parse_uuid(&format!("\t{id}")).is_none());
+        assert!(parse_uuid(&format!("\u{00a0}{id}")).is_none());
+        assert!(parse_uuid(&format!("urn:uuid:{id}")).is_none());
+        assert!(parse_uuid(&format!("{id}\n")).is_none());
+    }
+
+    #[test]
+    fn hover_height_matches_runtime_general_format() {
+        assert_eq!(parse_f32("1,234.5"), Some(1234.5));
+        assert_eq!(parse_f32("1,23"), Some(123.0));
+        assert_eq!(parse_f32("1,,234"), Some(1234.0));
+        assert_eq!(parse_f32("1,234,"), Some(1234.0));
+        assert_eq!(parse_f32("+1,234.5"), Some(1234.5));
+        assert_eq!(parse_f32(" 1,234.5\t"), Some(1234.5));
+        assert!(parse_f32(",123").is_none());
+        assert!(parse_f32("1,234.5,6").is_none());
+        assert!(parse_f32("1.5e1,2").is_none());
+        assert_eq!(parse_f32("1,234e2"), Some(123400.0));
+        assert!(parse_f32("\u{00a0}1").is_none());
+        assert!(parse_f32("infinity").is_none());
+        assert_eq!(parse_f32("∞"), Some(f32::INFINITY));
+        assert_eq!(parse_f32("-∞"), Some(f32::NEG_INFINITY));
+        assert_eq!(float_text(f32::INFINITY), "∞");
+        assert_eq!(float_text(f32::NEG_INFINITY), "-∞");
+        assert!(parse_f32("NaN").is_some_and(f32::is_nan));
+        let small = parse_f32("0.00001").expect("small");
+        assert_eq!(float_text(small), "1E-05");
+        assert_eq!(float_text(parse_f32("1,234.5").expect("grouped")), "1234.5");
+        assert_eq!(float_text(-0.0), "-0");
+        assert_eq!(float_text(0.0), "0");
+        assert_eq!(float_text(1.25), "1.25");
+        assert_eq!(float_text(-0.5), "-0.5");
+        assert_eq!(float_text(0.0001), "0.0001");
+        assert_eq!(double_text("1E-05".parse().expect("double")), "1E-05");
+        assert_eq!(double_text("-0".parse().expect("neg zero")), "-0");
+        assert_eq!(double_text(1234.5), "1234.5");
     }
 }
