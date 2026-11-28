@@ -6,6 +6,10 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   (SetTerrain 3552-3613)
+//   and
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
+//   (SetTerrain invalid body id 4573-4582)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -23,6 +27,11 @@
 //!
 //! A side past [`REGION_EDGE_M`] is `terrain.edge`. The square is not
 //! reserved. Reservation of an accepted square is fallible.
+//!
+//! `SetTerrain` also owns the first terrain body. When `CreateAndAddBody`
+//! returns an invalid id the failure count grows by one and the terrain
+//! stays missing. A stored body clears that flag and does not change the
+//! count (`JoltPhysicsBackend.cs` 4573–4582).
 
 use ferroan_diag::{Kind, TERRAIN_EDGE};
 
@@ -77,11 +86,36 @@ pub fn pad_heightfield(width: i32, height: i32, samples: &[f32]) -> Option<Vec<f
     Some(field)
 }
 
+/// The terrain-body counters `SetTerrain` keeps after one create.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerrainBody {
+    /// `PhysicsCapacityStats.BodyCreateFailures`.
+    pub failures: u64,
+    /// `PhysicsCapacityStats.TerrainBodyMissing`.
+    pub missing: bool,
+}
+
+/// Apply one `SetTerrain` create.
+///
+/// `created` is false when `CreateAndAddBody` returns an invalid id. The
+/// failure count increments and the terrain stays missing. A stored body
+/// clears the flag and leaves the count alone.
+#[must_use]
+pub fn note_terrain_allocation(mut state: TerrainBody, created: bool) -> TerrainBody {
+    if created {
+        state.missing = false;
+    } else {
+        state.failures = state.failures.wrapping_add(1);
+        state.missing = true;
+    }
+    state
+}
+
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{REGION_EDGE_M, pad_heightfield};
+    use super::{REGION_EDGE_M, TerrainBody, note_terrain_allocation, pad_heightfield};
 
     #[test]
     fn padded_samples_match_set_terrain() {
@@ -485,5 +519,65 @@ mod tests {
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    #[test]
+    fn a_full_body_table_refuses_the_terrain_body() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/terrain-refusal.txt");
+        let text = std::fs::read_to_string(path).expect("terrain refusal");
+        assert!(
+            text.lines()
+                .any(|row| row == "source JoltPhysicsBackend.cs 4573-4582")
+        );
+        let mut cases = 0u32;
+        for chunk in text.split("\ncase ").skip(1) {
+            let (name, body) = chunk.split_once('\n').expect("case");
+            let created = match name {
+                "filled" => [false, false],
+                "open" => [true, true],
+                other => panic!("unexpected case {other}"),
+            };
+            let mut state = TerrainBody {
+                failures: line(body, "failures_before ").parse().expect("before"),
+                missing: line(body, "missing_before ") == "true",
+            };
+            assert!(!state.missing);
+            assert_eq!(state.failures, 0);
+            state = note_terrain_allocation(state, created[0]);
+            assert_eq!(
+                state.failures,
+                line(body, "failures_first ").parse::<u64>().expect("first")
+            );
+            assert_eq!(state.missing, line(body, "missing_first ") == "true");
+            let live_before: u64 = line(body, "live_before ").parse().expect("live");
+            let live_first: u64 = line(body, "live_first ").parse().expect("live");
+            state = note_terrain_allocation(state, created[1]);
+            assert_eq!(
+                state.failures,
+                line(body, "failures_swap ").parse::<u64>().expect("swap")
+            );
+            assert_eq!(state.missing, line(body, "missing_swap ") == "true");
+            let live_swap: u64 = line(body, "live_swap ").parse().expect("live");
+            match name {
+                "filled" => {
+                    assert_eq!(live_before, 16);
+                    assert_eq!(live_first, 16);
+                    assert_eq!(live_swap, 16);
+                    assert_eq!(state.failures, 2);
+                    assert!(state.missing);
+                }
+                "open" => {
+                    assert_eq!(live_before, 0);
+                    assert_eq!(live_first, 1);
+                    assert_eq!(live_swap, 1);
+                    assert_eq!(state.failures, 0);
+                    assert!(!state.missing);
+                }
+                _ => unreachable!(),
+            }
+            cases += 1;
+        }
+        assert_eq!(cases, 2);
     }
 }
