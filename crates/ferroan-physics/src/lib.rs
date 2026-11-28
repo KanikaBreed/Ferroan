@@ -40,6 +40,9 @@
 //! square hole, a square with a circular hole, and a hollow torus. P3.70 sweeps path scale, shear, twist,
 //! taper, skew, radius offset and revolutions on that same extrusion.
 //! Vertices and triangles stop at `physics.prim-points`.
+//! P3.9 splits a swept profile into candidate sectors and spans. A fine
+//! split past 64 cells is coarsened. Materialising a split past
+//! `physics.prim-cells` is refused. The cook is P3.71.
 //! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
 //! linear velocity and unparks. Out of bounds clamps Z and zeros both
 //! velocities. A crossing that succeeds is Phase 4.
@@ -72,6 +75,7 @@ mod crossing;
 mod dilation;
 mod falling;
 mod gravity;
+mod hull_cells;
 mod jolt_config;
 mod mesh;
 #[allow(unsafe_code)]
@@ -118,6 +122,10 @@ pub use falling::falling_sample_matches;
 pub use gravity::{
     GravityActor, GravityScale, GravityWrite, legacy_buoyancy, script_gravity_factor, set_buoyancy,
     set_linked_buoyancy, set_vehicle_type,
+};
+pub use hull_cells::{
+    CellCandidate, MAX_CELLS, RingPoint, build_candidates, candidate_cell_counts, fine_candidate,
+    materialize_cells,
 };
 pub use jolt_config::{
     BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,

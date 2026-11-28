@@ -24,6 +24,9 @@ writes `fixtures/jolt-file/hollow`.
 It calls the same method for a tapered box, a twisted box, a sheared box, a
 path-cut box, and a torus with skew, radius offset, revolutions, twist or
 shear, including that skewed torus with path taper X +100 and Y −100, and writes `fixtures/jolt-file/sweep`.
+It calls `PrimHullCells.CandidateCellCounts` and the private profile and path
+splits for a box, a cut box, a hollow box and a hollow torus, and writes
+`fixtures/jolt-file/cells`. It does not cook a hull.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.

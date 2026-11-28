@@ -90,6 +90,7 @@ static class FileOracle
             || first.Circular != second.Circular
             || first.Hollow != second.Hollow
             || first.Sweep != second.Sweep
+            || first.Cells != second.Cells
             || first.Crossing != second.Crossing
             || first.Vehicle != second.Vehicle
             || first.Console != second.Console
@@ -112,6 +113,7 @@ static class FileOracle
         RejectMachinePaths(first.Circular, reference);
         RejectMachinePaths(first.Hollow, reference);
         RejectMachinePaths(first.Sweep, reference);
+        RejectMachinePaths(first.Cells, reference);
         RejectMachinePaths(first.Crossing, reference);
         RejectMachinePaths(first.Vehicle, reference);
         RejectMachinePaths(first.Console, reference);
@@ -131,6 +133,7 @@ static class FileOracle
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleProperties.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleParamCodes.cs\n");
@@ -158,6 +161,7 @@ static class FileOracle
         manifest.Append("circular\n");
         manifest.Append("hollow\n");
         manifest.Append("sweep\n");
+        manifest.Append("cells\n");
         manifest.Append("crossing\n");
         manifest.Append("vehicle\n");
         manifest.Append("console\n");
@@ -206,6 +210,9 @@ static class FileOracle
         string sweepDir = Path.Combine(directory, "sweep");
         Directory.CreateDirectory(sweepDir);
         File.WriteAllText(Path.Combine(sweepDir, "extrude.txt"), first.Sweep);
+        string cellsDir = Path.Combine(directory, "cells");
+        Directory.CreateDirectory(cellsDir);
+        File.WriteAllText(Path.Combine(cellsDir, "candidates.txt"), first.Cells);
         string crossingDir = Path.Combine(directory, "crossing");
         Directory.CreateDirectory(crossingDir);
         File.WriteAllText(Path.Combine(crossingDir, "edge.txt"), first.Crossing);
@@ -276,6 +283,7 @@ static class FileOracle
         string circular = RingsOracle.CaptureCircular();
         string hollow = RingsOracle.CaptureHollow();
         string sweep = RingsOracle.CaptureSweep();
+        string cells = RingsOracle.CaptureCells();
         string crossing = CrossingOracle.Capture();
         string vehicle = VehicleParamsOracle.Capture();
         string console = ConsoleOracle.Capture();
@@ -283,7 +291,7 @@ static class FileOracle
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, crossing, vehicle, console, physicsEnabled, wire.ToString());
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -791,7 +799,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Wire);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Wire);
 
     static string AnalyticText(string directory)
     {

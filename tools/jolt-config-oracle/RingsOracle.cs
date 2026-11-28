@@ -5,13 +5,17 @@
 // ExtrudePrimShape (Meshmerizer.cs 821) by reflection for one straight cut
 // box. Faces are that mesh after Scale. The straight-box arm is not copied.
 // The profile cut is ProfileBegin 9375. No body is cooked.
+// Cell candidates call PrimHullCells.CandidateCellCounts and the private
+// splits. No hull is cooked.
 
+using System.Collections;
 using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Region.PhysicsModules.Jolt;
 using OpenSim.Region.PhysicsModules.Meshing;
 using OpenSim.Region.PhysicsModules.Meshing.PrimMesher;
 using OpenSim.Region.PhysicsModules.SharedBase;
@@ -995,5 +999,409 @@ static class RingsOracle
     static uint Bits(float value)
     {
         return unchecked((uint)BitConverter.SingleToInt32Bits(value));
+    }
+
+    internal static string CaptureCells()
+    {
+        string first = ReadCells();
+        string second = ReadCells();
+        if (first != second)
+            throw new InvalidOperationException("cell candidates differed between two reads");
+        return first;
+    }
+
+    const BindingFlags CellStat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+    const BindingFlags CellInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    static string ReadCells()
+    {
+        Type cells = typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.PrimHullCells")
+            ?? throw new InvalidOperationException("PrimHullCells was not found");
+        MethodInfo Require(string name) =>
+            cells.GetMethod(name, CellStat) ?? throw new InvalidOperationException(name + " was not found");
+        int maxCells = (int)(cells.GetField("MaxCells", CellStat)?.GetValue(null)
+            ?? throw new InvalidOperationException("MaxCells"));
+        double fineSector = (double)(cells.GetField("FineSectorDegrees", CellStat)?.GetValue(null)
+            ?? throw new InvalidOperationException("FineSectorDegrees"));
+        double fineSpan = (double)(cells.GetField("FineSpanDegrees", CellStat)?.GetValue(null)
+            ?? throw new InvalidOperationException("FineSpanDegrees"));
+        Type candidateType = cells.GetNestedType("Candidate", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Candidate was not found");
+
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("method CandidateCellCounts\n");
+        text.Append("source PrimHullCells.cs 123-162\n");
+        text.Append("source_coarser PrimHullCells.cs 186-219\n");
+        text.Append("source_profile PrimHullCells.cs 253-333\n");
+        text.Append("source_path PrimHullCells.cs 358-388\n");
+        text.Append("source_points PrimHullCells.cs 393-413\n");
+        text.Append("source_fields PrimHullCells.cs 426-433\n");
+        Line(text, "max_cells", maxCells.ToString(CultureInfo.InvariantCulture));
+        Line(text, "fine_sector", Whole(fineSector));
+        Line(text, "fine_span", Whole(fineSpan));
+        text.Append("byte_order little-endian\n");
+        text.Append("cases 5\n");
+        var api = new CellApi
+        {
+            Candidate = candidateType,
+            Counts = Require("CandidateCellCounts"),
+            Profiles = Require("ProfileSplits"),
+            Paths = Require("PathSplits"),
+            Finest = Require("FinestSpan"),
+            Coarser = Require("CoarserCandidates"),
+            Points = Require("CellPoints"),
+            MaxCells = maxCells,
+            FineSpan = fineSpan,
+        };
+        AppendCells(text, api, "box", StraightBox());
+        PrimitiveBaseShape cut = PrimitiveBaseShape.CreateBox();
+        cut.ProfileBegin = 9375;
+        AppendCells(text, api, "cut-box", cut);
+        AppendCells(text, api, "box-hollow", HollowBox());
+        AppendCells(text, api, "torus-hollow", HollowTorus());
+        AppendInvalidCells(text, api);
+        return text.ToString();
+    }
+
+    sealed class CellApi
+    {
+        internal Type Candidate;
+        internal MethodInfo Counts, Profiles, Paths, Finest, Coarser, Points;
+        internal int MaxCells;
+        internal double FineSpan;
+    }
+
+    static void AppendCells(StringBuilder text, CellApi api, string name, PrimitiveBaseShape shape)
+    {
+        Vector3 size = new Vector3(2f, 3f, 4f);
+        const float lod = (float)LevelOfDetail.Medium;
+        var mesher = new Meshmerizer();
+        if (!mesher.TryGetPrimProfileRings(name, shape, size, lod, out PrimProfileRings rings))
+            throw new InvalidOperationException(name + " rings failed");
+
+        object profiles = CellCall(api.Profiles, rings);
+        object paths = CellCall(api.Paths, rings);
+        var profileList = (IList)profiles;
+        if (profileList.Count == 0)
+            throw new InvalidOperationException(name + " has no profile split");
+        object fineProfile = profileList[0];
+        object finePath = CellCall(api.Finest, paths, api.FineSpan);
+        object fine = Activator.CreateInstance(api.Candidate, CellInst, null, Array.Empty<object>(), null)
+            ?? throw new InvalidOperationException(name + " candidate");
+        SetMember(fine, "Profile", fineProfile);
+        SetMember(fine, "Path", finePath);
+
+        int fineCount = (int)Member(fine, "Count");
+        var finePieces = ReadPieces(fineProfile);
+        var fineSpans = ReadSpans(finePath);
+        if (fineCount != finePieces.Count * fineSpans.Count)
+            throw new InvalidOperationException(name + " fine count");
+        bool fits = fineCount <= api.MaxCells;
+
+        var extras = new List<object>();
+        foreach (object item in (IEnumerable)CellCall(api.Coarser, profiles, paths, fine))
+            extras.Add(item);
+        var expected = new List<int>();
+        if (fits)
+            expected.Add(fineCount);
+        else
+        {
+            foreach (object extra in extras)
+                expected.Add((int)Member(extra, "Count"));
+        }
+        List<int> reflected = ReadInts(CellCall(api.Counts, rings));
+        if (!expected.SequenceEqual(reflected))
+            throw new InvalidOperationException(name + " counts disagreed with CandidateCellCounts");
+
+        var build = new List<object>();
+        if (fits)
+            build.Add(fine);
+        build.AddRange(extras);
+        if (build.Count == 0)
+            throw new InvalidOperationException(name + " has no candidate");
+
+        text.Append("case ").Append(name).Append('\n');
+        Line(text, "profile_curve", shape.ProfileCurve.ToString(CultureInfo.InvariantCulture));
+        Line(text, "profile_begin", shape.ProfileBegin.ToString(CultureInfo.InvariantCulture));
+        Line(text, "profile_end", shape.ProfileEnd.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_begin", shape.PathBegin.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_end", shape.PathEnd.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_curve", shape.PathCurve.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_scale_x", shape.PathScaleX.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_scale_y", shape.PathScaleY.ToString(CultureInfo.InvariantCulture));
+        Line(text, "hollow", shape.ProfileHollow.ToString(CultureInfo.InvariantCulture));
+        text.Append("size ").Append(Hex(size.X)).Append(' ').Append(Hex(size.Y)).Append(' ').Append(Hex(size.Z)).Append('\n');
+        text.Append("lod 16\n");
+        Line(text, "fine_count", fineCount.ToString(CultureInfo.InvariantCulture));
+        Line(text, "fine_pieces", finePieces.Count.ToString(CultureInfo.InvariantCulture));
+        Line(text, "fine_spans", fineSpans.Count.ToString(CultureInfo.InvariantCulture));
+        Line(text, "fine_sector", Whole((double)Member(fineProfile, "SectorDegrees")));
+        Line(text, "fine_span", Whole((double)Member(finePath, "SpanDegrees")));
+        text.Append("fits ").Append(fits ? "true" : "false").Append('\n');
+        text.Append("counts");
+        foreach (int count in reflected)
+            text.Append(' ').Append(count.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        Line(text, "build", build.Count.ToString(CultureInfo.InvariantCulture));
+        var groups = new List<List<System.Numerics.Vector3>>[build.Count];
+        for (int i = 0; i < build.Count; i++)
+        {
+            object profile = Member(build[i], "Profile");
+            object path = Member(build[i], "Path");
+            var pieces = ReadPieces(profile);
+            var spans = ReadSpans(path);
+            int count = (int)Member(build[i], "Count");
+            if (count != pieces.Count * spans.Count || count > api.MaxCells)
+                throw new InvalidOperationException(name + " candidate " + i.ToString(CultureInfo.InvariantCulture));
+            text.Append("candidate ").Append(i.ToString(CultureInfo.InvariantCulture));
+            text.Append(" sector ").Append(Whole((double)Member(profile, "SectorDegrees")));
+            text.Append(" span ").Append(Whole((double)Member(path, "SpanDegrees")));
+            text.Append(" pieces ").Append(pieces.Count.ToString(CultureInfo.InvariantCulture));
+            text.Append(" spans ").Append(spans.Count.ToString(CultureInfo.InvariantCulture));
+            text.Append(" count ").Append(count.ToString(CultureInfo.InvariantCulture));
+            text.Append('\n');
+            groups[i] = ReadCellPoints(api, rings, build[i]);
+        }
+        AppendSpans(text, "spans", ReadSpans(Member(build[0], "Path")));
+        AppendRing(text, "ring", ReadPieces(Member(build[0], "Profile"))[0]);
+        AppendSpans(text, "fine_span_at", fineSpans);
+        AppendRing(text, "fine_ring", finePieces[0]);
+        text.Append("fine_pieces_digest ").Append(FinePiecesDigest(finePieces)).Append('\n');
+        Line(text, "cell0_points", groups[0][0].Count.ToString(CultureInfo.InvariantCulture));
+        System.Numerics.Vector3 first = groups[0][0][0];
+        text.Append("first ").Append(Hex(first.X)).Append(' ').Append(Hex(first.Y)).Append(' ').Append(Hex(first.Z)).Append('\n');
+        text.Append("pieces_digest ").Append(PiecesDigest(build)).Append('\n');
+        text.Append("cells_digest ").Append(CellsDigest(groups)).Append('\n');
+    }
+
+    static void AppendInvalidCells(StringBuilder text, CellApi api)
+    {
+        var bad = new PrimProfileRings(
+            1, 2, false, 2, 0,
+            new float[] { 0f, 1f },
+            new float[] { 0f },
+            new float[] { 0f },
+            new[] { Vector3.Zero, Vector3.Zero });
+        List<int> empty = ReadInts(CellCall(api.Counts, bad));
+        if (empty.Count != 0)
+            throw new InvalidOperationException("invalid rings returned candidates");
+        text.Append("case invalid\n");
+        text.Append("fine_count none\n");
+        text.Append("fits false\n");
+        text.Append("counts\n");
+        text.Append("build 0\n");
+    }
+
+    static object CellCall(MethodInfo method, params object[] args)
+    {
+        try
+        {
+            return method.Invoke(null, args) ?? throw new InvalidOperationException(method.Name + " returned null");
+        }
+        catch (TargetInvocationException exception)
+        {
+            throw exception.InnerException ?? exception;
+        }
+    }
+
+    static object Member(object target, string name)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Type type = target.GetType();
+        FieldInfo field = type.GetField(name, flags);
+        if (field != null)
+            return field.GetValue(target);
+        PropertyInfo property = type.GetProperty(name, flags);
+        if (property != null)
+            return property.GetValue(target);
+        throw new InvalidOperationException(type.FullName + "." + name + " was not found");
+    }
+
+    static void SetMember(object target, string name, object value)
+    {
+        FieldInfo field = target.GetType().GetField(name, CellInst)
+            ?? throw new InvalidOperationException(name + " was not found");
+        field.SetValue(target, value);
+    }
+
+    static List<int> ReadInts(object value)
+    {
+        if (value is not IEnumerable sequence)
+            throw new InvalidOperationException("counts were not a list");
+        var list = new List<int>();
+        foreach (object item in sequence)
+            list.Add((int)item);
+        return list;
+    }
+
+    static List<List<(int A, int B, float T)>> ReadPieces(object profile)
+    {
+        var pieces = new List<List<(int A, int B, float T)>>();
+        foreach (object piece in (IEnumerable)Member(profile, "Pieces"))
+        {
+            var points = new List<(int A, int B, float T)>();
+            foreach (object point in (IEnumerable)piece)
+            {
+                Type type = point.GetType();
+                int a = (int)(type.GetField("A", CellInst)?.GetValue(point)
+                    ?? throw new InvalidOperationException("A"));
+                int b = (int)(type.GetField("B", CellInst)?.GetValue(point)
+                    ?? throw new InvalidOperationException("B"));
+                float t = (float)(type.GetField("T", CellInst)?.GetValue(point)
+                    ?? throw new InvalidOperationException("T"));
+                points.Add((a, b, t));
+            }
+            pieces.Add(points);
+        }
+        return pieces;
+    }
+
+    static List<(int First, int Last)> ReadSpans(object path)
+    {
+        var spans = new List<(int First, int Last)>();
+        foreach (object item in (IEnumerable)Member(path, "Spans"))
+        {
+            Type type = item.GetType();
+            int first = (int)(type.GetField("Item1")?.GetValue(item)
+                ?? throw new InvalidOperationException(type.FullName + " Item1"));
+            int last = (int)(type.GetField("Item2")?.GetValue(item)
+                ?? throw new InvalidOperationException(type.FullName + " Item2"));
+            spans.Add((first, last));
+        }
+        return spans;
+    }
+
+    static List<List<System.Numerics.Vector3>> ReadCellPoints(CellApi api, PrimProfileRings rings, object candidate)
+    {
+        object raw = CellCall(api.Points, rings, candidate);
+        if (raw is not Array rows || rows.Length == 0)
+            throw new InvalidOperationException("cell points");
+        var grid = new List<List<System.Numerics.Vector3>>();
+        foreach (object row in rows)
+        {
+            if (row is not Array points)
+                throw new InvalidOperationException("cell");
+            var list = new List<System.Numerics.Vector3>();
+            foreach (object point in points)
+                list.Add((System.Numerics.Vector3)point);
+            if (list.Count == 0)
+                throw new InvalidOperationException("empty cell");
+            grid.Add(list);
+        }
+        return grid;
+    }
+
+    static void AppendSpans(StringBuilder text, string key, List<(int First, int Last)> spans)
+    {
+        text.Append(key);
+        foreach ((int first, int last) in spans)
+        {
+            text.Append(' ').Append(first.ToString(CultureInfo.InvariantCulture));
+            text.Append('-').Append(last.ToString(CultureInfo.InvariantCulture));
+        }
+        text.Append('\n');
+    }
+
+    static void AppendRing(StringBuilder text, string key, List<(int A, int B, float T)> piece)
+    {
+        if (piece.Count == 0)
+            throw new InvalidOperationException(key + " is empty");
+        text.Append(key);
+        foreach ((int a, int b, float t) in piece)
+        {
+            text.Append(' ').Append(a.ToString(CultureInfo.InvariantCulture));
+            text.Append(',').Append(b.ToString(CultureInfo.InvariantCulture));
+            text.Append(',').Append(Hex(t));
+        }
+        text.Append('\n');
+    }
+
+    static string PiecesDigest(List<object> build)
+    {
+        var bytes = new List<byte>();
+        foreach (object candidate in build)
+        {
+            var pieces = ReadPieces(Member(candidate, "Profile"));
+            AddInt(bytes, pieces.Count);
+            foreach (var piece in pieces)
+            {
+                AddInt(bytes, piece.Count);
+                foreach ((int a, int b, float t) in piece)
+                {
+                    AddInt(bytes, a);
+                    AddInt(bytes, b);
+                    AddFloat(bytes, t);
+                }
+            }
+            var spans = ReadSpans(Member(candidate, "Path"));
+            AddInt(bytes, spans.Count);
+            foreach ((int first, int last) in spans)
+            {
+                AddInt(bytes, first);
+                AddInt(bytes, last);
+            }
+        }
+        return Hash(bytes);
+    }
+
+    static string FinePiecesDigest(List<List<(int A, int B, float T)>> pieces)
+    {
+        var bytes = new List<byte>();
+        AddInt(bytes, pieces.Count);
+        foreach (var piece in pieces)
+        {
+            AddInt(bytes, piece.Count);
+            foreach ((int a, int b, float t) in piece)
+            {
+                AddInt(bytes, a);
+                AddInt(bytes, b);
+                AddFloat(bytes, t);
+            }
+        }
+        return Hash(bytes);
+    }
+
+    static string CellsDigest(List<List<System.Numerics.Vector3>>[] groups)
+    {
+        var bytes = new List<byte>();
+        foreach (List<List<System.Numerics.Vector3>> cells in groups)
+        {
+            AddInt(bytes, cells.Count);
+            foreach (List<System.Numerics.Vector3> cell in cells)
+            {
+                AddInt(bytes, cell.Count);
+                foreach (System.Numerics.Vector3 point in cell)
+                {
+                    AddFloat(bytes, point.X);
+                    AddFloat(bytes, point.Y);
+                    AddFloat(bytes, point.Z);
+                }
+            }
+        }
+        return Hash(bytes);
+    }
+
+    static void AddInt(List<byte> bytes, int value)
+    {
+        bytes.AddRange(BitConverter.GetBytes(value));
+    }
+
+    static void AddFloat(List<byte> bytes, float value)
+    {
+        bytes.AddRange(BitConverter.GetBytes(value));
+    }
+
+    static string Hash(List<byte> bytes)
+    {
+        using SHA256 sha = SHA256.Create();
+        return Convert.ToHexString(sha.ComputeHash(bytes.ToArray()));
+    }
+
+    static string Whole(double value)
+    {
+        if (double.IsFinite(value) && value == Math.Round(value) && Math.Abs(value) < 1_000_000_000d)
+            return ((long)Math.Round(value)).ToString(CultureInfo.InvariantCulture);
+        return value.ToString("R", CultureInfo.InvariantCulture);
     }
 }
