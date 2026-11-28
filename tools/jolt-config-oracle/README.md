@@ -88,7 +88,7 @@ platform-defined. Only `fixtures/jolt-file/character/result.txt` has NaN
 results (capsule rows 21-24, size row 50, buoyancy row 57). The heightfield
 fixture stores a NaN payload as hex bits.
 `fixtures/jolt-file/gravity/matrix.txt` records a passed NaN payload by
-bits. The note-dilation, config and drop replays stay bit-exact.
+bits. The note-dilation, config and drop replays stay bit-exact. `note-dilation/wire.txt` records `Utils.FloatZeroOneToushort` of each stored ratio.
 The default mass bits match `DefaultAvatarMass`. Walk and run leave Z
 unscaled. Flight ignores always-run, for both signs of Z. The latch clears
 when vertical velocity is above 0.5 or the avatar is not supported.

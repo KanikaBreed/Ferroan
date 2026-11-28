@@ -30,11 +30,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
 use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
 
+use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem};
 use crate::substep::SubstepAccumulator;
@@ -100,6 +101,8 @@ pub struct Step {
     pub effective_rate: f32,
     /// The heartbeat passed to [`jolt_config::load`]. Not `[Startup] FrameTime`.
     pub heartbeat_seconds: f32,
+    /// [`DilationWindow::time_dilation`] after this heartbeat, as bits.
+    pub time_dilation_bits: u32,
 }
 
 /// The pose after the latest heartbeat reply. Empty of bodies until P3.64.
@@ -111,6 +114,8 @@ pub struct Pose {
     pub last_count: i32,
     /// [`Step::total_steps`] after that heartbeat.
     pub total_steps: i64,
+    /// [`Step::time_dilation_bits`]. Full dilation until the second heartbeat.
+    pub time_dilation_bits: u32,
 }
 
 /// A ray answered on the physics thread.
@@ -216,6 +221,10 @@ struct Engine {
     effective_rate: f32,
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
+    /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
+    /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
+    dilation: DilationWindow,
+    last_simulate: Option<Instant>,
 }
 
 /// One region's physics thread.
@@ -280,6 +289,7 @@ impl Physics {
             ready: true,
             last_count: step.count,
             total_steps: step.total_steps,
+            time_dilation_bits: step.time_dilation_bits,
         })
     }
 
@@ -342,6 +352,8 @@ impl Engine {
             effective_rate: loaded.effective_step_rate,
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
+            dilation: DilationWindow::default(),
+            last_simulate: None,
         }
     }
 
@@ -350,10 +362,26 @@ impl Engine {
             ready: self.ready,
             last_count: self.last_count,
             total_steps: self.total_steps,
+            time_dilation_bits: self.dilation.time_dilation().to_bits(),
         }
     }
 
+    /// `NoteHeartbeatGap`: the real gap since the previous heartbeat, in
+    /// nanoseconds, over a frequency of one billion. A zero step against a
+    /// positive gap stores dilation 0.
+    fn note_dilation(&mut self, frame_seconds: f64) {
+        let now = Instant::now();
+        if let Some(last) = self.last_simulate {
+            let ticks =
+                i64::try_from(now.saturating_duration_since(last).as_nanos()).unwrap_or(i64::MAX);
+            self.dilation
+                .note_sample(frame_seconds as f32, ticks, 1_000_000_000);
+        }
+        self.last_simulate = Some(now);
+    }
+
     fn take_steps(&mut self, frame_seconds: f64) -> Step {
+        self.note_dilation(frame_seconds);
         let count = if let Some(accumulator) = self.accumulator.as_mut() {
             accumulator.advance(frame_seconds)
         } else {
@@ -368,6 +396,7 @@ impl Engine {
             total_steps: self.total_steps,
             effective_rate: self.effective_rate,
             heartbeat_seconds: self.heartbeat_seconds,
+            time_dilation_bits: self.dilation.time_dilation().to_bits(),
         }
     }
 }
@@ -849,5 +878,15 @@ mod tests {
         assert_eq!(physics.arrival_ray(), Ok(RayReply { hit: false }));
         assert_eq!(physics.create_body(), Ok(BodyReply { changed: false }));
         assert_eq!(physics.remove_body(), Ok(BodyReply { changed: false }));
+    }
+
+    #[test]
+    fn the_first_heartbeat_is_full_dilation_and_a_later_zero_step_is_not() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(0.0).expect("first");
+        assert_eq!(first.time_dilation_bits, 1.0f32.to_bits());
+        std::thread::sleep(Duration::from_millis(20));
+        let second = physics.frame_tick(0.0).expect("second");
+        assert_eq!(second.time_dilation_bits, 0.0f32.to_bits());
     }
 }

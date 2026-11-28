@@ -59,6 +59,7 @@ pub struct TaskBatch {
     budget: i32,
     slots: usize,
     region_handle: u64,
+    time_dilation: f32,
     full: Option<FullPackets>,
     terse: Vec<[u8; AVATAR_TERSE_LEN]>,
     materials: Vec<Vec<u8>>,
@@ -73,16 +74,17 @@ impl TaskBatch {
         budget: i32,
         slots: usize,
     ) -> TaskPackets {
-        let mut batch = Self::new(handle, budget, slots);
+        let mut batch = Self::new(handle, budget, slots, feed.time_dilation());
         feed.take_updates(&mut batch);
         batch.finish()
     }
 
-    fn new(handle: u64, budget: i32, slots: usize) -> Self {
+    fn new(handle: u64, budget: i32, slots: usize, time_dilation: f32) -> Self {
         Self {
             budget: if budget <= 0 { i32::MAX } else { budget },
             slots,
             region_handle: handle,
+            time_dilation,
             full: None,
             terse: Vec::new(),
             materials: Vec::new(),
@@ -122,8 +124,10 @@ impl TaskBatch {
         }
         let mut writer = Writer::new();
         block.encode(&mut writer);
+        let region_handle = self.region_handle;
+        let time_dilation = self.time_dilation;
         self.full
-            .get_or_insert_with(|| FullPackets::new(self.region_handle))
+            .get_or_insert_with(|| FullPackets::new(region_handle, time_dilation))
             .push(&writer.buf);
     }
 
@@ -186,11 +190,12 @@ struct FullPackets {
 }
 
 impl FullPackets {
-    fn new(handle: u64) -> Self {
+    fn new(handle: u64, time_dilation: f32) -> Self {
         let mut prefix = Vec::new();
         ObjectUpdate::ID.encode(&mut prefix);
         prefix.extend_from_slice(&handle.to_le_bytes());
-        prefix.extend_from_slice(&u16::MAX.to_le_bytes());
+        prefix
+            .extend_from_slice(&ferroan_types::float_zero_one_to_u16(time_dilation).to_le_bytes());
         prefix.push(1); // nonzero placeholder closes the header's pending run
         let mut header = CodedBody::default();
         header.append(&prefix);
@@ -336,7 +341,7 @@ mod tests {
     #[test]
     fn position_899_keeps_a_block_and_900_splits_with_the_open_run() {
         for position in [899, 900] {
-            let mut full = FullPackets::new(7);
+            let mut full = FullPackets::new(7, 1.0);
             let header = full.header.bytes.len();
             full.push(&[7, 0, 0, 0]);
             // The next nonzero closes the three pending zeros. Its final
@@ -361,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_large_first_part_that_fits_is_sent_alone_without_an_empty_packet() {
-        let mut full = FullPackets::new(7);
+        let mut full = FullPackets::new(7, 1.0);
         let at = full.header.bytes.len();
         let part = vec![1; 1000];
         full.push(&part);
@@ -374,7 +379,7 @@ mod tests {
     #[test]
     fn a_block_larger_than_one_datagram_leaves_the_next_part_deliverable() {
         for prefix in [false, true] {
-            let mut full = FullPackets::new(99);
+            let mut full = FullPackets::new(99, 1.0);
             let at = full.header.bytes.len();
             if prefix {
                 full.push(&[1, 0]);
@@ -392,7 +397,7 @@ mod tests {
 
     #[test]
     fn dequeue_charges_each_list_once_and_each_part_by_kind() {
-        let mut batch = TaskBatch::new(7, 469, 6);
+        let mut batch = TaskBatch::new(7, 469, 6, 1.0);
         for code in [95, 111, 255, 9] {
             batch.push_full(
                 &ObjectData {
@@ -407,7 +412,7 @@ mod tests {
         assert_eq!(batch.budget(), 10);
         batch.push_terse([0; AVATAR_TERSE_LEN]);
         assert!(!batch.has_room());
-        let mut flush = TaskBatch::new(7, 0, 1);
+        let mut flush = TaskBatch::new(7, 0, 1, 1.0);
         flush.push_terse([0; AVATAR_TERSE_LEN]);
         assert!(!flush.has_room());
     }
@@ -415,7 +420,7 @@ mod tests {
     #[test]
     fn a_selected_empty_animation_collection_costs_24_bytes() {
         for (count, cost) in [(None, 0), (Some(0), 24), (Some(3), 84)] {
-            let mut batch = TaskBatch::new(7, 500, 1);
+            let mut batch = TaskBatch::new(7, 500, 1, 1.0);
             batch.push_full(&ObjectData::default(), count);
             assert_eq!(batch.budget(), 500 - 18 - 150 - cost);
         }
@@ -450,7 +455,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [754, 733]
         );
-        let mut batch = TaskBatch::new(handle.unwrap(), 0, 8);
+        let mut batch = TaskBatch::new(handle.unwrap(), 0, 8, 1.0);
         for part in parts {
             batch.push_full(&part, None);
         }
@@ -459,7 +464,7 @@ mod tests {
 
     #[test]
     fn a_large_texture_is_charged_by_its_coded_size_and_later_updates_survive() {
-        let mut batch = TaskBatch::new(7, 0, 4);
+        let mut batch = TaskBatch::new(7, 0, 4, 1.0);
         // Pin8's room estimate for this single field already exceeds its buffer.
         let compressible = vec![0; 3000];
         assert!(compressible.len() + compressible.len() / 2 + 4 > MAX_DATAGRAM);
@@ -515,7 +520,7 @@ mod tests {
                 if update.object_data.iter().any(|part| part.p_code == 47) {
                     continue;
                 }
-                let mut batch = TaskBatch::new(update.region_data.region_handle, 0, 255);
+                let mut batch = TaskBatch::new(update.region_data.region_handle, 0, 255, 1.0);
                 for part in &update.object_data {
                     batch.push_full(part, None);
                 }
@@ -536,7 +541,7 @@ mod tests {
 
     #[test]
     fn a_material_body_does_not_spend_the_budget_or_the_slot() {
-        let mut batch = TaskBatch::new(7, 100, 1);
+        let mut batch = TaskBatch::new(7, 100, 1, 1.0);
         batch.push_material(vec![31, 1]);
         assert_eq!(batch.budget(), 100);
         assert!(batch.has_room());
@@ -589,7 +594,7 @@ mod tests {
 
     #[test]
     fn a_kill_costs_thirty_bytes_and_no_slot() {
-        let mut batch = TaskBatch::new(7, 40, 1);
+        let mut batch = TaskBatch::new(7, 40, 1, 1.0);
         batch.note_kill(9);
         assert_eq!(batch.budget(), 10);
         assert!(batch.has_room());

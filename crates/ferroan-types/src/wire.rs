@@ -483,6 +483,20 @@ pub fn float_zero_one_to_byte(val: f32) -> u8 {
     (val * 255.0) as u8
 }
 
+/// `Utils.FloatZeroOneToushort`. The region word for `TimeDilation`.
+///
+/// A value at or below 0 is 0. A value at or above 1 is `0xffff`. The product
+/// is truncated toward zero. NaN is neither comparison, and the cast is 0.
+pub fn float_zero_one_to_u16(val: f32) -> u16 {
+    if val <= 0.0 {
+        return 0;
+    }
+    if val >= 1.0 {
+        return 0xffff;
+    }
+    (val * 65535.0) as u16
+}
+
 pub fn write_u16(value: u16, dest: &mut [u8]) -> Result<(), WireError> {
     need(dest, 2)?;
     put_u16(dest, value);
@@ -511,6 +525,15 @@ mod tests {
         assert_eq!(buf.to_vec(), expect);
         write_quaternion_get_bytes(zero, &mut buf).unwrap();
         assert_eq!(buf.to_vec(), expect);
+    }
+
+    #[test]
+    fn float_zero_one_to_u16_clamps_the_ends() {
+        assert_eq!(float_zero_one_to_u16(0.0), 0);
+        assert_eq!(float_zero_one_to_u16(-1.0), 0);
+        assert_eq!(float_zero_one_to_u16(1.0), 0xffff);
+        assert_eq!(float_zero_one_to_u16(2.0), 0xffff);
+        assert_eq!(float_zero_one_to_u16(f32::NAN), 0);
     }
 
     #[test]

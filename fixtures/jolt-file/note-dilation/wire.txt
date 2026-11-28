@@ -1,0 +1,55 @@
+format 1
+method FloatZeroOneToushort
+source OpenMetaverse.Types/UtilsConversions.cs
+packet RegionData.TimeDilation
+sample A before
+dilation 3F800000
+wire FFFF
+sample A 0
+dilation 3F800000
+wire FFFF
+sample A 1
+dilation 3F400000
+wire BFFF
+sample A 2
+dilation 3F2AAAAB
+wire AAAA
+sample A 3
+dilation 3F200000
+wire 9FFF
+sample A 4
+dilation 3F19999A
+wire 9999
+sample A 5
+dilation 3F155555
+wire 9554
+sample A 6
+dilation 3F124925
+wire 9248
+sample A 7
+dilation 3F100000
+wire 8FFF
+sample A 8
+dilation 3F0E38E4
+wire 8E38
+sample A 9
+dilation 3F0CCCCD
+wire 8CCC
+sample A 10
+dilation 3F0BA2E9
+wire 8BA2
+sample A 11
+dilation 3EF45D17
+wire 7A2E
+sample B before
+dilation 3F800000
+wire FFFF
+sample B 0
+dilation 3F800000
+wire FFFF
+clamp
+value BF800000 wire 0000
+value 00000000 wire 0000
+value 3F800000 wire FFFF
+value 40000000 wire FFFF
+value nan wire 0000

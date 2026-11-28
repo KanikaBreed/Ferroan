@@ -782,6 +782,8 @@ struct Scene {
     /// that drains them is P3.59. The counter is the frame test's pending work.
     #[cfg(test)]
     pending_rays: u32,
+    /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
+    time_dilation: Arc<AtomicU32>,
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -798,6 +800,8 @@ pub struct TerrainFrame {
     local_ids: Arc<LocalIds>,
     board: AvatarBoard,
     watch: Arc<ChildWatch>,
+    /// Same atomic the frame thread stores after each heartbeat.
+    time_dilation: Arc<AtomicU32>,
 }
 
 impl TerrainFrame {
@@ -885,6 +889,7 @@ impl TerrainFrame {
             crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
+        let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -906,6 +911,7 @@ impl TerrainFrame {
             physics_enabled: true,
             #[cfg(test)]
             pending_rays: 0,
+            time_dilation: Arc::clone(&time_dilation),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -925,6 +931,7 @@ impl TerrainFrame {
             local_ids,
             board,
             watch,
+            time_dilation,
         })
     }
 
@@ -1071,9 +1078,10 @@ impl TerrainFrame {
 
     /// A feed for one viewer, reading this frame's board.
     pub fn new_feed(&self) -> Arc<ViewerFeed> {
-        Arc::new(ViewerFeed::with_objects(
+        Arc::new(ViewerFeed::sharing(
             self.board.clone(),
             Arc::clone(&self.objects),
+            Arc::clone(&self.time_dilation),
         ))
     }
 
@@ -2591,6 +2599,7 @@ fn run(
         ready: false,
         last_count: 0,
         total_steps: 0,
+        time_dilation_bits: 1.0f32.to_bits(),
     };
     let mut next = Instant::now() + frame_wait();
     loop {
@@ -2601,11 +2610,17 @@ fn run(
             // Pose after the reply, then the stand-in. P3.64 reads a box pose.
             // P3.76 is what removes the stand-in. A refused heartbeat is logged.
             // The time is not dropped without a trace. Physics off skips the
-            // worker. Objects and presences still run. Draining pending rays
-            // on the next enabled simulate is P3.59.
+            // worker and keeps the last dilation word. Objects and presences
+            // still run. Draining pending rays on the next enabled simulate
+            // is P3.59.
             if scene.physics_enabled {
                 match physics.frame_tick(f64::from(FRAME_TIME)) {
-                    Ok(pose) => physics_pose = pose,
+                    Ok(pose) => {
+                        scene
+                            .time_dilation
+                            .store(pose.time_dilation_bits, Ordering::Release);
+                        physics_pose = pose;
+                    }
                     Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
                 }
             }
@@ -3788,6 +3803,7 @@ mod tests {
             rez_follow_hold: false,
             physics_enabled: true,
             pending_rays: 0,
+            time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         }
     }
 
@@ -4169,6 +4185,7 @@ mod tests {
             ready: false,
             last_count: 0,
             total_steps: 0,
+            time_dilation_bits: 1.0f32.to_bits(),
         }
     }
 
@@ -4858,6 +4875,7 @@ mod tests {
             rez_follow_hold: false,
             physics_enabled: true,
             pending_rays: 0,
+            time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
         }
     }
 
@@ -6180,6 +6198,31 @@ mod tests {
             .expect("sample");
         assert_eq!(sampled.total_steps, frozen.total_steps);
         assert!(!frame.set_physics("nope").unwrap().blocking_wait().unwrap());
+    }
+
+    /// A disabled frame does not publish a new dilation sample. The viewer
+    /// feed keeps the last non-unit word (`Scene.TimeDilation`).
+    #[test]
+    fn a_disabled_frame_keeps_the_last_dilation() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let _started = wait_for_physics_steps(&frame, 1);
+        let feed = frame.new_feed();
+        let kept = 0.75f32.to_bits();
+        frame.time_dilation.store(kept, Ordering::Release);
+        assert_eq!(feed.time_dilation().to_bits(), kept);
+        assert!(!frame.set_physics("false").unwrap().blocking_wait().unwrap());
+        let frames_at_disable = frames(&frame);
+        std::thread::sleep(Duration::from_millis(400));
+        let frames_after = frames(&frame);
+        assert!(
+            frames_after > frames_at_disable,
+            "frames {frames_at_disable} -> {frames_after}"
+        );
+        assert_eq!(
+            feed.time_dilation().to_bits(),
+            kept,
+            "a disabled frame published a new dilation"
+        );
     }
 
     /// The estate request reaches the worker only when the commands module

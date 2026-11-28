@@ -73,7 +73,7 @@
 //! C# reads the presence when it writes the packet.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
@@ -448,6 +448,8 @@ pub struct ViewerFeed {
     pass_cull: Mutex<PassCull>,
     /// `GroupsNeedFullUpdate` for the pass `begin_update_pass` opened.
     needs_full: Mutex<NeedsFull>,
+    /// `Scene.TimeDilation` bits. The circuit reads this when it writes packets.
+    time_dilation: Arc<AtomicU32>,
 }
 
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
@@ -531,6 +533,15 @@ impl ViewerFeed {
     }
 
     pub(crate) fn with_objects(board: AvatarBoard, objects: Arc<StoredScene>) -> Self {
+        Self::sharing(board, objects, Arc::new(AtomicU32::new(1.0f32.to_bits())))
+    }
+
+    /// A feed that reads the frame's dilation word.
+    pub(crate) fn sharing(
+        board: AvatarBoard,
+        objects: Arc<StoredScene>,
+        time_dilation: Arc<AtomicU32>,
+    ) -> Self {
         Self {
             objects,
             queue: Mutex::new(EntityUpdateQueue::new()),
@@ -544,7 +555,13 @@ impl ViewerFeed {
             groups_in_view: Mutex::new(HashSet::new()),
             pass_cull: Mutex::new(PassCull::default()),
             needs_full: Mutex::new(NeedsFull::default()),
+            time_dilation,
         }
+    }
+
+    /// `Scene.TimeDilation`.
+    pub fn time_dilation(&self) -> f32 {
+        f32::from_bits(self.time_dilation.load(Ordering::Acquire))
     }
 
     fn cull(&self) -> MutexGuard<'_, CullRuntime> {

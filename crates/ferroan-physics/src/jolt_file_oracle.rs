@@ -100,6 +100,12 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
 
     let native = std::fs::read_to_string(root.join("note-dilation/native.txt")).expect("native");
     assert_eq!(native, expected_native());
+
+    let wire = std::fs::read_to_string(root.join("note-dilation/wire.txt")).expect("wire");
+    assert!(wire.starts_with("format 1\n"), "{wire}");
+    assert!(wire.contains("method FloatZeroOneToushort\n"));
+    assert!(wire.contains("packet RegionData.TimeDilation\n"));
+    assert!(!wire.contains("/home") && !wire.contains("/mnt") && !wire.contains("/tmp"));
 }
 
 fn expected_calls() -> String {
