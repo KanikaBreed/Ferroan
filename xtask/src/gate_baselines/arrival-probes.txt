@@ -1,0 +1,4 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs:4361-4384
+scenario: arrival-probes
+observe: arrival probes with culling off
+member: arrival-probes

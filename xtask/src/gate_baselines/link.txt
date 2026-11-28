@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9624-9642
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9726-9731
+scenario: link
+observe: link and unlink, then a distinct duplicate whose source stays unchanged
+member: link
+member: unlink
+member: duplicate

@@ -1,35 +1,50 @@
-# Phase 2 gate manifest. One scenario per line:
+# Phase 2 gate manifest. One obligation per line:
 # name obligation verdict baseline observation
-# `-` is an empty baseline or observation. Quote a field that contains spaces.
-# A Pin8 packet, archive or database capture remains the C# baseline where Pin9
-# differs only in Jolt. This copy records no Ferroan observation. Every required
-# row is pending, so `cargo xtask live gate` fails.
-login required pending - -
-caps required pending - -
-walk required pending "fixtures/walk/walk.cap | walk: pass (128.0,128.0,26.0 to 134.0,128.3,26.9)" -
-store-handoff required pending "fixtures/store-handoff/part-1.bin | sha256:9a6ed096dbac951361f3a6025eb2328ecfef1a7045b0e91e130e85b6a7e03115 | scale 1.25 1.5 0.875" -
-prim-load required pending "fixtures/prim-load/pin8.tsv | 500 distinct parts on the C# viewer" -
-object-properties required pending "fixtures/object-properties/family-1.bin | sha256:1d8222fd5236ea60d9d02bc8d0ecc5669c54c5e0827072ee25727620cd92a5c3 | ObjectPropertiesFamily for the linkset root" -
-prim-arrival required pending "fixtures/prim-arrival/arrival.txt | two circuits, digest per datagram" -
-animations required pending "fixtures/animations/animations.cap | STAND 1, WALK, STAND on the next number" -
-avatars required pending "fixtures/avatars/avatars.cap | KillObject on leave" -
-chat required pending "fixtures/captures/chat-debug.cap | ferroan harness debug" -
-ferrobot required pending - -
-build required pending - -
-link required pending - -
-inventory required pending - -
-texture required pending - -
-teleport required pending - -
-hop required pending - -
-neighbour required pending "fixtures/neighbour-teleport/capture-udp.cap | both ways, the Pin8 transfer path" -
-child-view required pending "fixtures/child-view/prim.bin | sha256:a86c0b11a7ba4bb20d9be4cc47703f30f1c6c95f173be5f64024cc030c035469 | stored prim on the child circuit" -
-uploads required pending "fixtures/appearance/avatar-appearance.body | sha256:08dfdffb1101edb61995cb0350c6b667b8da2f26941cc14ac003a54c9c666782 | unbaked AvatarAppearance" -
-object-cross required pending "fixtures/object-cross/eastbound.request.http | sha256:96f6e9a183b244f3e098f1ee3e1936d52f3d5c89ea0e92ae9fefa479539a0919 | riderless CreateObject" -
-parcel-timing required pending "fixtures/parcel-timing/owner.cap | Pin8 owner Land throttle" -
-parcel-properties required pending "fixtures/parcel-properties/arrival.bin | sha256:b9d323dfff449326ed3fb3f957713c92884eba52daee7ef45e9da896c17dd0e5 | Your Parcel, sequence 0" -
-parcel-empty required pending "fixtures/parcel-overlay/parcel-empty-owner.bin | sha256:6a31e729fad03044c95867a38232bdc8ac5a6b39fbad92db263f51715c935b35 | whole region, estate owner" -
-parcel-multi required pending "fixtures/parcel-overlay/parcel-multi-owner.bin | sha256:644cca414281d657c05f2d3d79f701fb5dc0088af2d794649bed081b8b5a3540 | West and East" -
-parcel-lone required pending "fixtures/parcel-overlay/parcel-lone-owner.bin | sha256:1df8f8ba54b769004c52074056fcb4a4ad9f3f4441dc06aa913b40c57c9209b5 | West only" -
-parcel-legacy required pending "fixtures/parcel-overlay/parcel-legacy-owner.bin | sha256:6220e8731cc59a271c2a189d454c64494b722ce9bbabb83aa784877266b46665 | 512 m legacy bitmap" -
-all required pending - -
-report required pending - -
+# The baseline is a citation file. `-` is an empty Ferroan result.
+# A pass reads the C# file and the Ferroan file and takes its verdict from them.
+# This copy records no Ferroan result, so the command fails.
+login required pending xtask/src/gate_baselines/login.txt -
+caps required pending xtask/src/gate_baselines/caps.txt -
+walk required pending xtask/src/gate_baselines/walk.txt -
+store-handoff required pending xtask/src/gate_baselines/store-handoff.txt -
+prim-load required pending xtask/src/gate_baselines/prim-load.txt -
+object-properties required pending xtask/src/gate_baselines/object-properties.txt -
+compressed-update required pending xtask/src/gate_baselines/compressed-update.txt -
+prim-arrival required pending xtask/src/gate_baselines/prim-arrival.txt -
+arrival-probes required pending xtask/src/gate_baselines/arrival-probes.txt -
+cache-selection required pending xtask/src/gate_baselines/cache-selection.txt -
+animations required pending xtask/src/gate_baselines/animations.txt -
+avatars required pending xtask/src/gate_baselines/avatars.txt -
+see-avs required pending xtask/src/gate_baselines/see-avs.txt -
+chat required pending xtask/src/gate_baselines/chat.txt -
+ferrobot required pending xtask/src/gate_baselines/ferrobot.txt -
+build required pending xtask/src/gate_baselines/build.txt -
+link required pending xtask/src/gate_baselines/link.txt -
+non-owner-denial required pending xtask/src/gate_baselines/non-owner-denial.txt -
+store-swap required pending xtask/src/gate_baselines/store-swap.txt -
+backup-periodic required pending xtask/src/gate_baselines/backup-periodic.txt -
+backup-forced required pending xtask/src/gate_baselines/backup-forced.txt -
+store-reopen required pending xtask/src/gate_baselines/store-reopen.txt -
+inventory required pending xtask/src/gate_baselines/inventory.txt -
+texture required pending xtask/src/gate_baselines/texture.txt -
+uploads required pending xtask/src/gate_baselines/uploads.txt -
+teleport required pending xtask/src/gate_baselines/teleport.txt -
+hop required pending xtask/src/gate_baselines/hop.txt -
+neighbour required pending xtask/src/gate_baselines/neighbour.txt -
+child-seed required pending xtask/src/gate_baselines/child-seed.txt -
+child-view required pending xtask/src/gate_baselines/child-view.txt -
+agent-position required pending xtask/src/gate_baselines/agent-position.txt -
+child-throttle required pending xtask/src/gate_baselines/child-throttle.txt -
+object-cross required pending xtask/src/gate_baselines/object-cross.txt -
+parcel-timing required pending xtask/src/gate_baselines/parcel-timing.txt -
+parcel-properties required pending xtask/src/gate_baselines/parcel-properties.txt -
+parcel-empty required pending xtask/src/gate_baselines/parcel-empty.txt -
+parcel-multi required pending xtask/src/gate_baselines/parcel-multi.txt -
+parcel-lone required pending xtask/src/gate_baselines/parcel-lone.txt -
+parcel-legacy required pending xtask/src/gate_baselines/parcel-legacy.txt -
+oar-replace required pending xtask/src/gate_baselines/oar-replace.txt -
+oar-merge required pending xtask/src/gate_baselines/oar-merge.txt -
+edit-dispose-restart required pending xtask/src/gate_baselines/edit-dispose-restart.txt -
+cross-backend-reopen required pending xtask/src/gate_baselines/cross-backend-reopen.txt -
+all required pending xtask/src/gate_baselines/all.txt -
+report required pending xtask/src/gate_baselines/report.txt -
