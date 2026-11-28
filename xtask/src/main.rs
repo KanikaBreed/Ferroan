@@ -119,6 +119,7 @@ mod arrival_fixtures;
 mod asset_oracle;
 mod assets;
 mod auth;
+mod avatar_live;
 mod caps_fixtures;
 mod ci;
 mod circuit_fixtures;
