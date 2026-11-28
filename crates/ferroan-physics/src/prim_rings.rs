@@ -30,8 +30,8 @@
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
 //   (Profile 608, hollow faces 675-918, AngleList.makeAngles 503, Path 1240,
-//   PrimMesh 1453, MeasureProfileAngles 1618, Extrude 1703, ExtrudeLinear 2196,
-//   ExtrudeCircular 2207, Scale 2398)
+//   Path.Create 1263, PrimMesh 1453, MeasureProfileAngles 1618, Extrude 1703,
+//   ExtrudeLinear 2196, ExtrudeCircular 2207, Scale 2398)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // The mesher remains available under BSD-3-Clause and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -45,8 +45,9 @@
 //! circle on a straight path at medium detail. The circular shapes are a
 //! torus, a square tube on that same hole, and `CreateSphere`. A hollow above
 //! 0 adds the inner ring and the seam a profile cut leaves open. The parameter
-//! sweep is a later row. Vertices and triangles stop at `physics.prim-points`
-//! before those buffers grow.
+//! sweep moves path scale, shear, twist, taper, skew, radius offset and
+//! revolutions, one family at a time. Vertices and triangles stop at
+//! `physics.prim-points` before those buffers grow.
 
 use ferroan_diag::{Kind, PHYSICS_PRIM_POINTS, refuse};
 
@@ -83,14 +84,14 @@ const PATH_FLEXIBLE: u8 = 128;
 /// `Path.stepsPerRevolution`. The circular arm does not take this from the LOD.
 const STEPS_PER_REVOLUTION: i32 = 24;
 
+/// `Path.Create` has no layer cap. Protocol revolutions and shear stay under this.
+const CIRCULAR_LAYER_CAP: usize = 256;
+
 /// `LevelOfDetail` values `ExtrudePrimShape` switches on.
 const LOD_HIGH: i32 = 32;
 const LOD_MEDIUM: i32 = 16;
 const LOD_LOW: i32 = 8;
 const LOD_VERY_LOW: i32 = 4;
-
-/// `CreateBox` stores path scale 100, which is taper 0.
-const PATH_SCALE_NONE: i32 = 100;
 
 /// A straight cut box: the protocol cut fields and the size `Scale` applies.
 #[derive(Clone, Copy, Debug)]
@@ -113,7 +114,8 @@ pub struct CutBox {
 /// the low three bits. `path_curve` is `Extrusion.Straight` or `Flexible`.
 /// `lod` is the `LevelOfDetail` value `ExtrudePrimShape` casts from the float
 /// `CreateMesh` passes. Medium is 16. `profile_hollow` is the protocol
-/// `ProfileHollow`. Path scale stays 100.
+/// `ProfileHollow`. Path scale 100 is taper 0. Shear bytes below 128 are
+/// positive hundredths. Twist is the straight `* 18 / 10` degree conversion.
 #[derive(Clone, Copy, Debug)]
 pub struct StraightPrim {
     /// `PrimitiveBaseShape.ProfileBegin`.
@@ -130,6 +132,18 @@ pub struct StraightPrim {
     pub path_curve: u8,
     /// `PrimitiveBaseShape.ProfileHollow`. 0 is a solid profile.
     pub profile_hollow: u16,
+    /// `PrimitiveBaseShape.PathScaleX`. Straight taper is `(scale - 100) * 0.01`.
+    pub path_scale_x: u8,
+    /// `PrimitiveBaseShape.PathScaleY`.
+    pub path_scale_y: u8,
+    /// `PrimitiveBaseShape.PathShearX`.
+    pub path_shear_x: u8,
+    /// `PrimitiveBaseShape.PathShearY`.
+    pub path_shear_y: u8,
+    /// `PrimitiveBaseShape.PathTwist`.
+    pub path_twist: i8,
+    /// `PrimitiveBaseShape.PathTwistBegin`.
+    pub path_twist_begin: i8,
     /// Size passed to `TryGetPrimProfileRings`, in metres.
     pub size: [f32; 3],
     /// Level of detail, as the float passed to `ExtrudePrimShape`.
@@ -142,8 +156,9 @@ pub struct StraightPrim {
 /// `path_scale_y` are the protocol bytes. The torus hole is path scale Y 150,
 /// the value `CreateMesh` stores for a torus. `profile_hollow` is the protocol
 /// `ProfileHollow`. Taper, twist, skew, shear, radius offset and revolutions
-/// stay at the `PrimMesh` defaults. `lod` is the `LevelOfDetail` value. Medium
-/// is 16. High detail's 24-side table is not ported.
+/// are the circular conversions in `ExtrudePrimShape`. `lod` is the
+/// `LevelOfDetail` value. Medium is 16. High detail's 24-side table is not
+/// ported.
 #[derive(Clone, Copy, Debug)]
 pub struct CircularPrim {
     /// `PrimitiveBaseShape.ProfileBegin`.
@@ -158,10 +173,28 @@ pub struct CircularPrim {
     pub profile_curve: u8,
     /// `PrimitiveBaseShape.PathCurve`.
     pub path_curve: u8,
-    /// `PrimitiveBaseShape.PathScaleX`.
+    /// `PrimitiveBaseShape.PathScaleX`. The hole is `(200 - scale) * 0.01`.
     pub path_scale_x: u8,
     /// `PrimitiveBaseShape.PathScaleY`.
     pub path_scale_y: u8,
+    /// `PrimitiveBaseShape.PathShearX`.
+    pub path_shear_x: u8,
+    /// `PrimitiveBaseShape.PathShearY`.
+    pub path_shear_y: u8,
+    /// `PrimitiveBaseShape.PathTwist`. Circular twist is `* 36 / 10`.
+    pub path_twist: i8,
+    /// `PrimitiveBaseShape.PathTwistBegin`.
+    pub path_twist_begin: i8,
+    /// `PrimitiveBaseShape.PathTaperX`. Hundredths, not path scale.
+    pub path_taper_x: i8,
+    /// `PrimitiveBaseShape.PathTaperY`.
+    pub path_taper_y: i8,
+    /// `PrimitiveBaseShape.PathSkew`.
+    pub path_skew: i8,
+    /// `PrimitiveBaseShape.PathRadiusOffset`.
+    pub path_radius_offset: i8,
+    /// `PrimitiveBaseShape.PathRevolutions`. Turns are `1 + 0.015 * byte`.
+    pub path_revolutions: u8,
     /// `PrimitiveBaseShape.ProfileHollow`. 0 is a solid profile.
     pub profile_hollow: u16,
     /// Size passed to `TryGetPrimProfileRings`, in metres.
@@ -211,6 +244,12 @@ pub fn cut_box_rings(shape: &CutBox) -> Option<PrimRings> {
         profile_curve: PROFILE_SQUARE,
         path_curve: PATH_STRAIGHT,
         profile_hollow: 0,
+        path_scale_x: 100,
+        path_scale_y: 100,
+        path_shear_x: 0,
+        path_shear_y: 0,
+        path_twist: 0,
+        path_twist_begin: 0,
         size: shape.size,
         lod: LOD_MEDIUM as f32,
     })
@@ -244,21 +283,22 @@ pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
         rotate_coords(&mut profile.coords, &quat_axis_z(initial_profile_rot));
     }
 
-    let twist_begin = twist_radians(0);
-    let twist_end = twist_radians(0);
+    // Extrude adds twist steps, then Path.Create adds them again.
+    let twist_begin = twist_radians(straight_twist_degrees(shape.path_twist_begin));
+    let twist_end = twist_radians(straight_twist_degrees(shape.path_twist));
     let mut steps = 1_i32;
     steps = add_twist_steps(steps, twist_begin, twist_end);
-    let taper_x = (PATH_SCALE_NONE - 100) as f32 * 0.01;
-    let taper_y = taper_x;
-    let nodes = build_linear_path(
+    let nodes = build_linear_path(&LinearPath {
         path_begin,
         path_end,
         twist_begin,
         twist_end,
-        taper_x,
-        taper_y,
+        taper_x: straight_taper(shape.path_scale_x),
+        taper_y: straight_taper(shape.path_scale_y),
+        shear_x: shear_fraction(shape.path_shear_x),
+        shear_y: shear_fraction(shape.path_shear_y),
         steps,
-    );
+    });
     if nodes.is_empty() {
         return None;
     }
@@ -348,17 +388,31 @@ pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
         rotate_coords(&mut profile.coords, &quat_axis_z(initial_profile_rot));
     }
 
-    let hole_x = hole_size(shape.path_scale_x);
-    let hole_y = hole_size(shape.path_scale_y);
-    let nodes = build_circular_path(path_begin, path_end, hole_x, hole_y);
+    let path = CircularPath {
+        path_begin,
+        path_end,
+        hole_x: hole_size(shape.path_scale_x),
+        hole_y: hole_size(shape.path_scale_y),
+        shear_x: shear_fraction(shape.path_shear_x),
+        shear_y: shear_fraction(shape.path_shear_y),
+        twist_begin: twist_radians(circular_twist_degrees(shape.path_twist_begin)),
+        twist_end: twist_radians(circular_twist_degrees(shape.path_twist)),
+        taper_x: f32::from(shape.path_taper_x) * 0.01,
+        taper_y: f32::from(shape.path_taper_y) * 0.01,
+        skew: 0.01 * f32::from(shape.path_skew),
+        radius: 0.01 * f32::from(shape.path_radius_offset),
+        revolutions: 1.0 + 0.015 * f32::from(shape.path_revolutions),
+    };
+    let nodes = build_circular_path(&path);
     if nodes.is_empty() {
         return None;
     }
 
     let has_profile_cut = profile_end - profile_start < 0.9999;
     let has_hollow = raw_hollow > 0.001;
-    // Closed path, taper 0, skew 0, twist 0, radius offset 0: no end flip.
-    let need_end_faces = path_begin != 0.0 || path_end != 1.0;
+    // A closed path flips when taper, skew, twist or radius offset is set.
+    // Shear and revolutions do not flip.
+    let need_end_faces = circular_needs_end_faces(&path);
     let mut budget = PointBudget::new();
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
@@ -499,6 +553,30 @@ fn adjust_circular_hollow(sides: i32, hollow_sides: i32, mut hollow: f32) -> (f3
         }
     }
     (rotation, hollow)
+}
+
+/// `(pathScale - 100) * 0.01f`. The subtraction is the int difference.
+fn straight_taper(path_scale: u8) -> f32 {
+    (i32::from(path_scale) - 100) as f32 * 0.01
+}
+
+/// A shear byte below 128 is positive hundredths. 128 and above wrap through 256.
+fn shear_fraction(shear: u8) -> f32 {
+    if shear < 128 {
+        f32::from(shear) * 0.01
+    } else {
+        (i32::from(shear) - 256) as f32 * 0.01
+    }
+}
+
+/// Straight twist degrees: `sbyte * 18 / 10`, truncating toward 0.
+fn straight_twist_degrees(twist: i8) -> i32 {
+    i32::from(twist) * 18 / 10
+}
+
+/// Circular twist degrees: `sbyte * 36 / 10`, truncating toward 0.
+fn circular_twist_degrees(twist: i8) -> i32 {
+    i32::from(twist) * 36 / 10
 }
 
 /// `(200 - pathScale) * 0.01f`. Path scale 100 is hole 1. Path scale 150 is hole 0.5.
@@ -1198,42 +1276,71 @@ struct PathNode {
     twist: f32,
 }
 
-fn build_linear_path(
+struct LinearPath {
     path_begin: f32,
     path_end: f32,
     twist_begin: f32,
     twist_end: f32,
-    mut taper_x: f32,
-    mut taper_y: f32,
-    mut steps: i32,
-) -> Vec<PathNode> {
-    taper_x = taper_x.clamp(-0.999, 0.999);
-    taper_y = taper_y.clamp(-0.999, 0.999);
-    steps = add_twist_steps(steps, twist_begin, twist_end);
+    taper_x: f32,
+    taper_y: f32,
+    shear_x: f32,
+    shear_y: f32,
+    steps: i32,
+}
+
+struct CircularPath {
+    path_begin: f32,
+    path_end: f32,
+    hole_x: f32,
+    hole_y: f32,
+    shear_x: f32,
+    shear_y: f32,
+    twist_begin: f32,
+    twist_end: f32,
+    taper_x: f32,
+    taper_y: f32,
+    skew: f32,
+    radius: f32,
+    revolutions: f32,
+}
+
+fn circular_needs_end_faces(path: &CircularPath) -> bool {
+    let twist_total = path.twist_end - path.twist_begin;
+    path.path_begin != 0.0
+        || path.path_end != 1.0
+        || path.taper_x != 0.0
+        || path.taper_y != 0.0
+        || path.skew != 0.0
+        || twist_total != 0.0
+        || path.radius != 0.0
+}
+
+fn build_linear_path(path: &LinearPath) -> Vec<PathNode> {
+    let taper_x = path.taper_x.clamp(-0.999, 0.999);
+    let taper_y = path.taper_y.clamp(-0.999, 0.999);
+    let steps = add_twist_steps(path.steps, path.twist_begin, path.twist_end);
     if steps <= 0 {
         return Vec::new();
     }
-    let length = path_end - path_begin;
+    let length = path.path_end - path.path_begin;
     let steps_f = steps as f32;
     let step_size = length / steps_f;
     let percent_multiplier = step_size * 0.999999;
-    let shear_x = 0.0_f32;
-    let shear_y = 0.0_f32;
-    let mut x_offset = shear_x * path_begin;
-    let mut y_offset = shear_y * path_begin;
+    let mut x_offset = path.shear_x * path.path_begin;
+    let mut y_offset = path.shear_y * path.path_begin;
     let mut z_offset = -0.5_f32;
-    let x_increment = shear_x * length / steps_f;
-    let y_increment = shear_y * length / steps_f;
-    let mut percent = path_begin;
+    let x_increment = path.shear_x * length / steps_f;
+    let y_increment = path.shear_y * length / steps_f;
+    let mut percent = path.path_begin;
     z_offset += percent;
-    let twist_total = twist_end - twist_begin;
+    let twist_total = path.twist_end - path.twist_begin;
     let mut step = 0_i32;
     let mut done = false;
     let mut nodes = Vec::new();
     while !done {
         let x_scale = taper_scale(taper_x, percent);
         let y_scale = taper_scale(taper_y, percent);
-        let twist = twist_begin + twist_total * percent;
+        let twist = path.twist_begin + twist_total * percent;
         nodes.push(PathNode {
             position: [x_offset, y_offset, z_offset],
             rotation: quat_axis_z(twist),
@@ -1249,7 +1356,7 @@ fn build_linear_path(
             x_offset += x_increment;
             y_offset += y_increment;
             z_offset += step_size;
-            if percent > path_end {
+            if percent > path.path_end {
                 done = true;
             }
         } else {
@@ -1259,55 +1366,85 @@ fn build_linear_path(
     nodes
 }
 
-/// `Path.Create` for `PathType.Circular`, with taper, skew, shear, twist and
-/// radius offset left at 0 and one revolution. The layer count is
-/// `stepsPerRevolution`, not the profile's side count.
-fn build_circular_path(path_begin: f32, path_end: f32, hole_x: f32, hole_y: f32) -> Vec<PathNode> {
+/// `Path.Create` for `PathType.Circular`.
+///
+/// `Create` doubles its `steps` argument when the twist passes 1.5π or 3π,
+/// then never reads that argument. The loop uses `stepsPerRevolution` only,
+/// so the multiply is omitted. Shear can make the first step index negative.
+/// The loop stops at [`CIRCULAR_LAYER_CAP`]. The published vertex cap is
+/// `physics.prim-points`.
+fn build_circular_path(path: &CircularPath) -> Vec<PathNode> {
     let two_pi = 2.0 * (std::f64::consts::PI as f32);
-    let revolutions = 1.0_f32;
-    let steps = STEPS_PER_REVOLUTION;
-    let step_size = two_pi / (steps as f32);
-    if step_size == 0.0 {
+    let revolutions = path.revolutions;
+    let step_size = two_pi / (STEPS_PER_REVOLUTION as f32);
+    if step_size == 0.0 || !revolutions.is_finite() || revolutions == 0.0 {
         return Vec::new();
     }
-    // Top shear is 0, so it does not shift the start or end angle.
-    let start_angle = two_pi * path_begin * revolutions;
-    let end_angle = two_pi * path_end * revolutions;
-    let span = end_angle - start_angle;
-    if span == 0.0 || !span.is_finite() {
+    let start_angle = (two_pi * path.path_begin * revolutions) - path.shear_y * 0.9;
+    let end_angle = (two_pi * path.path_end * revolutions) - path.shear_y * 0.9;
+    if !start_angle.is_finite() || !end_angle.is_finite() {
         return Vec::new();
     }
     let mut step = (start_angle / step_size) as i32;
-    if step < 0 {
-        return Vec::new();
-    }
     let mut angle = start_angle;
-    let y_path_scale = hole_y * 0.5;
+    let y_path_scale = path.hole_y * 0.5;
+    let path_length = path.path_end - path.path_begin;
+    let total_skew = path.skew * 2.0 * path_length;
+    let skew_start = path.path_begin * 2.0 * path.skew - path.skew;
+    let shear_x_factor = path.shear_x * (0.25 + 0.5 * (0.5 - path.hole_y));
+    let y_shear = 1.0 + path.shear_y.abs() * 0.25;
     let radius_term = 0.5 - y_path_scale;
+    let twist_total = path.twist_end - path.twist_begin;
     let mut done = false;
     let mut nodes = Vec::new();
-    let cap = usize::try_from(steps).unwrap_or(0).saturating_add(4);
     while !done {
-        if nodes.len() > cap {
+        if nodes.len() >= CIRCULAR_LAYER_CAP {
             return Vec::new();
         }
         let percent = angle / (two_pi * revolutions);
-        if !percent.is_finite() {
+        if !percent.is_finite() || !angle.is_finite() {
             return Vec::new();
         }
-        // Radius offset 0 still takes the `radius < 0.001` arm, and that product is 1.
-        let y_offset = (f64::from(angle).cos() as f32) * radius_term;
-        let z_offset = (f64::from(angle).sin() as f32) * radius_term;
-        let twist = 0.0_f32;
+        let percent_angles = (angle - start_angle) / (end_angle - start_angle);
+        let mut x_scale = (1.0 - path.skew.abs()) * path.hole_x;
+        let mut y_scale = path.hole_y;
+        if path.taper_x > 0.01 {
+            x_scale *= 1.0 - percent * path.taper_x;
+        } else if path.taper_x < -0.01 {
+            x_scale *= 1.0 + (1.0 - percent) * path.taper_x;
+        }
+        if path.taper_y > 0.01 {
+            y_scale *= 1.0 - percent * path.taper_y;
+        } else if path.taper_y < -0.01 {
+            y_scale *= 1.0 + (1.0 - percent) * path.taper_y;
+        }
+        // Radius 0 takes the `< 0.001` arm. The product is 1.
+        let mut radius_scale = 1.0;
+        if path.radius > 0.001 {
+            radius_scale = 1.0 - path.radius * percent;
+        } else if path.radius < 0.001 {
+            radius_scale = 1.0 + path.radius * (1.0 - percent);
+        }
+        let twist = path.twist_begin + twist_total * percent;
+        let mut x_offset = 0.5 * (skew_start + total_skew * percent_angles);
+        x_offset += (f64::from(angle).sin() as f32) * shear_x_factor;
+        let y_offset = y_shear * (f64::from(angle).cos() as f32) * radius_term * radius_scale;
+        let z_offset = (f64::from(angle + path.shear_y).sin() as f32) * radius_term * radius_scale;
+        let mut rotation = quat_axis_x(angle + path.shear_y);
+        // The product is the four-float constructor. It is not normalised.
+        if twist_total != 0.0 || path.twist_begin != 0.0 {
+            rotation = mul_quat_quat(rotation, quat_axis_z(twist));
+        }
         nodes.push(PathNode {
-            position: [0.0, y_offset, z_offset],
-            rotation: quat_axis_x(angle),
-            x_scale: hole_x,
-            y_scale: hole_y,
+            position: [x_offset, y_offset, z_offset],
+            rotation,
+            x_scale,
+            y_scale,
             percent,
-            turn: angle,
+            turn: angle + path.shear_y,
             twist,
         });
+        // `0.01` in the C# test is a double.
         if f64::from(angle) >= f64::from(end_angle) - 0.01 {
             done = true;
         } else {
@@ -1415,6 +1552,16 @@ fn quat_axis_x(angle: f32) -> Quat {
 
 fn quat_axis_z(angle: f32) -> Quat {
     quat_axis([0.0, 0.0, 1.0], angle)
+}
+
+/// `Quat` operator `*`. The four-float constructor stores the product as-is.
+fn mul_quat_quat(q1: Quat, q2: Quat) -> Quat {
+    Quat {
+        x: q1.w * q2.x + q1.x * q2.w + q1.y * q2.z - q1.z * q2.y,
+        y: q1.w * q2.y - q1.x * q2.z + q1.y * q2.w + q1.z * q2.x,
+        z: q1.w * q2.z + q1.x * q2.y - q1.y * q2.x + q1.z * q2.w,
+        w: q1.w * q2.w - q1.x * q2.x - q1.y * q2.y - q1.z * q2.z,
+    }
 }
 
 fn quat_axis(axis: [f32; 3], angle: f32) -> Quat {
@@ -1685,6 +1832,350 @@ mod tests {
     }
 
     #[test]
+    fn parameter_sweep_matches_the_pinned_profiles() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-file/sweep/extrude.txt");
+        let text = std::fs::read_to_string(&path).expect("sweep fixture");
+        let cases = parse_sweep(&text);
+        assert_eq!(cases.len(), 9);
+        let matched: Vec<Matched> = cases.iter().map(match_sweep).collect();
+        assert_eq!(matched[0].case_name, "taper-box");
+        assert_eq!(matched[1].case_name, "twist-box");
+        assert_eq!(matched[2].case_name, "shear-box");
+        assert_eq!(matched[3].case_name, "path-cut-box");
+        assert_eq!(matched[4].case_name, "skew-torus");
+        assert_eq!(matched[5].case_name, "radius-torus");
+        assert_eq!(matched[6].case_name, "turn-torus");
+        assert_eq!(matched[7].case_name, "twist-torus");
+        assert_eq!(matched[8].case_name, "shear-torus");
+        assert_eq!(matched[0].rings.layer_count, 2);
+        assert!(matched[1].rings.layer_count > 2);
+        assert!(matched[6].rings.layer_count > 25);
+        assert_ne!(matched[2].rings.vertices, matched[0].rings.vertices);
+        assert_ne!(matched[8].rings.layer_turns, matched[4].rings.layer_turns);
+    }
+
+    fn match_sweep(fixture: &SweepCase) -> Matched {
+        assert_eq!(fixture.hollow, 0);
+        assert_eq!(fixture.profile_end, 0);
+        assert_eq!(
+            fixture.size_bits,
+            [2.0f32.to_bits(), 3.0f32.to_bits(), 4.0f32.to_bits()]
+        );
+        match fixture.name.as_str() {
+            "taper-box" => {
+                assert_eq!(fixture.path_curve, PATH_STRAIGHT);
+                assert_eq!(fixture.profile_curve, PROFILE_SQUARE);
+                assert_eq!(fixture.path_scale_x, 50);
+                assert_eq!(fixture.path_scale_y, 150);
+                assert_eq!(fixture.path_shear_x, 0);
+                assert_eq!(fixture.path_shear_y, 0);
+                assert_eq!(fixture.path_twist, 0);
+                assert_eq!(fixture.path_begin, 0);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
+            }
+            "twist-box" => {
+                assert_eq!(fixture.path_curve, PATH_STRAIGHT);
+                assert_eq!(fixture.path_twist, 100);
+                assert_eq!(fixture.path_twist_begin, 0);
+                assert_eq!(fixture.path_scale_x, 100);
+                assert_eq!(fixture.path_scale_y, 100);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
+            }
+            "shear-box" => {
+                assert_eq!(fixture.path_curve, PATH_STRAIGHT);
+                assert_eq!(fixture.path_shear_x, 40);
+                assert_eq!(fixture.path_shear_y, 216);
+                assert_eq!(fixture.path_twist, 0);
+                assert_eq!(fixture.path_scale_x, 100);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
+            }
+            "path-cut-box" => {
+                assert_eq!(fixture.path_curve, PATH_STRAIGHT);
+                assert_eq!(fixture.path_begin, 12500);
+                assert_eq!(fixture.path_end, 12500);
+                assert_eq!(fixture.path_scale_x, 100);
+                assert_eq!(fixture.path_twist, 0);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
+            }
+            "skew-torus" => {
+                assert_eq!(fixture.path_curve, PATH_CURVE1);
+                assert_eq!(fixture.profile_curve, PROFILE_CIRCLE);
+                assert_eq!(fixture.path_scale_x, 100);
+                assert_eq!(fixture.path_scale_y, 150);
+                assert_eq!(fixture.path_skew, 40);
+                assert_eq!(fixture.path_twist, 0);
+                assert_eq!(fixture.path_revolutions, 0);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
+            }
+            "radius-torus" => {
+                assert_eq!(fixture.path_curve, PATH_CURVE1);
+                assert_eq!(fixture.path_radius_offset, 40);
+                assert_eq!(fixture.path_skew, 0);
+                assert_eq!(fixture.path_scale_y, 150);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
+            }
+            "turn-torus" => {
+                assert_eq!(fixture.path_curve, PATH_CURVE1);
+                assert_eq!(fixture.path_revolutions, 66);
+                assert_eq!(fixture.path_skew, 0);
+                assert_eq!(fixture.path_twist, 0);
+                assert_eq!(fixture.bottom_cap, "none");
+            }
+            "twist-torus" => {
+                assert_eq!(fixture.path_curve, PATH_CURVE1);
+                assert_eq!(fixture.path_twist, 50);
+                assert_eq!(fixture.path_twist_begin, 0);
+                assert_eq!(fixture.path_skew, 0);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
+            }
+            "shear-torus" => {
+                assert_eq!(fixture.path_curve, PATH_CURVE1);
+                assert_eq!(fixture.path_shear_y, 40);
+                assert_eq!(fixture.path_shear_x, 0);
+                assert_eq!(fixture.path_skew, 0);
+                assert_eq!(fixture.path_twist, 0);
+                assert_eq!(fixture.path_revolutions, 0);
+                assert_eq!(fixture.bottom_cap, "none");
+            }
+            other => panic!("unexpected sweep case {other}"),
+        }
+        let size = [
+            f32::from_bits(fixture.size_bits[0]),
+            f32::from_bits(fixture.size_bits[1]),
+            f32::from_bits(fixture.size_bits[2]),
+        ];
+        let got = if fixture.path_curve == PATH_STRAIGHT || fixture.path_curve == PATH_FLEXIBLE {
+            straight_rings(&StraightPrim {
+                profile_begin: fixture.profile_begin,
+                profile_end: fixture.profile_end,
+                path_begin: fixture.path_begin,
+                path_end: fixture.path_end,
+                profile_curve: fixture.profile_curve,
+                path_curve: fixture.path_curve,
+                profile_hollow: fixture.hollow,
+                path_scale_x: fixture.path_scale_x,
+                path_scale_y: fixture.path_scale_y,
+                path_shear_x: fixture.path_shear_x,
+                path_shear_y: fixture.path_shear_y,
+                path_twist: fixture.path_twist,
+                path_twist_begin: fixture.path_twist_begin,
+                size,
+                lod: LOD_MEDIUM as f32,
+            })
+            .expect("sweep straight extrusion")
+        } else {
+            circular_rings(&CircularPrim {
+                profile_begin: fixture.profile_begin,
+                profile_end: fixture.profile_end,
+                path_begin: fixture.path_begin,
+                path_end: fixture.path_end,
+                profile_curve: fixture.profile_curve,
+                path_curve: fixture.path_curve,
+                path_scale_x: fixture.path_scale_x,
+                path_scale_y: fixture.path_scale_y,
+                path_shear_x: fixture.path_shear_x,
+                path_shear_y: fixture.path_shear_y,
+                path_twist: fixture.path_twist,
+                path_twist_begin: fixture.path_twist_begin,
+                path_taper_x: fixture.path_taper_x,
+                path_taper_y: fixture.path_taper_y,
+                path_skew: fixture.path_skew,
+                path_radius_offset: fixture.path_radius_offset,
+                path_revolutions: fixture.path_revolutions,
+                profile_hollow: fixture.hollow,
+                size,
+                lod: LOD_MEDIUM as f32,
+            })
+            .expect("sweep circular extrusion")
+        };
+        assert_eq!(got.layer_count, fixture.layer_count);
+        assert_eq!(got.layer_vertex_count, fixture.layer_vertex_count);
+        assert_eq!(got.has_centre, fixture.has_centre);
+        assert_eq!(got.outer_vertex_count, fixture.outer_vertex_count);
+        assert_eq!(got.hollow_vertex_count, fixture.hollow_vertex_count);
+        assert_eq!(bits_of(&got.profile_angles), fixture.angles);
+        assert_eq!(bits_of(&got.layer_turns), fixture.turns);
+        assert_eq!(bits_of(&got.layer_twists), fixture.twists);
+        assert_eq!(vertex_bits(&got.vertices), fixture.vertices);
+        assert_eq!(got.faces, fixture.faces);
+        assert_eq!(digest(&got), fixture.digest);
+        Matched {
+            case_name: fixture.name.clone(),
+            rings: got,
+        }
+    }
+
+    struct SweepCase {
+        name: String,
+        profile_begin: u16,
+        profile_end: u16,
+        path_begin: u16,
+        path_end: u16,
+        profile_curve: u8,
+        path_curve: u8,
+        path_scale_x: u8,
+        path_scale_y: u8,
+        path_shear_x: u8,
+        path_shear_y: u8,
+        path_twist: i8,
+        path_twist_begin: i8,
+        path_taper_x: i8,
+        path_taper_y: i8,
+        path_skew: i8,
+        path_radius_offset: i8,
+        path_revolutions: u8,
+        hollow: u16,
+        bottom_cap: String,
+        size_bits: [u32; 3],
+        layer_count: u32,
+        layer_vertex_count: u32,
+        has_centre: bool,
+        outer_vertex_count: u32,
+        hollow_vertex_count: u32,
+        angles: Vec<u32>,
+        turns: Vec<u32>,
+        twists: Vec<u32>,
+        vertices: Vec<[u32; 3]>,
+        faces: Vec<[u32; 3]>,
+        digest: String,
+    }
+
+    fn parse_sweep(text: &str) -> Vec<SweepCase> {
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("format 1"));
+        assert_eq!(lines.next(), Some("method TryGetPrimProfileRings"));
+        assert_eq!(lines.next(), Some("source Meshmerizer.cs 786-814"));
+        assert_eq!(lines.next(), Some("source_extrude Meshmerizer.cs 821-947"));
+        assert_eq!(lines.next(), Some("source_profile PrimMesher.cs 608"));
+        assert_eq!(lines.next(), Some("source_angles PrimMesher.cs 503"));
+        assert_eq!(lines.next(), Some("source_path PrimMesher.cs 1240"));
+        assert_eq!(lines.next(), Some("source_create PrimMesher.cs 1263"));
+        assert_eq!(lines.next(), Some("source_mesh PrimMesher.cs 1453"));
+        assert_eq!(lines.next(), Some("source_extrude_fn PrimMesher.cs 1703"));
+        assert_eq!(lines.next(), Some("path mixed"));
+        assert_eq!(lines.next(), Some("winding v1 v2 v3"));
+        assert_eq!(lines.next(), Some("bottom_cap per-case"));
+        assert_eq!(lines.next(), Some("cases 9"));
+        let mut cases = Vec::new();
+        for name in [
+            "taper-box",
+            "twist-box",
+            "shear-box",
+            "path-cut-box",
+            "skew-torus",
+            "radius-torus",
+            "turn-torus",
+            "twist-torus",
+            "shear-torus",
+        ] {
+            let expected = format!("case {name}");
+            assert_eq!(lines.next(), Some(expected.as_str()));
+            cases.push(read_sweep_case(&mut lines, name));
+        }
+        assert_eq!(lines.next(), None);
+        cases
+    }
+
+    fn read_sweep_case<'a>(lines: &mut impl Iterator<Item = &'a str>, name: &str) -> SweepCase {
+        let profile_begin = keyed_u16(lines.next(), "profile_begin");
+        let profile_end = keyed_u16(lines.next(), "profile_end");
+        let path_begin = keyed_u16(lines.next(), "path_begin");
+        let path_end = keyed_u16(lines.next(), "path_end");
+        let profile_curve = keyed_u16(lines.next(), "profile_curve") as u8;
+        let path_curve = keyed_u16(lines.next(), "path_curve") as u8;
+        let path_scale_x = keyed_u16(lines.next(), "path_scale_x") as u8;
+        let path_scale_y = keyed_u16(lines.next(), "path_scale_y") as u8;
+        let path_shear_x = keyed_u16(lines.next(), "path_shear_x") as u8;
+        let path_shear_y = keyed_u16(lines.next(), "path_shear_y") as u8;
+        let path_twist = keyed_i8(lines.next(), "path_twist");
+        let path_twist_begin = keyed_i8(lines.next(), "path_twist_begin");
+        let path_taper_x = keyed_i8(lines.next(), "path_taper_x");
+        let path_taper_y = keyed_i8(lines.next(), "path_taper_y");
+        let path_skew = keyed_i8(lines.next(), "path_skew");
+        let path_radius_offset = keyed_i8(lines.next(), "path_radius_offset");
+        let path_revolutions = keyed_u16(lines.next(), "path_revolutions") as u8;
+        let hollow = keyed_u16(lines.next(), "hollow");
+        let bottom_cap = keyed_string(lines.next(), "bottom_cap");
+        let size_bits = keyed_hex3(lines.next(), "size");
+        assert_eq!(lines.next(), Some("lod 16"));
+        let layer_count = keyed_u32(lines.next(), "layer_count");
+        let layer_vertex_count = keyed_u32(lines.next(), "layer_vertex_count");
+        let has_centre = lines.next() == Some("has_centre true");
+        let outer_vertex_count = keyed_u32(lines.next(), "outer_vertex_count");
+        let hollow_vertex_count = keyed_u32(lines.next(), "hollow_vertex_count");
+        let angles = keyed_hex_list(lines.next(), "angles");
+        let turns = keyed_hex_list(lines.next(), "turns");
+        let twists = keyed_hex_list(lines.next(), "twists");
+        let vertex_count = keyed_u32(lines.next(), "vertex_count") as usize;
+        assert_eq!(lines.next(), Some("vertices"));
+        let mut vertices = Vec::new();
+        for _ in 0..vertex_count {
+            let line = lines.next().expect("vertex");
+            let mut parts = line.split(' ');
+            vertices.push([
+                hex_u32(parts.next().expect("x")),
+                hex_u32(parts.next().expect("y")),
+                hex_u32(parts.next().expect("z")),
+            ]);
+            assert!(parts.next().is_none());
+        }
+        let face_count = keyed_u32(lines.next(), "face_count") as usize;
+        assert_eq!(lines.next(), Some("faces"));
+        let mut faces = Vec::new();
+        for _ in 0..face_count {
+            let line = lines.next().expect("face");
+            let mut parts = line.split(' ');
+            faces.push([
+                parts.next().expect("v1").parse().expect("v1"),
+                parts.next().expect("v2").parse().expect("v2"),
+                parts.next().expect("v3").parse().expect("v3"),
+            ]);
+            assert!(parts.next().is_none());
+        }
+        let digest = keyed_string(lines.next(), "digest");
+        assert_eq!(lines.next(), Some("byte_order little-endian"));
+        SweepCase {
+            name: name.to_owned(),
+            profile_begin,
+            profile_end,
+            path_begin,
+            path_end,
+            profile_curve,
+            path_curve,
+            path_scale_x,
+            path_scale_y,
+            path_shear_x,
+            path_shear_y,
+            path_twist,
+            path_twist_begin,
+            path_taper_x,
+            path_taper_y,
+            path_skew,
+            path_radius_offset,
+            path_revolutions,
+            hollow,
+            bottom_cap,
+            size_bits,
+            layer_count,
+            layer_vertex_count,
+            has_centre,
+            outer_vertex_count,
+            hollow_vertex_count,
+            angles,
+            turns,
+            twists,
+            vertices,
+            faces,
+            digest,
+        }
+    }
+
+    fn keyed_i8(line: Option<&str>, key: &str) -> i8 {
+        keyed_string(line, key).parse().expect(key)
+    }
+
+    #[test]
     fn hollow_and_cut_seams_match_the_pinned_profiles() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/jolt-file/hollow/extrude.txt");
@@ -1765,6 +2256,12 @@ mod tests {
                 profile_curve: fixture.profile_curve,
                 path_curve: fixture.path_curve,
                 profile_hollow: fixture.hollow,
+                path_scale_x: 100,
+                path_scale_y: 100,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
                 size,
                 lod: LOD_MEDIUM as f32,
             })
@@ -1779,6 +2276,15 @@ mod tests {
                 path_curve: fixture.path_curve,
                 path_scale_x: fixture.path_scale_x,
                 path_scale_y: fixture.path_scale_y,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_skew: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
                 profile_hollow: fixture.hollow,
                 size,
                 lod: LOD_MEDIUM as f32,
@@ -1959,6 +2465,15 @@ mod tests {
             path_curve: PATH_CURVE1,
             path_scale_x: 100,
             path_scale_y: 150,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
             profile_hollow: 0,
             size: [2.0, 3.0, 4.0],
             lod: LOD_MEDIUM as f32,
@@ -1995,6 +2510,15 @@ mod tests {
             path_curve: fixture.path_curve,
             path_scale_x: fixture.path_scale_x,
             path_scale_y: fixture.path_scale_y,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
             profile_hollow: fixture.hollow,
             size: [
                 f32::from_bits(fixture.size_bits[0]),
@@ -2182,6 +2706,12 @@ mod tests {
             profile_curve,
             path_curve: PATH_STRAIGHT,
             profile_hollow: 0,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
             size: [2.0, 3.0, 4.0],
             lod: LOD_MEDIUM as f32,
         }
@@ -2212,6 +2742,12 @@ mod tests {
             profile_curve: fixture.profile_curve,
             path_curve: fixture.path_curve,
             profile_hollow: fixture.hollow,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
             size: [
                 f32::from_bits(fixture.size_bits[0]),
                 f32::from_bits(fixture.size_bits[1]),

@@ -36,6 +36,7 @@ rings
 straight
 circular
 hollow
+sweep
 crossing
 vehicle
 console

@@ -587,6 +587,320 @@ static class RingsOracle
         text.Append("byte_order little-endian\n");
     }
 
+    internal static string CaptureSweep()
+    {
+        string first = ReadSweep();
+        string second = ReadSweep();
+        if (first != second)
+            throw new InvalidOperationException("parameter sweep differed between two reads");
+        return first;
+    }
+
+    static string ReadSweep()
+    {
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("method TryGetPrimProfileRings\n");
+        text.Append("source Meshmerizer.cs 786-814\n");
+        text.Append("source_extrude Meshmerizer.cs 821-947\n");
+        text.Append("source_profile PrimMesher.cs 608\n");
+        text.Append("source_angles PrimMesher.cs 503\n");
+        text.Append("source_path PrimMesher.cs 1240\n");
+        text.Append("source_create PrimMesher.cs 1263\n");
+        text.Append("source_mesh PrimMesher.cs 1453\n");
+        text.Append("source_extrude_fn PrimMesher.cs 1703\n");
+        text.Append("path mixed\n");
+        text.Append("winding v1 v2 v3\n");
+        text.Append("bottom_cap per-case\n");
+        text.Append("cases 9\n");
+        AppendSweep(text, "taper-box", SweepTaperBox());
+        AppendSweep(text, "twist-box", SweepTwistBox());
+        AppendSweep(text, "shear-box", SweepShearBox());
+        AppendSweep(text, "path-cut-box", SweepPathCutBox());
+        AppendSweep(text, "skew-torus", SweepSkewTorus());
+        AppendSweep(text, "radius-torus", SweepRadiusTorus());
+        AppendSweep(text, "turn-torus", SweepTurnTorus());
+        AppendSweep(text, "twist-torus", SweepTwistTorus());
+        AppendSweep(text, "shear-torus", SweepShearTorus());
+        return text.ToString();
+    }
+
+    static PrimitiveBaseShape SweepTaperBox()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.PathScaleX = 50;
+        shape.PathScaleY = 150;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepTwistBox()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.PathTwist = 100;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepShearBox()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.PathShearX = 40;
+        shape.PathShearY = 216;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepPathCutBox()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.PathBegin = 12500;
+        shape.PathEnd = 12500;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepSkewTorus()
+    {
+        PrimitiveBaseShape shape = CircularTorus();
+        shape.PathSkew = 40;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepRadiusTorus()
+    {
+        PrimitiveBaseShape shape = CircularTorus();
+        shape.PathRadiusOffset = 40;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepTurnTorus()
+    {
+        PrimitiveBaseShape shape = CircularTorus();
+        shape.PathRevolutions = 66;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepTwistTorus()
+    {
+        PrimitiveBaseShape shape = CircularTorus();
+        shape.PathTwist = 50;
+        return shape;
+    }
+
+    static PrimitiveBaseShape SweepShearTorus()
+    {
+        PrimitiveBaseShape shape = CircularTorus();
+        shape.PathShearY = 40;
+        return shape;
+    }
+
+    static void AppendSweep(StringBuilder text, string name, PrimitiveBaseShape shape)
+    {
+        RequireSweep(name, shape);
+        Vector3 size = new Vector3(2f, 3f, 4f);
+        const float lod = (float)LevelOfDetail.Medium;
+        var mesher = new Meshmerizer();
+        if (!mesher.TryGetPrimProfileRings(name, shape, size, lod, out PrimProfileRings rings))
+            throw new InvalidOperationException(name + " rings failed");
+        PrimMesh mesh = ExtrudePinned(mesher, name, shape, lod);
+        mesh.Scale(size.X, size.Y, size.Z);
+        if (mesh.coords.Count != rings.Vertices.Count)
+            throw new InvalidOperationException(name + " vertex count differs");
+        for (int i = 0; i < mesh.coords.Count; i++)
+        {
+            Coord coord = mesh.coords[i];
+            Vector3 vertex = rings.Vertices[i];
+            if (Bits(coord.X) != Bits(vertex.X) || Bits(coord.Y) != Bits(vertex.Y) || Bits(coord.Z) != Bits(vertex.Z))
+                throw new InvalidOperationException(name + " vertex differs");
+        }
+
+        text.Append("case ").Append(name).Append('\n');
+        Line(text, "profile_begin", shape.ProfileBegin.ToString(CultureInfo.InvariantCulture));
+        Line(text, "profile_end", shape.ProfileEnd.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_begin", shape.PathBegin.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_end", shape.PathEnd.ToString(CultureInfo.InvariantCulture));
+        Line(text, "profile_curve", shape.ProfileCurve.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_curve", shape.PathCurve.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_scale_x", shape.PathScaleX.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_scale_y", shape.PathScaleY.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_shear_x", shape.PathShearX.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_shear_y", shape.PathShearY.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_twist", shape.PathTwist.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_twist_begin", shape.PathTwistBegin.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_taper_x", shape.PathTaperX.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_taper_y", shape.PathTaperY.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_skew", shape.PathSkew.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_radius_offset", shape.PathRadiusOffset.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_revolutions", shape.PathRevolutions.ToString(CultureInfo.InvariantCulture));
+        Line(text, "hollow", shape.ProfileHollow.ToString(CultureInfo.InvariantCulture));
+        text.Append("bottom_cap ").Append(SweepBottomCap(shape)).Append('\n');
+        text.Append("size ").Append(Hex(size.X)).Append(' ').Append(Hex(size.Y)).Append(' ').Append(Hex(size.Z)).Append('\n');
+        text.Append("lod 16\n");
+        Line(text, "layer_count", rings.LayerCount.ToString(CultureInfo.InvariantCulture));
+        Line(text, "layer_vertex_count", rings.LayerVertexCount.ToString(CultureInfo.InvariantCulture));
+        text.Append("has_centre ").Append(rings.HasCentreVertex ? "true" : "false").Append('\n');
+        Line(text, "outer_vertex_count", rings.OuterVertexCount.ToString(CultureInfo.InvariantCulture));
+        Line(text, "hollow_vertex_count", rings.HollowVertexCount.ToString(CultureInfo.InvariantCulture));
+        text.Append("angles");
+        for (int i = 0; i < rings.ProfileAngles.Count; i++)
+            text.Append(' ').Append(Hex(rings.ProfileAngles[i]));
+        text.Append('\n');
+        text.Append("turns");
+        for (int i = 0; i < rings.LayerTurns.Count; i++)
+            text.Append(' ').Append(Hex(rings.LayerTurns[i]));
+        text.Append('\n');
+        text.Append("twists");
+        for (int i = 0; i < rings.LayerTwists.Count; i++)
+            text.Append(' ').Append(Hex(rings.LayerTwists[i]));
+        text.Append('\n');
+        Line(text, "vertex_count", rings.Vertices.Count.ToString(CultureInfo.InvariantCulture));
+        text.Append("vertices\n");
+        for (int i = 0; i < rings.Vertices.Count; i++)
+        {
+            Vector3 vertex = rings.Vertices[i];
+            text.Append(Hex(vertex.X)).Append(' ').Append(Hex(vertex.Y)).Append(' ').Append(Hex(vertex.Z)).Append('\n');
+        }
+        Line(text, "face_count", mesh.faces.Count.ToString(CultureInfo.InvariantCulture));
+        text.Append("faces\n");
+        for (int i = 0; i < mesh.faces.Count; i++)
+        {
+            Face face = mesh.faces[i];
+            text.Append(face.v1.ToString(CultureInfo.InvariantCulture));
+            text.Append(' ').Append(face.v2.ToString(CultureInfo.InvariantCulture));
+            text.Append(' ').Append(face.v3.ToString(CultureInfo.InvariantCulture));
+            text.Append('\n');
+        }
+        text.Append("digest ").Append(Digest(rings, mesh)).Append('\n');
+        text.Append("byte_order little-endian\n");
+    }
+
+    /// <summary>
+    /// The straight arm always flips the first layer. A circular path flips
+    /// for a path cut, taper, skew, twist or radius offset. Shear and
+    /// revolutions do not.
+    /// </summary>
+    static string SweepBottomCap(PrimitiveBaseShape shape)
+    {
+        if (shape.PathCurve == (byte)Extrusion.Straight || shape.PathCurve == (byte)Extrusion.Flexible)
+            return "flip v1 with v3";
+        int twistBegin = shape.PathTwistBegin * 36 / 10;
+        int twistEnd = shape.PathTwist * 36 / 10;
+        bool flip = shape.PathBegin != 0 || shape.PathEnd != 0
+            || shape.PathTaperX != 0 || shape.PathTaperY != 0
+            || shape.PathSkew != 0
+            || twistEnd != twistBegin
+            || shape.PathRadiusOffset != 0;
+        return flip ? "flip v1 with v3" : "none";
+    }
+
+    static void RequireSweep(string name, PrimitiveBaseShape shape)
+    {
+        if (shape.ProfileHollow != 0)
+            throw new InvalidOperationException(name + " hollow");
+        if (shape.ProfileBegin != 0 || shape.ProfileEnd != 0)
+            throw new InvalidOperationException(name + " profile cut");
+        switch (name)
+        {
+            case "taper-box":
+                RequireStraightBox(name, shape);
+                if (shape.PathScaleX != 50 || shape.PathScaleY != 150)
+                    throw new InvalidOperationException(name + " path scale");
+                RequireTwistShearSkew(name, shape, true);
+                break;
+            case "twist-box":
+                RequireStraightBox(name, shape);
+                if (shape.PathTwist != 100 || shape.PathTwistBegin != 0)
+                    throw new InvalidOperationException(name + " twist");
+                if (shape.PathScaleX != 100 || shape.PathScaleY != 100)
+                    throw new InvalidOperationException(name + " path scale");
+                if (shape.PathShearX != 0 || shape.PathShearY != 0 || shape.PathBegin != 0 || shape.PathEnd != 0)
+                    throw new InvalidOperationException(name + " shear or cut");
+                break;
+            case "shear-box":
+                RequireStraightBox(name, shape);
+                if (shape.PathShearX != 40 || shape.PathShearY != 216)
+                    throw new InvalidOperationException(name + " shear");
+                if (shape.PathScaleX != 100 || shape.PathScaleY != 100 || shape.PathTwist != 0)
+                    throw new InvalidOperationException(name + " scale or twist");
+                break;
+            case "path-cut-box":
+                RequireStraightBox(name, shape);
+                if (shape.PathBegin != 12500 || shape.PathEnd != 12500)
+                    throw new InvalidOperationException(name + " path cut");
+                if (shape.PathScaleX != 100 || shape.PathScaleY != 100 || shape.PathTwist != 0)
+                    throw new InvalidOperationException(name + " scale or twist");
+                if (shape.PathShearX != 0 || shape.PathShearY != 0)
+                    throw new InvalidOperationException(name + " shear");
+                break;
+            case "skew-torus":
+                RequireTorus(name, shape);
+                if (shape.PathSkew != 40)
+                    throw new InvalidOperationException(name + " skew");
+                if (shape.PathTwist != 0 || shape.PathRadiusOffset != 0 || shape.PathRevolutions != 0 || shape.PathShearY != 0)
+                    throw new InvalidOperationException(name + " other path field");
+                break;
+            case "radius-torus":
+                RequireTorus(name, shape);
+                if (shape.PathRadiusOffset != 40)
+                    throw new InvalidOperationException(name + " radius");
+                if (shape.PathSkew != 0 || shape.PathTwist != 0 || shape.PathRevolutions != 0)
+                    throw new InvalidOperationException(name + " other path field");
+                break;
+            case "turn-torus":
+                RequireTorus(name, shape);
+                if (shape.PathRevolutions != 66)
+                    throw new InvalidOperationException(name + " revolutions");
+                if (shape.PathSkew != 0 || shape.PathTwist != 0 || shape.PathRadiusOffset != 0 || shape.PathShearY != 0)
+                    throw new InvalidOperationException(name + " other path field");
+                break;
+            case "twist-torus":
+                RequireTorus(name, shape);
+                if (shape.PathTwist != 50 || shape.PathTwistBegin != 0)
+                    throw new InvalidOperationException(name + " twist");
+                if (shape.PathSkew != 0 || shape.PathRadiusOffset != 0 || shape.PathRevolutions != 0)
+                    throw new InvalidOperationException(name + " other path field");
+                break;
+            case "shear-torus":
+                RequireTorus(name, shape);
+                if (shape.PathShearY != 40 || shape.PathShearX != 0)
+                    throw new InvalidOperationException(name + " shear");
+                if (shape.PathSkew != 0 || shape.PathTwist != 0 || shape.PathRevolutions != 0 || shape.PathRadiusOffset != 0)
+                    throw new InvalidOperationException(name + " other path field");
+                break;
+            default:
+                throw new InvalidOperationException(name + " is not a sweep case");
+        }
+    }
+
+    static void RequireStraightBox(string name, PrimitiveBaseShape shape)
+    {
+        if (shape.PathCurve != (byte)Extrusion.Straight || shape.ProfileCurve != (byte)ProfileShape.Square)
+            throw new InvalidOperationException(name + " profile");
+        if (shape.PathTaperX != 0 || shape.PathTaperY != 0 || shape.PathSkew != 0 || shape.PathRadiusOffset != 0)
+            throw new InvalidOperationException(name + " circular field");
+        if (shape.PathRevolutions != 0)
+            throw new InvalidOperationException(name + " revolutions");
+    }
+
+    static void RequireTorus(string name, PrimitiveBaseShape shape)
+    {
+        if (shape.PathCurve != (byte)Extrusion.Curve1 || shape.ProfileCurve != (byte)ProfileShape.Circle)
+            throw new InvalidOperationException(name + " profile");
+        if (shape.PathScaleX != 100 || shape.PathScaleY != 150)
+            throw new InvalidOperationException(name + " path scale");
+        if (shape.PathBegin != 0 || shape.PathEnd != 0)
+            throw new InvalidOperationException(name + " path cut");
+        if (shape.PathTaperX != 0 || shape.PathTaperY != 0)
+            throw new InvalidOperationException(name + " taper");
+    }
+
+    static void RequireTwistShearSkew(string name, PrimitiveBaseShape shape, bool scalesDiffer)
+    {
+        if (!scalesDiffer && (shape.PathScaleX != 100 || shape.PathScaleY != 100))
+            throw new InvalidOperationException(name + " path scale");
+        if (shape.PathShearX != 0 || shape.PathShearY != 0 || shape.PathTwist != 0 || shape.PathTwistBegin != 0)
+            throw new InvalidOperationException(name + " shear or twist");
+        if (shape.PathBegin != 0 || shape.PathEnd != 0 || shape.PathSkew != 0)
+            throw new InvalidOperationException(name + " cut or skew");
+    }
+
     /// <summary>
     /// Calls private ExtrudePrimShape and reads the out PrimMesh.
     /// </summary>
