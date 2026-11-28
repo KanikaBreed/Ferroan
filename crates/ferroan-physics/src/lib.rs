@@ -20,6 +20,7 @@
 //! A successful contact is delivered or held, and a sound is the absolute
 //! speed past 0.2 m/s. P3.11a decodes a mesh asset. Triangles come from the
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
+//! P3.27 records the twelve `jolt` command names, capacity text and metrics
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -29,6 +30,7 @@
 mod analytic;
 mod character;
 mod collision;
+mod console_cmds;
 mod dilation;
 mod gravity;
 mod jolt_config;
@@ -55,6 +57,7 @@ pub use collision::{
     Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
 };
+pub use console_cmds::{READ_ONLY_COMMANDS, jolt_console_text};
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,

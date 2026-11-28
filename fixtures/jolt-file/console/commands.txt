@@ -1,0 +1,175 @@
+format 1
+simulated false
+native unloaded
+clock injected
+masked rss process-threads
+body_queries not_called
+case register 590
+module Physics
+shared false
+command jolt
+adds 1
+usage jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+description Jolt physics diagnostics for the current region: capacity and step metrics, terrain and ray probes, avatar, sit, vehicle and reload status. None of them changes the region.
+name capacity
+name metrics
+name terraintest
+name probe
+name heights
+name avatarstatus
+name charframe
+name sitstatus
+name sensortest
+name raytest
+name reloadcheck
+name vehiclestatus
+case capacity-quiet 1380
+[JOLT SCENE] capacity for 'North':
+  bodies            live=4 active=2 MaxBodies=1024 refused=0
+  caps              MaxBodyPairs=8 MaxContactConstraints=16
+  update errors     last=None steps: BodyPairCacheFull=0 ManifoldCacheFull=0 ContactConstraintsFull=0
+  characters        1
+  contact ring      capacity=64 dropped=0 (cumulative)
+  job pools         JobPools=1 threadsPerPool=2 (ThreadCount 2; process-wide); automatic: each pool's share of the processors less one, at most 4 per pool
+  pools in use      1, as [Jolt] JobPools asks
+  this region       pool=0 waits=0 waitMs total=0.0 max=0.0; pool peakInside=1
+  pool handoff      default lock ([Jolt] JobPoolFairHandoff = false)
+  region lock       waits=0 waitMs total=0.0 max=0.0 (steps that waited for this region's own lock, cumulative)
+  last interval     none finished yet (one closes about every 30 s)
+  rejected non-finite  0
+  script ray casts  made=0 refused=0 cutShort=0 ms total=0.0 ([Jolt] RayCastBudgetMs)
+  other ray casts   made=0 refused=0 cutShort=0 ms total=0.0 ([Jolt] RayCastSimulatorBudgetMs: rez placement, landing, YEngine llCastRay)
+  ray casts, both   made=0 refused=0 cutShort=0 ms total=0.0 most in one heartbeat=0.00
+  scene buffers     bodies=32 (overflowed 0 steps) characters=8 (full 0 steps) contacts=16 (overflowed 1 steps)
+  physics steps     one per heartbeat ([Jolt] PhysicsStepRate = 0)
+case capacity-busy 1608
+[JOLT SCENE] capacity for 'North':
+  bodies            live=10 active=7 MaxBodies=1024 refused=3
+  caps              MaxBodyPairs=4096 MaxContactConstraints=2048
+  update errors     last=ManifoldCacheFull, ContactConstraintsFull steps: BodyPairCacheFull=0 ManifoldCacheFull=2 ContactConstraintsFull=5
+  characters        2
+  contact ring      capacity=128 dropped=9 (cumulative)
+  job pools         JobPools=1 threadsPerPool=4 (ThreadCount 8; process-wide); set by [Jolt] ThreadCount = 8, all pools together
+  pools in use      1 of the 4 [Jolt] JobPools asks for: the loaded joltc (a build this module has no record of) is not safe for more than one job pool: CharacterVirtual's scratch calls share one process-wide allocator, and two physics updates at once would stop the process
+  this region       pool=0 waits=6 waitMs total=12.5 max=4.5; pool peakInside=1
+  pool handoff      first come, first served ([Jolt] JobPoolFairHandoff = true)
+  region lock       waits=2 waitMs total=1.5 max=1.0 (steps that waited for this region's own lock, cumulative)
+  last interval     fixed-interval
+  rejected non-finite  3
+  script ray casts  made=4 refused=1 cutShort=0 ms total=1.5 ([Jolt] RayCastBudgetMs)
+  other ray casts   made=2 refused=0 cutShort=1 ms total=0.5 ([Jolt] RayCastSimulatorBudgetMs: rez placement, landing, YEngine llCastRay)
+  ray casts, both   made=6 refused=1 cutShort=1 ms total=2.0 most in one heartbeat=1.25
+  scene buffers     bodies=32 (overflowed 8 steps) characters=8 (full 2 steps) contacts=16 (overflowed 1 steps)
+  physics steps     45 Hz, 16 taken; heartbeats capped at 16 steps: 1
+case capacity-deterministic 1345
+[JOLT SCENE] capacity for 'North':
+  bodies            live=4 active=2 MaxBodies=1024 refused=0
+  caps              MaxBodyPairs=8 MaxContactConstraints=16
+  update errors     last=None steps: BodyPairCacheFull=0 ManifoldCacheFull=0 ContactConstraintsFull=0
+  characters        1
+  contact ring      capacity=64 dropped=0 (cumulative)
+  job pools         JobPools=1 threadsPerPool=1 (ThreadCount 1; process-wide); one thread, [Jolt] DeterministicMode
+  pools in use      1, as [Jolt] JobPools asks
+  this region       pool=0 waits=0 waitMs total=0.0 max=0.0; pool peakInside=1
+  pool handoff      default lock ([Jolt] JobPoolFairHandoff = false)
+  region lock       waits=0 waitMs total=0.0 max=0.0 (steps that waited for this region's own lock, cumulative)
+  last interval     none finished yet (one closes about every 30 s)
+  rejected non-finite  0
+  script ray casts  made=0 refused=0 cutShort=0 ms total=0.0 ([Jolt] RayCastBudgetMs)
+  other ray casts   made=0 refused=0 cutShort=0 ms total=0.0 ([Jolt] RayCastSimulatorBudgetMs: rez placement, landing, YEngine llCastRay)
+  ray casts, both   made=0 refused=0 cutShort=0 ms total=0.0 most in one heartbeat=0.00
+  scene buffers     bodies=32 (overflowed 1 steps) characters=8 (full 0 steps) contacts=16 (overflowed 1 steps)
+  physics steps     11.5 Hz, 0 taken; heartbeats capped at 16 steps: 0
+case warning-none 4
+null
+case warning-contact 111
+[JOLT SCENE] North: collisions dropped (ContactConstraintsFull x37 in 10s) - raise [Jolt] MaxContactConstraints
+case warning-manifold-refused 224
+[JOLT SCENE] North: collisions dropped (ManifoldCacheFull x2 in 10s) - raise [Jolt] MaxBodyPairs, MaxContactConstraints; bodies refused (MaxBodies 1024 reached x3 in 10s; those prims have no physics) - raise [Jolt] MaxBodies
+case warning-refused 123
+[JOLT SCENE] North: bodies refused (MaxBodies 1024 reached x3 in 10s; those prims have no physics) - raise [Jolt] MaxBodies
+case warning-all-flags 168
+[JOLT SCENE] North: collisions dropped (ContactConstraintsFull x4, BodyPairCacheFull x5, ManifoldCacheFull x6 in 10s) - raise [Jolt] MaxContactConstraints, MaxBodyPairs
+case gate-under 4
+null
+case gate-edge 4
+null
+case gate-over 148
+[JOLT SCENE] North: waited 50 ms of 200 ms frame time (25%) for Jolt job pool 1 of 2 (one physics update at a time per pool) - raise [Jolt] JobPools
+case gate-no-frame 4
+null
+case threads-automatic 75
+automatic: each pool's share of the processors less one, at most 4 per pool
+case threads-set 49
+set by [Jolt] ThreadCount = 8, all pools together
+case threads-deterministic 36
+one thread, [Jolt] DeterministicMode
+case pools-startup-one 158
+1 pool x 2 worker threads (automatic: each pool's share of the processors less one, at most 4 per pool); one physics update at a time per pool (process-wide).
+case pools-startup-many 158
+3 pools x 1 worker thread (automatic: each pool's share of the processors less one, at most 4 per pool); one physics update at a time per pool (process-wide).
+case pools-in-use 26
+1, as [Jolt] JobPools asks
+case pools-limited 254
+1 of the 4 [Jolt] JobPools asks for: the loaded joltc (a build this module has no record of) is not safe for more than one job pool: CharacterVirtual's scratch calls share one process-wide allocator, and two physics updates at once would stop the process
+case pool-limit-one 4
+null
+case pool-limit-four 396
+[Jolt] JobPools = 4, but the module runs ONE job pool: the loaded joltc (a build this module has no record of) is not safe for more than one job pool: CharacterVirtual's scratch calls share one process-wide allocator, and two physics updates at once would stop the process. Regions take turns on that pool. More than one pool needs character calls that take an allocator; set [Jolt] JobPools = 1.
+case pool-limit-clamp 397
+[Jolt] JobPools = 64, but the module runs ONE job pool: the loaded joltc (a build this module has no record of) is not safe for more than one job pool: CharacterVirtual's scratch calls share one process-wide allocator, and two physics updates at once would stop the process. Regions take turns on that pool. More than one pool needs character calls that take an allocator; set [Jolt] JobPools = 1.
+case pool-limit-unset 4
+null
+case metrics-before 266
+[JOLT SCENE] --- region 'North' ---
+[JOLT METRICS] process RSS=# MB, threads=#, regions=0 | whole-process step-sum~0.00ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)
+[JOLT METRICS] no interval has finished yet (one closes about every 30 s)
+case metrics-init 88
+[JOLT METRICS] region 'North': backend-init RSS delta = 2.0 MB; process threads now = #.
+case metrics-after 516
+[JOLT SCENE] --- region 'North' ---
+[JOLT METRICS] process RSS=# MB, threads=#, regions=1 | North: step~2.50ms (last 2.50), active=4, initRSSd=2.0MB, steps=1 | whole-process step-sum~2.50ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)
+[JOLT METRICS] last 30.0s | North: heartbeats=1, heartbeat max=2.50ms, step max=1.50ms, pool waits=2 total=4.0ms max=3.25ms held by South, lock waits=1 total=0.5ms max=0.50ms, heartbeat gap max=12.0ms (frame 90.0ms), ray casts refused script=7 simulator=8
+case charframe-default 214
+until 231
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~20s (until step 231). Walk/jump now; trace goes to the log at Debug.
+case charframe-one 211
+until 12
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~1s (until step 12). Walk/jump now; trace goes to the log at Debug.
+case charframe-bad 214
+until 225
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~20s (until step 225). Walk/jump now; trace goes to the log at Debug.
+case charframe-zero 209
+until 7
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~0s (until step 7). Walk/jump now; trace goes to the log at Debug.
+case charframe-negative 212
+until 45
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~-5s (until step 45). Walk/jump now; trace goes to the log at Debug.
+case usage-unknown 213
+[JOLT SCENE] --- region 'North' ---
+Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
+case no-backend 24
+[JOLT SCENE] no backend.
+case wrong-scene 0
+
+digest 34F0203DE7F3F51BFF8E6F8E7F0DCC6F01300B534E00BFC3406AF1F49056E3DC

@@ -428,7 +428,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q198 | P3.78: Explicit sit target | READY after Q173 and Q147 |
 | Q199 | P3.79: Stand, failure and the wide-top sit | READY after Q198 |
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
-| Q175 | P3.27: `jolt` console commands | READY after Q100a |
+| Q175 | P3.27: `jolt` console commands | DONE (this PR) |
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
 | Q178 | P3.58: `PhysicsEnabled` off | READY after Q115 |
 | Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |
