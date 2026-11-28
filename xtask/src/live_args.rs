@@ -79,13 +79,46 @@ impl RunSpec {
     pub(crate) fn rust_auth(&self) -> bool {
         self.rust_services.iter().any(|service| service == "auth")
     }
+
+    /// True when this grid run serves grid-user rows from `ferroan-robust`.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_griduser(&self) -> bool {
+        self.rust_services
+            .iter()
+            .any(|service| service == "griduser")
+    }
+
+    /// True when this grid run serves agent preferences from `ferroan-robust`.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_agentprefs(&self) -> bool {
+        self.rust_services
+            .iter()
+            .any(|service| service == "agentprefs")
+    }
+
+    /// True when this grid run was asked to serve presence from `ferroan-robust`.
+    ///
+    /// On SQLite the harness leaves presence in the C# process. MySQL and
+    /// PostgreSQL share the table, and login stays in C#.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_presence(&self) -> bool {
+        self.rust_services
+            .iter()
+            .any(|service| service == "presence")
+    }
 }
 
 pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> {
     for service in services {
-        if service != "assets" && service != "accounts" && service != "auth" {
+        if service != "assets"
+            && service != "accounts"
+            && service != "auth"
+            && service != "griduser"
+            && service != "presence"
+            && service != "agentprefs"
+        {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts and auth"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence and agentprefs"
             ));
         }
     }
@@ -292,6 +325,14 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
             Database::Pgsql => crate::fsasset_live::compare(crate::fsasset_live::FsassetDb::Pgsql),
         };
     }
+    if service == "presence" {
+        let db = match db {
+            Database::Sqlite => crate::form_compare::PresenceDb::Sqlite,
+            Database::Mysql => crate::form_compare::PresenceDb::Mysql,
+            Database::Pgsql => crate::form_compare::PresenceDb::Pgsql,
+        };
+        return crate::form_compare::compare_presence(db);
+    }
     if let Err(error) = db.require_ready() {
         return live::finish(Err(error));
     }
@@ -299,8 +340,10 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "assets" => crate::assets::compare(),
         "accounts" => crate::accounts::compare(),
         "auth" => crate::auth::compare(),
+        "griduser" => crate::form_compare::compare_griduser(),
+        "agentprefs" => crate::form_compare::compare_agentprefs(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts and auth; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, presence and agentprefs; {service} is not wired yet"
         ))),
     }
 }
@@ -319,6 +362,28 @@ fn fixture(kind: Fixture, path: &str) -> ExitCode {
         Fixture::Arrival => live::finish(crate::arrival_fixtures::generate(path)),
         Fixture::Trailing => live::finish(crate::trailing_fixtures::generate(path)),
     }
+}
+
+fn compare_alias(service: &str, rest: &[&str]) -> Result<Command, ParseFail> {
+    let flags = flags(rest)?;
+    if flags.running
+        || flags.region_ferroan
+        || flags.bind.is_some()
+        || flags.rust_services.is_some()
+        || flags.backend.is_some()
+        || flags.basic_physics
+    {
+        return Err(if flags.backend.is_some() {
+            ParseFail::Message("--backend is used with live assets".to_string())
+        } else {
+            ParseFail::Usage
+        });
+    }
+    Ok(Command::Compare {
+        service: service.to_string(),
+        db: flags.db,
+        backend: AssetBackend::Stock,
+    })
 }
 
 fn parse(args: &[&str]) -> Result<Command, ParseFail> {
@@ -419,6 +484,9 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
                 backend: AssetBackend::Stock,
             })
         }
+        ["griduser", rest @ ..] => compare_alias("griduser", rest),
+        ["presence", rest @ ..] => compare_alias("presence", rest),
+        ["agentprefs", rest @ ..] => compare_alias("agentprefs", rest),
         ["accounts", rest @ ..] => {
             let flags = flags(rest)?;
             if flags.running
@@ -727,6 +795,15 @@ mod tests {
         assert!(all.rust_assets() && all.rust_accounts() && all.rust_auth());
         assert!(require_known_services(&both.rust_services).is_ok());
         assert!(require_known_services(&all.rust_services).is_ok());
+        let griduser = run(&["run", "hop", "grid", "--rust", "griduser"]);
+        assert!(griduser.rust_griduser());
+        assert!(!griduser.rust_presence());
+        let prefs = run(&["run", "login", "grid", "--rust", "agentprefs"]);
+        assert!(prefs.rust_agentprefs());
+        let presence = run(&["run", "login", "grid", "--rust", "presence"]);
+        assert!(presence.rust_presence());
+        assert_eq!(presence.db, Database::Sqlite);
+        assert!(require_known_services(&griduser.rust_services).is_ok());
     }
 
     #[test]
@@ -783,6 +860,24 @@ mod tests {
             other => panic!("expected compare, got {other:?}"),
         }
         assert!(require_known_services(&["accounts".into()]).is_ok());
+        match parse(&["griduser"]).unwrap() {
+            Command::Compare { service, db, .. } => {
+                assert_eq!(service, "griduser");
+                assert_eq!(db, Database::Sqlite);
+            }
+            other => panic!("expected compare, got {other:?}"),
+        }
+        match parse(&["presence", "--db", "mysql"]).unwrap() {
+            Command::Compare { service, db, .. } => {
+                assert_eq!(service, "presence");
+                assert_eq!(db, Database::Mysql);
+            }
+            other => panic!("expected compare, got {other:?}"),
+        }
+        match parse(&["compare", "agentprefs"]).unwrap() {
+            Command::Compare { service, .. } => assert_eq!(service, "agentprefs"),
+            other => panic!("expected compare, got {other:?}"),
+        }
     }
 
     #[test]

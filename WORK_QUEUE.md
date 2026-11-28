@@ -298,7 +298,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q26c3 | P1.3c3: PostgreSQL Presence v4 with a two-way C# cross-read | DONE (this PR) |
 | Q26d | P1.3d: Presence service and `POST /presence` (HTTP login stays refused) | DONE (this PR) |
 | Q26e | P1.3e: agent preferences stores, service and `POST /agentprefs` | DONE (this PR) |
-| Q26f | P1.3f: `live compare` and `--rust` for GridUser, Presence and agent preferences | READY after Q26e |
+| Q26f | P1.3f: `live compare` and `--rust` for GridUser, Presence and agent preferences | DONE (this PR) |
 | Q27 | P1.4: avatars and baked textures | SPLIT into Q27a to Q27e (#167) |
 | Q27a | P1.4a: avatar stores on SQLite, MySQL and PostgreSQL, fixtures and cross-read | DONE (#174) |
 | Q27b | P1.4b: avatar service and `POST /avatar`, the codec and the preserve-and-replace rules | BLOCKED (split into Q27b1–Q27b2) |

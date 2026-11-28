@@ -367,7 +367,7 @@ pub(super) fn run(
             chat,
             &proc.log,
             true,
-            (&private, root, ferroan),
+            (&private, &private, root, ferroan),
             None,
             None,
         )?;

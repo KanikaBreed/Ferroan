@@ -118,6 +118,7 @@ mod dotnet_ci;
 mod ferrobot;
 mod ferrobot_build;
 mod fixture_oracle;
+mod form_compare;
 mod fsasset_live;
 mod grid;
 mod grid_smoke;
@@ -248,6 +249,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live assets --backend xasset --db mysql|pgsql
        cargo xtask live accounts [--db sqlite|mysql|pgsql]
        cargo xtask live auth [--db sqlite|mysql|pgsql]
+       cargo xtask live griduser
+       cargo xtask live presence [--db sqlite|mysql|pgsql]
+       cargo xtask live agentprefs
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client

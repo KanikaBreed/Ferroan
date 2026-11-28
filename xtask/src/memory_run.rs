@@ -136,12 +136,7 @@ pub(super) fn run(bulk: bool) -> Result<String, String> {
         robust_public,
         robust_private,
         &passwords,
-        ServiceUris {
-            asset: None,
-            account: None,
-            auth: None,
-            groups: None,
-        },
+        ServiceUris::local(),
         false,
     )
     .and_then(|mut robust| {
@@ -311,9 +306,11 @@ fn visit(
     meter.watch("region", server, region.listen_pid);
     thread::sleep(super::IDLE_SETTLE);
     meter.point("idle")?;
+    let probe = format!("http://{ADVERTISED}:{}", step.private_proxy);
     let mut harness = live::harness(
         &format!("http://{ADVERTISED}:{}/", step.public_proxy),
-        &format!("http://{ADVERTISED}:{}", step.private_proxy),
+        &probe,
+        &probe,
         step.estate,
         step.chat,
         &region.log,
@@ -385,6 +382,9 @@ fn start(
             asset_uri: None,
             account_uri: None,
             auth_uri: None,
+            griduser_uri: None,
+            agentprefs_uri: None,
+            presence_uri: None,
             metrics_port: None,
             parcel_seed: None,
             store,
