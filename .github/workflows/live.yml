@@ -282,6 +282,18 @@ jobs:
         run: cargo xtask live compare accounts
       - name: Compare C# and Ferroan authentication services
         run: cargo xtask live compare auth
+      - name: Compare C# and Ferroan grid-user services
+        run: cargo xtask live compare griduser
+      - name: Compare C# and Ferroan presence services
+        run: cargo xtask live compare presence
+      - name: Compare C# and Ferroan agent-preference services
+        run: cargo xtask live compare agentprefs
+      - name: Check a region change with the Rust grid-user service
+        run: cargo xtask live run hop grid --rust griduser
+      - name: Check login with the Rust agent-preference service
+        run: cargo xtask live run login grid --rust agentprefs
+      - name: Check login while presence stays in the C# process
+        run: cargo xtask live run login grid --rust presence
       - name: Check persistent mixed-grid login, relogin and cleanup
         run: cargo xtask live persistent-grid-check
       - name: Check the persistent Ferroan asset setup
