@@ -557,10 +557,12 @@ fn real_as_i32(value: f64) -> i32 {
 }
 
 fn string_as_i32(text: &str) -> i32 {
-    // StructuredData.cs OSDString.AsInteger, lines 1481-1487: TryParse, then
-    // Floor, else 0. A non-finite value is 0. Values outside Int32 take the
-    // ends; the C# cast of those doubles is unspecified.
-    let Ok(value) = text.trim().parse::<f64>() else {
+    // StructuredData.cs OSDString.AsInteger, lines 1481-1487: the default
+    // Double.TryParse, then Floor, else 0. The file oracle sets the invariant
+    // culture, whose thousands separator is a comma (`Program.cs` 23). A
+    // non-finite value is 0. Values outside Int32 take the ends; the C# cast
+    // of those doubles is unspecified.
+    let Some(value) = invariant_float(text) else {
         return 0;
     };
     if !value.is_finite() {
@@ -574,6 +576,73 @@ fn string_as_i32(text: &str) -> i32 {
         return i32::MIN;
     }
     floored as i32
+}
+
+/// Invariant `Double.TryParse`: `NumberStyles.Float | AllowThousands`.
+///
+/// Grouped digits use a comma. Every group after the first has three digits,
+/// and the first has one, two or three. The comma is only legal in the
+/// integer part.
+fn invariant_float(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let plain = strip_invariant_groups(trimmed)?;
+    plain.parse::<f64>().ok()
+}
+
+fn strip_invariant_groups(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut out = String::with_capacity(text.len());
+    if bytes[0] == b'+' || bytes[0] == b'-' {
+        out.push(bytes[0] as char);
+        index = 1;
+    }
+    let mut groups = Vec::new();
+    let mut current = 0usize;
+    let mut comma = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_digit() {
+            current += 1;
+            out.push(byte as char);
+            index += 1;
+            continue;
+        }
+        if byte == b',' {
+            if current == 0 {
+                return None;
+            }
+            comma = true;
+            groups.push(current);
+            current = 0;
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    if comma {
+        groups.push(current);
+        if groups.len() < 2 || groups[0] == 0 || groups[0] > 3 {
+            return None;
+        }
+        if groups[1..].iter().any(|group| *group != 3) {
+            return None;
+        }
+    }
+    if index < bytes.len() {
+        let rest = &text[index..];
+        if rest.as_bytes().contains(&b',') {
+            return None;
+        }
+        out.push_str(rest);
+    }
+    if out.is_empty() || out == "+" || out == "-" {
+        return None;
+    }
+    Some(out)
 }
 
 fn as_bool(value: &Llsd) -> bool {
@@ -665,6 +734,7 @@ mod tests {
         assert_ne!(tri("physics-mesh"), tri("medium-lod"));
         assert_ne!(tri("medium-lod"), tri("high-lod"));
         assert_eq!(tri("offset-string"), tri("offset-real"));
+        assert_eq!(tri("offset-grouped"), tri("offset-string"));
         assert_eq!(tri("offset-string"), tri("physics-shape"));
         assert_eq!(tri("high-lod"), tri("hull-zero"));
         assert_eq!(tri("physics-shape"), tri("bad-convex"));
@@ -793,6 +863,12 @@ mod tests {
         assert_eq!(super::as_i32(&Llsd::Real(f64::INFINITY)), i32::MAX);
         assert_eq!(super::as_i32(&Llsd::String("12".to_string())), 12);
         assert_eq!(super::as_i32(&Llsd::String("-1.2".to_string())), -2);
+        assert_eq!(super::as_i32(&Llsd::String(" 1,024 ".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("1,024.9".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("+1,024".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("-1,024.2".to_string())), -1025);
+        assert_eq!(super::as_i32(&Llsd::String("10,24".to_string())), 0);
+        assert_eq!(super::as_i32(&Llsd::String("1,024e0".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("nope".to_string())), 0);
         assert_eq!(super::as_i32(&Llsd::Integer(7)), 7);
         assert_eq!(super::as_i32(&Llsd::Boolean(true)), 1);

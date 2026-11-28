@@ -102,6 +102,8 @@ static class MeshOracle
         byte[] triangle = Compress(TriangleArray(1f));
         Case(text, "offset-string", size, OffsetEncoded(OSD.FromString("12"), triangle));
         Case(text, "offset-real", size, OffsetEncoded(OSD.FromReal(11.5), triangle));
+        // Invariant Double.TryParse accepts the thousands separator, then Floor.
+        Case(text, "offset-grouped", size, OffsetEncoded(OSD.FromString("1,024"), triangle));
         return text.ToString();
     }
 
@@ -240,8 +242,8 @@ static class MeshOracle
     static byte[] OffsetEncoded(OSD offset, byte[] payload)
     {
         int where = offset.AsInteger();
-        if (where != 12)
-            throw new InvalidOperationException("offset fixture did not land on 12");
+        if (where < 0)
+            throw new InvalidOperationException("offset fixture landed before the header");
         var header = new OSDMap();
         var block = new OSDMap();
         block["offset"] = offset;
