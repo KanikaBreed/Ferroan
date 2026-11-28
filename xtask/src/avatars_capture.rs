@@ -11,6 +11,8 @@
 //! the names are checked on the raw run.
 
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 use ferroan_bot::scenario::UNKNOWN_NAME_ID;
 use ferroan_capture::{Kind, Record, redact_records};
@@ -18,10 +20,13 @@ use ferroan_protocol::msgs::{
     AvatarAppearance, CoarseLocationUpdate, KillObject, ObjectUpdate, UUIDNameReply,
 };
 use ferroan_protocol::{IncomingPacket, Msg, PacketFlags, Writer, parse_packet, str_field};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// `PCode.Avatar`.
 const PCODE_AVATAR: u8 = 47;
+/// `ferroan_capture` file magic. The crate keeps the constant private.
+const CAPTURE_MAGIC: &[u8] = b"FERROCAP1";
 /// Collision plane and Z inside the 76-byte avatar block.
 const PLANE: std::ops::Range<usize> = 0..16;
 const Z: std::ops::Range<usize> = 24..28;
@@ -235,6 +240,172 @@ fn body<M: Msg>(message: &M) -> Vec<u8> {
     let mut writer = Writer::new();
     message.encode_body(&mut writer);
     writer.buf
+}
+
+/// Offset just after the last complete record once the estate owner's first
+/// `AvatarAppearance` is on disk. The caller starts the relog after this.
+pub(crate) fn first_login_split(path: &Path, owner: Uuid) -> Result<usize, String> {
+    let started = std::time::Instant::now();
+    loop {
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let found = owner_appearances(&bytes, owner)?;
+                if found.is_some_and(|messages| !messages.is_empty()) {
+                    // The appearance is on disk. Settle so the rest of that
+                    // login's datagrams land before the relog.
+                    thread::sleep(Duration::from_millis(300));
+                    let bytes = std::fs::read(path)
+                        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+                    return complete_end(&bytes);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("could not read {}: {error}", path.display()));
+            }
+        }
+        if started.elapsed() > Duration::from_secs(8) {
+            return Err(
+                "the first login wrote no AvatarAppearance for the estate owner".to_string(),
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Digest of the estate owner's `AvatarAppearance` packets.
+///
+/// `relog_at` is the split from [`first_login_split`]. The first packet after
+/// that offset has to carry the same body as the first packet before it.
+pub(crate) fn login_appearance_line(
+    path: &Path,
+    owner: Uuid,
+    relog_at: Option<usize>,
+) -> Result<String, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let records =
+        ferroan_capture::read_complete_prefix(&bytes).map_err(|error| error.to_string())?;
+    let all = owner_from_records(&records, owner)?;
+    if all.is_empty() {
+        return Err("the region sent no AvatarAppearance for the estate owner".to_string());
+    }
+    let Some(split) = relog_at else {
+        return Ok(format!(
+            "appearance: {} AvatarAppearance for {owner} {}",
+            all.len(),
+            appearance_digest(&all[0])
+        ));
+    };
+    let split = split.min(bytes.len());
+    let prefix_records = ferroan_capture::read_complete_prefix(&bytes[..split])
+        .map_err(|error| error.to_string())?;
+    let prefix = owner_from_records(&prefix_records, owner)?;
+    if prefix.is_empty() {
+        return Err("the first login wrote no AvatarAppearance for the estate owner".to_string());
+    }
+    if all.len() <= prefix.len() {
+        return Err(format!(
+            "relog added no AvatarAppearance (first login {}, capture {})",
+            prefix.len(),
+            all.len()
+        ));
+    }
+    let second = &all[prefix.len()];
+    if body(&prefix[0]) != body(second) {
+        return Err(format!(
+            "AvatarAppearance after relog differs\nfirst {}\nsecond {}",
+            appearance_digest(&prefix[0]),
+            appearance_digest(second)
+        ));
+    }
+    Ok(format!(
+        "appearance: {} AvatarAppearance for {owner} before relog, {} after, bodies match {}",
+        prefix.len(),
+        all.len() - prefix.len(),
+        appearance_digest(&prefix[0])
+    ))
+}
+
+fn owner_appearances(bytes: &[u8], owner: Uuid) -> Result<Option<Vec<AvatarAppearance>>, String> {
+    if bytes.len() < CAPTURE_MAGIC.len() {
+        return Ok(None);
+    }
+    if &bytes[..CAPTURE_MAGIC.len()] != CAPTURE_MAGIC {
+        return Err("capture magic is not FERROCAP1".to_string());
+    }
+    let records =
+        ferroan_capture::read_complete_prefix(bytes).map_err(|error| error.to_string())?;
+    Ok(Some(owner_from_records(&records, owner)?))
+}
+
+fn owner_from_records(
+    records: &[ferroan_capture::Record],
+    owner: Uuid,
+) -> Result<Vec<AvatarAppearance>, String> {
+    let mut found = Vec::new();
+    for packet in outgoing(records) {
+        if packet.id != AvatarAppearance::ID {
+            continue;
+        }
+        let message = packet
+            .decode::<AvatarAppearance>()
+            .map_err(|_| "an AvatarAppearance did not decode".to_string())?;
+        if message.sender.id == owner {
+            found.push(message);
+        }
+    }
+    Ok(found)
+}
+
+fn appearance_digest(message: &AvatarAppearance) -> String {
+    let encoded = body(message);
+    let hash = Sha256::digest(&encoded);
+    let hover = match message.appearance_hover.first() {
+        Some(block) => format!("{}", block.hover_height.z),
+        None => "none".to_string(),
+    };
+    let cof = match message.appearance_data.first() {
+        Some(block) => block.cof_version.to_string(),
+        None => "none".to_string(),
+    };
+    format!(
+        "sha256={hash:x} texture={} params={} hover={hover} appearance_data={} cof={cof} attachments={}",
+        message.object_data.texture_entry.len(),
+        message.visual_param.len(),
+        message.appearance_data.len(),
+        message.attachment_block.len()
+    )
+}
+
+/// End of the last complete record. A short tail stays in the first login.
+pub(crate) fn complete_end(bytes: &[u8]) -> Result<usize, String> {
+    if bytes.len() < CAPTURE_MAGIC.len() || &bytes[..CAPTURE_MAGIC.len()] != CAPTURE_MAGIC {
+        return Err("capture magic is not FERROCAP1".to_string());
+    }
+    let mut index = CAPTURE_MAGIC.len();
+    while bytes.len().saturating_sub(index) >= 13 {
+        let mut len_buf = [0u8; 4];
+        len_buf.copy_from_slice(&bytes[index + 9..index + 13]);
+        let len = u32::from_le_bytes(len_buf) as usize;
+        if len > ferroan_http::MAX_QUERY_BYTES {
+            return Err(format!(
+                "capture record exceeds http.query-bytes ({} bytes)",
+                ferroan_http::MAX_QUERY_BYTES
+            ));
+        }
+        let Some(end) = index
+            .checked_add(13)
+            .and_then(|start| start.checked_add(len))
+        else {
+            return Err("capture record length overflows".to_string());
+        };
+        if end > bytes.len() {
+            break;
+        }
+        index = end;
+    }
+    Ok(index)
 }
 
 /// A redacted update with the local id and Z masked. Z differs for two
@@ -493,6 +664,21 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fixture_owner_avatar_appearance_has_a_digest() {
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let line = login_appearance_line(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+            owner,
+            None,
+        )
+        .unwrap();
+        assert!(line.contains(&owner.to_string()));
+        assert!(line.contains("sha256="));
+        assert!(line.contains("texture="));
+        assert!(line.starts_with("appearance:"));
+    }
 
     /// The committed C# run: both bots' full updates and appearances, the
     /// kill of the second bot, and the minimap lists around its walk.

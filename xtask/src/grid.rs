@@ -311,6 +311,8 @@ struct ServiceUris<'a> {
     agentprefs: Option<&'a str>,
     /// Remote presence reads. Login stays on the in-process service.
     presence: Option<&'a str>,
+    /// Remote avatar service. Absent keeps the in-process connector.
+    avatar: Option<&'a str>,
 }
 
 impl<'a> ServiceUris<'a> {
@@ -323,6 +325,7 @@ impl<'a> ServiceUris<'a> {
             griduser: None,
             agentprefs: None,
             presence: None,
+            avatar: None,
         }
     }
 }
@@ -411,18 +414,51 @@ fn robust_ini(
             None,
         )
     };
+    // AvatarServicesConnector reads AvatarServerURI from [AvatarService].
+    // Login and the in-process account service both construct it from one
+    // IConfigSource. The ServiceList handler is omitted so C# does not open
+    // the avatar file. XBakes stays off.
+    let avatar_class = "OpenSim.Services.Connectors.dll:AvatarServicesConnector";
+    let local_avatar = "OpenSim.Services.AvatarService.dll:AvatarService";
+    let (avatar_connector, avatar_section, avatar_module) = if let Some(uri) = services.avatar {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!("[AvatarService]\n    AvatarServerURI = \"{uri}\"\n\n"),
+            avatar_class,
+        )
+    } else {
+        (
+            format!(
+                "    AvatarServiceConnector = \"{private_port}/OpenSim.Server.Handlers.dll:AvatarServiceConnector\"\n"
+            ),
+            "[AvatarService]\n    LocalServiceModule = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n\n"
+                .to_string(),
+            local_avatar,
+        )
+    };
     // LoginService.UserAccountService and the ServiceList connector are the
     // harness Robust loads of UserAccountService. The connector reads
     // UserAccountServerURI from [UserAccountService]. The account service's
     // GridUserService stays in process: it is a different class in the same
     // DLL. Login's GridUserService moves only when a grid-user URI is set.
+    // A remote account section still names AvatarService when that service is
+    // Rust: the connector ignores keys it does not read, and login reads the
+    // same class.
     let (account_connector, account_section, login_account, allow_set_password) = if let Some(uri) =
         services.account
     {
         service_uri(uri)?;
+        let remote_avatar = if services.avatar.is_some() {
+            format!("    AvatarService = \"{avatar_module}\"\n")
+        } else {
+            String::new()
+        };
         (
             String::new(),
-            format!("[UserAccountService]\n    UserAccountServerURI = \"{uri}\"\n\n"),
+            format!(
+                "[UserAccountService]\n    UserAccountServerURI = \"{uri}\"\n{remote_avatar}\n"
+            ),
             "OpenSim.Services.Connectors.dll:UserAccountServicesConnector",
             "\n    AllowSetPassword = true",
         )
@@ -438,7 +474,7 @@ fn robust_ini(
                  PresenceService = \"OpenSim.Services.PresenceService.dll:PresenceService\"\n    \
                  GridService = \"OpenSim.Services.GridService.dll:GridService\"\n    \
                  InventoryService = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
-                 AvatarService = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n    \
+                 AvatarService = \"{avatar_module}\"\n    \
                  GridUserService = \"OpenSim.Services.UserAccountService.dll:GridUserService\"\n    \
                  CreateDefaultAvatarEntries = true\n\n"
             ),
@@ -563,8 +599,7 @@ fn robust_ini(
 {asset_connector}    InventoryInConnector = "{private_port}/OpenSim.Server.Handlers.dll:XInventoryInConnector"
     GridServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:GridServiceConnector"
     GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
-{auth_connector}    AvatarServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:AvatarServiceConnector"
-    LLLoginServiceInConnector = "{public_port}/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector"
+{auth_connector}{avatar_connector}    LLLoginServiceInConnector = "{public_port}/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector"
 {presence_connector}{account_connector}{griduser_connector}{prefs_connector}    FriendsServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:FriendsServiceConnector"
     MapAddServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:MapAddServiceConnector"
     MapGetServiceConnector = "{public_port}/OpenSim.Server.Handlers.dll:MapGetServiceConnector"
@@ -584,10 +619,7 @@ fn robust_ini(
     StorageProvider = "OpenSim.Data.Null.dll"
     Region_Ferroan_Test = "DefaultRegion"
 
-{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}[AvatarService]
-    LocalServiceModule = "OpenSim.Services.AvatarService.dll:AvatarService"
-
-[FriendsService]
+{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}{avatar_section}[FriendsService]
     LocalServiceModule = "OpenSim.Services.FriendsService.dll:FriendsService"
 
 [MuteListService]
@@ -603,7 +635,7 @@ fn robust_ini(
     GridUserService = "{login_griduser}"
     AuthenticationService = "{login_auth}"
     InventoryService = "OpenSim.Services.InventoryService.dll:XInventoryService"
-    AvatarService = "OpenSim.Services.AvatarService.dll:AvatarService"
+    AvatarService = "{avatar_module}"
     PresenceService = "{login_presence}"
     GridService = "OpenSim.Services.GridService.dll:GridService"
     SimulationService = "OpenSim.Services.Connectors.dll:SimulationServiceConnector"
@@ -851,6 +883,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let rust_assets = spec.rust_assets();
     let rust_accounts = spec.rust_accounts();
     let rust_auth = spec.rust_auth();
+    let rust_avatar = spec.rust_avatar();
     let rust_griduser = spec.rust_griduser();
     let rust_agentprefs = spec.rust_agentprefs();
     let rust_presence = spec.rust_presence();
@@ -892,8 +925,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         None
     };
     let needs_region_metrics = ferroan || row.metrics_always;
-    let rust_services =
-        rust_assets || rust_accounts || rust_auth || rust_griduser || rust_agentprefs;
+    let rust_services = rust_assets
+        || rust_accounts
+        || rust_auth
+        || rust_griduser
+        || rust_agentprefs
+        || rust_avatar;
     let port_count = 6
         + usize::from(rust_services)
         + usize::from(needs_region_metrics)
@@ -971,7 +1008,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else {
         None
     };
-    let (asset_uri, account_uri, auth_uri, griduser_uri, agentprefs_uri) =
+    let (asset_uri, account_uri, auth_uri, griduser_uri, agentprefs_uri, avatar_uri) =
         if let Some(port) = rust_port {
             let uri = format!("http://127.0.0.1:{port}");
             let asset_database = if rust_assets {
@@ -1021,8 +1058,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             } else {
                 None
             };
+            let avatar_database = if rust_avatar {
+                let database = root.join("avatar.db");
+                copy_sqlite_fixture("Avatar.db", &database)?;
+                Some(database)
+            } else {
+                None
+            };
             let (log_name, ini_name) =
-                if rust_accounts || rust_auth || rust_griduser || rust_agentprefs {
+                if rust_accounts || rust_auth || rust_griduser || rust_agentprefs || rust_avatar {
                     ("rust-services.log", "rust-services.ini")
                 } else {
                     ("assets-ferroan.log", "assets-ferroan.ini")
@@ -1034,6 +1078,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     auth: auth_database.as_deref(),
                     griduser: griduser_database.as_deref(),
                     agentprefs: agentprefs_database.as_deref(),
+                    avatar: avatar_database.as_deref(),
                 },
                 port,
                 robust_metrics,
@@ -1056,15 +1101,19 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             if rust_agentprefs {
                 println!("live: rust agentprefs on {uri}");
             }
+            if rust_avatar {
+                println!("live: rust avatar on {uri}");
+            }
             (
                 rust_assets.then(|| uri.clone()),
                 rust_accounts.then(|| uri.clone()),
                 rust_auth.then(|| uri.clone()),
                 rust_griduser.then(|| uri.clone()),
-                rust_agentprefs.then_some(uri),
+                rust_agentprefs.then(|| uri.clone()),
+                rust_avatar.then_some(uri),
             )
         } else {
-            (None, None, None, None, None)
+            (None, None, None, None, None, None)
         };
     if rust_presence {
         println!("live: presence stays in the C# process (sqlite Null)");
@@ -1096,10 +1145,11 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             griduser: griduser_uri.as_deref(),
             agentprefs: agentprefs_uri.as_deref(),
             presence: None,
+            avatar: avatar_uri.as_deref(),
         },
         docker,
     )?);
-    if rust_accounts || rust_griduser || rust_agentprefs {
+    if rust_accounts || rust_griduser || rust_agentprefs || rust_avatar {
         let log = require_started(&grid.robust, "Robust")?.log.clone();
         let text = fs::read_to_string(&log)
             .map_err(|error| format!("could not read {}: {error}", log.display()))?;
@@ -1118,6 +1168,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         if rust_agentprefs && in_process_connector(&text, "AgentPreferencesServiceConnector") {
             return Err(
                 "C# Robust loaded AgentPreferencesServiceConnector in process; --rust agentprefs requires the remote connector"
+                    .to_string(),
+            );
+        }
+        if rust_avatar && in_process_avatar(&text) {
+            return Err(
+                "C# Robust loaded AvatarServiceConnector in process; --rust avatar requires the remote connector"
                     .to_string(),
             );
         }
@@ -1186,6 +1242,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         griduser_uri: griduser_uri.clone(),
         agentprefs_uri: agentprefs_uri.clone(),
         presence_uri: None,
+        avatar_uri: avatar_uri.clone(),
         metrics_port: region_metrics,
         parcel_seed: ParcelSeed::scenario(scenario),
         store: region_store(row.home_store),
@@ -1245,6 +1302,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             griduser_uri: griduser_uri.clone(),
             agentprefs_uri: agentprefs_uri.clone(),
             presence_uri: None,
+            avatar_uri: avatar_uri.clone(),
             metrics_port: None,
             store: region_store(row.neighbour_store),
             patch_materials: false,
@@ -1258,6 +1316,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     )?);
     let home_log = require_started(&grid.home, "home region")?.log.clone();
     let meter = watch_grid(&grid, ferroan, docker)?;
+    let appearance_split = std::sync::Mutex::new(None::<usize>);
     if ferroan {
         let extra = docker.then(|| crate::docker::host_log_dir(crate::docker::NAME_HOME));
         ferroan_bot::set_log_redaction_check(true, extra);
@@ -1358,6 +1417,20 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()))?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
+            }
+            if !ferroan && rust_avatar && row.compare == ferroan_bot::register::Compare::Login {
+                login_capture::snapshot_first_login(&root)?;
+                let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
+                    .map_err(|_| "estate owner id is not a uuid".to_string())?;
+                let split = avatars_capture::first_login_split(&root.join("capture-udp.cap"), owner)?;
+                if let Ok(mut guard) = appearance_split.lock() {
+                    *guard = Some(split);
+                } else {
+                    return Err("appearance split lock poisoned".to_string());
+                }
+                let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), None, Some(meter.after_login()))?;
+                report.http.extend(second.http);
+                report.lines.push_str("\nsecond login: pass");
             }
             let line = runtime.block_on(login_probe::probe(&format!("http://{ADVERTISED}:{home_port}"), &root, ferroan))?;
             capture_missing_presence(SocketAddr::from((ROBUST_BIND, robust_private)), &root)?;
@@ -1496,7 +1569,14 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let proxy_report = proxy_report(&captures, &grid.passwords)?;
     let compare = row.compare;
     if compare == ferroan_bot::register::Compare::Login && !ferroan {
-        login_probe::verify_csharp_login_position(&root)?;
+        if rust_avatar {
+            login_probe::verify_csharp_login_files(
+                &root.join("root-arrival-online-first.json"),
+                &root.join("proxy-robust-private-first.cap"),
+            )?;
+        } else {
+            login_probe::verify_csharp_login_position(&root)?;
+        }
     }
     if compare == ferroan_bot::register::Compare::ParcelTiming {
         let timing = parcel_timing::extract(&root)?;
@@ -1643,7 +1723,25 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             &report.http,
             &[&estate, &chat],
         )?;
-        Ok(format!("{}\n{capture}\n{proxy_report}", report.lines))
+        let appearance = if compare == ferroan_bot::register::Compare::Login {
+            let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
+                .map_err(|_| "estate owner id is not a uuid".to_string())?;
+            let split = appearance_split
+                .lock()
+                .map_err(|_| "appearance split lock poisoned".to_string())?
+                .take();
+            avatars_capture::login_appearance_line(&root.join("capture-udp.cap"), owner, split)?
+        } else {
+            String::new()
+        };
+        if appearance.is_empty() {
+            Ok(format!("{}\n{capture}\n{proxy_report}", report.lines))
+        } else {
+            Ok(format!(
+                "{}\n{appearance}\n{capture}\n{proxy_report}",
+                report.lines
+            ))
+        }
     }
 }
 
@@ -2383,6 +2481,12 @@ fn in_process_connector(log: &str, connector: &str) -> bool {
     log.contains(&format!("{connector} loaded successfully"))
 }
 
+/// The server connector name is not a substring of the client class
+/// `AvatarServicesConnector`.
+fn in_process_avatar(log: &str) -> bool {
+    log.contains("AvatarServiceConnector loaded successfully")
+}
+
 #[cfg(target_os = "linux")]
 fn copy_sqlite_fixture(name: &str, dest: &Path) -> Result<(), String> {
     let fixture = crate::repo_root().join(format!("fixtures/db/sqlite/{name}"));
@@ -2646,6 +2750,7 @@ struct RegionStart {
     griduser_uri: Option<String>,
     agentprefs_uri: Option<String>,
     presence_uri: Option<String>,
+    avatar_uri: Option<String>,
     metrics_port: Option<u16>,
     basic_physics: bool,
     store: RegionStore,
@@ -2794,6 +2899,9 @@ fn start_region_with(
     }
     if let Some(uri) = &spec.presence_uri {
         rewrites.push(("PresenceServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.avatar_uri {
+        rewrites.push(("AvatarServerURI", uri.as_str()));
     }
     if !rewrites.is_empty() {
         install_grid_common(cwd, &rewrites)?;
@@ -4100,6 +4208,83 @@ mod tests {
         assert!(!local.contains("PresenceServerURI"));
         assert!(local.contains("GridUserServiceConnector"));
         assert!(local.contains("AgentPreferencesServiceConnector"));
+    }
+
+    #[test]
+    fn a_rust_avatar_uri_points_login_and_accounts_at_the_connector() {
+        let ini = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "/tmp/ferroan-robust.db",
+            "/tmp/Libraries.xml",
+            "/tmp/AssetSets.xml",
+            ServiceUris {
+                avatar: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(ini.contains("AvatarServerURI = \"http://127.0.0.1:9\""));
+        assert!(ini.contains(
+            "AvatarService = \"OpenSim.Services.Connectors.dll:AvatarServicesConnector\""
+        ));
+        assert_eq!(
+            ini.matches("OpenSim.Services.Connectors.dll:AvatarServicesConnector")
+                .count(),
+            2
+        );
+        assert!(!ini.contains("AvatarServiceConnector"));
+        assert!(
+            !ini.contains(
+                "LocalServiceModule = \"OpenSim.Services.AvatarService.dll:AvatarService\""
+            )
+        );
+        assert!(!ini.contains("avatar.db"));
+        assert!(ini.contains("CreateDefaultAvatarEntries = true"));
+        assert!(ini.contains("UserAccountServiceConnector"));
+        assert!(in_process_avatar(
+            "[SERVER]: AvatarServiceConnector loaded successfully"
+        ));
+        assert!(!in_process_avatar(
+            "[SERVER]: AvatarServicesConnector loaded successfully"
+        ));
+        let common =
+            "[AvatarService]\n    AvatarServerURI = \"${Const|PrivURL}:${Const|PrivatePort}\"\n";
+        let pointed =
+            rewrite_named_server_uri(common, "AvatarServerURI", "http://127.0.0.1:9").unwrap();
+        assert!(pointed.contains("AvatarServerURI = \"http://127.0.0.1:9\""));
+        assert!(!pointed.contains("${Const|PrivURL}"));
+        assert!(
+            rewrite_named_server_uri("[AvatarService]\n", "AvatarServerURI", "http://127.0.0.1:9")
+                .is_err()
+        );
+        let twice = "AvatarServerURI = \"a\"\nAvatarServerURI = \"b\"\n";
+        assert!(rewrite_named_server_uri(twice, "AvatarServerURI", "http://127.0.0.1:9").is_err());
+
+        let both = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "/tmp/ferroan-robust.db",
+            "/tmp/Libraries.xml",
+            "/tmp/AssetSets.xml",
+            ServiceUris {
+                account: Some("http://127.0.0.1:9"),
+                avatar: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(both.contains("UserAccountServerURI = \"http://127.0.0.1:9\""));
+        assert!(both.contains("AvatarServerURI = \"http://127.0.0.1:9\""));
+        assert!(both.contains(
+            "AvatarService = \"OpenSim.Services.Connectors.dll:AvatarServicesConnector\""
+        ));
+        assert!(!both.contains("UserAccountServiceConnector"));
+        assert!(!both.contains("AvatarServiceConnector"));
+        assert!(!both.contains("CreateDefaultAvatarEntries"));
+        assert!(!both.contains("avatar.db"));
     }
 
     #[test]
