@@ -1,0 +1,922 @@
+{
+  "cases": [
+    {
+      "format": "{0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FB999999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "0.1"
+    },
+    {
+      "format": "{0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "8000000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-0"
+    },
+    {
+      "format": "{0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "0000000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "0"
+    },
+    {
+      "format": "{0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FF8000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "NaN"
+    },
+    {
+      "format": "{0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FF0000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "\u221E"
+    },
+    {
+      "format": "{0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "FFF0000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-\u221E"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3EE4F8B588E368F1"
+        }
+      ],
+      "ok": true,
+      "rendered": "1E-05"
+    },
+    {
+      "format": "{0:g}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "4415AF1D78B58C40"
+        }
+      ],
+      "ok": true,
+      "rendered": "1e\u002B20"
+    },
+    {
+      "format": "{0:G17}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FB999999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "0.10000000000000001"
+    },
+    {
+      "format": "{0:R}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "400921FB54442D18"
+        }
+      ],
+      "ok": true,
+      "rendered": "3.141592653589793"
+    },
+    {
+      "format": "{0:R2}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "400921FB54442D18"
+        }
+      ],
+      "ok": true,
+      "rendered": "3.141592653589793"
+    },
+    {
+      "format": "{0:r}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "4415AF1D78B58C40"
+        }
+      ],
+      "ok": true,
+      "rendered": "1e\u002B20"
+    },
+    {
+      "format": "{0:F}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FB999999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "0.100"
+    },
+    {
+      "format": "{0:F0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "4004000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "2"
+    },
+    {
+      "format": "{0:F0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "400C000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "4"
+    },
+    {
+      "format": "{0:F0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "C004000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-2"
+    },
+    {
+      "format": "{0:F1}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FF4000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.2"
+    },
+    {
+      "format": "{0:F1}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FF599999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.4"
+    },
+    {
+      "format": "{0:E}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FB999999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.000000E-001"
+    },
+    {
+      "format": "{0:e2}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "40934A0000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.23e\u002B003"
+    },
+    {
+      "format": "{0:E0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FF8000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "2E\u002B000"
+    },
+    {
+      "format": "{0:C}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "C0934A0000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-$1,234.50"
+    },
+    {
+      "format": "{0:C0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FF8000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "$2"
+    },
+    {
+      "format": "{0:C}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "8000000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-$0.00"
+    },
+    {
+      "format": "{0:C0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "8000000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-$0"
+    },
+    {
+      "format": "{0:N}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "40934A0000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "1,234.500"
+    },
+    {
+      "format": "{0:N0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "C0934A0000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-1,234"
+    },
+    {
+      "format": "{0:P}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FB999999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "10.000%"
+    },
+    {
+      "format": "{0:P1}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "BFBF972474538EF3"
+        }
+      ],
+      "ok": true,
+      "rendered": "-12.3%"
+    },
+    {
+      "format": "{0:P0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "8000000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "-0%"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "0000000000000001"
+        }
+      ],
+      "ok": true,
+      "rendered": "5E-324"
+    },
+    {
+      "format": "{0:E}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "0000000000000001"
+        }
+      ],
+      "ok": true,
+      "rendered": "4.940656E-324"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FEFFFFFFFFFFFFF"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.7976931348623157E\u002B308"
+    },
+    {
+      "format": "{0:E}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FEFFFFFFFFFFFFF"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.797693E\u002B308"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "4341C37937E08000"
+        }
+      ],
+      "ok": true,
+      "rendered": "10000000000000000"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "4376345785D8A000"
+        }
+      ],
+      "ok": true,
+      "rendered": "1E\u002B17"
+    },
+    {
+      "format": "{0:F0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "416312CFF0000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "10000000"
+    },
+    {
+      "format": "{0:C0}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "416312CFF0000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "$10,000,000"
+    },
+    {
+      "format": "{0:F}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "BDDB7CDFD9D7BDBB"
+        }
+      ],
+      "ok": true,
+      "rendered": "-0.000"
+    },
+    {
+      "format": "{0:E20}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FF3333333333333"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.19999999999999995559E\u002B000"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FF0000000000005"
+        }
+      ],
+      "ok": true,
+      "rendered": "1.000000000000001"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3F18E757928E0C9E"
+        }
+      ],
+      "ok": true,
+      "rendered": "9.5E-05"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "44DFE154F457EA13"
+        }
+      ],
+      "ok": true,
+      "rendered": "6.022E\u002B23"
+    },
+    {
+      "format": "{0:G}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "400921FB54442D17"
+        }
+      ],
+      "ok": true,
+      "rendered": "3.1415926535897927"
+    },
+    {
+      "format": "{0,8:F2}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FF8000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "    1.50"
+    },
+    {
+      "format": "{0,4}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FF0000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "   \u221E"
+    },
+    {
+      "format": "{0:}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "3FB999999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "0.1"
+    },
+    {
+      "format": "{0:D}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 0
+        }
+      ],
+      "ok": true,
+      "rendered": "0"
+    },
+    {
+      "format": "{0:D5}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 0
+        }
+      ],
+      "ok": true,
+      "rendered": "00000"
+    },
+    {
+      "format": "{0:X}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 0
+        }
+      ],
+      "ok": true,
+      "rendered": "0"
+    },
+    {
+      "format": "{0:B}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 0
+        }
+      ],
+      "ok": true,
+      "rendered": "0"
+    },
+    {
+      "format": "{0:C}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 0
+        }
+      ],
+      "ok": true,
+      "rendered": "$0.00"
+    },
+    {
+      "format": "{0:P}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 0
+        }
+      ],
+      "ok": true,
+      "rendered": "0.000%"
+    },
+    {
+      "format": "{0:P0}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 0
+        }
+      ],
+      "ok": true,
+      "rendered": "0%"
+    },
+    {
+      "format": "{0:G1}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 15
+        }
+      ],
+      "ok": true,
+      "rendered": "2E\u002B01"
+    },
+    {
+      "format": "{0:g1}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 15
+        }
+      ],
+      "ok": true,
+      "rendered": "2e\u002B01"
+    },
+    {
+      "format": "{0:E0}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 15
+        }
+      ],
+      "ok": true,
+      "rendered": "2E\u002B001"
+    },
+    {
+      "format": "{0:D5}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 15
+        }
+      ],
+      "ok": true,
+      "rendered": "00015"
+    },
+    {
+      "format": "{0:D5}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -42
+        }
+      ],
+      "ok": true,
+      "rendered": "-00042"
+    },
+    {
+      "format": "{0:C}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -42
+        }
+      ],
+      "ok": true,
+      "rendered": "-$42.00"
+    },
+    {
+      "format": "{0:X}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -1
+        }
+      ],
+      "ok": true,
+      "rendered": "FFFFFFFF"
+    },
+    {
+      "format": "{0:x2}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -1
+        }
+      ],
+      "ok": true,
+      "rendered": "ffffffff"
+    },
+    {
+      "format": "{0:B}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -1
+        }
+      ],
+      "ok": true,
+      "rendered": "11111111111111111111111111111111"
+    },
+    {
+      "format": "{0:x4}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 255
+        }
+      ],
+      "ok": true,
+      "rendered": "00ff"
+    },
+    {
+      "format": "{0:R2}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 255
+        }
+      ],
+      "ok": true,
+      "rendered": "2.6E\u002B02"
+    },
+    {
+      "format": "{0:P}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 42
+        }
+      ],
+      "ok": true,
+      "rendered": "4,200.000%"
+    },
+    {
+      "format": "{0:b8}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 42
+        }
+      ],
+      "ok": true,
+      "rendered": "00101010"
+    },
+    {
+      "format": "{0:D}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -2147483648
+        }
+      ],
+      "ok": true,
+      "rendered": "-2147483648"
+    },
+    {
+      "format": "{0:X}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -2147483648
+        }
+      ],
+      "ok": true,
+      "rendered": "80000000"
+    },
+    {
+      "format": "{0:B}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -2147483648
+        }
+      ],
+      "ok": true,
+      "rendered": "10000000000000000000000000000000"
+    },
+    {
+      "format": "{0:C}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -2147483648
+        }
+      ],
+      "ok": true,
+      "rendered": "-$2,147,483,648.00"
+    },
+    {
+      "format": "{0:G1}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -2147483648
+        }
+      ],
+      "ok": true,
+      "rendered": "-2E\u002B09"
+    },
+    {
+      "format": "{0:E}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -2147483648
+        }
+      ],
+      "ok": true,
+      "rendered": "-2.147484E\u002B009"
+    },
+    {
+      "format": "{0:P}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": -2147483648
+        }
+      ],
+      "ok": true,
+      "rendered": "-214,748,364,800.000%"
+    },
+    {
+      "format": "{0:X}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 2147483647
+        }
+      ],
+      "ok": true,
+      "rendered": "7FFFFFFF"
+    },
+    {
+      "format": "{0,-6:D}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 3
+        }
+      ],
+      "ok": true,
+      "rendered": "3     "
+    },
+    {
+      "format": "{0:C}",
+      "args": [
+        {
+          "kind": "text",
+          "value": "X"
+        }
+      ],
+      "ok": true,
+      "rendered": "X"
+    },
+    {
+      "format": "n={0:D} f={1:F}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 7
+        },
+        {
+          "kind": "f64",
+          "bits": "3FB999999999999A"
+        }
+      ],
+      "ok": true,
+      "rendered": "n=7 f=0.100"
+    },
+    {
+      "format": "{0,4}",
+      "args": [
+        {
+          "kind": "text",
+          "value": "\uD83D\uDE00"
+        }
+      ],
+      "ok": true,
+      "rendered": "  \uD83D\uDE00"
+    },
+    {
+      "format": "{0:Q}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 1
+        }
+      ],
+      "ok": false,
+      "type": "FormatException",
+      "message": "Format specifier was invalid."
+    },
+    {
+      "format": "{0:Q}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FF8000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "NaN"
+    },
+    {
+      "format": "{0:E1000000000}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FF8000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "NaN"
+    },
+    {
+      "format": "{0:0.00}",
+      "args": [
+        {
+          "kind": "f64",
+          "bits": "7FF0000000000000"
+        }
+      ],
+      "ok": true,
+      "rendered": "\u221E"
+    }
+  ]
+}

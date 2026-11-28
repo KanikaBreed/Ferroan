@@ -19,18 +19,26 @@
 //!
 //! [`parse`] splits a format into literal text and holes. [`accept`] applies
 //! the same argument-count check `string.Format` applies while it walks.
-//! Numeric and date specifiers are stored and not applied. Alignment is the
-//! signed width `CompositeFormat` keeps: positive pads on the left, negative
-//! on the right, and the pad length is a count of UTF-16 code units.
+//! [`render`] applies standard numeric specifiers for a 32-bit integer and a
+//! 64-bit float under en-US, including a float's default `ToString`. A string
+//! ignores its specifier. Custom numeric patterns and dates are later rows.
+//! Alignment is the signed width `CompositeFormat` keeps: positive pads on
+//! the left, negative on the right, and the pad length is a count of UTF-16
+//! code units.
 
 use std::fmt;
 
+mod number;
 mod parse;
 
 use parse::Walker;
 
 /// Most UTF-16 code units [`parse`] will read. `string.Format` has no cap.
 pub const FORMAT_CHAR_LIMIT: u32 = 65_536;
+
+/// Most digits [`render`] will honour in a standard numeric precision.
+/// .NET accepts a longer run and may build a huge string. Ferroan refuses it.
+pub const FORMAT_PRECISION_LIMIT: u32 = 999;
 
 /// One piece of a format [`parse`] accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +52,8 @@ pub enum Piece {
         index: i32,
         /// Signed width. Zero means no padding.
         alignment: i32,
-        /// The format specifier text, stored and not applied.
+        /// The format specifier text. [`render`] applies a standard numeric
+        /// specifier. A custom pattern is left for a later row.
         format: Option<String>,
     },
 }
@@ -171,6 +180,72 @@ fn drive(format: Option<&str>, arg_count: Option<usize>) -> Result<Parsed, Forma
         pieces,
         utf16_units,
     })
+}
+
+/// One argument [`render`] can place in a hole.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// Text. A specifier is ignored, as it is for a string.
+    Text(String),
+    /// A 32-bit integer, the width of an LSL integer.
+    Integer(i32),
+    /// A 64-bit float, the width of an LSL float.
+    Float(f64),
+}
+
+/// Render `parsed` the way `string.Format` renders these arguments under en-US.
+///
+/// A string is copied. An integer or a float with a standard numeric specifier
+/// is formatted. An empty specifier is the value's default text. A specifier
+/// the type does not support is `Format specifier was invalid.` A custom
+/// numeric pattern renders that same default text; custom patterns are a later
+/// row. Alignment is applied after the value is formatted.
+///
+/// # Errors
+///
+/// Returns [`FormatError::ArgIndex`] when a hole index is outside `args`,
+/// [`FormatError::Invalid`] for a bad standard specifier, [`FormatError::Limit`]
+/// when a precision is above [`FORMAT_PRECISION_LIMIT`], or
+/// [`FormatError::Internal`] if digit generation cannot finish.
+pub fn render(parsed: &Parsed, args: &[Value]) -> Result<String, FormatError> {
+    let mut out = String::new();
+    for piece in &parsed.pieces {
+        match piece {
+            Piece::Literal(text) => out.push_str(text),
+            Piece::Hole {
+                index,
+                alignment,
+                format,
+            } => {
+                let Some(slot) = usize::try_from(*index)
+                    .ok()
+                    .filter(|slot| *slot < args.len())
+                else {
+                    return Err(FormatError::ArgIndex { parsed: None });
+                };
+                let text = number::format_value(&args[slot], format.as_deref())?;
+                pad(&mut out, &text, *alignment);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn pad(out: &mut String, text: &str, alignment: i32) {
+    let width = usize::try_from(alignment.unsigned_abs()).unwrap_or(usize::MAX);
+    let units = text.encode_utf16().count();
+    if width <= units {
+        out.push_str(text);
+        return;
+    }
+    let spaces = width - units;
+    if alignment < 0 {
+        out.push_str(text);
+        out.extend(std::iter::repeat_n(' ', spaces));
+    } else {
+        out.extend(std::iter::repeat_n(' ', spaces));
+        out.push_str(text);
+    }
 }
 
 fn utf16_len(text: &str) -> u64 {

@@ -21,7 +21,17 @@ if (!description.Contains("10.0.14", StringComparison.Ordinal))
     return 1;
 }
 
-CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+CultureInfo.CurrentCulture = new CultureInfo("en-US", false);
+
+if (args.Length > 0 && args[0] == "--numbers")
+{
+    if (args.Length < 4)
+    {
+        Console.Error.WriteLine("usage: FormatOracle --numbers cases.json digest.json literals.json");
+        return 1;
+    }
+    return WriteNumbers(args[1], args[2], args[3]);
+}
 
 JsonDocument document;
 try
@@ -254,6 +264,130 @@ static Segment[] ReadSegments(string format)
         };
     }
     return segments;
+}
+
+static int WriteNumbers(string casesPath, string digestPath, string literalsPath)
+{
+    const int RenderCap = 4096;
+    JsonDocument document;
+    try
+    {
+        document = JsonDocument.Parse(File.ReadAllText(casesPath));
+    }
+    catch (Exception ex)
+    {
+        Console.Error.WriteLine(ex.Message);
+        return 1;
+    }
+    if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() == 0)
+    {
+        Console.Error.WriteLine("no cases");
+        return 1;
+    }
+    var canonical = new StringBuilder();
+    var literals = new List<object>();
+    var seenErrors = new HashSet<string>();
+    foreach (var item in document.RootElement.EnumerateArray())
+    {
+        string format = null;
+        if (item.TryGetProperty("format", out var formatElement) && formatElement.ValueKind != JsonValueKind.Null)
+        {
+            format = formatElement.GetString();
+        }
+        if (!item.TryGetProperty("args", out var argsElement) || argsElement.ValueKind != JsonValueKind.Array)
+        {
+            Console.Error.WriteLine("case missing args");
+            return 1;
+        }
+        var callArgs = new List<object>();
+        foreach (var arg in argsElement.EnumerateArray())
+        {
+            if (!arg.TryGetProperty("kind", out var kindElement))
+            {
+                Console.Error.WriteLine("argument missing kind");
+                return 1;
+            }
+            var kind = kindElement.GetString();
+            if (kind == "text")
+            {
+                callArgs.Add(arg.GetProperty("value").GetString());
+            }
+            else if (kind == "i32")
+            {
+                callArgs.Add(arg.GetProperty("value").GetInt32());
+            }
+            else if (kind == "f64")
+            {
+                var bits = Convert.ToUInt64(arg.GetProperty("bits").GetString(), 16);
+                callArgs.Add(BitConverter.UInt64BitsToDouble(bits));
+            }
+            else
+            {
+                Console.Error.WriteLine("argument kind " + kind);
+                return 1;
+            }
+        }
+        string text;
+        try
+        {
+            var rendered = string.Format(format, callArgs.ToArray());
+            if (rendered.Length > RenderCap)
+            {
+                Console.Error.WriteLine("rendered length " + rendered.Length.ToString(CultureInfo.InvariantCulture));
+                return 1;
+            }
+            text = "OK\nR " + rendered.Length.ToString(CultureInfo.InvariantCulture) + "\n" + rendered + "\n";
+            if (rendered.Length <= 64)
+            {
+                literals.Add(new { format, args = ArgView(argsElement), ok = true, rendered });
+            }
+        }
+        catch (Exception ex)
+        {
+            var typeName = ex.GetType().Name;
+            var message = ex.Message ?? "";
+            text = "ERR\n" + typeName + "\n" + message + "\n";
+            if (seenErrors.Add(typeName + "\n" + message))
+            {
+                literals.Add(new { format, args = ArgView(argsElement), ok = false, type = typeName, message });
+            }
+        }
+        canonical.Append(text);
+    }
+    var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
+    var options = new JsonSerializerOptions { WriteIndented = true };
+    File.WriteAllText(digestPath, JsonSerializer.Serialize(new
+    {
+        runtime = "10.0.14",
+        pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+        culture = "en-US",
+        digest,
+    }, options) + "\n");
+    File.WriteAllText(literalsPath, JsonSerializer.Serialize(new { cases = literals }, options) + "\n");
+    Console.WriteLine(document.RootElement.GetArrayLength().ToString(CultureInfo.InvariantCulture) + " cases " + digest);
+    return 0;
+}
+
+static object[] ArgView(JsonElement args)
+{
+    var view = new List<object>();
+    foreach (var arg in args.EnumerateArray())
+    {
+        var kind = arg.GetProperty("kind").GetString();
+        if (kind == "f64")
+        {
+            view.Add(new { kind, bits = arg.GetProperty("bits").GetString() });
+        }
+        else if (kind == "i32")
+        {
+            view.Add(new { kind, value = arg.GetProperty("value").GetInt32() });
+        }
+        else
+        {
+            view.Add(new { kind, value = arg.GetProperty("value").GetString() });
+        }
+    }
+    return view.ToArray();
 }
 
 static string Show(string format)
