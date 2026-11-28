@@ -8,7 +8,8 @@
 // vehicle body's friction, damping, sleep, CCD and step-provider calls that
 // surround them, are recorded only when RecordGravity is set. CrossingFailure's
 // Unpark restore, and LeaveOutOfBounds removing a body, are accepted only when
-// RecordCrossing is set. IsBodyAwake
+// RecordCrossing is set. CreateBody then counts a rebuild and returns an
+// invalid id instead of cooking. IsBodyAwake
 // answers the collision capture. Every other backend method is unexpected:
 // this process must not reach JoltPhysicsBackend, and it must not load
 // joltc. RecordHeartbeat lets Simulate return without a native step. It
@@ -68,6 +69,7 @@ sealed class RecordingBackend : IPhysicsBackend
     // Off unless the crossing capture is restoring a parked body or removing one.
     // Those calls are accepted and not stored as gravity writes.
     internal bool RecordCrossing;
+    internal int RebuildRequests;
     internal readonly List<uint> RemovedBodies = new();
     internal int Activates;
     internal readonly List<GravityWrite> GravityWrites = new();
@@ -199,6 +201,11 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public BodyId CreateBody(in BodyDesc desc)
     {
+        if (RecordCrossing)
+        {
+            RebuildRequests++;
+            return default;
+        }
         return Unexpected<BodyId>();
     }
     public void RemoveBody(BodyId body)
@@ -420,6 +427,8 @@ sealed class RecordingBackend : IPhysicsBackend
     public bool TryGetBodyState(BodyId body, out BodyState state)
     {
         state = default;
+        if (RecordCrossing)
+            return false;
         return Unexpected<bool>();
     }
     public void RemoveCharacter(CharacterId character)

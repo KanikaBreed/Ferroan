@@ -62,7 +62,9 @@ pub use collision::{
     Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
 };
-pub use crossing::{BoundsPrim, EdgePrim, RegionAway, crossing_failure, leave_out_of_bounds};
+pub use crossing::{
+    BoundsPrim, CrossingError, EdgePrim, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
+};
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,

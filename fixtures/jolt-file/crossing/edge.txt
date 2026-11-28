@@ -11,7 +11,7 @@ max_body_z 47C35000
 lift 3E4CCCCD
 edge 3F000000
 byte_order little-endian
-digest C6847F96557780A49BBE9AAD58EA2C5134BDF90EC22311E29B08F56F66D99325
+digest 7BFC71A58A814608CB3FE236503897FB90416AEAB94D998093443576C6850EBA
 case failure-outside
 kind failure
 region 256 256
@@ -31,6 +31,7 @@ after_away None
 after_body 1
 after_parked 0
 removed false
+rebuilds 0
 case failure-z-low
 kind failure
 region 256 256
@@ -50,6 +51,7 @@ after_away None
 after_body 1
 after_parked 0
 removed false
+rebuilds 0
 case failure-z-high
 kind failure
 region 256 256
@@ -69,6 +71,7 @@ after_away None
 after_body 1
 after_parked 0
 removed false
+rebuilds 0
 case failure-ignored
 kind failure
 region 256 256
@@ -88,6 +91,7 @@ after_away None
 after_body 0
 after_parked 1
 removed false
+rebuilds 0
 case failure-edge-512
 kind failure
 region 512 512
@@ -107,6 +111,7 @@ after_away None
 after_body 1
 after_parked 0
 removed false
+rebuilds 0
 case failure-empty-region
 kind failure-throw
 region 0 256
@@ -126,6 +131,27 @@ after_away Crossing
 after_body 0
 after_parked 1
 removed false
+rebuilds 0
+case failure-no-parked
+kind failure
+region 256 256
+threw none
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 0
+after_position 3F000000 437F8000 41233333
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 0
+after_parked 0
+removed false
+rebuilds 1
 case bounds-low-z
 kind bounds
 region 256 256
@@ -145,6 +171,7 @@ after_away OutOfBounds
 after_body 0
 after_parked 0
 removed false
+rebuilds 0
 case bounds-high-z
 kind bounds
 region 256 256
@@ -164,6 +191,7 @@ after_away OutOfBounds
 after_body 0
 after_parked 0
 removed false
+rebuilds 0
 case bounds-inside-z
 kind bounds
 region 256 256
@@ -183,6 +211,7 @@ after_away OutOfBounds
 after_body 0
 after_parked 0
 removed false
+rebuilds 0
 case bounds-remove-body
 kind bounds
 region 256 256
@@ -202,3 +231,4 @@ after_away OutOfBounds
 after_body 0
 after_parked 0
 removed true
+rebuilds 0

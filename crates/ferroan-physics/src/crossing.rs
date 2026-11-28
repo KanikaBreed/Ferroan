@@ -16,10 +16,12 @@
 //!
 //! `CrossingFailure` (`JoltPrim.cs` 944–955) runs only while the prim is parked
 //! for a crossing. X and Y move to 0.5 m inside the region. Z is lifted 0.2 m
-//! and clamped to the simulation band. Linear velocity becomes zero. Angular
-//! velocity is left as it was. `Unpark` then clears the away flag and puts the
-//! parked body back when that body is still valid. Stopping a vehicle's motors
-//! is P3.84. A crossing that succeeds is Phase 4.
+//! and clamped to the simulation band. Linear velocity becomes zero. The
+//! actor's cached angular velocity is not written. When `Unpark` puts the
+//! parked body back, the body's linear and angular velocities are both set to
+//! zero (`JoltPrim.cs` 873–877). A missing parked body returns before those
+//! body writes. This port does not cook the replacement. Stopping a vehicle's
+//! motors is P3.84. A crossing that succeeds is Phase 4.
 //!
 //! `LeaveOutOfBounds` (902–908) keeps X and Y, clamps Z to the body band, copies
 //! the orientation it was given, and zeros both velocities. `LeaveEngine` sets
@@ -50,10 +52,10 @@ pub enum RegionAway {
 
 /// Pose `CrossingFailure` reads and writes.
 ///
-/// `parked` is the body held aside. These cases are a physical prim whose
-/// parked shape still matches, so `Unpark` restores that id. A region whose
-/// interior is empty, or a parked id of 0, is the path that throws or cooks,
-/// and the function returns none.
+/// `parked` is the body held aside. A valid parked body whose shape still
+/// matches is restored. A missing parked body still updates the pose and asks
+/// for a new body. A region whose interior is empty is a separate error and
+/// writes nothing.
 #[derive(Clone, Copy, Debug)]
 pub struct EdgePrim {
     /// Scene width in metres. The interior edge is this value minus 0.5.
@@ -66,9 +68,11 @@ pub struct EdgePrim {
     pub position: [f32; 3],
     /// `_velocity`. Failure sets this to zero. An ignored call keeps it.
     pub linear: [f32; 3],
-    /// `_rotationalVelocity`. Failure does not write it.
+    /// `_rotationalVelocity`. Failure does not write the actor cache. Restoring
+    /// a parked body also zeros that body's angular velocity in the backend.
     pub angular: [f32; 3],
-    /// `_body` after the call when the parked body is restored.
+    /// `_body` after the call. A restore copies the parked id. A rebuild keeps
+    /// the current id, which these cases leave at 0.
     pub body: u32,
     /// `_parkedBody`. Restoring it clears this id.
     pub parked: u32,
@@ -95,17 +99,36 @@ pub struct BoundsPrim {
     pub removed: bool,
 }
 
-/// `CrossingFailure`. None when `Math.Clamp` would throw or the parked body
-/// would be dropped and cooked again.
-#[must_use]
-pub fn crossing_failure(mut prim: EdgePrim) -> Option<EdgePrim> {
+/// What `Unpark` did with the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unpark {
+    /// The prim was not crossing, so the call wrote nothing.
+    Unchanged,
+    /// The parked body is the prim's body again.
+    Restored,
+    /// The parked body was gone. The pose is updated and a new body is requested.
+    /// This port does not cook that body.
+    Rebuild,
+}
+
+/// `Math.Clamp` rejects a region whose interior is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrossingError {
+    /// `0.5` is greater than `region - 0.5`.
+    InvalidRegion,
+}
+
+/// `CrossingFailure`. [`CrossingError::InvalidRegion`] is the `Math.Clamp`
+/// throw, before any pose write. A missing parked body is [`Unpark::Rebuild`]
+/// after the pose write.
+pub fn crossing_failure(mut prim: EdgePrim) -> Result<(EdgePrim, Unpark), CrossingError> {
     if prim.away != RegionAway::Crossing {
-        return Some(prim);
+        return Ok((prim, Unpark::Unchanged));
     }
     let x_max = (prim.region_x as f32) - EDGE_MARGIN;
     let y_max = (prim.region_y as f32) - EDGE_MARGIN;
-    if EDGE_MARGIN > x_max || EDGE_MARGIN > y_max || prim.parked == 0 {
-        return None;
+    if EDGE_MARGIN > x_max || EDGE_MARGIN > y_max {
+        return Err(CrossingError::InvalidRegion);
     }
     prim.position[0] = prim.position[0].clamp(EDGE_MARGIN, x_max);
     prim.position[1] = prim.position[1].clamp(EDGE_MARGIN, y_max);
@@ -113,9 +136,14 @@ pub fn crossing_failure(mut prim: EdgePrim) -> Option<EdgePrim> {
         (prim.position[2] + FAILURE_LIFT).clamp(MIN_SIMULATION_HEIGHT, MAX_SIMULATION_HEIGHT);
     prim.linear = [0.0; 3];
     prim.away = RegionAway::None;
-    prim.body = prim.parked;
-    prim.parked = 0;
-    Some(prim)
+    let outcome = if prim.parked == 0 {
+        Unpark::Rebuild
+    } else {
+        prim.body = prim.parked;
+        prim.parked = 0;
+        Unpark::Restored
+    };
+    Ok((prim, outcome))
 }
 
 /// `LeaveOutOfBounds`. X and Y stay. Z uses the body band, which is wider than
@@ -137,8 +165,8 @@ pub fn leave_out_of_bounds(mut prim: BoundsPrim, orientation: [f32; 4]) -> Bound
 #[cfg(test)]
 mod tests {
     use super::{
-        BoundsPrim, EdgePrim, MAX_BODY_Z, MAX_SIMULATION_HEIGHT, MIN_BODY_Z, MIN_SIMULATION_HEIGHT,
-        RegionAway, crossing_failure, leave_out_of_bounds,
+        BoundsPrim, CrossingError, EdgePrim, MAX_BODY_Z, MAX_SIMULATION_HEIGHT, MIN_BODY_Z,
+        MIN_SIMULATION_HEIGHT, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
     };
     use sha2::{Digest, Sha256};
 
@@ -202,8 +230,12 @@ mod tests {
                     };
                     let replay = crossing_failure(prim);
                     if kind == "failure-throw" {
-                        assert!(replay.is_none(), "{name}");
+                        assert!(
+                            matches!(replay, Err(CrossingError::InvalidRegion)),
+                            "{name}"
+                        );
                         assert_eq!(threw, "ArgumentException");
+                        assert_eq!(field(case, "rebuilds "), "0", "{name}");
                         assert_eq!(
                             field(case, "before_position "),
                             field(case, "after_position ")
@@ -218,8 +250,13 @@ mod tests {
                         cases += 1;
                         continue;
                     }
-                    let replay = replay.expect(name);
+                    let (replay, outcome) = replay.expect(name);
                     assert_eq!(threw, "none");
+                    let expect_rebuilds = match outcome {
+                        Unpark::Rebuild => "1",
+                        Unpark::Unchanged | Unpark::Restored => "0",
+                    };
+                    assert_eq!(field(case, "rebuilds "), expect_rebuilds, "{name}");
                     assert_eq!(
                         bits3(replay.position),
                         field(case, "after_position "),
@@ -300,6 +337,7 @@ mod tests {
                         if replay.removed { "true" } else { "false" },
                         field(case, "removed ")
                     );
+                    assert_eq!(field(case, "rebuilds "), "0", "{name}");
                     hash_words(&mut digest, &replay.position);
                     hash_words(&mut digest, &replay.linear);
                     hash_words(&mut digest, &replay.angular);
@@ -309,7 +347,7 @@ mod tests {
             }
             cases += 1;
         }
-        assert_eq!(cases, 10);
+        assert_eq!(cases, 11);
         let got = digest
             .finalize()
             .iter()

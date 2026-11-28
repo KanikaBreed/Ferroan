@@ -3,7 +3,9 @@
 
 // Calls JoltPrim.CrossingFailure (944-955) and LeaveOutOfBounds (902-908) on an
 // uninitialised prim. The parked body is a recording id, so Unpark restores it
-// and does not cook. LeaveOutOfBounds with a valid body removes that body.
+// and does not cook. A parked id of 0 still clamps the pose. CreateBody counts
+// one rebuild request and returns an invalid id, so the replacement is not
+// cooked. LeaveOutOfBounds with a valid body removes that body.
 // Foundation.Init is not called.
 using System.Globalization;
 using System.Reflection;
@@ -58,6 +60,7 @@ static class CrossingOracle
             cases.Append(PoseText("before", before));
             cases.Append(PoseText("after", after));
             cases.Append("removed ").Append(after.Removed ? "true" : "false").Append('\n');
+            cases.Append("rebuilds ").Append(after.Rebuilds.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (!hash)
                 return;
             foreach (float word in after.Words())
@@ -65,43 +68,47 @@ static class CrossingOracle
         }
 
         var outside = Failure(primType, 256, 256, "Crossing", new Vector3(-4f, 300f, 10f), moving, spinning, identity, 0u, 1u);
-        Expect("failure-outside", outside.after, "none", "None", 1u, 0u, false);
+        Expect("failure-outside", outside.after, "none", "None", 1u, 0u, false, 0);
         Keep("failure-outside", "failure", 256, 256, outside.before, outside.after, true);
 
         var low = Failure(primType, 256, 256, "Crossing", new Vector3(10f, 20f, -1000f), moving, spinning, identity, 0u, 1u);
-        Expect("failure-z-low", low.after, "none", "None", 1u, 0u, false);
+        Expect("failure-z-low", low.after, "none", "None", 1u, 0u, false, 0);
         Keep("failure-z-low", "failure", 256, 256, low.before, low.after, true);
 
         var high = Failure(primType, 256, 256, "Crossing", new Vector3(10f, 20f, 100000f), moving, spinning, identity, 0u, 1u);
-        Expect("failure-z-high", high.after, "none", "None", 1u, 0u, false);
+        Expect("failure-z-high", high.after, "none", "None", 1u, 0u, false, 0);
         Keep("failure-z-high", "failure", 256, 256, high.before, high.after, true);
 
         var ignored = Failure(primType, 256, 256, "None", new Vector3(-4f, 300f, 10f), moving, spinning, identity, 0u, 1u);
-        Expect("failure-ignored", ignored.after, "none", "None", 0u, 1u, false);
+        Expect("failure-ignored", ignored.after, "none", "None", 0u, 1u, false, 0);
         Keep("failure-ignored", "failure", 256, 256, ignored.before, ignored.after, true);
 
         var edge = Failure(primType, 512, 512, "Crossing", new Vector3(-1f, 600f, 10f), moving, spinning, identity, 0u, 1u);
-        Expect("failure-edge-512", edge.after, "none", "None", 1u, 0u, false);
+        Expect("failure-edge-512", edge.after, "none", "None", 1u, 0u, false, 0);
         Keep("failure-edge-512", "failure", 512, 512, edge.before, edge.after, true);
 
         var empty = Failure(primType, 0, 256, "Crossing", new Vector3(-4f, 10f, 10f), moving, spinning, identity, 0u, 1u);
-        Expect("failure-empty-region", empty.after, "ArgumentException", "Crossing", 0u, 1u, false);
+        Expect("failure-empty-region", empty.after, "ArgumentException", "Crossing", 0u, 1u, false, 0);
         Keep("failure-empty-region", "failure-throw", 0, 256, empty.before, empty.after, false);
 
+        var missing = Failure(primType, 256, 256, "Crossing", new Vector3(-4f, 300f, 10f), moving, spinning, identity, 0u, 0u);
+        Expect("failure-no-parked", missing.after, "none", "None", 0u, 0u, false, 1);
+        Keep("failure-no-parked", "failure", 256, 256, missing.before, missing.after, true);
+
         var boundsLow = Bounds(primType, new Vector3(-4f, 300f, -500f), turned, boundsLinear, boundsAngular, 0u);
-        Expect("bounds-low-z", boundsLow.after, "none", "OutOfBounds", 0u, 0u, false);
+        Expect("bounds-low-z", boundsLow.after, "none", "OutOfBounds", 0u, 0u, false, 0);
         Keep("bounds-low-z", "bounds", 256, 256, boundsLow.before, boundsLow.after, true);
 
         var boundsHigh = Bounds(primType, new Vector3(1f, 2f, 200000f), turned, boundsLinear, boundsAngular, 0u);
-        Expect("bounds-high-z", boundsHigh.after, "none", "OutOfBounds", 0u, 0u, false);
+        Expect("bounds-high-z", boundsHigh.after, "none", "OutOfBounds", 0u, 0u, false, 0);
         Keep("bounds-high-z", "bounds", 256, 256, boundsHigh.before, boundsHigh.after, true);
 
         var boundsIn = Bounds(primType, new Vector3(1f, 2f, 30f), turned, boundsLinear, boundsAngular, 0u);
-        Expect("bounds-inside-z", boundsIn.after, "none", "OutOfBounds", 0u, 0u, false);
+        Expect("bounds-inside-z", boundsIn.after, "none", "OutOfBounds", 0u, 0u, false, 0);
         Keep("bounds-inside-z", "bounds", 256, 256, boundsIn.before, boundsIn.after, true);
 
         var boundsBody = Bounds(primType, new Vector3(1f, 2f, 30f), turned, boundsLinear, boundsAngular, 1u);
-        Expect("bounds-remove-body", boundsBody.after, "none", "OutOfBounds", 0u, 0u, true);
+        Expect("bounds-remove-body", boundsBody.after, "none", "OutOfBounds", 0u, 0u, true, 0);
         Keep("bounds-remove-body", "bounds", 256, 256, boundsBody.before, boundsBody.after, true);
 
         var text = new StringBuilder();
@@ -153,13 +160,14 @@ static class CrossingOracle
         return (before, Read(prim, backend, "none"));
     }
 
-    static void Expect(string name, Pose after, string threw, string away, uint body, uint parked, bool removed)
+    static void Expect(string name, Pose after, string threw, string away, uint body, uint parked, bool removed, int rebuilds)
     {
-        if (after.Threw == threw && after.Away == away && after.Body == body && after.Parked == parked && after.Removed == removed)
+        if (after.Threw == threw && after.Away == away && after.Body == body && after.Parked == parked && after.Removed == removed && after.Rebuilds == rebuilds)
             return;
         throw new InvalidOperationException(
             name + " threw " + after.Threw + " away " + after.Away + " body " + after.Body.ToString(CultureInfo.InvariantCulture)
-            + " parked " + after.Parked.ToString(CultureInfo.InvariantCulture) + " removed " + after.Removed.ToString());
+            + " parked " + after.Parked.ToString(CultureInfo.InvariantCulture) + " removed " + after.Removed.ToString()
+            + " rebuilds " + after.Rebuilds.ToString(CultureInfo.InvariantCulture));
     }
 
     static object Prim(Type primType, JoltScene scene, RecordingBackend backend, string away, Vector3 position, Vector3 linear, Vector3 angular, Quaternion orientation, uint body, uint parked)
@@ -168,6 +176,7 @@ static class CrossingOracle
         SetField(prim, "_module", scene);
         SetField(prim, "_backend", backend);
         SetField(prim, "_awayLock", new object());
+        SetField(prim, "_kinLock", new object());
         SetField(prim, "_body", new BodyId(body));
         SetField(prim, "_parkedBody", new BodyId(parked));
         SetField(prim, "_isPhysical", true);
@@ -202,7 +211,8 @@ static class CrossingOracle
             BodyValue(prim, "_body"),
             BodyValue(prim, "_parkedBody"),
             removed,
-            threw);
+            threw,
+            backend.RebuildRequests);
     }
 
     static string PoseText(string prefix, Pose pose)
@@ -285,8 +295,9 @@ static class CrossingOracle
         internal readonly uint Parked;
         internal readonly bool Removed;
         internal readonly string Threw;
+        internal readonly int Rebuilds;
 
-        internal Pose(Vector3 position, Vector3 linear, Vector3 angular, Quaternion orientation, string away, uint body, uint parked, bool removed, string threw)
+        internal Pose(Vector3 position, Vector3 linear, Vector3 angular, Quaternion orientation, string away, uint body, uint parked, bool removed, string threw, int rebuilds)
         {
             Position = position;
             Linear = linear;
@@ -297,6 +308,7 @@ static class CrossingOracle
             Parked = parked;
             Removed = removed;
             Threw = threw;
+            Rebuilds = rebuilds;
         }
 
         internal float[] Words()
