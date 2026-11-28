@@ -215,8 +215,11 @@ pub fn parse_bool(raw: &str) -> Option<bool> {
     }
 }
 
-/// `float.ToString()` in the en-US general format. Below `1e-4` the spelling
-/// is scientific, as in `1E-05`. Negative zero stays `-0`.
+/// `float.ToString()` in the en-US general format.
+///
+/// Scientific notation is used when the exponent is below −4 or at least 9.
+/// The marker is `E`, with a sign and at least two digits, as in `1E-05` and
+/// `1E+20`. Negative zero stays `-0`. Infinities are U+221E.
 pub fn float_text(value: f32) -> String {
     general_number(
         value.is_nan(),
@@ -225,10 +228,14 @@ pub fn float_text(value: f32) -> String {
         value == 0.0,
         &format!("{value:?}"),
         &format!("{value}"),
+        9,
     )
 }
 
 /// `double.ToString()` for a value read back from the hover column.
+///
+/// The column is a double, so the fixed range runs through exponent 16.
+/// Exponent 17 and above, and exponents below −4, use the same `E` spelling.
 pub fn double_text(value: f64) -> String {
     general_number(
         value.is_nan(),
@@ -237,6 +244,7 @@ pub fn double_text(value: f64) -> String {
         value == 0.0,
         &format!("{value:?}"),
         &format!("{value}"),
+        17,
     )
 }
 
@@ -247,6 +255,7 @@ fn general_number(
     zero: bool,
     debug: &str,
     display: &str,
+    scientific_from: i32,
 ) -> String {
     if nan {
         return "NaN".to_string();
@@ -265,25 +274,93 @@ fn general_number(
             "0".to_string()
         };
     }
-    scientific_below_1e_4(debug).unwrap_or_else(|| display.to_string())
+    let unsigned = debug.strip_prefix('-').unwrap_or(debug);
+    let Some((digits, exponent)) = decimal_parts(unsigned) else {
+        return display.to_string();
+    };
+    if exponent < -4 || exponent >= scientific_from {
+        let body = scientific(&digits, exponent);
+        if negative { format!("-{body}") } else { body }
+    } else {
+        display.to_string()
+    }
 }
 
-/// Rewrite Rust's `1e-5` debug spelling to `1E-05` when the exponent is below -4.
-fn scientific_below_1e_4(debug: &str) -> Option<String> {
-    let (body, exponent) = debug.split_once('e')?;
-    let exponent: i32 = exponent.parse().ok()?;
-    if exponent >= -4 {
+/// Digits and the power of ten of Rust's debug spelling.
+fn decimal_parts(text: &str) -> Option<(String, i32)> {
+    if let Some((mantissa, exponent)) = text.split_once(['e', 'E']) {
+        let exponent = exponent.parse().ok()?;
+        let digits = digits_from_mantissa(mantissa)?;
+        return Some((digits, exponent));
+    }
+    if let Some((whole, fraction)) = text.split_once('.') {
+        if !ascii_digits(whole) || !ascii_digits(fraction) {
+            return None;
+        }
+        if fraction.bytes().all(|byte| byte == b'0') {
+            return Some((trim_end_zeros(whole), i32::try_from(whole.len()).ok()? - 1));
+        }
+        if whole == "0" {
+            let zeros = fraction.bytes().take_while(|byte| *byte == b'0').count();
+            let digits = trim_end_zeros(&fraction[zeros..]);
+            let exponent = i32::try_from(zeros).ok()?.checked_add(1)?.checked_neg()?;
+            return Some((digits, exponent));
+        }
+        let digits = format!("{whole}{}", trim_end_zeros(fraction));
+        return Some((digits, i32::try_from(whole.len()).ok()? - 1));
+    }
+    if !ascii_digits(text) {
         return None;
     }
-    let mut text = String::from(body);
+    Some((trim_end_zeros(text), i32::try_from(text.len()).ok()? - 1))
+}
+
+fn digits_from_mantissa(mantissa: &str) -> Option<String> {
+    let Some((whole, fraction)) = mantissa.split_once('.') else {
+        return ascii_digits(mantissa).then(|| mantissa.to_owned());
+    };
+    if !ascii_digits(whole) || !ascii_digits(fraction) {
+        return None;
+    }
+    let fraction = trim_end_zeros(fraction);
+    if fraction.is_empty() {
+        Some(whole.to_owned())
+    } else {
+        Some(format!("{whole}{fraction}"))
+    }
+}
+
+fn ascii_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn trim_end_zeros(text: &str) -> String {
+    let trimmed = text.trim_end_matches('0');
+    if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn scientific(digits: &str, exponent: i32) -> String {
+    let Some(first) = digits.chars().next() else {
+        return "0".to_owned();
+    };
+    let mut text = String::new();
+    text.push(first);
+    if digits.len() > 1 {
+        text.push('.');
+        text.push_str(&digits[1..]);
+    }
     text.push('E');
-    text.push('-');
+    text.push(if exponent >= 0 { '+' } else { '-' });
     let magnitude = exponent.unsigned_abs();
     if magnitude < 10 {
         text.push('0');
     }
     text.push_str(&magnitude.to_string());
-    Some(text)
+    text
 }
 
 fn trim_number_whitespace(raw: &str) -> &str {
@@ -434,8 +511,20 @@ mod tests {
         assert_eq!(float_text(1.25), "1.25");
         assert_eq!(float_text(-0.5), "-0.5");
         assert_eq!(float_text(0.0001), "0.0001");
+        assert_eq!(float_text(1e8), "100000000");
+        assert_eq!(float_text(1e9), "1E+09");
+        assert_eq!(float_text(-1e9), "-1E+09");
+        assert_eq!(float_text(1e20), "1E+20");
+        assert_eq!(float_text(-1e20), "-1E+20");
+        assert_eq!(float_text(f32::from_bits(0x60D6_29D4)), "1.2345679E+20");
+        assert_eq!(float_text(f32::from_bits(0x38D1_B716)), "9.999999E-05");
         assert_eq!(double_text("1E-05".parse().expect("double")), "1E-05");
         assert_eq!(double_text("-0".parse().expect("neg zero")), "-0");
         assert_eq!(double_text(1234.5), "1234.5");
+        assert_eq!(double_text(1e15), "1000000000000000");
+        assert_eq!(double_text(1e16), "10000000000000000");
+        assert_eq!(double_text(1e17), "1E+17");
+        assert_eq!(double_text(1e20), "1E+20");
+        assert_eq!(double_text(-1e20), "-1E+20");
     }
 }

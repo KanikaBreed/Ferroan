@@ -111,6 +111,10 @@ static class ServiceCases
             Post("get grouped hover", "METHOD=getagentprefs&UserID=" + AgentA, watch: AgentA);
             Post("set small hover", Set(AgentA, "A", "0.00001", "fr", "True", "7", "2", "4"), watch: AgentA);
             Post("get small hover", "METHOD=getagentprefs&UserID=" + AgentA, watch: AgentA);
+            Post("set boundary hover", Set(AgentA, "A", "1E9", "fr", "True", "7", "2", "4"), watch: AgentA);
+            Post("get boundary hover", "METHOD=getagentprefs&UserID=" + AgentA, watch: AgentA);
+            Post("set large hover", Set(AgentA, "A", "1E20", "fr", "True", "7", "2", "4"), watch: AgentA);
+            Post("get large hover", "METHOD=getagentprefs&UserID=" + AgentA, watch: AgentA);
         }
         finally
         {
