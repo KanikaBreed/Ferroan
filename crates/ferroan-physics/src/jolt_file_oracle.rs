@@ -11,7 +11,9 @@
 //! field `SetTerrain` stores; `pad_heightfield` replays it. It names the
 //! gravity matrix; `gravity` replays that fixture. The manifest also names
 //! the collision compile; `collision` replays that fixture. The manifest
-//! also names the mesh compile; `mesh` replays that fixture.
+//! also names the mesh compile; `mesh` replays that fixture. It names the
+//! console compile; `console_cmds` replays that fixture. It names the
+//! physics-enabled compile; `physics_enabled` replays that fixture.
 
 use std::path::PathBuf;
 
@@ -70,6 +72,15 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
         manifest
             .contains("compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs\n")
     );
+    assert!(manifest.contains("compile OpenSim.Region.Framework/Scenes/Scene.cs\n"));
+    assert!(
+        manifest.contains(
+            "compile OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs\n"
+        )
+    );
+    assert!(manifest.contains(
+        "compile OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs\n"
+    ));
     assert!(manifest.lines().any(|line| line == "note-dilation"));
     assert!(manifest.lines().any(|line| line == "character"));
     assert!(manifest.lines().any(|line| line == "stats"));
@@ -79,6 +90,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "collision"));
     assert!(manifest.lines().any(|line| line == "mesh"));
     assert!(manifest.lines().any(|line| line == "console"));
+    assert!(manifest.lines().any(|line| line == "physics-enabled"));
 
     let calls = std::fs::read_to_string(root.join("note-dilation/calls.txt")).expect("calls");
     assert_eq!(calls, expected_calls());

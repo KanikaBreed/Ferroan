@@ -15,11 +15,16 @@ private dilation fields back. It does not call `Initialise`. It also compiles
 `CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
+It constructs a `Scene`, calls the estate debug handler and the console physics
+key, and runs one `Update` with physics off and one `Update` on a separate scene.
+It writes `fixtures/jolt-file/physics-enabled`.
 A later row
 can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
-Neither command copies those sources, loads joltc, or starts a region. The
+Neither command copies those sources or loads joltc. The physics-enabled capture
+constructs a `Scene` and runs `Update` in process. It does not call
+`JoltScene.Initialise` and it does not start the region server. The
 project references the Jolt project and the Meshing project so each call
 is that module's own method.
 Build output goes under `.scratch/jolt-config-oracle/`. The pin is

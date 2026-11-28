@@ -32,6 +32,7 @@
     <Compile Remove="CollisionOracle.cs" />
     <Compile Remove="MeshOracle.cs" />
     <Compile Remove="ConsoleOracle.cs" />
+    <Compile Remove="PhysicsEnabledOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>
