@@ -115,12 +115,14 @@ static class ConsoleOracle
         console.Clear();
         Handle(scene, new[] { "jolt", "metrics" });
         cases.Add(("metrics-after", JoinLines(console.Lines)));
+        cases.Add(("metrics-two", TwoRegionReport()));
 
         cases.Add(("charframe-default", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe" })));
         cases.Add(("charframe-one", CharFrame(scene, backend, console, 0, new[] { "jolt", "charframe", "1" })));
         cases.Add(("charframe-bad", CharFrame(scene, backend, console, 4, new[] { "jolt", "charframe", "nope" })));
         cases.Add(("charframe-zero", CharFrame(scene, backend, console, 7, new[] { "jolt", "charframe", "0" })));
         cases.Add(("charframe-negative", CharFrame(scene, backend, console, 100, new[] { "jolt", "charframe", "-5" })));
+        cases.Add(("charframe-spaced", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe", " 2 " })));
 
         console.Clear();
         Handle(scene, new[] { "jolt", "nope" });
@@ -363,6 +365,49 @@ static class ConsoleOracle
             advance.Invoke(accumulator, new object[] { seconds });
         }
         return accumulator;
+    }
+
+    static string TwoRegionReport()
+    {
+        ResetMetrics();
+        long tick = 1000;
+        SetClock(() => tick);
+        MetricsType().GetMethod("RecordRegionInit").Invoke(null, new object[] { "North", 2L * 1024L * 1024L });
+        MetricsType().GetMethod("RecordRegionInit").Invoke(null, new object[] { "South", 4L * 1024L * 1024L });
+        RecordNamedStep("North", 2.5f, 4);
+        RecordNamedStep("South", 1.0f, 1);
+        string report = Mask((string)MetricsType().GetMethod("Report").Invoke(null, null));
+        int sum = report.IndexOf(" | whole-process step-sum", StringComparison.Ordinal);
+        int north = report.IndexOf(" | North:", StringComparison.Ordinal);
+        int south = report.IndexOf(" | South:", StringComparison.Ordinal);
+        if (sum < 0 || north < 0 || south < 0 || north > sum || south > sum)
+            throw new InvalidOperationException("two-region report did not list both regions before the process sum");
+        return StableRegionReport(report);
+    }
+
+    static string StableRegionReport(string masked)
+    {
+        const string marker = " | whole-process step-sum";
+        int sum = masked.IndexOf(marker, StringComparison.Ordinal);
+        int first = masked.IndexOf(" | ", StringComparison.Ordinal);
+        if (sum < 0 || first < 0 || first >= sum)
+            throw new InvalidOperationException("metrics report has no region row before the process sum");
+        string head = masked.Substring(0, first);
+        string middle = masked.Substring(first + 3, sum - (first + 3));
+        string tail = masked.Substring(sum);
+        string[] parts = middle.Split(" | ", StringSplitOptions.None);
+        if (parts.Length != 2)
+            throw new InvalidOperationException("metrics report region rows " + parts.Length);
+        Array.Sort(parts, StringComparer.Ordinal);
+        return head + " | " + string.Join(" | ", parts) + tail;
+    }
+
+    static void RecordNamedStep(string region, float ms, int active)
+    {
+        Type timingType = typeof(JoltScene).Assembly.GetType("OpenSim.Region.PhysicsModules.Jolt.HeartbeatTiming");
+        object timing = Activator.CreateInstance(timingType);
+        MethodInfo record = MetricsType().GetMethod("RecordStep");
+        record.Invoke(null, new object[] { region, ms, active, timing, 0.0, 90.0, 0L, 0L });
     }
 
     static void RecordOneStep()

@@ -58,7 +58,8 @@ pub use collision::{
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
 };
 pub use console_cmds::{
-    JoltConsole, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS, jolt_console_text,
+    JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,
+    RegionMetric, jolt_console_text, metrics_report,
 };
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,

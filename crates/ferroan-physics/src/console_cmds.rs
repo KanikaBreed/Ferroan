@@ -21,8 +21,10 @@
 //! One command is registered, `jolt`, with twelve read-only names
 //! (`JoltScene.cs` 626–647). Capacity lines are `CapacityReport`. Metrics
 //! lines are `JoltMetrics.RecordRegionInit` and `Report`. Process RSS and the
-//! process thread count are masked. `charframe` stores the step window and
-//! the jump-trace flag (`JoltScene.cs` 751–759 and 2836–2874). Terrain, probe,
+//! process thread count are masked. `Report` lists every supplied region
+//! before the process sum (`JoltMetrics.cs` 172–189). `charframe` stores the
+//! step window and the jump-trace flag (`JoltScene.cs` 751–759 and 2836–2874).
+//! A duration token keeps its leading and trailing spaces. Terrain, probe,
 //! height, avatar, sit, sensor, ray, reload and vehicle queries are later rows.
 //! No command is added to the Ferroan console.
 
@@ -31,6 +33,9 @@ use crate::substep::{MAX_STEPS_PER_FRAME, SubstepAccumulator};
 const SCENE: &str = "[JOLT SCENE]";
 const METRICS: &str = "[JOLT METRICS]";
 const INTERVAL_SECONDS: i64 = 30;
+/// Regions in one `JoltMetrics.Report`. Pin9 does not cap the dictionary.
+/// A longer list is refused (`physics.metrics-regions`).
+pub const MAX_METRICS_REGIONS: usize = 64;
 const AUTO_MAX_THREADS: i32 = 4;
 const MAX_JOB_POOLS: i32 = 64;
 const FRAME_STEP: f64 = 0.0908;
@@ -98,10 +103,12 @@ impl JoltConsole {
 
     /// `jolt charframe [secs]`. A missing or unparsable token uses 20 seconds.
     /// The deadline is kept on this console.
+    ///
+    /// `int.TryParse` (`JoltScene.cs` 755–757) allows leading and trailing
+    /// numeric whitespace: tab, line feed, vertical tab, form feed, carriage
+    /// return and space. U+00A0 is not whitespace.
     pub fn charframe(&mut self, seconds: Option<&str>) -> String {
-        let secs = seconds
-            .and_then(|text| text.parse::<i32>().ok())
-            .unwrap_or(20);
+        let secs = seconds.and_then(parse_duration_seconds).unwrap_or(20);
         self.char_frame_until = self.step + (f64::from(secs) / FRAME_STEP).ceil() as i64;
         self.char_jump_trace = true;
         format!(
@@ -120,6 +127,78 @@ impl JoltConsole {
             false
         }
     }
+}
+
+/// One region in `JoltMetrics.Report` (`JoltMetrics.cs` 172–189).
+#[derive(Clone, Debug)]
+pub struct RegionMetric {
+    pub name: String,
+    pub ema_ms: f64,
+    pub last_ms: f64,
+    pub active: i32,
+    pub init_rss_mb: f64,
+    pub steps: i64,
+}
+
+/// `JoltMetrics.Report` for the regions the caller supplies, in that order.
+/// Each region is one row before the process sum. Process RSS and the thread
+/// count are masked. More than [`MAX_METRICS_REGIONS`] regions is refused.
+#[must_use]
+pub fn metrics_report(regions: &[RegionMetric]) -> Option<String> {
+    if regions.len() > MAX_METRICS_REGIONS {
+        return None;
+    }
+    Some(render_metrics_report(regions))
+}
+
+fn render_metrics_report(regions: &[RegionMetric]) -> String {
+    let mut sum = 0.0;
+    let mut text = format!(
+        "{METRICS} process RSS=# MB, threads=#, regions={}",
+        regions.len()
+    );
+    for region in regions {
+        sum += region.ema_ms;
+        text.push_str(" | ");
+        text.push_str(&region.name);
+        text.push_str(": step~");
+        text.push_str(&fmt_2(region.ema_ms));
+        text.push_str("ms (last ");
+        text.push_str(&fmt_2(region.last_ms));
+        text.push_str("), active=");
+        text.push_str(&region.active.to_string());
+        text.push_str(", initRSSd=");
+        text.push_str(&fmt_1(region.init_rss_mb));
+        text.push_str("MB, steps=");
+        text.push_str(&region.steps.to_string());
+    }
+    text.push_str(" | whole-process step-sum~");
+    text.push_str(&fmt_2(sum));
+    text.push_str("ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)");
+    text
+}
+
+/// `int.TryParse` with the default integer style. Leading and trailing numeric
+/// whitespace is ignored. A NUL, U+00A0, a comma or a fraction does not parse.
+fn parse_duration_seconds(text: &str) -> Option<i32> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut end = bytes.len();
+    while start < end && is_numeric_white(bytes[start]) {
+        start += 1;
+    }
+    while end > start && is_numeric_white(bytes[end - 1]) {
+        end -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    let token = std::str::from_utf8(&bytes[start..end]).ok()?;
+    token.parse::<i32>().ok()
+}
+
+fn is_numeric_white(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ')
 }
 
 /// Numbers a metrics line prints. Process RSS and the thread count stay masked.
@@ -308,6 +387,7 @@ pub fn jolt_console_text() -> String {
     cases.push(("metrics-before", metrics_command(region, &metrics_before())));
     cases.push(("metrics-init", metrics_init(region, 2.0)));
     cases.push(("metrics-after", metrics_command(region, &metrics_after())));
+    cases.push(("metrics-two", two_region_report()));
     cases.push(("charframe-default", charframe_record(region, 10, None).0));
     cases.push(("charframe-one", charframe_record(region, 0, Some("1")).0));
     cases.push(("charframe-bad", charframe_record(region, 4, Some("nope")).0));
@@ -315,6 +395,10 @@ pub fn jolt_console_text() -> String {
     cases.push((
         "charframe-negative",
         charframe_record(region, 100, Some("-5")).0,
+    ));
+    cases.push((
+        "charframe-spaced",
+        charframe_record(region, 10, Some(" 2 ")).0,
     ));
     cases.push(("usage-unknown", usage_unknown(region)));
     cases.push(("no-backend", format!("{SCENE} no backend.")));
@@ -689,24 +773,41 @@ fn metrics_after() -> MetricSnapshot {
     }
 }
 
+fn two_region_report() -> String {
+    render_metrics_report(&[
+        RegionMetric {
+            name: "North".to_string(),
+            ema_ms: 2.5,
+            last_ms: 2.5,
+            active: 4,
+            init_rss_mb: 2.0,
+            steps: 1,
+        },
+        RegionMetric {
+            name: "South".to_string(),
+            ema_ms: 1.0,
+            last_ms: 1.0,
+            active: 1,
+            init_rss_mb: 4.0,
+            steps: 1,
+        },
+    ])
+}
+
 fn metrics_command(region: &str, snap: &MetricSnapshot) -> String {
-    let report = if snap.regions == 0 {
-        format!(
-            "{METRICS} process RSS=# MB, threads=#, regions=0 | whole-process step-sum~{}ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)",
-            fmt_2(snap.sum_ms)
-        )
+    let samples = if snap.regions == 0 {
+        Vec::new()
     } else {
-        format!(
-            "{METRICS} process RSS=# MB, threads=#, regions={} | {region}: step~{}ms (last {}), active={}, initRSSd={}MB, steps={} | whole-process step-sum~{}ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)",
-            snap.regions,
-            fmt_2(snap.ema_ms),
-            fmt_2(snap.last_ms),
-            snap.active,
-            fmt_1(snap.init_rss_mb),
-            snap.steps,
-            fmt_2(snap.sum_ms)
-        )
+        vec![RegionMetric {
+            name: region.to_string(),
+            ema_ms: snap.ema_ms,
+            last_ms: snap.last_ms,
+            active: snap.active,
+            init_rss_mb: snap.init_rss_mb,
+            steps: snap.steps,
+        }]
     };
+    let report = render_metrics_report(&samples);
     let interval = match &snap.interval {
         Some(row) => format!(
             "{METRICS} last {}s | {region}: heartbeats={}, heartbeat max={}ms, step max={}ms, pool waits={} total={}ms max={}ms held by {}, lock waits={} total={}ms max={}ms, heartbeat gap max={}ms (frame {}ms), ray casts refused script={} simulator={}",
@@ -1021,7 +1122,8 @@ impl SceneBuffers {
 #[cfg(test)]
 mod tests {
     use super::{
-        MetricInterval, MetricSnapshot, charframe_record, jolt_console_text, metrics_command,
+        MetricInterval, MetricSnapshot, RegionMetric, charframe_record, jolt_console_text,
+        metrics_command, metrics_report,
     };
     use sha2::{Digest, Sha256};
     use std::path::PathBuf;
@@ -1106,6 +1208,59 @@ mod tests {
         assert!(east.contains("region 'East'"));
         assert!(east.contains("step~9.00ms"));
         assert!(quiet.contains("regions=0"));
+
+        let two = metrics_report(&[
+            RegionMetric {
+                name: "North".to_string(),
+                ema_ms: 2.5,
+                last_ms: 2.5,
+                active: 4,
+                init_rss_mb: 2.0,
+                steps: 1,
+            },
+            RegionMetric {
+                name: "South".to_string(),
+                ema_ms: 1.0,
+                last_ms: 1.0,
+                active: 1,
+                init_rss_mb: 4.0,
+                steps: 1,
+            },
+        ]);
+        let two = two.expect("two regions");
+        let north = two.find("North:").expect("north row");
+        let south = two.find("South:").expect("south row");
+        let sum = two.find("whole-process step-sum").expect("process sum");
+        assert!(north < sum);
+        assert!(south < sum);
+        assert!(two.contains("regions=2"));
+        assert!(payload.contains(&two));
+
+        let (spaced, spaced_window) = charframe_record("North", 10, Some(" 2 "));
+        assert!(spaced.contains("until 33\n"));
+        assert!(spaced.contains("~2s"));
+        assert!(!spaced.contains("~20s"));
+        assert_eq!(spaced_window.char_frame_until(), 33);
+        assert!(!spaced_window.char_jump_trace());
+        let (padded, _) = charframe_record("North", 10, Some("\t2\n"));
+        assert!(padded.contains("~2s"));
+        let (nbsp, _) = charframe_record("North", 10, Some("\u{00A0}2"));
+        assert!(nbsp.contains("~20s"));
+
+        let mut too_many = Vec::new();
+        for index in 0..=super::MAX_METRICS_REGIONS {
+            too_many.push(RegionMetric {
+                name: format!("R{index}"),
+                ema_ms: 0.0,
+                last_ms: 0.0,
+                active: 0,
+                init_rss_mb: 0.0,
+                steps: 0,
+            });
+        }
+        assert!(metrics_report(&too_many).is_none());
+        too_many.pop();
+        assert!(metrics_report(&too_many).is_some());
     }
 
     fn metrics_before_view() -> MetricSnapshot {

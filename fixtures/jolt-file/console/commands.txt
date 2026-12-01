@@ -130,6 +130,8 @@ case metrics-after 516
 [JOLT SCENE] --- region 'North' ---
 [JOLT METRICS] process RSS=# MB, threads=#, regions=1 | North: step~2.50ms (last 2.50), active=4, initRSSd=2.0MB, steps=1 | whole-process step-sum~2.50ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)
 [JOLT METRICS] last 30.0s | North: heartbeats=1, heartbeat max=2.50ms, step max=1.50ms, pool waits=2 total=4.0ms max=3.25ms held by South, lock waits=1 total=0.5ms max=0.50ms, heartbeat gap max=12.0ms (frame 90.0ms), ray casts refused script=7 simulator=8
+case metrics-two 292
+[JOLT METRICS] process RSS=# MB, threads=#, regions=2 | North: step~2.50ms (last 2.50), active=4, initRSSd=2.0MB, steps=1 | South: step~1.00ms (last 1.00), active=1, initRSSd=4.0MB, steps=1 | whole-process step-sum~3.50ms | TempAllocator high-water/malloc-fallback: N/A (needs native counter)
 case charframe-default 214
 until 231
 trace_command true
@@ -165,6 +167,13 @@ trace_at_until true
 trace_past false
 [JOLT SCENE] --- region 'North' ---
 [JOLT SCENE] [charframe]+[charjump] on for ~-5s (until step 45). Walk/jump now; trace goes to the log at Debug.
+case charframe-spaced 211
+until 33
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~2s (until step 33). Walk/jump now; trace goes to the log at Debug.
 case usage-unknown 213
 [JOLT SCENE] --- region 'North' ---
 Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
@@ -172,4 +181,4 @@ case no-backend 24
 [JOLT SCENE] no backend.
 case wrong-scene 0
 
-digest 34F0203DE7F3F51BFF8E6F8E7F0DCC6F01300B534E00BFC3406AF1F49056E3DC
+digest EF44EADB5056BE302EE658EC61B1F989E744F182E498EF63FFFA487355AA5FB5
