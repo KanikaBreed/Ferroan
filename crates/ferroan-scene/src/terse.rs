@@ -448,9 +448,6 @@ pub struct ViewerFeed {
     pass_cull: Mutex<PassCull>,
     /// `GroupsNeedFullUpdate` for the pass `begin_update_pass` opened.
     needs_full: Mutex<NeedsFull>,
-    /// A rezzed prim whose first encode still owes every viewer one later full
-    /// update. `AggregatePerms` schedules it when the masks leave zero.
-    aggregate: Mutex<HashMap<u32, u8>>,
 }
 
 
@@ -548,7 +545,6 @@ impl ViewerFeed {
             groups_in_view: Mutex::new(HashSet::new()),
             pass_cull: Mutex::new(PassCull::default()),
             needs_full: Mutex::new(NeedsFull::default()),
-            aggregate: Mutex::new(HashMap::new()),
         }
     }
 
@@ -899,17 +895,9 @@ impl ViewerFeed {
         }
     }
 
-    /// The first full update of a prim rezzed this session. The next pass
-    /// sends another, after this one has left the queue.
-    pub fn offer_rezzed(&self, priority: u8, local_id: u32) {
-        self.aggregate().insert(local_id, priority);
-        self.offer_full(priority, local_id);
-    }
-
-    /// One `ProcessEntityUpdates` pass. A rezzed prim's follow-up is queued
-    /// only after `accept` returns, so it cannot join this batch.
-    /// `has_room` and `accept` take the batch as an argument so one pass can
-    /// both test and fill it.
+    /// One `ProcessEntityUpdates` pass. `has_room` and `accept` take the batch
+    /// as an argument so one pass can both test and fill it. The rez follow-up
+    /// is a later frame (`Scene::schedule_rez_follow_ups`), not this pass.
     pub fn drain_pass<B>(
         &self,
         supports_object_animations: bool,
@@ -917,40 +905,12 @@ impl ViewerFeed {
         mut has_room: impl FnMut(&B) -> bool,
         mut accept: impl FnMut(&mut B, ViewerUpdate),
     ) {
-        let mut follow = Vec::new();
         while has_room(batch) {
             let Some(update) = self.take_update_for_viewer(supports_object_animations) else {
                 break;
             };
-            if let Some(owed) = self.claim_rezzed(&update) {
-                follow.push(owed);
-            }
             accept(batch, update);
         }
-        self.offer_follow_ups(follow);
-    }
-
-    /// The priority owed to this viewer when `update` is the first encode of a rez.
-    pub fn claim_rezzed(&self, update: &ViewerUpdate) -> Option<(u8, u32)> {
-        let ViewerUpdate::Full { queued, .. } = update else {
-            return None;
-        };
-        self.aggregate()
-            .remove(&queued.local_id)
-            .map(|priority| (priority, queued.local_id))
-    }
-
-    /// Queue the follow-ups from one pass. Call this after that pass has left the batch.
-    pub fn offer_follow_ups(&self, follow: Vec<(u8, u32)>) {
-        for (priority, local_id) in follow {
-            self.offer_full(priority, local_id);
-        }
-    }
-
-    fn aggregate(&self) -> MutexGuard<'_, HashMap<u32, u8>> {
-        self.aggregate
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     pub(crate) fn offer_stored_parts(&self, viewer: &PriorityViewer) {
@@ -1532,7 +1492,11 @@ mod tests {
             false,
             || next.fetch_add(1, Ordering::Relaxed),
         ));
-        let ids: Vec<u32> = scene.initial_parts().map(|(_, id, _)| id).collect();
+        let ids: Vec<u32> = scene
+            .initial_parts()
+            .into_iter()
+            .map(|(_, id, _)| id)
+            .collect();
         let root_id = ids[0];
         let child_id = ids[1];
         assert!(scene.remove_group(root_id));
@@ -1566,51 +1530,5 @@ mod tests {
         feed.begin_update_pass();
         feed.queue().enqueue(8, child_id, FULL_UPDATE);
         assert!(feed.take_update().is_none());
-    }
-
-    /// AggregatePerms owes every viewer one later full update. It is queued
-    /// after this pass returns, so the two blocks cannot share a batch.
-    #[test]
-    fn a_rezzed_prim_follow_up_is_the_next_pass() {
-        use crate::rez::CREATE_SELECTED;
-        use uuid::Uuid;
-
-        let scene = Arc::new(StoredScene::default());
-        let owner = Uuid::from_u128(100);
-        let built = crate::rez::build(
-            &crate::rez::tests_request(0.5, CREATE_SELECTED),
-            owner,
-            4,
-            [128.0, 130.0, 22.25],
-        );
-        assert!(built.update.is_ok(), "the default box encodes");
-        assert_eq!(built.part.local_id, 4);
-        scene.insert_runtime(built.part, built.update, FULL_UPDATE, true);
-        assert!(scene.view(4).is_some(), "the runtime part is visible");
-        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&scene));
-        feed.offer_rezzed(1, 4);
-        assert!(feed.has_updates(), "the first full update is queued");
-        let mut passes = Vec::new();
-        for _ in 0..3 {
-            let mut flags = Vec::new();
-            feed.drain_pass(
-                false,
-                &mut flags,
-                |_: &Vec<u32>| true,
-                |flags, update| {
-                    if let ViewerUpdate::Full { update, .. } = update
-                        && let Ok(stored) = update.as_ref()
-                    {
-                        flags.push(stored.block_for(owner).update_flags);
-                    }
-                },
-            );
-            passes.push(flags);
-        }
-        assert_eq!(passes[0].len(), 1);
-        assert_ne!(passes[0][0] & CREATE_SELECTED, 0);
-        assert_eq!(passes[1].len(), 1);
-        assert_eq!(passes[1][0] & CREATE_SELECTED, 0);
-        assert!(passes[2].is_empty());
     }
 }
