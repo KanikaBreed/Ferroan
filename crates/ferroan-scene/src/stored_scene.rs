@@ -1318,9 +1318,40 @@ impl StoredScene {
     }
 
     /// `ParentGroup.AttachmentPoint`: the root's shape state, for every part.
+    /// Only that byte is read. The part is not cloned.
     pub(crate) fn attachment_point(&self, local_id: u32) -> u8 {
-        self.parts_of(local_id)
-            .map(|(_, root)| root.shape.state)
+        if self.hidden(local_id) {
+            return 0;
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let Some(entry) = self.parts.get(index) else {
+                return 0;
+            };
+            let Some(root_local) = self
+                .groups
+                .get(entry.group)
+                .and_then(|group| group.parts.first())
+                .map(|root| root.local_id)
+            else {
+                return 0;
+            };
+            {
+                let runtime = self.runtime();
+                if let Some(posed) = runtime.posed.get(&root_local) {
+                    return posed.part.shape.state;
+                }
+            }
+            return self
+                .by_local_id
+                .get(&root_local)
+                .and_then(|root_index| self.parts.get(*root_index))
+                .map(|root| root.snapshot.shape.state)
+                .unwrap_or(0);
+        }
+        self.runtime()
+            .parts
+            .get(&local_id)
+            .map(|prim| prim.part.shape.state)
             .unwrap_or(0)
     }
 
