@@ -580,16 +580,40 @@ fn string_as_i32(text: &str) -> i32 {
 
 /// Invariant `Double.TryParse`: `NumberStyles.Float | AllowThousands`.
 ///
-/// A comma is a group separator only in the integer portion, and only after
-/// a digit. Later groups may be empty or any width, and a trailing comma is
-/// kept. A leading comma, or a comma in the fraction or the exponent, fails.
+/// A trailing run of U+0000 is dropped first, then leading and trailing
+/// numeric whitespace. That whitespace is only tab, line feed, vertical tab,
+/// form feed, carriage return and space. U+00A0 is not whitespace. A NUL
+/// that still sits before a trailing space therefore fails, and a NUL after
+/// whitespace is accepted. A comma is a group separator only in the integer
+/// portion,
+/// and only after a digit. Later groups may be empty or any width, and a
+/// trailing comma is kept. A leading comma, or a comma in the fraction or
+/// the exponent, fails.
 fn invariant_float(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == 0 {
+        end -= 1;
+    }
+    while end > 0 && is_numeric_white(bytes[end - 1]) {
+        end -= 1;
+    }
+    let mut start = 0;
+    while start < end && is_numeric_white(bytes[start]) {
+        start += 1;
+    }
+    if start == end {
         return None;
     }
+    let trimmed = text.get(start..end)?;
     let plain = strip_invariant_groups(trimmed)?;
     plain.parse::<f64>().ok()
+}
+
+/// Whitespace accepted by `NumberStyles.AllowLeadingWhite` and
+/// `AllowTrailingWhite`. U+00A0 is not in this set.
+fn is_numeric_white(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ')
 }
 
 fn strip_invariant_groups(text: &str) -> Option<String> {
@@ -722,6 +746,8 @@ mod tests {
         assert_eq!(tri("offset-string"), tri("offset-real"));
         assert_eq!(tri("offset-grouped"), tri("offset-string"));
         assert_eq!(tri("offset-irregular"), tri("offset-grouped"));
+        assert_eq!(tri("offset-nul"), tri("offset-grouped"));
+        assert_eq!(tri("offset-nbsp"), tri("offset-grouped"));
         assert_eq!(tri("offset-string"), tri("physics-shape"));
         assert_eq!(tri("high-lod"), tri("hull-zero"));
         assert_eq!(tri("physics-shape"), tri("bad-convex"));
@@ -851,6 +877,13 @@ mod tests {
         assert_eq!(super::as_i32(&Llsd::String("12".to_string())), 12);
         assert_eq!(super::as_i32(&Llsd::String("-1.2".to_string())), -2);
         assert_eq!(super::as_i32(&Llsd::String(" 1,024 ".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("\t1,024\n".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("\u{00A0}1,024".to_string())), 0);
+        assert_eq!(super::as_i32(&Llsd::String("1,024\u{00A0}".to_string())), 0);
+        assert_eq!(super::as_i32(&Llsd::String("1,024\0".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("1,024 \0".to_string())), 1024);
+        assert_eq!(super::as_i32(&Llsd::String("1,024\0 ".to_string())), 0);
+        assert_eq!(super::as_i32(&Llsd::String("\01,024".to_string())), 0);
         assert_eq!(super::as_i32(&Llsd::String("1,024.9".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("+1,024".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("-1,024.2".to_string())), -1025);

@@ -106,6 +106,10 @@ static class MeshOracle
         // Group width is not fixed: "1,02,4" is the same integer as "1,024".
         Case(text, "offset-grouped", size, OffsetEncoded(OSD.FromString("1,024"), triangle));
         Case(text, "offset-irregular", size, OffsetEncoded(OSD.FromString("1,02,4"), triangle));
+        // U+00A0 is not numeric whitespace, so AsInteger is 0 and the triangle
+        // sits against the header. A trailing NUL is still parsed, then floored.
+        Case(text, "offset-nbsp", size, OffsetEncoded(OSD.FromString("\u00A01,024"), triangle));
+        Case(text, "offset-nul", size, OffsetEncoded(OSD.FromString("1,024\0"), triangle));
         return text.ToString();
     }
 
