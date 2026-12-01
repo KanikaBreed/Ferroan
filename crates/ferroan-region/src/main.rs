@@ -1287,7 +1287,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 control_flags: 0,
-                draw_distance: 0.0,
+                draw_distance: agent.start_far,
             };
             let seated = match frame.seat_view_child(expect.agent_id, posted, agent.generation()) {
                 Ok(pending) => pending.wait().await,

@@ -1539,7 +1539,7 @@ fn answer(
         }
         Request::ViewChild {
             agent,
-            pose,
+            mut pose,
             owner,
             reply,
         } => {
@@ -1562,7 +1562,15 @@ fn answer(
                     }
                 }
             }
+            // `ScenePresence` constructor (`ScenePresence.cs` 1190–1197) while
+            // culling is on. A `far` above 32 is kept. Anything else, including
+            // a missing CreateAgent key stored as −1, is the 16 m default.
+            // A hop uses the setter in `Complete`, not this rule.
+            if culling_on {
+                pose.draw_distance = crate::culling::kept_far(pose.draw_distance);
+            }
             let mut avatar = Avatar::new(agent, pose, fly_slow);
+            avatar.body.set_draw_distance(pose.draw_distance);
             avatar.body.set_child(true);
             avatar.body.set_actor(false);
             avatar.owner = owner;
@@ -1688,14 +1696,11 @@ fn answer(
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, fresh(landed, culling_on), fly_slow));
             avatar.pose.position = hop.position;
+            // `CopyFrom` sets `DrawDistance = cAgent.Far` through the setter,
+            // which floors at 32 (`ScenePresence.cs` 5323 and 721).
+            // `apply_return` is that setter. The constructor's 16 m default
+            // does not replace it.
             avatar.body.apply_return(&hop.data, &mut avatar.pose);
-            // The setter floors at 32. A culling arrival keeps a far only
-            // when it is above 32, and otherwise uses the 16 m default.
-            if culling_on {
-                let far = crate::culling::kept_far(hop.data.far);
-                avatar.body.set_draw_distance(far);
-                avatar.pose.draw_distance = far;
-            }
             // CompleteMovement's RotateToLookAt replaces the copied body rotation.
             avatar
                 .body
@@ -3343,8 +3348,69 @@ mod tests {
         assert_eq!(full_ids(&feed), vec![mid]);
     }
 
+    /// A view child uses the constructor, not the hop setter. An absent
+    /// CreateAgent `far` is −1 and becomes 16. A far above 32 is kept, so a
+    /// group 100 m away is inside 128 + 32 + 16 and outside 16 + 32 + 16.
     #[test]
-    fn a_culling_hop_keeps_a_far_only_above_32_and_a_child_is_not_reprioritized() {
+    fn a_culling_view_child_uses_the_constructor_far() {
+        let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+        let mut scene = object_scene(
+            vec![cube(1, [128.0, 128.0, 25.0]), cube(2, [228.0, 128.0, 25.0])],
+            interest,
+        );
+        let child = Uuid::from_u128(11);
+        let feed = open_stored_viewer(&mut scene, child);
+        let mut pose = pose_at([128.0, 128.0, 25.0]);
+        pose.draw_distance = -1.0;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose,
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 16.0);
+        scene.send_initial_data(child);
+        let near = scene.objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let mid = scene.objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        assert_eq!(full_ids(&feed), vec![near]);
+
+        for (raw, expected) in [(8.0, 16.0), (32.0, 16.0), (128.0, 128.0)] {
+            let mut pose = pose_at([128.0, 128.0, 25.0]);
+            pose.draw_distance = raw;
+            let (reply, stored) = pending();
+            assert!(answer(
+                Request::ViewChild {
+                    agent: child,
+                    pose,
+                    owner: Uuid::nil(),
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+            ));
+            assert_eq!(stored.blocking_wait().unwrap().draw_distance, expected);
+        }
+        scene.send_initial_data(child);
+        let offered = full_ids(&feed);
+        assert!(
+            offered.contains(&mid),
+            "a 128 m constructor far must offer the group at 100 m, offered {offered:?}"
+        );
+    }
+
+    #[test]
+    fn a_culling_hop_floors_far_at_32_and_a_child_is_not_reprioritized() {
         let mut scene = bare_scene();
         scene.interest = crate::culling::settings(true, false, 5000.0, 32.0);
         let agent = Uuid::from_u128(4);
@@ -3359,7 +3425,7 @@ mod tests {
             0,
             no_physics(),
         ));
-        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 16.0);
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 32.0);
         let mut kept = standing_return([20.0, 30.0, 40.0]);
         kept.data.far = 200.0;
         let (reply, stored) = pending();
@@ -3391,7 +3457,7 @@ mod tests {
             0,
             no_physics(),
         ));
-        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 16.0);
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 32.0);
 
         let (reply, stored) = pending();
         assert!(answer(
