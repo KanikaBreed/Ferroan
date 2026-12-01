@@ -18,8 +18,8 @@ Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`. `MultipleObjectUpdate` reaches 
 
 ## Reproduce
 
-Build Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` with `cargo xtask live build`. Run `cargo xtask live run edit-transform grid --physics basicphysics` under the shared live lock with a free port base and `UseSharedCompilation=false`. The home region is the standard estate. The harness prints the terse and full-update counts and the scratch directory. Copy the five bodies here.
+Run 28576-723 published the five bodies from Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`, and run 28576-1622219 reproduced those bytes. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4` changes only Jolt. `cargo xtask live build` at that pin and `cargo xtask live run edit-transform grid --physics basicphysics` (run 30080-390472) reproduced the same five bodies. The command runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The home region is the standard estate.
 
 ## Ferroan compare
 
-`cargo xtask live run edit-transform grid --region ferroan` runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The compare checks these five bodies. It requires two terse packets, one owner rotate packet, one observer rotate packet, one owner scale packet and one observer scale packet, and no property reply or physics event. It does not publish new files.
+`cargo xtask live run edit-transform grid --region ferroan` (run 30080-399630) runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The compare checks these five bodies. It requires two terse packets, one owner rotate packet, one observer rotate packet, one owner scale packet and one observer scale packet, and no property reply or physics event. It does not publish new files.
