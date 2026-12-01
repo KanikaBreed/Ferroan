@@ -1,0 +1,358 @@
+{
+  "cases": [
+    {
+      "pattern": "a",
+      "subject": "baa",
+      "start": 0,
+      "text": "a\nbaa\n0\n1\t97,\n2\t97,\nEND\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "baa",
+      "start": 1,
+      "text": "a\nbaa\n1\n1\t97,\n2\t97,\nEND\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "hi",
+      "start": 5,
+      "text": "a\nhi\n5\nERR\nStart index cannot be less than 0 or greater than input length. (Parameter \u0027startat\u0027)\n"
+    },
+    {
+      "pattern": "[a-z]",
+      "subject": "A1b",
+      "start": 0,
+      "text": "[a-z]\nA1b\n0\n2\t98,\nEND\n"
+    },
+    {
+      "pattern": ".",
+      "subject": "a\nb",
+      "start": 0,
+      "text": ".\na\\nb\n0\n0\t97,\n2\t98,\nEND\n"
+    },
+    {
+      "pattern": "(?s).",
+      "subject": "a\nb",
+      "start": 0,
+      "text": "(?s).\na\\nb\n0\n0\t97,\n1\t10,\n2\t98,\nEND\n"
+    },
+    {
+      "pattern": "^a",
+      "subject": "ba",
+      "start": 0,
+      "text": "^a\nba\n0\nEND\n"
+    },
+    {
+      "pattern": "(?m)^a",
+      "subject": "a\na",
+      "start": 0,
+      "text": "(?m)^a\na\\na\n0\n0\t97,\n2\t97,\nEND\n"
+    },
+    {
+      "pattern": "(?m)^a",
+      "subject": "a\ra",
+      "start": 0,
+      "text": "(?m)^a\na\\ra\n0\n0\t97,\nEND\n"
+    },
+    {
+      "pattern": "a$",
+      "subject": "ba\n",
+      "start": 0,
+      "text": "a$\nba\\n\n0\n1\t97,\nEND\n"
+    },
+    {
+      "pattern": "a$",
+      "subject": "a\r",
+      "start": 0,
+      "text": "a$\na\\r\n0\nEND\n"
+    },
+    {
+      "pattern": "a\\z",
+      "subject": "ba\n",
+      "start": 0,
+      "text": "a\\\\z\nba\\n\n0\nEND\n"
+    },
+    {
+      "pattern": "a\\Z",
+      "subject": "ba\n",
+      "start": 0,
+      "text": "a\\\\Z\nba\\n\n0\n1\t97,\nEND\n"
+    },
+    {
+      "pattern": "\\ba",
+      "subject": "a ba",
+      "start": 0,
+      "text": "\\\\ba\na ba\n0\n0\t97,\nEND\n"
+    },
+    {
+      "pattern": "a*",
+      "subject": "b",
+      "start": 0,
+      "text": "a*\nb\n0\n0\t\n1\t\nEND\n"
+    },
+    {
+      "pattern": "a*",
+      "subject": "aa",
+      "start": 0,
+      "text": "a*\naa\n0\n0\t97,97,\n2\t\nEND\n"
+    },
+    {
+      "pattern": "a*?",
+      "subject": "aaa",
+      "start": 0,
+      "text": "a*?\naaa\n0\n0\t\n1\t\n2\t\n3\t\nEND\n"
+    },
+    {
+      "pattern": "a\u002B?",
+      "subject": "aaa",
+      "start": 0,
+      "text": "a\u002B?\naaa\n0\n0\t97,\n1\t97,\n2\t97,\nEND\n"
+    },
+    {
+      "pattern": "(a|ab)*c",
+      "subject": "abc",
+      "start": 0,
+      "text": "(a|ab)*c\nabc\n0\n0\t97,98,99,\n0\t97,98,\nEND\n"
+    },
+    {
+      "pattern": "(a)(b)",
+      "subject": "ab",
+      "start": 0,
+      "text": "(a)(b)\nab\n0\n0\t97,98,\n0\t97,\n1\t98,\nEND\n"
+    },
+    {
+      "pattern": "(?\u003C8\u003Ea)(b)",
+      "subject": "ab",
+      "start": 0,
+      "text": "(?\u003C8\u003Ea)(b)\nab\n0\n0\t97,98,\n1\t98,\nEND\n"
+    },
+    {
+      "pattern": "(a)\\1",
+      "subject": "aa",
+      "start": 0,
+      "text": "(a)\\\\1\naa\n0\n0\t97,97,\n0\t97,\nEND\n"
+    },
+    {
+      "pattern": "(a)\\1",
+      "subject": "aA",
+      "start": 0,
+      "text": "(a)\\\\1\naA\n0\nEND\n"
+    },
+    {
+      "pattern": "(?i)(a)\\1",
+      "subject": "aA",
+      "start": 0,
+      "text": "(?i)(a)\\\\1\naA\n0\n0\t97,65,\n0\t97,\nEND\n"
+    },
+    {
+      "pattern": "(a)?\\1",
+      "subject": "aa",
+      "start": 0,
+      "text": "(a)?\\\\1\naa\n0\n0\t97,97,\n0\t97,\nEND\n"
+    },
+    {
+      "pattern": "(a)?\\1",
+      "subject": "a",
+      "start": 0,
+      "text": "(a)?\\\\1\na\n0\nEND\n"
+    },
+    {
+      "pattern": "(?!a)b",
+      "subject": "ab",
+      "start": 0,
+      "text": "(?!a)b\nab\n0\n1\t98,\nEND\n"
+    },
+    {
+      "pattern": "(?\u003C=(a\u002B))b",
+      "subject": "aaab",
+      "start": 0,
+      "text": "(?\u003C=(a\u002B))b\naaab\n0\n3\t98,\n0\t97,97,97,\nEND\n"
+    },
+    {
+      "pattern": "(?\u003C=a|ab)c",
+      "subject": "abc",
+      "start": 0,
+      "text": "(?\u003C=a|ab)c\nabc\n0\n2\t99,\nEND\n"
+    },
+    {
+      "pattern": "(?\u003C=a|ab)c",
+      "subject": "aac",
+      "start": 0,
+      "text": "(?\u003C=a|ab)c\naac\n0\n2\t99,\nEND\n"
+    },
+    {
+      "pattern": "(?\u003C!a)b",
+      "subject": "ab",
+      "start": 0,
+      "text": "(?\u003C!a)b\nab\n0\nEND\n"
+    },
+    {
+      "pattern": "(?\u003C!a)b",
+      "subject": "xb",
+      "start": 0,
+      "text": "(?\u003C!a)b\nxb\n0\n1\t98,\nEND\n"
+    },
+    {
+      "pattern": "(?\u003Ea|ab)c",
+      "subject": "abc",
+      "start": 0,
+      "text": "(?\u003Ea|ab)c\nabc\n0\nEND\n"
+    },
+    {
+      "pattern": "(?\u003Eab|a)c",
+      "subject": "abc",
+      "start": 0,
+      "text": "(?\u003Eab|a)c\nabc\n0\n0\t97,98,99,\nEND\n"
+    },
+    {
+      "pattern": "(a)?(?(1)b|c)",
+      "subject": "c",
+      "start": 0,
+      "text": "(a)?(?(1)b|c)\nc\n0\n0\t99,\nEND\n"
+    },
+    {
+      "pattern": "(a)?(?(1)b|c)",
+      "subject": "ab",
+      "start": 0,
+      "text": "(a)?(?(1)b|c)\nab\n0\n0\t97,98,\n0\t97,\nEND\n"
+    },
+    {
+      "pattern": "(a)?(?(1)b|c)",
+      "subject": "ac",
+      "start": 0,
+      "text": "(a)?(?(1)b|c)\nac\n0\n1\t99,\nEND\n"
+    },
+    {
+      "pattern": "(?(a)b|c)",
+      "subject": "c",
+      "start": 0,
+      "text": "(?(a)b|c)\nc\n0\n0\t99,\nEND\n"
+    },
+    {
+      "pattern": "(?(a)b|c)",
+      "subject": "ab",
+      "start": 0,
+      "text": "(?(a)b|c)\nab\n0\nEND\n"
+    },
+    {
+      "pattern": "(?(a)b|c)",
+      "subject": "ac",
+      "start": 0,
+      "text": "(?(a)b|c)\nac\n0\n1\t99,\nEND\n"
+    },
+    {
+      "pattern": "(?(?=a)ab|c)",
+      "subject": "ab",
+      "start": 0,
+      "text": "(?(?=a)ab|c)\nab\n0\n0\t97,98,\nEND\n"
+    },
+    {
+      "pattern": "(?(?=a)ab|c)",
+      "subject": "c",
+      "start": 0,
+      "text": "(?(?=a)ab|c)\nc\n0\n0\t99,\nEND\n"
+    },
+    {
+      "pattern": "[a-z-[aeiou]]\u002B",
+      "subject": "cat",
+      "start": 0,
+      "text": "[a-z-[aeiou]]\u002B\ncat\n0\n0\t99,\n2\t116,\nEND\n"
+    },
+    {
+      "pattern": "\\d\u002B",
+      "subject": "a12b",
+      "start": 0,
+      "text": "\\\\d\u002B\na12b\n0\n1\t49,50,\nEND\n"
+    },
+    {
+      "pattern": "\u00E9",
+      "subject": "x\u00E9y",
+      "start": 0,
+      "text": "\u00E9\nx\u00E9y\n0\n1\t233,\nEND\n"
+    },
+    {
+      "pattern": "\uD83D\uDE00",
+      "subject": "a\uD83D\uDE00b",
+      "start": 0,
+      "text": "\uD83D\uDE00\na\uD83D\uDE00b\n0\n1\t55357,56832,\nEND\n"
+    },
+    {
+      "pattern": "(a*)*",
+      "subject": "aa",
+      "start": 0,
+      "text": "(a*)*\naa\n0\n0\t97,97,\n2\t\n2\t\n2\t\nEND\n"
+    },
+    {
+      "pattern": "\\Ga",
+      "subject": "ba",
+      "start": 0,
+      "text": "\\\\Ga\nba\n0\nEND\n"
+    },
+    {
+      "pattern": "\\Ga",
+      "subject": "aa",
+      "start": 0,
+      "text": "\\\\Ga\naa\n0\n0\t97,\n1\t97,\nEND\n"
+    },
+    {
+      "pattern": "\\G",
+      "subject": "ab",
+      "start": 0,
+      "text": "\\\\G\nab\n0\n0\t\nEND\n"
+    },
+    {
+      "pattern": "(a)|(b)",
+      "subject": "b",
+      "start": 0,
+      "text": "(a)|(b)\nb\n0\n0\t98,\n0\t98,\nEND\n"
+    },
+    {
+      "pattern": "(?\u003C=(a)|(b))c",
+      "subject": "bc",
+      "start": 0,
+      "text": "(?\u003C=(a)|(b))c\nbc\n0\n1\t99,\n0\t98,\nEND\n"
+    },
+    {
+      "pattern": "\\w",
+      "subject": "\u00E9",
+      "start": 0,
+      "text": "\\\\w\n\u00E9\n0\n0\t233,\nEND\n"
+    },
+    {
+      "pattern": "\\s\u002B",
+      "subject": "a \nb",
+      "start": 0,
+      "text": "\\\\s\u002B\na \\nb\n0\n1\t32,10,\nEND\n"
+    },
+    {
+      "pattern": "(?:)",
+      "subject": "ab",
+      "start": 0,
+      "text": "(?:)\nab\n0\n0\t\n1\t\n2\t\nEND\n"
+    },
+    {
+      "pattern": "a{2}",
+      "subject": "aaa",
+      "start": 0,
+      "text": "a{2}\naaa\n0\n0\t97,97,\nEND\n"
+    },
+    {
+      "pattern": "z",
+      "subject": "a",
+      "start": 0,
+      "text": "z\na\n0\nEND\n"
+    },
+    {
+      "pattern": "(?i)a",
+      "subject": "A",
+      "start": 0,
+      "text": "(?i)a\nA\n0\n0\t65,\nEND\n"
+    },
+    {
+      "pattern": "a{1,2}?",
+      "subject": "aaa",
+      "start": 0,
+      "text": "a{1,2}?\naaa\n0\n0\t97,\n1\t97,\n2\t97,\nEND\n"
+    }
+  ]
+}
