@@ -327,6 +327,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q103 | P3.0d: Pin move | DONE (this PR) |
 | Q104 | P3.0e: Decision entry | DONE (this PR) |
 | Q381 | P3.0g: deterministic win-x64 joltc in the C# module | READY |
+| Q388 | P0.14: TODO rows cite C# at Pin9: refresh the file and line references in TODO rows of TASKS.md that cite Pin6 `1d7abb8337` or Pin8 `c401bceecd` | READY |
 | Q105 | P3.1: Bind `oxijolt-sys` | DONE (this PR) |
 | Q106 | P3.1b: Notices and the vendored-fork fallback | DONE (this PR) |
 | Q107 | P3.2c: `[Jolt]` config, and one warning when `[Startup] physics` is not Jolt | DONE (this PR) |
