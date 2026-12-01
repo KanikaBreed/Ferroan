@@ -10,7 +10,7 @@ max_cells 64
 fine_sector 30
 fine_span 30
 byte_order little-endian
-cases 5
+cases 6
 case box
 profile_curve 1
 profile_begin 0
@@ -103,6 +103,41 @@ cell0_points 8
 first BF800001 BFC00006 C0000000
 pieces_digest 2A4D3678DA584F168F86469181CA622532E9C60B038CDFB921C4E71BB67530A1
 cells_digest 8F9261A0C481850E32D35625538B639447E6D1D27F800949772D995060D90158
+case circle-square-hollow
+profile_curve 32
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+fine_count 12
+fine_pieces 12
+fine_spans 1
+fine_sector 30
+fine_span 30
+fits true
+counts 12
+build 6
+candidate 0 sector 30 span 30 pieces 12 spans 1 count 12
+candidate 1 sector 60 span 15 pieces 6 spans 1 count 6
+candidate 2 sector 90 span 15 pieces 4 spans 1 count 4
+candidate 3 sector 120 span 15 pieces 3 spans 1 count 3
+candidate 4 sector 180 span 15 pieces 2 spans 1 count 2
+candidate 5 sector 360 span 15 pieces 1 spans 1 count 1
+spans 0-1
+ring 0,0,00000000 17,17,00000000 1,1,00000000 17,16,3EAAAAAB
+fine_span_at 0-1
+fine_ring 0,0,00000000 17,17,00000000 1,1,00000000 17,16,3EAAAAAB
+fine_pieces_digest C0DBD6D2BFA9A2F0834F8C6D59CEE1C96933102F24D71559B819D39936A2B192
+cell0_points 8
+first 3F800000 00000000 C0000000
+pieces_digest 3AABD1DE904A3F26BE1547D50B3E8F5FBE93EFDCC9E257D530543103844AE152
+cells_digest CC28E30C978693E09174D9586E331DF696239CEB49184DDBBC50962B1BBE4F6E
 case torus-hollow
 profile_curve 0
 profile_begin 0

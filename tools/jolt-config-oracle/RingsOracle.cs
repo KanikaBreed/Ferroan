@@ -1041,7 +1041,7 @@ static class RingsOracle
         Line(text, "fine_sector", Whole(fineSector));
         Line(text, "fine_span", Whole(fineSpan));
         text.Append("byte_order little-endian\n");
-        text.Append("cases 5\n");
+        text.Append("cases 6\n");
         var api = new CellApi
         {
             Candidate = candidateType,
@@ -1059,6 +1059,7 @@ static class RingsOracle
         cut.ProfileBegin = 9375;
         AppendCells(text, api, "cut-box", cut);
         AppendCells(text, api, "box-hollow", HollowBox());
+        AppendCells(text, api, "circle-square-hollow", HollowCircleSquare());
         AppendCells(text, api, "torus-hollow", HollowTorus());
         AppendInvalidCells(text, api);
         return text.ToString();

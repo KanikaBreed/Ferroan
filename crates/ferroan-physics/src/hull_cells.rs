@@ -576,7 +576,7 @@ mod tests {
         assert_eq!(header.max_cells, MAX_CELLS);
         assert_eq!(header.fine_sector, 30.0);
         assert_eq!(header.fine_span, 30.0);
-        assert_eq!(cases.len(), 5);
+        assert_eq!(cases.len(), 6);
         let mut fuzz = false;
         for case in &cases {
             if case.name == "invalid" {
