@@ -8,4 +8,4 @@ Regenerate from the Ferroan worktree:
 dotnet run --project tools/email-oracle -- fixtures/email/cases.json fixtures/email/digest.json fixtures/email/literals.json
 ```
 
-`cases.json` is the input. `digest.json` is the SHA-256 of the canonical lines. `literals.json` keeps a few of those lines. The Rust test rebuilds the lines and compares both files. The oracle is not part of `cargo xtask check`.
+`cases.json` is the input. `digest.json` is the SHA-256 of the canonical lines. `literals.json` keeps a few of those lines. The Rust test rebuilds the lines and compares both files. The module class itself is not executed. The inter-object local part uses OpenMetaverse `UUID.TryParse`. The oracle is not part of `cargo xtask check`.
