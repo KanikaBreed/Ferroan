@@ -267,8 +267,9 @@ fn adapt_tree(scale: &mut [f32; 3], state: u8) {
 /// `position` is the point `GetNewRezLocation` already returned.
 ///
 /// Grass and trees take the vegetation path: phantom, the adapted scale written
-/// straight onto the shape, and no `CreateSelected`. Creator identification and
-/// the full update still run for both paths. Agent preferences stay unset.
+/// onto the shape, and no `CreateSelected`. `AddNewSceneObject` still clamps
+/// that scale when ClampPrimSize is set. Creator identification and the full
+/// update still run for both paths. Agent preferences stay unset.
 pub(crate) fn build(
     request: &RezRequest,
     owner: Uuid,
