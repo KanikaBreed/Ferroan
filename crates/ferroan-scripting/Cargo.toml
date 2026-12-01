@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-scripting"
-description = "YEngine token stream, source hash, object-file header and script thread"
+description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values and the script thread"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
