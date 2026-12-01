@@ -10,25 +10,28 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Accept or reject a .NET regular-expression pattern, and record its groups.
+//! Accept or reject a .NET regular-expression pattern, and record its tree.
 //!
 //! [`parse`] follows `RegexParser.Parse` for `RegexOptions.None` on the .NET
 //! 10.0.14 runtime: a pattern that runtime accepts parses, and a pattern it
 //! rejects produces the same `RegexParseException` text. The tree records
-//! concatenation, alternation, quantifiers and capturing groups. Declared
-//! slots are `Regex.GetGroupNumbers` and `Regex.GetGroupNames`. The walk
-//! `Match.Groups` enumerates is separate: its length is the slot count, and
-//! index `i` is a hole unless `i` itself is a declared number, so a sparse
-//! number is never visited. `osMatchString` keeps only the successful entries
-//! of that walk. The character-class set, backreferences, lookaround
-//! matching, replacement and the match timeout are later rows. A null pattern
+//! concatenation, alternation, quantifiers, capturing groups, character
+//! classes, escapes, backreferences and lookaround. Declared slots are
+//! `Regex.GetGroupNumbers` and `Regex.GetGroupNames`. The walk `Match.Groups`
+//! enumerates is separate: its length is the slot count, and index `i` is a
+//! hole unless `i` itself is a declared number, so a sparse number is never
+//! visited. `osMatchString` keeps only the successful entries of that walk.
+//! Matching, replacement and the match timeout are later rows. A null pattern
 //! is not representable here; the script wrapper turns a null pattern into an
 //! empty one before it compiles.
 
 use std::fmt;
 
+mod case_data;
+mod class;
 mod names;
 mod parse;
+mod props;
 mod tree;
 
 use parse::Parser;
@@ -84,7 +87,7 @@ impl Parsed {
         self.utf16_units
     }
 
-    /// Concatenation, alternation, quantifiers and capturing groups.
+    /// Concatenation, alternation, quantifiers, captures and atoms.
     #[must_use]
     pub fn tree(&self) -> &Node {
         &self.tree

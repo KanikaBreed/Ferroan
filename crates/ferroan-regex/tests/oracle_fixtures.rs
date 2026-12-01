@@ -217,16 +217,17 @@ fn expect_tree(pattern: &str) -> &'static str {
         "()*" => "cap(0,quant(0,2147483647,greedy,cap(1,empty)))",
         "(?n)(a)(?<b>c)" => "cap(0,concat(unit,cap(1,unit)))",
         "(a*)*" => "cap(0,quant(0,2147483647,greedy,cap(1,quant(0,2147483647,greedy,unit))))",
-        "(?=a)" => "cap(0,hold(unit))",
-        "(?=a)b" => "cap(0,concat(hold(unit),unit))",
-        "(?>a*)" => "cap(0,hold(quant(0,2147483647,greedy,unit)))",
+        "(?=a)" => "cap(0,ahead(unit))",
+        "(?=a)b" => "cap(0,concat(ahead(unit),unit))",
+        "(?>a*)" => "cap(0,atomic(quant(0,2147483647,greedy,unit)))",
         "(?(a)b|c)" => "cap(0,hold(concat(unit,unit,unit)))",
         "(?(a)b)" => "cap(0,hold(concat(unit,unit)))",
         "(?<10>a)(b)" => "cap(0,concat(cap(10,unit),cap(1,unit)))",
         "(?<b>x)(?<2>y)" => "cap(0,concat(cap(1,unit),cap(2,unit)))",
         "(a)(?<name>b)(c)" => "cap(0,concat(cap(1,unit),cap(3,unit),cap(2,unit)))",
         "(a|)b" => "cap(0,concat(cap(1,alt(unit,empty)),unit))",
-        "^a$" | "a\\db" => "cap(0,concat(unit,unit,unit))",
+        "^a$" => "cap(0,concat(anchor(beginning),unit,anchor(endz)))",
+        "a\\db" => "cap(0,concat(unit,class(0000000000010009),unit))",
         _ => panic!("no tree expectation for {pattern}"),
     }
 }
@@ -443,6 +444,46 @@ fn sixty_four_tree_nodes_parse_and_the_next_is_a_limit() {
         Err(ParseError::Limit { id }) => assert_eq!(id, ferroan_diag::REGEX_TREE_DEPTH),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn atoms_match_the_interpreter_cover() {
+    let patterns: Vec<String> =
+        serde_json::from_str(&fs::read_to_string(fixture_atoms("patterns.json")).unwrap()).unwrap();
+    let digest_file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture_atoms("digest.json")).unwrap()).unwrap();
+    assert_eq!(digest_file["runtime"], "10.0.14");
+    assert_eq!(
+        digest_file["pin"],
+        "41f18f983bb2bfc82e033fed410d361ba57d5aa4"
+    );
+    assert_eq!(digest_file["culture"], "en-US");
+    let mut canonical = String::new();
+    for pattern in &patterns {
+        let parsed = parse(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"));
+        canonical.push_str(pattern);
+        canonical.push('\n');
+        canonical.push_str(&parsed.tree().cover());
+        canonical.push('\n');
+    }
+    let literals: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture_atoms("literals.json")).unwrap()).unwrap();
+    let cases = literals["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), patterns.len());
+    assert!(cases.len() >= 20, "atom sample is too small");
+    for case in cases {
+        let pattern = case["pattern"].as_str().unwrap();
+        let tags = case["tags"].as_str().unwrap();
+        let parsed = parse(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"));
+        assert_eq!(parsed.tree().cover(), tags, "{pattern}");
+    }
+
+    let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    assert_eq!(digest, digest_file["digest"].as_str().unwrap());
+}
+
+fn fixture_atoms(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/regex-atoms/{name}"))
 }
 
 fn nested_captures(groups: usize) -> String {
