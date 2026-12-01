@@ -37,8 +37,9 @@
 //! GNU long-name header's following header is not tested for a zero block or
 //! an empty read. A negative size throws and aborts. A member above
 //! `oar.member-bytes` is refused before its body, whether the caller keeps or
-//! skips it. A kept member can also hit a path-class cap. Kept `assets/`
-//! members share `oar.asset-bytes`. Each bound is one row in `docs/LIMITS.md`.
+//! skips it. A kept member can also hit a path-class cap. One kept `assets/`
+//! member is refused when its declared size passes `oar.asset-bytes`. The
+//! archive total stays on `oar.members`. Each bound is one row in `docs/LIMITS.md`.
 
 use std::io::Read;
 
@@ -248,17 +249,16 @@ impl<R: Read> Session<R> {
     }
 }
 
-/// A kept `assets/` member whose declared size would pass `oar.asset-bytes`.
-/// A negative size is left for the read.
-pub(super) fn asset_bytes(total: &mut u64, size: i32) -> Result<(), String> {
+/// One kept `assets/` member whose declared size passes `oar.asset-bytes`.
+/// A negative size is left for the read. Other assets are not added in.
+pub(super) fn asset_bytes(size: i32) -> Result<(), String> {
     if size < 0 {
         return Ok(());
     }
-    let next = total.saturating_add(u64::from(size as u32));
-    if next > MAX_ASSET_BYTES {
-        return Err(refuse(OAR_ASSET_BYTES, MAX_ASSET_BYTES, next));
+    let declared = u64::from(size as u32);
+    if declared > MAX_ASSET_BYTES {
+        return Err(refuse(OAR_ASSET_BYTES, MAX_ASSET_BYTES, declared));
     }
-    *total = next;
     Ok(())
 }
 
@@ -557,17 +557,15 @@ mod tests {
     }
 
     #[test]
-    fn kept_asset_bytes_stop_at_one_gib() {
+    fn one_kept_asset_stops_at_one_gib() {
         let _guard = LIMIT_TEST.lock().unwrap();
-        let mut total = MAX_ASSET_BYTES - 10;
-        assert!(asset_bytes(&mut total, -1).is_ok());
-        assert_eq!(total, MAX_ASSET_BYTES - 10);
-        assert!(asset_bytes(&mut total, 10).is_ok());
-        assert_eq!(total, MAX_ASSET_BYTES);
+        let cap = i32::try_from(MAX_ASSET_BYTES).unwrap();
+        assert!(asset_bytes(-1).is_ok());
+        assert!(asset_bytes(cap).is_ok());
+        assert!(asset_bytes(cap).is_ok());
         let before = hits(OAR_ASSET_BYTES);
-        let error = asset_bytes(&mut total, 1).unwrap_err();
+        let error = asset_bytes(cap.saturating_add(1)).unwrap_err();
         assert!(error.contains(OAR_ASSET_BYTES), "{error}");
-        assert_eq!(total, MAX_ASSET_BYTES);
         assert_eq!(hits(OAR_ASSET_BYTES), before + 1);
     }
 
