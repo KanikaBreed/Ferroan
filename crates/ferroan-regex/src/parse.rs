@@ -19,7 +19,9 @@
 
 use std::collections::HashMap;
 
+use crate::class::{self, CharClass};
 use crate::names::{is_boundary_word, known_property};
+use crate::tree::Anchor;
 use crate::{CLASS_DEPTH_LIMIT, Node, ParseError, TREE_DEPTH_LIMIT};
 
 const IGNORE_CASE: u32 = 1;
@@ -57,17 +59,36 @@ impl Level {
     }
 
     fn opened(opened: Opened) -> Self {
-        let (kind, capture, transparent) = match opened {
-            Opened::Capture(number) => (Kind::Group, Some(number), false),
-            Opened::Transparent => (Kind::Group, None, true),
-            Opened::Hold => (Kind::Group, None, false),
-            Opened::Expression => (Kind::ExpressionConditional, None, false),
-            Opened::Backref => (Kind::BackreferenceConditional, None, false),
+        let (kind, capture, transparent, look, atomic, cond_slot) = match opened {
+            Opened::Capture(number) => (Kind::Group, Some(number), false, None, false, None),
+            Opened::Transparent => (Kind::Group, None, true, None, false, None),
+            Opened::Look { behind, negative } => (
+                Kind::Group,
+                None,
+                false,
+                Some((behind, negative)),
+                false,
+                None,
+            ),
+            Opened::Atomic => (Kind::Group, None, false, None, true, None),
+            Opened::Balance => (Kind::Group, None, false, None, false, None),
+            Opened::Expression => (Kind::ExpressionConditional, None, false, None, false, None),
+            Opened::Backref(slot) => (
+                Kind::BackreferenceConditional,
+                None,
+                false,
+                None,
+                false,
+                Some(slot),
+            ),
         };
         Self {
             kind,
             capture,
             transparent,
+            look,
+            atomic,
+            cond_slot,
             children: 0,
             branches: Vec::new(),
             parts: Vec::new(),
@@ -91,6 +112,12 @@ struct Level {
     capture: Option<i32>,
     /// `(?:...)` and a group that explicit-capture turns into a non-capture.
     transparent: bool,
+    /// Lookahead or lookbehind. `behind` is the first flag, `negative` the second.
+    look: Option<(bool, bool)>,
+    /// `(?>...)`.
+    atomic: bool,
+    /// Slot tested by `(?(slot)...)`.
+    cond_slot: Option<i32>,
     children: u32,
     /// Completed alternation branches, or the children of a conditional.
     branches: Vec<Node>,
@@ -102,9 +129,11 @@ struct Level {
 enum Opened {
     Capture(i32),
     Transparent,
-    Hold,
+    Look { behind: bool, negative: bool },
+    Atomic,
+    Balance,
     Expression,
-    Backref,
+    Backref(i32),
 }
 
 pub(crate) struct Parser<'a> {
@@ -233,7 +262,11 @@ impl<'a> Parser<'a> {
     }
 
     fn reduce_concat(&self, parts: Vec<Node>) -> Result<Node, ParseError> {
-        self.join_nodes(keep_parts(parts), false)
+        let mut kept = keep_parts(parts);
+        if self.options & RIGHT_TO_LEFT != 0 && kept.len() > 1 {
+            kept.reverse();
+        }
+        self.join_nodes(kept, false)
     }
 
     fn reduce_alt(&self, branches: Vec<Node>) -> Result<Node, ParseError> {
@@ -318,7 +351,9 @@ impl<'a> Parser<'a> {
                         self.scan_blank()?;
                     }
                 }
-                ch if ch == u16::from(b'[') => self.scan_char_class(true, 0)?,
+                ch if ch == u16::from(b'[') => {
+                    let _ = self.scan_char_class(true, 0)?;
+                }
                 ch if ch == u16::from(b')') => {
                     if let Some(saved) = self.option_stack.pop() {
                         self.options = saved;
@@ -527,18 +562,21 @@ impl<'a> Parser<'a> {
                 let unquantified = endpos - startpos - usize::from(is_quantifier);
                 was_prev = false;
                 if unquantified > 0 {
-                    self.current.parts.push(Node::Unit);
+                    self.push_run(startpos, unquantified)?;
                 }
                 if is_quantifier && unquantified < endpos {
-                    self.set_unit();
+                    let ch = self.at(endpos - 1)?;
+                    self.set_node(self.literal_atom(ch));
                 }
             }
             match ch {
                 ch if ch == u16::from(b'!') => break,
                 ch if ch == u16::from(b' ') => continue,
                 ch if ch == u16::from(b'[') => {
-                    self.scan_char_class(false, 0)?;
-                    self.set_unit();
+                    let mut class = self
+                        .scan_char_class(false, 0)?
+                        .ok_or(ParseError::Internal)?;
+                    self.set_node(Node::Class(class.canonical_units()));
                 }
                 ch if ch == u16::from(b'(') => {
                     self.option_stack.push(self.options);
@@ -566,7 +604,7 @@ impl<'a> Parser<'a> {
                     self.scan_backslash(false)?;
                 }
                 ch if ch == u16::from(b'^') || ch == u16::from(b'$') || ch == u16::from(b'.') => {
-                    self.set_unit();
+                    self.set_node(self.anchor_or_dot(ch));
                 }
                 ch if ch == u16::from(b'{')
                     || ch == u16::from(b'*')
@@ -734,12 +772,32 @@ impl<'a> Parser<'a> {
         let kind = self.current.kind;
         let capture = self.current.capture;
         let transparent = self.current.transparent;
+        let look = self.current.look;
+        let atomic = self.current.atomic;
+        let cond_slot = self.current.cond_slot;
         let parts = std::mem::take(&mut self.current.parts);
         let mut branches = std::mem::take(&mut self.current.branches);
-        let conditional =
-            kind == Kind::ExpressionConditional || kind == Kind::BackreferenceConditional;
         branches.push(self.reduce_concat(parts)?);
-        if conditional {
+        if kind == Kind::BackreferenceConditional {
+            let slot = cond_slot.ok_or(ParseError::Internal)?;
+            let mut taken = branches.into_iter();
+            let Some(yes) = taken.next() else {
+                return Err(ParseError::Internal);
+            };
+            let no = match taken.next() {
+                Some(node) => Some(self.wrap(node)?),
+                None => None,
+            };
+            if taken.next().is_some() {
+                return Err(ParseError::Internal);
+            }
+            return Ok(Node::Cond {
+                slot,
+                yes: self.wrap(yes)?,
+                no,
+            });
+        }
+        if kind == Kind::ExpressionConditional {
             let joined = self.join_nodes(branches, false)?;
             return Ok(Node::Hold(self.wrap(joined)?));
         }
@@ -751,14 +809,124 @@ impl<'a> Parser<'a> {
             })
         } else if transparent {
             Ok(body)
+        } else if let Some((behind, negative)) = look {
+            Ok(Node::Look {
+                behind,
+                negative,
+                child: self.wrap(body)?,
+            })
+        } else if atomic {
+            Ok(Node::Atomic(self.wrap(body)?))
         } else {
             Ok(Node::Hold(self.wrap(body)?))
         }
     }
 
-    fn set_unit(&mut self) {
-        self.unit = Some(Node::Unit);
+    fn set_node(&mut self, node: Node) {
+        self.unit = Some(node);
         self.has_unit = true;
+    }
+
+    fn literal_atom(&self, ch: u16) -> Node {
+        if self.options & IGNORE_CASE != 0
+            && let Some(eq) = class::equivalences(ch)
+        {
+            return Node::Class(class::set_from_chars(&eq));
+        }
+        Node::Text(vec![ch])
+    }
+
+    fn escape_atom(&self, ch: u16) -> Node {
+        if self.options & IGNORE_CASE != 0
+            && let Some(eq) = class::equivalences(ch)
+        {
+            return Node::Class(class::set_from_chars(&eq));
+        }
+        Node::Char(ch)
+    }
+
+    fn anchor_or_dot(&self, ch: u16) -> Node {
+        if ch == u16::from(b'^') {
+            let anchor = if self.options & MULTILINE != 0 {
+                Anchor::Bol
+            } else {
+                Anchor::Beginning
+            };
+            return Node::Anchor(anchor);
+        }
+        if ch == u16::from(b'$') {
+            let anchor = if self.options & MULTILINE != 0 {
+                Anchor::Eol
+            } else {
+                Anchor::EndZ
+            };
+            return Node::Anchor(anchor);
+        }
+        if self.options & SINGLELINE != 0 {
+            Node::Class(class::ANY.to_vec())
+        } else {
+            Node::Not(u16::from(b'\n'))
+        }
+    }
+
+    fn push_run(&mut self, start: usize, len: usize) -> Result<(), ParseError> {
+        let end = start.saturating_add(len);
+        let Some(slice) = self.units.get(start..end) else {
+            return Err(ParseError::Internal);
+        };
+        let ignore = self.options & IGNORE_CASE != 0;
+        if slice.len() == 1 {
+            let ch = slice[0];
+            self.current.parts.push(self.literal_atom(ch));
+            return Ok(());
+        }
+        if !ignore || !class::participates_span(slice) {
+            self.current.parts.push(Node::Text(slice.to_vec()));
+            return Ok(());
+        }
+        let chars: Vec<u16> = slice.to_vec();
+        for ch in chars {
+            self.current.parts.push(self.literal_atom(ch));
+        }
+        Ok(())
+    }
+
+    fn shorthand_class(&self, ch: u16) -> Result<Node, ParseError> {
+        let units: &[u16] = if ch == u16::from(b'd') {
+            class::DIGIT
+        } else if ch == u16::from(b'D') {
+            class::NOT_DIGIT
+        } else if ch == u16::from(b's') {
+            class::SPACE
+        } else if ch == u16::from(b'S') {
+            class::NOT_SPACE
+        } else if ch == u16::from(b'w') {
+            class::WORD
+        } else if ch == u16::from(b'W') {
+            class::NOT_WORD
+        } else {
+            return Err(ParseError::Internal);
+        };
+        Ok(Node::Class(units.to_vec()))
+    }
+
+    fn anchor_escape(&self, ch: u16) -> Result<Node, ParseError> {
+        let anchor = if ch == u16::from(b'b') {
+            Anchor::Boundary
+        } else if ch == u16::from(b'B') {
+            Anchor::NonBoundary
+        } else if ch == u16::from(b'A') {
+            Anchor::Beginning
+        } else if ch == u16::from(b'G') {
+            Anchor::Start
+        } else if ch == u16::from(b'Z') {
+            Anchor::EndZ
+        } else if ch == u16::from(b'z') {
+            Anchor::End
+        } else {
+            return Err(ParseError::Internal);
+        };
+        Ok(Node::Anchor(anchor))
     }
 
     fn commit_unit(&mut self) -> Result<(), ParseError> {
@@ -824,8 +992,13 @@ impl<'a> Parser<'a> {
                 }
                 if ch == u16::from(b':') {
                     Ok(Some(Opened::Transparent))
+                } else if ch == u16::from(b'>') {
+                    Ok(Some(Opened::Atomic))
                 } else {
-                    Ok(Some(Opened::Hold))
+                    Ok(Some(Opened::Look {
+                        behind: false,
+                        negative: ch == u16::from(b'!'),
+                    }))
                 }
             }
             ch if ch == u16::from(b'<') => self.scan_angle(close),
@@ -860,7 +1033,10 @@ impl<'a> Parser<'a> {
                 return Err(self.fail("Unrecognized grouping construct."));
             }
             self.options |= RIGHT_TO_LEFT;
-            return Ok(Some(Opened::Hold));
+            return Ok(Some(Opened::Look {
+                behind: true,
+                negative: ch == u16::from(b'!'),
+            }));
         }
         self.pos -= 1;
         let mut capnum: i32 = -1;
@@ -954,7 +1130,7 @@ impl<'a> Parser<'a> {
             return Ok(Some(if capnum > 0 {
                 Opened::Capture(capnum)
             } else {
-                Opened::Hold
+                Opened::Balance
             }));
         }
         Err(self.fail("Unrecognized grouping construct."))
@@ -968,7 +1144,7 @@ impl<'a> Parser<'a> {
                 let capnum = self.scan_decimal()?;
                 if self.pos < self.units.len() && self.bump()? == u16::from(b')') {
                     if self.is_capture_slot(capnum) {
-                        return Ok(Some(Opened::Backref));
+                        return Ok(Some(Opened::Backref(capnum)));
                     }
                     return Err(self.fail(&format!(
                         "Conditional alternation refers to an undefined group number {capnum}."
@@ -986,8 +1162,7 @@ impl<'a> Parser<'a> {
                     && self.pos < self.units.len()
                     && self.bump()? == u16::from(b')')
                 {
-                    let _ = slot;
-                    return Ok(Some(Opened::Backref));
+                    return Ok(Some(Opened::Backref(slot)));
                 }
             }
         }
@@ -1064,8 +1239,15 @@ impl<'a> Parser<'a> {
                 || ch == u16::from(b'A')
                 || ch == u16::from(b'G')
                 || ch == u16::from(b'Z')
-                || ch == u16::from(b'z')
-                || ch == u16::from(b'w')
+                || ch == u16::from(b'z') =>
+            {
+                self.pos += 1;
+                if !scan_only {
+                    self.set_node(self.anchor_escape(ch)?);
+                }
+                Ok(())
+            }
+            _ if ch == u16::from(b'w')
                 || ch == u16::from(b'W')
                 || ch == u16::from(b's')
                 || ch == u16::from(b'S')
@@ -1074,7 +1256,7 @@ impl<'a> Parser<'a> {
             {
                 self.pos += 1;
                 if !scan_only {
-                    self.set_unit();
+                    self.set_node(self.shorthand_class(ch)?);
                 }
                 Ok(())
             }
@@ -1085,7 +1267,18 @@ impl<'a> Parser<'a> {
                 }
                 let name = self.parse_property()?;
                 self.require_property(&name)?;
-                self.set_unit();
+                let mut built = CharClass::new();
+                if !built.add_category_from_name(
+                    &name,
+                    ch == u16::from(b'P'),
+                    self.options & IGNORE_CASE != 0,
+                ) {
+                    return Err(ParseError::Internal);
+                }
+                if self.options & IGNORE_CASE != 0 {
+                    built.add_case_equivalences();
+                }
+                self.set_node(Node::Class(built.canonical_units()));
                 Ok(())
             }
             _ => self.scan_basic_backslash(scan_only),
@@ -1133,7 +1326,10 @@ impl<'a> Parser<'a> {
                     return Ok(());
                 }
                 if self.is_capture_slot(capnum) {
-                    self.set_unit();
+                    self.set_node(Node::Backref {
+                        slot: capnum,
+                        ignore_case: self.options & IGNORE_CASE != 0,
+                    });
                     return Ok(());
                 }
                 return Err(self.fail(&format!("Reference to undefined group number {capnum}.")));
@@ -1145,7 +1341,10 @@ impl<'a> Parser<'a> {
                     return Ok(());
                 }
                 if self.is_capture_slot(capnum) {
-                    self.set_unit();
+                    self.set_node(Node::Backref {
+                        slot: capnum,
+                        ignore_case: self.options & IGNORE_CASE != 0,
+                    });
                     return Ok(());
                 }
                 if capnum <= 9 {
@@ -1160,22 +1359,30 @@ impl<'a> Parser<'a> {
                 if scan_only {
                     return Ok(());
                 }
-                if self
+                match self
                     .capnames
                     .as_ref()
                     .and_then(|map| map.get(&name).copied())
-                    .is_some()
                 {
-                    self.set_unit();
-                    return Ok(());
+                    Some(slot) => {
+                        self.set_node(Node::Backref {
+                            slot,
+                            ignore_case: self.options & IGNORE_CASE != 0,
+                        });
+                        return Ok(());
+                    }
+                    None => {
+                        return Err(
+                            self.fail(&format!("Reference to undefined group name '{name}'."))
+                        );
+                    }
                 }
-                return Err(self.fail(&format!("Reference to undefined group name '{name}'.")));
             }
         }
         self.pos = backpos;
-        let _escaped = self.scan_char_escape()?;
+        let escaped = self.scan_char_escape()?;
         if !scan_only {
-            self.set_unit();
+            self.set_node(self.escape_atom(escaped));
         }
         Ok(())
     }
@@ -1354,105 +1561,234 @@ impl<'a> Parser<'a> {
         Err(self.fail(&format!("Unknown property '{name}'.")))
     }
 
-    fn scan_char_class(&mut self, scan_only: bool, depth: u32) -> Result<(), ParseError> {
-        let mut in_range = false;
-        let mut first = true;
-        let mut closed = false;
-        let mut prev = 0u16;
+    fn scan_char_class(
+        &mut self,
+        scan_only: bool,
+        depth: u32,
+    ) -> Result<Option<CharClass>, ParseError> {
+        let mut cursor = ClassCursor {
+            in_range: false,
+            first: true,
+            closed: false,
+            prev: 0,
+            built: if scan_only {
+                None
+            } else {
+                Some(CharClass::new())
+            },
+        };
         if self.pos < self.units.len() && self.at(self.pos)? == u16::from(b'^') {
             self.pos += 1;
+            if let Some(class) = cursor.built.as_mut() {
+                class.negate();
+            }
+            // `RegexOptions.ECMAScript` treats `[^]` as a non-empty class.
             if self.options & 256 != 0
                 && self.pos < self.units.len()
                 && self.at(self.pos)? == u16::from(b']')
             {
-                first = false;
+                cursor.first = false;
             }
         }
         while self.pos < self.units.len() {
             let mut translated = false;
             let mut ch = self.bump()?;
-            if ch == u16::from(b']') {
-                if !first {
-                    closed = true;
-                    break;
-                }
-            } else if ch == u16::from(b'\\') && self.pos < self.units.len() {
-                ch = self.bump()?;
-                if matches_class_shorthand(ch) {
-                    if !scan_only && in_range {
-                        let shown = display_unit(ch)?;
-                        return Err(self.fail(&format!(
-                            "Cannot include class \\{shown} in character range."
-                        )));
-                    }
-                    if ch == u16::from(b'p') || ch == u16::from(b'P') {
-                        let name = self.parse_property()?;
-                        if !scan_only {
-                            self.require_property(&name)?;
-                        }
-                    }
-                    first = false;
-                    continue;
-                } else if ch == u16::from(b'-') {
-                    if !scan_only && in_range {
-                        if prev > ch {
-                            return Err(self.fail("[x-y] range in reverse order."));
-                        }
-                        in_range = false;
-                        prev = 0;
-                    }
-                    first = false;
-                    continue;
-                } else {
-                    self.pos -= 1;
-                    ch = self.scan_char_escape()?;
-                    translated = true;
-                }
+            if ch == u16::from(b']') && !cursor.first {
+                cursor.closed = true;
+                break;
             }
-            if in_range {
-                in_range = false;
-                if !scan_only {
-                    if ch == u16::from(b'[') && !translated && !first {
-                        self.depth_limit(depth)?;
-                        self.scan_char_class(false, depth + 1)?;
-                        if self.pos < self.units.len() && self.at(self.pos)? != u16::from(b']') {
-                            return Err(self.fail(
-                                "A subtraction must be the last element in a character class.",
-                            ));
-                        }
-                    } else if prev > ch {
-                        return Err(self.fail("[x-y] range in reverse order."));
-                    }
-                }
-            } else if self.pos + 1 < self.units.len()
-                && self.at(self.pos)? == u16::from(b'-')
-                && self.at(self.pos + 1)? != u16::from(b']')
-            {
-                prev = ch;
-                in_range = true;
-                self.pos += 1;
-            } else if self.pos < self.units.len()
-                && ch == u16::from(b'-')
-                && !translated
-                && self.at(self.pos)? == u16::from(b'[')
-                && !first
-            {
-                self.pos += 1;
-                self.depth_limit(depth)?;
-                self.scan_char_class(scan_only, depth + 1)?;
-                if !scan_only
-                    && self.pos < self.units.len()
-                    && self.at(self.pos)? != u16::from(b']')
+            if ch == u16::from(b'\\') && self.pos < self.units.len() {
+                if let Some((next, was_translated)) =
+                    self.take_class_escape(scan_only, &mut cursor)?
                 {
-                    return Err(
-                        self.fail("A subtraction must be the last element in a character class.")
-                    );
+                    ch = next;
+                    translated = was_translated;
+                } else {
+                    cursor.first = false;
+                    continue;
                 }
             }
-            first = false;
+            self.take_class_atom(scan_only, depth, &mut cursor, ch, translated)?;
+            cursor.first = false;
         }
-        if !closed {
+        if !cursor.closed {
             return Err(self.fail("Unterminated [] set."));
+        }
+        if let Some(class) = cursor.built.as_mut()
+            && self.options & IGNORE_CASE != 0
+        {
+            class.add_case_equivalences();
+        }
+        Ok(cursor.built)
+    }
+
+    /// A class escape. `None` means the escape was consumed (`\d`, `\p`, `\-`).
+    fn take_class_escape(
+        &mut self,
+        scan_only: bool,
+        cursor: &mut ClassCursor,
+    ) -> Result<Option<(u16, bool)>, ParseError> {
+        let ch = self.bump()?;
+        if matches_class_shorthand(ch) {
+            self.apply_class_shorthand(scan_only, cursor, ch)?;
+            return Ok(None);
+        }
+        if ch == u16::from(b'-') {
+            self.apply_class_dash(scan_only, cursor, ch)?;
+            return Ok(None);
+        }
+        self.pos -= 1;
+        Ok(Some((self.scan_char_escape()?, true)))
+    }
+
+    fn apply_class_shorthand(
+        &mut self,
+        scan_only: bool,
+        cursor: &mut ClassCursor,
+        ch: u16,
+    ) -> Result<(), ParseError> {
+        if !scan_only && cursor.in_range {
+            let shown = display_unit(ch)?;
+            return Err(self.fail(&format!(
+                "Cannot include class \\{shown} in character range."
+            )));
+        }
+        if ch == u16::from(b'p') || ch == u16::from(b'P') {
+            let name = self.parse_property()?;
+            if !scan_only {
+                self.require_property(&name)?;
+                let case_insensitive = self.options & IGNORE_CASE != 0;
+                if !cursor.class_mut()?.add_category_from_name(
+                    &name,
+                    ch != u16::from(b'p'),
+                    case_insensitive,
+                ) {
+                    return Err(ParseError::Internal);
+                }
+            }
+            return Ok(());
+        }
+        if scan_only {
+            return Ok(());
+        }
+        let class = cursor.class_mut()?;
+        if ch == u16::from(b'd') || ch == u16::from(b'D') {
+            class.add_digit(ch == u16::from(b'D'));
+        } else if ch == u16::from(b's') || ch == u16::from(b'S') {
+            class.add_space(ch == u16::from(b'S'));
+        } else if ch == u16::from(b'w') || ch == u16::from(b'W') {
+            class.add_word(ch == u16::from(b'W'));
+        }
+        Ok(())
+    }
+
+    fn apply_class_dash(
+        &mut self,
+        scan_only: bool,
+        cursor: &mut ClassCursor,
+        ch: u16,
+    ) -> Result<(), ParseError> {
+        if scan_only {
+            return Ok(());
+        }
+        if cursor.in_range {
+            if cursor.prev > ch {
+                return Err(self.fail("[x-y] range in reverse order."));
+            }
+            let prev = cursor.prev;
+            cursor.class_mut()?.add_range(prev, ch);
+            cursor.in_range = false;
+            cursor.prev = 0;
+            return Ok(());
+        }
+        cursor.class_mut()?.add_char(ch);
+        Ok(())
+    }
+
+    fn take_class_atom(
+        &mut self,
+        scan_only: bool,
+        depth: u32,
+        cursor: &mut ClassCursor,
+        ch: u16,
+        translated: bool,
+    ) -> Result<(), ParseError> {
+        if cursor.in_range {
+            return self.finish_class_range(scan_only, depth, cursor, ch, translated);
+        }
+        if self.pos + 1 < self.units.len()
+            && self.at(self.pos)? == u16::from(b'-')
+            && self.at(self.pos + 1)? != u16::from(b']')
+        {
+            cursor.prev = ch;
+            cursor.in_range = true;
+            self.pos += 1;
+            return Ok(());
+        }
+        if self.pos < self.units.len()
+            && ch == u16::from(b'-')
+            && !translated
+            && self.at(self.pos)? == u16::from(b'[')
+            && !cursor.first
+        {
+            return self.take_class_subtraction(scan_only, depth, cursor);
+        }
+        if !scan_only {
+            cursor.class_mut()?.add_char(ch);
+        }
+        Ok(())
+    }
+
+    fn finish_class_range(
+        &mut self,
+        scan_only: bool,
+        depth: u32,
+        cursor: &mut ClassCursor,
+        ch: u16,
+        translated: bool,
+    ) -> Result<(), ParseError> {
+        cursor.in_range = false;
+        if scan_only {
+            return Ok(());
+        }
+        if ch == u16::from(b'[') && !translated && !cursor.first {
+            self.depth_limit(depth)?;
+            let prev = cursor.prev;
+            cursor.class_mut()?.add_char(prev);
+            if let Some(sub) = self.scan_char_class(false, depth + 1)? {
+                cursor.class_mut()?.add_subtraction(sub);
+            }
+            return self.subtraction_must_end();
+        }
+        if cursor.prev > ch {
+            return Err(self.fail("[x-y] range in reverse order."));
+        }
+        let prev = cursor.prev;
+        cursor.class_mut()?.add_range(prev, ch);
+        Ok(())
+    }
+
+    fn take_class_subtraction(
+        &mut self,
+        scan_only: bool,
+        depth: u32,
+        cursor: &mut ClassCursor,
+    ) -> Result<(), ParseError> {
+        self.pos += 1;
+        self.depth_limit(depth)?;
+        let sub = self.scan_char_class(scan_only, depth + 1)?;
+        if scan_only {
+            return Ok(());
+        }
+        if let Some(sub) = sub {
+            cursor.class_mut()?.add_subtraction(sub);
+        }
+        self.subtraction_must_end()
+    }
+
+    fn subtraction_must_end(&mut self) -> Result<(), ParseError> {
+        if self.pos < self.units.len() && self.at(self.pos)? != u16::from(b']') {
+            return Err(self.fail("A subtraction must be the last element in a character class."));
         }
         Ok(())
     }
@@ -1505,6 +1841,20 @@ impl<'a> Parser<'a> {
             }
         }
         n_chars > 0 && ch == u16::from(b'}')
+    }
+}
+
+struct ClassCursor {
+    in_range: bool,
+    first: bool,
+    closed: bool,
+    prev: u16,
+    built: Option<CharClass>,
+}
+
+impl ClassCursor {
+    fn class_mut(&mut self) -> Result<&mut CharClass, ParseError> {
+        self.built.as_mut().ok_or(ParseError::Internal)
     }
 }
 

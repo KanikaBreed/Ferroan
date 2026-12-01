@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use ferroan_regex::{EnumeratedGroup, ParseError, parse};
+use ferroan_regex::{EnumeratedGroup, Node, ParseError, parse};
 use sha2::{Digest, Sha256};
 
 fn fixture(name: &str) -> PathBuf {
@@ -217,16 +217,17 @@ fn expect_tree(pattern: &str) -> &'static str {
         "()*" => "cap(0,quant(0,2147483647,greedy,cap(1,empty)))",
         "(?n)(a)(?<b>c)" => "cap(0,concat(unit,cap(1,unit)))",
         "(a*)*" => "cap(0,quant(0,2147483647,greedy,cap(1,quant(0,2147483647,greedy,unit))))",
-        "(?=a)" => "cap(0,hold(unit))",
-        "(?=a)b" => "cap(0,concat(hold(unit),unit))",
-        "(?>a*)" => "cap(0,hold(quant(0,2147483647,greedy,unit)))",
+        "(?=a)" => "cap(0,ahead(unit))",
+        "(?=a)b" => "cap(0,concat(ahead(unit),unit))",
+        "(?>a*)" => "cap(0,atomic(quant(0,2147483647,greedy,unit)))",
         "(?(a)b|c)" => "cap(0,hold(concat(unit,unit,unit)))",
         "(?(a)b)" => "cap(0,hold(concat(unit,unit)))",
         "(?<10>a)(b)" => "cap(0,concat(cap(10,unit),cap(1,unit)))",
         "(?<b>x)(?<2>y)" => "cap(0,concat(cap(1,unit),cap(2,unit)))",
         "(a)(?<name>b)(c)" => "cap(0,concat(cap(1,unit),cap(3,unit),cap(2,unit)))",
         "(a|)b" => "cap(0,concat(cap(1,alt(unit,empty)),unit))",
-        "^a$" | "a\\db" => "cap(0,concat(unit,unit,unit))",
+        "^a$" => "cap(0,concat(anchor(beginning),unit,anchor(endz)))",
+        "a\\db" => "cap(0,concat(unit,class(0000000000010009),unit))",
         _ => panic!("no tree expectation for {pattern}"),
     }
 }
@@ -443,6 +444,122 @@ fn sixty_four_tree_nodes_parse_and_the_next_is_a_limit() {
         Err(ParseError::Limit { id }) => assert_eq!(id, ferroan_diag::REGEX_TREE_DEPTH),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn atoms_match_the_interpreter_cover() {
+    let patterns: Vec<String> =
+        serde_json::from_str(&fs::read_to_string(fixture_atoms("patterns.json")).unwrap()).unwrap();
+    let digest_file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture_atoms("digest.json")).unwrap()).unwrap();
+    assert_eq!(digest_file["runtime"], "10.0.14");
+    assert_eq!(
+        digest_file["pin"],
+        "41f18f983bb2bfc82e033fed410d361ba57d5aa4"
+    );
+    assert_eq!(digest_file["culture"], "en-US");
+    let mut canonical = String::new();
+    for pattern in &patterns {
+        let parsed = parse(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"));
+        canonical.push_str(pattern);
+        canonical.push('\n');
+        canonical.push_str(&parsed.tree().cover());
+        canonical.push('\n');
+    }
+    let literals: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture_atoms("literals.json")).unwrap()).unwrap();
+    let cases = literals["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), patterns.len());
+    assert!(cases.len() >= 20, "atom sample is too small");
+    for case in cases {
+        let pattern = case["pattern"].as_str().unwrap();
+        let tags = case["tags"].as_str().unwrap();
+        let parsed = parse(pattern).unwrap_or_else(|error| panic!("{pattern}: {error}"));
+        assert_eq!(parsed.tree().cover(), tags, "{pattern}");
+    }
+
+    let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    assert_eq!(digest, digest_file["digest"].as_str().unwrap());
+}
+
+fn fixture_atoms(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/regex-atoms/{name}"))
+}
+
+#[test]
+fn backreference_conditionals_keep_yes_and_no_apart() {
+    assert_eq!(
+        parse("(a)(?(1)b|c)").unwrap().tree().structure(),
+        "cap(0,concat(cap(1,unit),cond(1,unit,unit)))"
+    );
+    assert_eq!(
+        parse("(a)(?(1)b)").unwrap().tree().structure(),
+        "cap(0,concat(cap(1,unit),cond(1,unit)))"
+    );
+    assert_eq!(
+        parse("(a)(?(1)(?:b)(?:c))").unwrap().tree().structure(),
+        "cap(0,concat(cap(1,unit),cond(1,concat(unit,unit))))"
+    );
+}
+
+#[test]
+fn backreference_keeps_ignore_case() {
+    let folded = parse("(?i)(a)\\1").unwrap().tree().structure();
+    assert!(folded.contains("refi(1)"), "{folded}");
+    assert!(
+        !folded.contains("ref(1)"),
+        "case-folded backreference printed as ref: {folded}"
+    );
+    let named = parse("(?i)(?<n>a)\\k<n>").unwrap().tree().structure();
+    assert!(named.contains("refi("), "{named}");
+    let scoped = parse("(a)(?i:\\1)").unwrap().tree().structure();
+    assert!(
+        scoped.contains(",refi(1))"),
+        "scoped ignore-case backreference: {scoped}"
+    );
+    let plain = parse("(a)\\1").unwrap().tree().structure();
+    assert!(plain.contains(",ref(1))"), "{plain}");
+    assert!(!plain.contains("refi"), "{plain}");
+}
+
+#[test]
+fn repeated_full_range_under_ignore_case_stays_small() {
+    let once = parse("(?i)[\u{0000}-\u{FFFF}]").unwrap();
+    let mut pattern = String::with_capacity(5 + 21_000 * 3 + 1);
+    pattern.push_str("(?i)[");
+    for _ in 0..21_000 {
+        pattern.push('\u{0000}');
+        pattern.push('-');
+        pattern.push('\u{FFFF}');
+    }
+    pattern.push(']');
+    let units = pattern.encode_utf16().count();
+    assert!(units <= 65_536, "{units}");
+    let parsed = parse(&pattern).unwrap();
+    let many = class_set(parsed.tree());
+    let single = class_set(once.tree());
+    assert_eq!(many, single);
+    assert!(
+        class_range_count(many) < 10_000,
+        "{}",
+        class_range_count(many)
+    );
+}
+
+fn class_set(node: &Node) -> &[u16] {
+    match node {
+        Node::Class(set) => set,
+        Node::Capture { child, .. } => class_set(child),
+        other => panic!("{other}"),
+    }
+}
+
+fn class_range_count(set: &[u16]) -> usize {
+    let len = usize::from(set.get(1).copied().unwrap_or(0));
+    if len == 0 {
+        return 0;
+    }
+    if len % 2 == 0 { len / 2 } else { len / 2 + 1 }
 }
 
 fn nested_captures(groups: usize) -> String {

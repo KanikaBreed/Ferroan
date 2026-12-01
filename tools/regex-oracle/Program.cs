@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Globalization;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +11,11 @@ using System.Text.RegularExpressions;
 if (args.Length > 0 && args[0] == "--groups")
 {
     return WriteGroups(args);
+}
+
+if (args.Length > 0 && args[0] == "--atoms")
+{
+    return WriteAtoms(args);
 }
 
 if (args.Length > 0 && args[0] == "--enumerate")
@@ -299,6 +306,321 @@ static int WriteEnumeration(string[] args)
     File.WriteAllText(args[3], JsonSerializer.Serialize(new { cases = literals }, options) + "\n");
     Console.WriteLine(cases.Length + " matches " + digest);
     return 0;
+}
+
+static int WriteAtoms(string[] args)
+{
+    if (args.Length != 4)
+    {
+        Console.Error.WriteLine("usage: RegexOracle --atoms patterns.json digest.json literals.json");
+        return 1;
+    }
+
+    var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+    if (!description.Contains("10.0.14", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine("runtime " + description);
+        return 1;
+    }
+
+    if (CultureInfo.CurrentCulture.Name != "en-US")
+    {
+        Console.Error.WriteLine("culture " + CultureInfo.CurrentCulture.Name);
+        return 1;
+    }
+
+    var patterns = JsonSerializer.Deserialize<string[]>(File.ReadAllText(args[1]));
+    if (patterns == null || patterns.Length == 0)
+    {
+        Console.Error.WriteLine("no patterns");
+        return 1;
+    }
+
+    var canonical = new StringBuilder();
+    var literals = new List<object>();
+    foreach (var pattern in patterns)
+    {
+        string tags;
+        try
+        {
+            tags = AtomTags(new Regex(pattern));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(pattern + " " + ex.GetType().FullName + " " + ex.Message);
+            return 1;
+        }
+        canonical.Append(pattern).Append('\n').Append(tags).Append('\n');
+        literals.Add(new { pattern, tags });
+    }
+
+    var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
+    var options = new JsonSerializerOptions { WriteIndented = true };
+    File.WriteAllText(args[2], JsonSerializer.Serialize(new
+    {
+        runtime = "10.0.14",
+        pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+        culture = "en-US",
+        digest,
+    }, options) + "\n");
+    File.WriteAllText(args[3], JsonSerializer.Serialize(new { cases = literals }, options) + "\n");
+    Console.WriteLine(patterns.Length + " atoms " + digest);
+    return 0;
+}
+
+static string AtomTags(Regex regex)
+{
+    var factory = typeof(Regex).GetField("factory", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(regex);
+    if (factory == null)
+    {
+        throw new InvalidOperationException("no factory");
+    }
+    var code = factory.GetType().GetField("_code", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(factory);
+    if (code == null)
+    {
+        throw new InvalidOperationException(factory.GetType().FullName ?? "factory");
+    }
+    var codes = code.GetType().GetField("Codes")?.GetValue(code) as int[];
+    var strings = code.GetType().GetField("Strings")?.GetValue(code) as string[];
+    if (codes == null || strings == null)
+    {
+        throw new InvalidOperationException("codes");
+    }
+    return string.Join(",", WalkAtoms(codes, strings));
+}
+
+static List<string> WalkAtoms(int[] codes, string[] strings)
+{
+    var tags = new List<string>();
+    var frames = new Stack<AtomFrame>();
+    var index = 0;
+    while (index < codes.Length)
+    {
+        var raw = codes[index];
+        var op = raw & 63;
+        var rtl = (raw & 64) != 0;
+        index++;
+        if (frames.Count > 0 && rtl)
+        {
+            frames.Peek().Rtl = true;
+        }
+        var operands = OperandCount(op);
+        if (operands < 0)
+        {
+            throw new InvalidOperationException("opcode " + op);
+        }
+        if (index + operands > codes.Length)
+        {
+            throw new InvalidOperationException("operands");
+        }
+        switch (op)
+        {
+            case 0:
+            case 1:
+            case 3:
+            case 4:
+            case 6:
+            case 7:
+            case 43:
+            case 44:
+                break;
+            case 2:
+            case 5:
+            case 8:
+            case 45:
+                EmitQuantifiedSet(tags, strings, codes[index]);
+                break;
+            case 9:
+                tags.Add("one:" + codes[index]);
+                break;
+            case 10:
+                tags.Add("not:" + codes[index]);
+                break;
+            case 11:
+                EmitSet(tags, StringAt(strings, codes[index]));
+                break;
+            case 12:
+                tags.Add("multi:" + Hex(StringAt(strings, codes[index])));
+                break;
+            case 13:
+                tags.Add(((raw & 512) != 0 ? "refi:" : "ref:") + codes[index]);
+                break;
+            case 14:
+                tags.Add("bol");
+                break;
+            case 15:
+                tags.Add("eol");
+                break;
+            case 16:
+                tags.Add("b");
+                break;
+            case 17:
+                tags.Add("B");
+                break;
+            case 18:
+                tags.Add("A");
+                break;
+            case 19:
+                tags.Add("G");
+                break;
+            case 20:
+                tags.Add("Z");
+                break;
+            case 21:
+                tags.Add("z");
+                break;
+            case 33:
+                if (frames.Count > 0)
+                {
+                    frames.Peek().Positive = true;
+                }
+                break;
+            case 34:
+                frames.Push(new AtomFrame());
+                break;
+            case 35:
+                if (frames.Count > 0)
+                {
+                    frames.Peek().Negative = true;
+                }
+                break;
+            case 36:
+                if (frames.Count == 0)
+                {
+                    break;
+                }
+                var frame = frames.Pop();
+                if (frame.Negative)
+                {
+                    tags.Add(frame.Rtl ? "notbehind" : "notahead");
+                }
+                else if (frame.Positive)
+                {
+                    tags.Add(frame.Rtl ? "behind" : "ahead");
+                }
+                else if (!frame.Control)
+                {
+                    tags.Add("atomic");
+                }
+                break;
+            case 37:
+                tags.Add("cond:" + codes[index]);
+                if (frames.Count > 0)
+                {
+                    frames.Peek().Control = true;
+                }
+                break;
+            case 38:
+                tags.Add("else");
+                if (frames.Count > 0)
+                {
+                    frames.Peek().Control = true;
+                }
+                break;
+        }
+        index += operands;
+    }
+    return tags;
+}
+
+static void EmitQuantifiedSet(List<string> tags, string[] strings, int which)
+{
+    var set = StringAt(strings, which);
+    if (!IsSingleton(set, false) && !IsSingleton(set, true))
+    {
+        tags.Add("set:" + Hex(set));
+    }
+}
+
+static void EmitSet(List<string> tags, string set)
+{
+    if (IsSingleton(set, false))
+    {
+        tags.Add("one:" + (int)set[3]);
+    }
+    else if (IsSingleton(set, true))
+    {
+        tags.Add("not:" + (int)set[3]);
+    }
+    else
+    {
+        tags.Add("set:" + Hex(set));
+    }
+}
+
+static string StringAt(string[] strings, int which)
+{
+    if (which < 0 || which >= strings.Length)
+    {
+        throw new InvalidOperationException("string " + which);
+    }
+    return strings[which];
+}
+
+static int OperandCount(int op)
+{
+    if (op <= 8 || op is 43 or 44 or 45)
+    {
+        return 2;
+    }
+    if (op <= 13 || op is 23 or 24 or 25 or 26 or 27 or 37 or 38)
+    {
+        return 1;
+    }
+    if (op <= 22 || op is 30 or 31 or 33 or 34 or 35 or 36 or 40 or 41 or 42 or 46)
+    {
+        return 0;
+    }
+    if (op is 28 or 29 or 32)
+    {
+        return 2;
+    }
+    return -1;
+}
+
+static bool IsSingleton(string set, bool negated)
+{
+    if (set.Length < 5 || set[2] != '\0' || set[1] != (char)2)
+    {
+        return false;
+    }
+    if (negated)
+    {
+        if (set[0] == '\0')
+        {
+            return false;
+        }
+    }
+    else if (set[0] != '\0')
+    {
+        return false;
+    }
+    var end = 3 + set[1] + set[2];
+    if (set.Length > end)
+    {
+        return false;
+    }
+    var first = set[3];
+    var second = set[4];
+    return first == '\uFFFF' || (char)(first + 1) == second;
+}
+
+static string Hex(string text)
+{
+    var builder = new StringBuilder(text.Length * 4);
+    foreach (var ch in text)
+    {
+        builder.Append(((int)ch).ToString("x4"));
+    }
+    return builder.ToString();
+}
+
+sealed class AtomFrame
+{
+    public bool Rtl;
+    public bool Positive;
+    public bool Negative;
+    public bool Control;
 }
 
 sealed class EnumCase

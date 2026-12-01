@@ -1,0 +1,344 @@
+{
+  "cases": [
+    {
+      "pattern": "[a-z]",
+      "tags": "set:0000000200000061007b"
+    },
+    {
+      "pattern": "[a-z-[aeiou]]",
+      "tags": "set:0000000200000061007b0000000a000000610062006500660069006a006f007000750076"
+    },
+    {
+      "pattern": "[ab]",
+      "tags": "set:00000002000000610063"
+    },
+    {
+      "pattern": "[a]",
+      "tags": "one:97"
+    },
+    {
+      "pattern": "[^a]",
+      "tags": "not:97"
+    },
+    {
+      "pattern": "\\d",
+      "tags": "set:0000000000010009"
+    },
+    {
+      "pattern": "\\D",
+      "tags": "set:000000000001fff7"
+    },
+    {
+      "pattern": "\\w",
+      "tags": "set:00000000000a0000000200040005000300010006000900130000"
+    },
+    {
+      "pattern": "\\W",
+      "tags": "set:00000000000a0000fffefffcfffbfffdfffffffafff7ffed0000"
+    },
+    {
+      "pattern": "\\s",
+      "tags": "set:0000000000010064"
+    },
+    {
+      "pattern": "\\S",
+      "tags": "set:000000000001ff9c"
+    },
+    {
+      "pattern": "\\p{Lu}",
+      "tags": "set:0000000000010001"
+    },
+    {
+      "pattern": "\\p{L}",
+      "tags": "set:0000000000070000000200040005000300010000"
+    },
+    {
+      "pattern": "\\P{Nd}",
+      "tags": "set:000000000001fff7"
+    },
+    {
+      "pattern": "\\p{IsBasicLatin}",
+      "tags": "set:00000002000000000080"
+    },
+    {
+      "pattern": "\\p{IsSpecials}",
+      "tags": "set:000000010000fff0"
+    },
+    {
+      "pattern": "[\\d]",
+      "tags": "set:0000000000010009"
+    },
+    {
+      "pattern": "[a-c\\d]",
+      "tags": "set:000000020001006100640009"
+    },
+    {
+      "pattern": "[a-c-[b]]",
+      "tags": "set:0000000200000061006400000002000000620063"
+    },
+    {
+      "pattern": "[\\w]",
+      "tags": "set:00000000000a0000000200040005000300010006000900130000"
+    },
+    {
+      "pattern": "\\n",
+      "tags": "one:10"
+    },
+    {
+      "pattern": "\\x41",
+      "tags": "one:65"
+    },
+    {
+      "pattern": "\\u0041",
+      "tags": "one:65"
+    },
+    {
+      "pattern": "\\cC",
+      "tags": "one:3"
+    },
+    {
+      "pattern": "\\141",
+      "tags": "one:97"
+    },
+    {
+      "pattern": ".",
+      "tags": "not:10"
+    },
+    {
+      "pattern": "(?s).",
+      "tags": "set:0000000100000000"
+    },
+    {
+      "pattern": "^",
+      "tags": "A"
+    },
+    {
+      "pattern": "$",
+      "tags": "Z"
+    },
+    {
+      "pattern": "(?m)^",
+      "tags": "bol"
+    },
+    {
+      "pattern": "(?m)$",
+      "tags": "eol"
+    },
+    {
+      "pattern": "\\b",
+      "tags": "b"
+    },
+    {
+      "pattern": "\\B",
+      "tags": "B"
+    },
+    {
+      "pattern": "\\A",
+      "tags": "A"
+    },
+    {
+      "pattern": "\\Z",
+      "tags": "Z"
+    },
+    {
+      "pattern": "\\z",
+      "tags": "z"
+    },
+    {
+      "pattern": "\\G",
+      "tags": "G"
+    },
+    {
+      "pattern": "(a)\\1",
+      "tags": "one:97,ref:1"
+    },
+    {
+      "pattern": "(?\u003Cn\u003Ea)\\k\u003Cn\u003E",
+      "tags": "one:97,ref:1"
+    },
+    {
+      "pattern": "(a)\\k\u003C1\u003E",
+      "tags": "one:97,ref:1"
+    },
+    {
+      "pattern": "(?=a)",
+      "tags": "one:97,ahead"
+    },
+    {
+      "pattern": "(?!a)",
+      "tags": "one:97,notahead"
+    },
+    {
+      "pattern": "(?\u003C=a)",
+      "tags": "one:97,behind"
+    },
+    {
+      "pattern": "(?\u003C!a)",
+      "tags": "one:97,notbehind"
+    },
+    {
+      "pattern": "(?\u003Ea)",
+      "tags": "one:97,atomic"
+    },
+    {
+      "pattern": "(?=a)b",
+      "tags": "one:97,ahead,one:98"
+    },
+    {
+      "pattern": "(?i)a",
+      "tags": "set:0000000400000041004200610062"
+    },
+    {
+      "pattern": "(?i)[a-c]",
+      "tags": "set:0000000400000041004400610064"
+    },
+    {
+      "pattern": "(?i)\\p{Lu}",
+      "tags": "set:00000000000500000002000300010000"
+    },
+    {
+      "pattern": "(?i)i",
+      "tags": "set:0000000600000049004a0069006a01300131"
+    },
+    {
+      "pattern": "(?i)ab",
+      "tags": "set:0000000400000041004200610062,set:0000000400000042004300620063"
+    },
+    {
+      "pattern": "(?i)12",
+      "tags": "multi:00310032"
+    },
+    {
+      "pattern": "a[b-d]",
+      "tags": "one:97,set:00000002000000620065"
+    },
+    {
+      "pattern": "(a)(?(1)b|c)",
+      "tags": "one:97,cond:1,one:98,else,one:99"
+    },
+    {
+      "pattern": "(a)(?(1)b)",
+      "tags": "one:97,cond:1,one:98,else"
+    },
+    {
+      "pattern": "(a)(?(1)(?:b)(?:c))",
+      "tags": "one:97,cond:1,multi:00620063,else"
+    },
+    {
+      "pattern": "(?i)(a)\\1",
+      "tags": "set:0000000400000041004200610062,refi:1"
+    },
+    {
+      "pattern": "(?i)(?\u003Cn\u003Ea)\\k\u003Cn\u003E",
+      "tags": "set:0000000400000041004200610062,refi:1"
+    },
+    {
+      "pattern": "(a)(?i:\\1)",
+      "tags": "one:97,refi:1"
+    },
+    {
+      "pattern": "[a-[b]]",
+      "tags": "set:0000000200000061006200000002000000620063"
+    },
+    {
+      "pattern": "[a-z-[d-w-[m]]]",
+      "tags": "set:0000000200000061007b00000002000000640078000000020000006d006e"
+    },
+    {
+      "pattern": "\\P{IsBasicLatin}",
+      "tags": "set:0000000100000080"
+    },
+    {
+      "pattern": "[^\\P{IsGreek}]",
+      "tags": "set:000100030000000003700400"
+    },
+    {
+      "pattern": "(?i)\\P{Ll}",
+      "tags": "set:0000000000050000fffefffdffff0000"
+    },
+    {
+      "pattern": "(?i)[\\P{Lt}a]",
+      "tags": "set:00000004000500410042006100620000fffefffdffff0000"
+    },
+    {
+      "pattern": "(?i)k",
+      "tags": "set:000000060000004b004c006b006c212a212b"
+    },
+    {
+      "pattern": "(?i)[k-l]",
+      "tags": "set:000000060000004b004d006b006d212a212b"
+    },
+    {
+      "pattern": "(?i)\\u212A",
+      "tags": "set:000000060000004b004c006b006c212a212b"
+    },
+    {
+      "pattern": "(?i)\\u0130",
+      "tags": "set:0000000600000049004a0069006a01300131"
+    },
+    {
+      "pattern": "(?i)[h-j]",
+      "tags": "set:0000000600000048004b0068006b01300131"
+    },
+    {
+      "pattern": "(?i)[a-z-[K]]",
+      "tags": "set:0000000800000041005b0061007b01300131212a212b000000060000004b004c006b006c212a212b"
+    },
+    {
+      "pattern": "[\\x41-\\x5A]",
+      "tags": "set:0000000200000041005b"
+    },
+    {
+      "pattern": "[\\b]",
+      "tags": "one:8"
+    },
+    {
+      "pattern": "[\\-a]",
+      "tags": "set:000000040000002d002e00610062"
+    },
+    {
+      "pattern": "[a\\-z]",
+      "tags": "set:000000060000002d002e00610062007a007b"
+    },
+    {
+      "pattern": "[]a]",
+      "tags": "set:000000040000005d005e00610062"
+    },
+    {
+      "pattern": "[^]a]",
+      "tags": "set:000100040000005d005e00610062"
+    },
+    {
+      "pattern": "[\\s\\S]",
+      "tags": "set:0000000100000000"
+    },
+    {
+      "pattern": "[\\W\\d]",
+      "tags": "set:00000000000b0000fffefffcfffbfffdfffffffafff7ffed00000009"
+    },
+    {
+      "pattern": "\\0",
+      "tags": "one:0"
+    },
+    {
+      "pattern": "\\07",
+      "tags": "one:7"
+    },
+    {
+      "pattern": "\\e",
+      "tags": "one:27"
+    },
+    {
+      "pattern": "\\cA",
+      "tags": "one:1"
+    },
+    {
+      "pattern": "(?\u003C=a[b-d])",
+      "tags": "set:00000002000000620065,one:97,behind"
+    },
+    {
+      "pattern": "(?\u003C=ab)",
+      "tags": "multi:00610062,behind"
+    }
+  ]
+}

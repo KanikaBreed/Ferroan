@@ -11,9 +11,9 @@
 
 //! Property names and word characters from `RegexCharClass`.
 //!
-//! The range tables are not needed to accept or reject a pattern. A name is
-//! known when it is a general category in `s_definedCategories` other than
-//! `__InternalRegexIgnoreCase__`, or a block name in `s_propTable`.
+//! A name is known when it is a general category in `s_definedCategories`
+//! other than `__InternalRegexIgnoreCase__`, or a block name in `s_propTable`.
+//! The block ranges live in `props`.
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 
