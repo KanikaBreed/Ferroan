@@ -180,4 +180,5 @@ The recent-events ring keeps 1000 warning, error and limit lines per process. A 
 | `lsl-http.body-bytes` | 16,384 bytes | `crates/ferroan-region/src/lsl_http.rs` | hard | no | The request stream and the response body are read whole. Ferroan refuses a longer body before it is stored. |
 | `lsl-http.host-bytes` | 253 bytes | `crates/ferroan-region/src/lsl_http.rs` | hard | no | `ExternalHostNameForLSL` has no cap. Ferroan refuses a longer host at construction. |
 | `lsl-http.url-bytes` | 8,192 bytes | `crates/ferroan-region/src/lsl_http.rs` | hard | no | The absolute path and a release string have no cap. Ferroan refuses a longer path before the request is stored. |
+| `lsl-http.query-bytes` | 8,192 bytes | `crates/ferroan-region/src/lsl_http.rs` | hard | no | The raw query, including its leading `?`, is bounded before it is parsed. Ferroan refuses a longer raw query and reports the refusal. A fully percent-encoded value can be refused here even when the decoded header would fit in `lsl-http.value-bytes`. The decoded header remains `lsl-http.value-bytes`. |
 

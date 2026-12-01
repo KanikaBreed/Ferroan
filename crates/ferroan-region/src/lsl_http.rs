@@ -58,6 +58,7 @@ pub const BODY_BYTE_CAP: usize = 16_384;
 pub const HOST_BYTE_CAP: usize = 253;
 /// Ferroan cap for one absolute path or map key.
 pub const URL_BYTE_CAP: usize = 8_192;
+pub const QUERY_BYTE_CAP: usize = 8_192;
 
 const ROUTE: &str = "lsl-http";
 const POLL_MS: i32 = 25_000;
@@ -73,6 +74,7 @@ pub enum Bound {
     Value,
     Body,
     Url,
+    Query,
 }
 
 /// `options == null`, the key missing or null, or any non-null value.
@@ -485,6 +487,12 @@ impl UrlModule {
             URL_BYTE_CAP,
             ferroan_diag::LSL_HTTP_URL_BYTES,
             Bound::Url,
+        )?;
+        bound_len(
+            &query,
+            QUERY_BYTE_CAP,
+            ferroan_diag::LSL_HTTP_QUERY_BYTES,
+            Bound::Query,
         )?;
         if utf16_len(&path) < PATH_MARK {
             return Ok(status(400, path, String::new(), "", false));
@@ -1268,6 +1276,19 @@ fn merge_query(items: Vec<QueryItem>) -> Vec<QueryItem> {
     out
 }
 
+fn hex_byte(hi: u8, lo: u8) -> Option<u8> {
+    Some(hex_digit(hi)? << 4 | hex_digit(lo)?)
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn url_decode(text: &str) -> String {
     let raw = text.as_bytes();
     let mut bytes = Vec::with_capacity(raw.len());
@@ -1279,8 +1300,7 @@ fn url_decode(text: &str) -> String {
                 index += 1;
             }
             b'%' if index + 2 < raw.len() => {
-                let hex = &text[index + 1..index + 3];
-                if let Ok(value) = u8::from_str_radix(hex, 16) {
+                if let Some(value) = hex_byte(raw[index + 1], raw[index + 2]) {
                     bytes.push(value);
                     index += 3;
                 } else {

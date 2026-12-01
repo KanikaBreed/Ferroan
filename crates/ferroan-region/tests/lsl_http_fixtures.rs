@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use ferroan_region::lsl_http::{
     AllowXss, BODY_BYTE_CAP, Bound, ContentSet, HEADER_COUNT_CAP, HOST_BYTE_CAP, Inbound,
-    InboundOutcome, PartView, Poll, REQUEST_CAP, Released, Respond, URL_BYTE_CAP, URL_CAP, UrlAsk,
-    UrlConfig, UrlModule, UrlOutcome, VALUE_BYTE_CAP, format_fixed6, html_encode,
+    InboundOutcome, PartView, Poll, QUERY_BYTE_CAP, REQUEST_CAP, Released, Respond, URL_BYTE_CAP,
+    URL_CAP, UrlAsk, UrlConfig, UrlModule, UrlOutcome, VALUE_BYTE_CAP, format_fixed6, html_encode,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -511,6 +511,16 @@ fn refuses_outside_sizes() {
     assert_eq!(error, Bound::Body);
     assert!(!module.has_events(Uuid::from_u128(22), 0));
 
+    let long_query = format!("{url}?{}", "a".repeat(QUERY_BYTE_CAP));
+    let error = module
+        .inbound(call(&long_query, Uuid::from_u128(23), &[], b""))
+        .unwrap_err();
+    assert_eq!(error, Bound::Query);
+    let shaped = format!("{url}?p=%+1&n=%aé");
+    module
+        .inbound(call(&shaped, Uuid::from_u128(29), &[], b""))
+        .unwrap();
+
     let long_path = format!("http://example.test/{}", "a".repeat(URL_BYTE_CAP + 1));
     let error = module
         .inbound(call(&long_path, Uuid::from_u128(23), &[], b""))
@@ -555,7 +565,8 @@ fn refuses_outside_sizes() {
         .unwrap_err();
     assert_eq!(error, Bound::Value);
 
-    for index in 0..REQUEST_CAP - 1 {
+    // Ids 29 and 24 are already stored. The next new id past the cap is refused.
+    for index in 0..REQUEST_CAP - 2 {
         let id = Uuid::from_u128(1_000 + index as u128);
         module.inbound(call(&url, id, &[], b"")).unwrap();
     }

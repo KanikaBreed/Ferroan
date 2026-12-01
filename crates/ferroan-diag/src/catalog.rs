@@ -176,3 +176,4 @@ pub const LSL_HTTP_VALUE_BYTES: &str = "lsl-http.value-bytes";
 pub const LSL_HTTP_BODY_BYTES: &str = "lsl-http.body-bytes";
 pub const LSL_HTTP_HOST_BYTES: &str = "lsl-http.host-bytes";
 pub const LSL_HTTP_URL_BYTES: &str = "lsl-http.url-bytes";
+pub const LSL_HTTP_QUERY_BYTES: &str = "lsl-http.query-bytes";
