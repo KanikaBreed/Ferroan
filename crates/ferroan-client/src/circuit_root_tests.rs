@@ -276,6 +276,7 @@ async fn held_reporting_keeps_transport_running_and_allows_completion_logout_or_
                     chat: None,
                     login_scene: None,
                     names: None,
+                    throttles: None,
                 },
             )
             .await
