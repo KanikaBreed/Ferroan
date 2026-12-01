@@ -33,3 +33,5 @@ tools/format-oracle/bin/
 tools/format-oracle/obj/
 tools/load-oar-options-oracle/bin/
 tools/load-oar-options-oracle/obj/
+tools/script-stats-oracle/bin/
+tools/script-stats-oracle/obj/

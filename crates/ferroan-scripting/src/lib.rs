@@ -37,19 +37,26 @@
 //! YEngine token stream, source hash, object-file header and global slots.
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
-//! records. [`ScriptThread`] starts one script thread and joins it. Linden's
-//! SLua engine is not linked, and this crate has no unsafe code.
+//! records. [`ScriptThread`] starts one script thread and joins it. The same
+//! thread reports `ActiveScripts`, `ScriptMS` and `ScriptEps`. Linden's SLua
+//! engine is not linked, and this crate has no unsafe code.
 
 mod error;
 mod number;
 mod object;
 mod slots;
+mod stats;
 mod thread;
 mod tokenize;
 
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::assign_global_slots;
+pub use stats::{
+    FrameTicks, STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs,
+    ScriptWire, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
+    script_stat_blocks, script_stats,
+};
 pub use thread::{ScriptThread, THREAD_NAME, ThreadError};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

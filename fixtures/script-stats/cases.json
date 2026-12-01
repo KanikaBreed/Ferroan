@@ -1,0 +1,85 @@
+[
+  {
+    "name": "idle",
+    "active": 0,
+    "frames": [{ "ticks": 0, "frequency": 10000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "one-frame",
+    "active": 1,
+    "frames": [{ "ticks": 125000, "frequency": 10000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 3,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "half-tie",
+    "active": 2,
+    "frames": [{ "ticks": 0, "frequency": 10000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 1,
+    "update_bits": "3f000000"
+  },
+  {
+    "name": "three-halves",
+    "active": 2,
+    "frames": [{ "ticks": 0, "frequency": 10000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 3,
+    "update_bits": "3f000000"
+  },
+  {
+    "name": "five-halves",
+    "active": 2,
+    "frames": [{ "ticks": 0, "frequency": 10000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 5,
+    "update_bits": "3f000000"
+  },
+  {
+    "name": "active-wide",
+    "active": 16777217,
+    "frames": [{ "ticks": 0, "frequency": 10000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "ms-wide",
+    "active": 1,
+    "frames": [{ "ticks": 16777217, "frequency": 1000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "two-sub-ms",
+    "active": 1,
+    "frames": [
+      { "ticks": 6000, "frequency": 10000000 },
+      { "ticks": 6000, "frequency": 10000000 }
+    ],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "factor-zero",
+    "active": 4,
+    "frames": [{ "ticks": 50000, "frequency": 10000 }],
+    "per_frame_bits": "00000000",
+    "events": 4,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "sub-ms",
+    "active": 1,
+    "frames": [{ "ticks": 999, "frequency": 1000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 1,
+    "update_bits": "3f800000"
+  }
+]

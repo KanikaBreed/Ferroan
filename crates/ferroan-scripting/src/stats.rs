@@ -1,0 +1,220 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework/SimStats.cs
+//   Source/OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//   Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Script counters for the viewer stat block.
+//!
+//! `StatsID` is `ScriptMS` 10, `ActiveScripts` 15 and `ScriptEps` 31.
+//! The viewer slots are 19, 28 and 37. A report copies each frame's script
+//! milliseconds, scales that sum by the per-frame factor, and rounds the
+//! event count times the update factor with `MidpointRounding.ToEven`.
+//! `ActiveScripts` is the harness count, stored as a float with no rounding.
+//! The three blocks are the id and the float, little-endian, in viewer-slot
+//! order. The rest of the `SimStats` packet is a later row.
+//!
+//! `llGetRegionFPS` returns the sim FPS the caller stored.
+//! `llGetRegionTimeDilation` returns the time dilation the caller stored.
+//! Neither value is computed here.
+
+/// `StatsID.ScriptMS`.
+pub const STATS_ID_SCRIPT_MS: u32 = 10;
+
+/// `StatsID.ActiveScripts`.
+pub const STATS_ID_ACTIVE_SCRIPTS: u32 = 15;
+
+/// `StatsID.ScriptEps`.
+pub const STATS_ID_SCRIPT_EPS: u32 = 31;
+
+/// `StatsIndex.ActiveScripts`, the viewer-array slot.
+pub const VIEWER_SLOT_ACTIVE_SCRIPTS: u32 = 19;
+
+/// `StatsIndex.ScriptEps`.
+pub const VIEWER_SLOT_SCRIPT_EPS: u32 = 28;
+
+/// `StatsIndex.ScriptMS`.
+pub const VIEWER_SLOT_SCRIPT_MS: u32 = 37;
+
+/// One frame's script execution, in stopwatch ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameTicks {
+    /// Elapsed stopwatch ticks for this frame.
+    pub ticks: i64,
+    /// `Stopwatch.Frequency` for those ticks. Zero yields zero milliseconds.
+    pub frequency: i64,
+}
+
+/// The inputs of one stats report.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptInputs {
+    /// Running scripts. This is the level, not a counter that resets.
+    pub active: i32,
+    /// Frames since the previous report. Each frame is converted, then added.
+    pub frames: Vec<FrameTicks>,
+    /// `perframefactor` from the reporter.
+    pub per_frame_factor: f32,
+    /// Events since the previous report.
+    pub events: i32,
+    /// `updateTimeFactor` from the reporter.
+    pub update_time_factor: f32,
+}
+
+/// The three floats placed on the viewer stat block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptWire {
+    /// `StatsIndex.ActiveScripts`.
+    pub active_scripts: f32,
+    /// `StatsIndex.ScriptMS`.
+    pub script_ms: f32,
+    /// `StatsIndex.ScriptEps`.
+    pub script_eps: f32,
+}
+
+/// `(ticks * 1000) / frequency`, toward zero.
+///
+/// A zero frequency is not `Stopwatch.Frequency`. It yields 0.
+pub fn execution_millis(ticks: i64, frequency: i64) -> i64 {
+    if frequency == 0 {
+        return 0;
+    }
+    ticks.wrapping_mul(1_000).wrapping_div(frequency)
+}
+
+/// `m_scriptTimeMS` after `*= perframefactor`.
+///
+/// Each frame's millisecond count is converted to `f32` before the add, which
+/// is `AddFrameStats` receiving the `long` from `GetAndResetScriptExecutionTime`.
+pub fn accumulated_script_ms(frames: &[FrameTicks], per_frame_factor: f32) -> f32 {
+    let mut sum = 0.0_f32;
+    for frame in frames {
+        sum += execution_millis(frame.ticks, frame.frequency) as f32;
+    }
+    sum * per_frame_factor
+}
+
+/// `(float)Math.Round(events * updateTimeFactor)`.
+///
+/// The multiply is `float`. `Math.Round` takes that value as `double` and
+/// rounds ties to even. The result is stored as `float`.
+pub fn script_eps(events: i32, update_time_factor: f32) -> f32 {
+    let product = f64::from((events as f32) * update_time_factor);
+    product.round_ties_even() as f32
+}
+
+/// The three floats for one report.
+pub fn script_stats(inputs: &ScriptInputs) -> ScriptWire {
+    ScriptWire {
+        active_scripts: inputs.active as f32,
+        script_ms: accumulated_script_ms(&inputs.frames, inputs.per_frame_factor),
+        script_eps: script_eps(inputs.events, inputs.update_time_factor),
+    }
+}
+
+/// One viewer stat: `u32` id, then `f32`, both little-endian.
+pub fn stat_block(id: u32, value: f32) -> [u8; 8] {
+    let mut out = [0_u8; 8];
+    out[..4].copy_from_slice(&id.to_le_bytes());
+    out[4..].copy_from_slice(&value.to_le_bytes());
+    out
+}
+
+/// Active scripts, then script events per second, then script milliseconds.
+///
+/// That is viewer-slot order. It is not the whole 41-stat packet.
+pub fn script_stat_blocks(wire: &ScriptWire) -> [u8; 24] {
+    let mut out = [0_u8; 24];
+    out[..8].copy_from_slice(&stat_block(STATS_ID_ACTIVE_SCRIPTS, wire.active_scripts));
+    out[8..16].copy_from_slice(&stat_block(STATS_ID_SCRIPT_EPS, wire.script_eps));
+    out[16..].copy_from_slice(&stat_block(STATS_ID_SCRIPT_MS, wire.script_ms));
+    out
+}
+
+/// The harness count, the script time and the event count.
+///
+/// Time and events reset on [`Self::report`], as the reporter resets them
+/// after it reads them. The running count stays until the harness changes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptAccount {
+    running: i32,
+    script_time_ms: f32,
+    events: i32,
+    sim_fps: f32,
+    time_dilation: f32,
+}
+
+impl ScriptAccount {
+    /// No running scripts, and no stored region clock.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The count `GetActiveScriptsCount` would return.
+    pub fn set_running(&mut self, count: i32) {
+        self.running = count;
+    }
+
+    /// One frame. Convert these ticks once, as `GetAndResetScriptExecutionTime`
+    /// does, and count one event. Ticks from several script runs in that frame
+    /// are already summed by the caller.
+    pub fn add_execution(&mut self, ticks: i64, frequency: i64) {
+        self.script_time_ms += execution_millis(ticks, frequency) as f32;
+        self.events = self.events.wrapping_add(1);
+    }
+
+    /// Store the sim FPS and the time dilation the frame already computed.
+    pub fn set_region_clock(&mut self, sim_fps: f32, time_dilation: f32) {
+        self.sim_fps = sim_fps;
+        self.time_dilation = time_dilation;
+    }
+
+    /// `llGetRegionFPS`. The stored sim FPS, unchanged.
+    pub fn region_fps(&self) -> f32 {
+        self.sim_fps
+    }
+
+    /// `llGetRegionTimeDilation`. The stored dilation, unchanged.
+    pub fn region_time_dilation(&self) -> f32 {
+        self.time_dilation
+    }
+
+    /// The three floats, then the script time and the event count go back to zero.
+    pub fn report(&mut self, per_frame_factor: f32, update_time_factor: f32) -> ScriptWire {
+        let wire = ScriptWire {
+            active_scripts: self.running as f32,
+            script_ms: self.script_time_ms * per_frame_factor,
+            script_eps: script_eps(self.events, update_time_factor),
+        };
+        self.script_time_ms = 0.0;
+        self.events = 0;
+        wire
+    }
+}

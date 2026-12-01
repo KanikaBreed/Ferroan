@@ -13,6 +13,8 @@ use std::fmt;
 use std::sync::mpsc::{self, Sender};
 use std::thread::JoinHandle;
 
+use crate::stats::{ScriptAccount, ScriptWire};
+
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
 
@@ -48,6 +50,7 @@ pub struct ScriptThread {
     name: String,
     stop: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    account: ScriptAccount,
 }
 
 impl ScriptThread {
@@ -77,7 +80,38 @@ impl ScriptThread {
             name,
             stop: Some(stop_tx),
             thread: Some(thread),
+            account: ScriptAccount::new(),
         })
+    }
+
+    /// The number of running scripts the harness reports.
+    pub fn set_running(&mut self, count: i32) {
+        self.account.set_running(count);
+    }
+
+    /// Record one frame's script ticks. They are converted once, and one event is counted.
+    pub fn add_execution(&mut self, ticks: i64, frequency: i64) {
+        self.account.add_execution(ticks, frequency);
+    }
+
+    /// Store the frame's sim FPS and time dilation.
+    pub fn set_region_clock(&mut self, sim_fps: f32, time_dilation: f32) {
+        self.account.set_region_clock(sim_fps, time_dilation);
+    }
+
+    /// `llGetRegionFPS`.
+    pub fn region_fps(&self) -> f32 {
+        self.account.region_fps()
+    }
+
+    /// `llGetRegionTimeDilation`.
+    pub fn region_time_dilation(&self) -> f32 {
+        self.account.region_time_dilation()
+    }
+
+    /// The three script stats. Script time and the event count reset.
+    pub fn report(&mut self, per_frame_factor: f32, update_time_factor: f32) -> ScriptWire {
+        self.account.report(per_frame_factor, update_time_factor)
     }
 
     /// The name the running thread reported.
