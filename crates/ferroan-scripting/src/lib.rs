@@ -42,6 +42,8 @@
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread. A command is refused once 64 are
 //! already waiting, and the source is copied only after the queue accepts it.
+//! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
+//! oldest first.
 //! Park and wake are a later row.
 //! Unsafe is allowed only in the executor module.
 
@@ -49,6 +51,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod error;
+mod events;
 #[allow(unsafe_code)]
 mod executor;
 mod number;
@@ -60,6 +63,7 @@ mod tokenize;
 pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
 
 pub use error::Failure;
+pub use events::{EVENT_QUEUE_DEPTH, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::assign_global_slots;
 pub use thread::{ScriptThread, THREAD_NAME, ThreadError};
