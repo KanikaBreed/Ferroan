@@ -1,18 +1,53 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Data.MySQL/MySQLEstateData.cs (LoadEstateSettings)
+//   Source/OpenSim.Data.PGSQL/PGSQLEstateData.cs (LoadEstateSettings)
+//   Source/OpenSim.Data.SQLite estate map and manager reads
+//   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Estate owner, managers, `TaxFree` and `AllowEnviromentOverride` for one region.
 //!
 //! `EstateDataService` (`Source/OpenSim.Services.EstateService/EstateDataService.cs`)
 //! reads `[DatabaseService] ConnectionString`, then `EstateConnectionString`,
-//! then `[EstateDataStore] ConnectionString`. SQLite stores the region on
-//! `estate_map.RegionID` as `UUID.ToString()` and the managers on
-//! `estate_managers.uuid` (`SQLiteEstateData.LoadUUIDList`).
+//! then `[EstateDataStore] ConnectionString`. The provider is `DatabaseService`
+//! `StorageProvider`, then `[EstateDataStore] StorageProvider` when that key is
+//! present. SQLite stores the region on `estate_map.RegionID` as `UUID.ToString()`.
+//! MySQL does the same (`MySQLEstateData.cs` 100). PostgreSQL stores `RegionID`
+//! as uuid (`PGSQLEstateData.cs` 103). Managers are `estate_managers.uuid`.
 //! `Constants.MaxEstateManagers` is 20. This read stops there. It does not
-//! open MySQL or PostgreSQL and it does not create an estate.
+//! create an estate.
 
 use ferroan_db::{Backend, Pool};
 use uuid::Uuid;
+
+use crate::objects::ObjectStoreKind;
+use crate::row_cell::{Cell, CellRow};
 
 /// `Constants.MaxEstateManagers` at the pin.
 pub const MAX_ESTATE_MANAGERS: usize = 20;
@@ -52,6 +87,149 @@ pub async fn open_estate(
     let result = read_estate(&pool, region).await;
     pool.close().await;
     result
+}
+
+/// [`open_estate`] for the configured provider. A missing SQLite file is
+/// `None`. A missing MySQL or PostgreSQL row is `None` and is not created.
+pub async fn open_estate_on(
+    connection: &str,
+    kind: ObjectStoreKind,
+    region: Uuid,
+) -> Result<Option<EstateAccess>, EstateError> {
+    if kind == ObjectStoreKind::Sqlite {
+        return open_estate(connection, region).await;
+    }
+    let backend = match kind {
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+    };
+    let pool = Pool::open(backend, connection, &["EstateStore"])
+        .await
+        .map_err(|error| EstateError(error.to_string()))?;
+    let result = read_remote_estate(&pool, kind, region).await;
+    pool.close().await;
+    result
+}
+
+async fn read_remote_estate(
+    pool: &Pool,
+    kind: ObjectStoreKind,
+    region: Uuid,
+) -> Result<Option<EstateAccess>, EstateError> {
+    let failed = |error: sqlx::Error| EstateError(error.to_string());
+    let limit = i64::try_from(MAX_ESTATE_MANAGERS).unwrap_or(i64::MAX);
+    if kind == ObjectStoreKind::Mysql {
+        let mysql = pool
+            .mysql()
+            .ok_or_else(|| EstateError("connection is not MySQL".to_owned()))?;
+        let Some(row) = sqlx::query(MYSQL_ESTATE_SQL)
+            .bind(region.as_hyphenated().to_string())
+            .fetch_optional(mysql)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let Some(estate_id) = estate_id(&row)? else {
+            return Ok(None);
+        };
+        let managers = sqlx::query(MYSQL_MANAGERS_SQL)
+            .bind(estate_id)
+            .bind(limit)
+            .fetch_all(mysql)
+            .await
+            .map_err(failed)?;
+        return access_from(&row, &managers);
+    }
+    let postgres = pool
+        .postgres()
+        .ok_or_else(|| EstateError("connection is not PostgreSQL".to_owned()))?;
+    let Some(row) = sqlx::query(POSTGRES_ESTATE_SQL)
+        .bind(region)
+        .fetch_optional(postgres)
+        .await
+        .map_err(failed)?
+    else {
+        return Ok(None);
+    };
+    let Some(estate_id) = estate_id(&row)? else {
+        return Ok(None);
+    };
+    let estate_id =
+        i32::try_from(estate_id).map_err(|_| EstateError("EstateID does not fit".to_owned()))?;
+    let managers = sqlx::query(POSTGRES_MANAGERS_SQL)
+        .bind(estate_id)
+        .bind(limit)
+        .fetch_all(postgres)
+        .await
+        .map_err(failed)?;
+    access_from(&row, &managers)
+}
+
+fn estate_id(row: &impl CellRow) -> Result<Option<i64>, EstateError> {
+    Ok(match row.read_cell("EstateID").map_err(EstateError)? {
+        Cell::Int(value) if value > 0 => Some(value),
+        _ => None,
+    })
+}
+
+fn access_from<R: CellRow, M: CellRow>(
+    row: &R,
+    managers: &[M],
+) -> Result<Option<EstateAccess>, EstateError> {
+    let mut ids = Vec::new();
+    for manager in managers {
+        let Some(id) = manager_id(manager)? else {
+            continue;
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(Some(EstateAccess {
+        owner: estate_owner(row)?,
+        managers: ids,
+        tax_free: estate_flag(row, "TaxFree")?,
+        allow_environment_override: estate_flag(row, "AllowEnviromentOverride")?,
+    }))
+}
+
+const MYSQL_ESTATE_SQL: &str = "SELECT estate_settings.EstateID AS EstateID, estate_settings.EstateOwner AS EstateOwner, estate_settings.TaxFree AS TaxFree, estate_settings.AllowEnviromentOverride AS AllowEnviromentOverride FROM estate_map LEFT JOIN estate_settings ON estate_map.EstateID = estate_settings.EstateID WHERE estate_settings.EstateID IS NOT NULL AND RegionID = ? LIMIT 1";
+
+const POSTGRES_ESTATE_SQL: &str = "SELECT estate_settings.\"EstateID\" AS \"EstateID\", estate_settings.\"EstateOwner\" AS \"EstateOwner\", estate_settings.\"TaxFree\" AS \"TaxFree\", estate_settings.\"AllowEnviromentOverride\" AS \"AllowEnviromentOverride\" FROM estate_map LEFT JOIN estate_settings ON estate_map.\"EstateID\" = estate_settings.\"EstateID\" WHERE estate_settings.\"EstateID\" IS NOT NULL AND estate_map.\"RegionID\" = $1 LIMIT 1";
+
+const MYSQL_MANAGERS_SQL: &str =
+    "SELECT uuid FROM estate_managers WHERE EstateID = ? ORDER BY uuid LIMIT ?";
+
+const POSTGRES_MANAGERS_SQL: &str =
+    "SELECT uuid FROM estate_managers WHERE \"EstateID\" = $1 ORDER BY uuid LIMIT $2";
+
+fn estate_owner(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
+    match row.read_cell("EstateOwner").map_err(EstateError)? {
+        Cell::Text(text) => Ok(parse_agent(&text)),
+        Cell::Null => Ok(None),
+        _ => Err(EstateError("EstateOwner could not be read".to_owned())),
+    }
+}
+
+fn estate_flag(row: &impl CellRow, name: &'static str) -> Result<bool, EstateError> {
+    match row.read_cell(name).map_err(EstateError)? {
+        Cell::Bool(value) => Ok(value),
+        Cell::Int(value) => Ok(value != 0),
+        Cell::Text(text) if text == "1" || text.eq_ignore_ascii_case("true") => Ok(true),
+        Cell::Text(text) if text == "0" || text.eq_ignore_ascii_case("false") => Ok(false),
+        Cell::Null => Ok(false),
+        _ => Err(EstateError(format!("{name} could not be read"))),
+    }
+}
+
+fn manager_id(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
+    match row.read_cell("uuid").map_err(EstateError)? {
+        Cell::Text(text) => Ok(parse_agent(&text)),
+        Cell::Null => Ok(None),
+        _ => Ok(None),
+    }
 }
 
 async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, EstateError> {

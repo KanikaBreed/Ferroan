@@ -3,9 +3,10 @@
 
 //! Apply stored region settings to the handshake and keep the spawn points.
 //!
-//! SQLite is the store this load reads. MySQL and PostgreSQL stay on the fresh
-//! handshake defaults, as does a missing file. SQLite initializes a missing
-//! row with a persistent cache id. Spawn points are kept for the life of the value the
+//! SQLite, MySQL and PostgreSQL all read an existing row. A missing file, and a
+//! missing MySQL or PostgreSQL row, stay on the fresh handshake defaults.
+//! SQLite initializes a missing row with a persistent cache id. Those two
+//! backends do not. Spawn points are kept for the life of the value the
 //! caller holds. They are not part of the handshake.
 
 use std::sync::Arc;
@@ -33,19 +34,13 @@ pub async fn apply_stored_settings(
         .await
         .map_err(|error| error.to_string())?
     {
-        SettingsSource::OtherDatabase => {
-            tracing::info!(
-                "ferroan-region: region settings stay at the handshake defaults; MySQL and PostgreSQL settings are not read yet"
-            );
-            Ok(None)
-        }
-        SettingsSource::Sqlite(None) => {
+        SettingsSource::Row(None) => {
             tracing::info!(
                 "ferroan-region: no stored region settings; handshake keeps fresh defaults"
             );
             Ok(None)
         }
-        SettingsSource::Sqlite(Some(settings)) => {
+        SettingsSource::Row(Some(settings)) => {
             handshake.apply_stored_settings(&handshake_of(&settings));
             tracing::info!(
                 "ferroan-region: loaded region settings, {} spawn points",

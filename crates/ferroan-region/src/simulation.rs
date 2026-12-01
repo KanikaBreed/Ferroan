@@ -259,6 +259,9 @@ pub struct SimulationState {
     objects: Arc<Vec<ferroan_scene::ObjectGroup>>,
     /// The frame, when this process has one. Child hops skip its physics tick.
     scene: Option<Arc<ferroan_scene::TerrainFrame>>,
+    /// `RegionLoaded` for the stored environment. Shared by every clone.
+    /// Startup does not rewrite a WindLight array.
+    region_environment: Arc<ferroan_scene::AppliedRegionEnvironment>,
     /// The UDP listener, once `serve` has bound it. Accept reserves the
     /// circuit code there, before the group and avatar lookups.
     circuit: Arc<OnceLock<CircuitServer>>,
@@ -635,6 +638,7 @@ impl SimulationState {
             prepared: Arc::new(Mutex::new(HashMap::new())),
             admissions: Arc::new(Mutex::new(HashMap::new())),
             scene: None,
+            region_environment: Arc::new(ferroan_scene::AppliedRegionEnvironment::absent()),
             circuit: Arc::new(OnceLock::new()),
             login_connect_wait: config.login_connect_wait,
         }
@@ -843,6 +847,20 @@ impl SimulationState {
     pub fn stored_object_counts(&self) -> (usize, usize) {
         let prims = self.objects.iter().map(|group| group.parts.len()).sum();
         (self.objects.len(), prims)
+    }
+
+    /// Install the environment `RegionLoaded` produced. Call this before the
+    /// state is cloned onto another task.
+    pub fn set_region_environment(
+        &mut self,
+        environment: Arc<ferroan_scene::AppliedRegionEnvironment>,
+    ) {
+        self.region_environment = environment;
+    }
+
+    /// The environment applied at startup.
+    pub fn region_environment(&self) -> Arc<ferroan_scene::AppliedRegionEnvironment> {
+        Arc::clone(&self.region_environment)
     }
 
     pub fn apply_estate(&mut self, access: ferroan_scene::EstateAccess) {

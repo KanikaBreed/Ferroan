@@ -213,6 +213,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore generate
        cargo xtask regionstore prim-seed
        cargo xtask regionstore settings
+       cargo xtask regionstore environment
        cargo xtask regionstore coalesced
        cargo xtask regionstore parcels
        cargo xtask regionstore serialize
@@ -384,6 +385,7 @@ fn main() -> ExitCode {
         ["regionstore", "generate"] => regionstore::generate(),
         ["regionstore", "parcels"] => regionstore::parcels(),
         ["regionstore", "settings"] => regionstore::settings(),
+        ["regionstore", "environment"] => regionstore::environment_apply(),
         ["regionstore", "coalesced"] => regionstore::coalesced(),
         ["regionstore", "serialize"] => regionstore::serialize(),
         ["regionstore", "read"] => regionstore::read(),

@@ -1,4 +1,33 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework/ViewerEnvironment.cs (FromOSD, FromWLOSD)
+//   Source/OpenSim.Region.CoreModules/World/LightShare/EnvironmentModule.cs (RegionLoaded)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One region's environment settings row.
@@ -6,10 +35,12 @@
 //! `LoadRegionEnvironmentSettings`, `StoreRegionEnvironmentSettings` and
 //! `RemoveRegionEnvironmentSettings` at Pin8 `c401bceecd`:
 //! `SQLiteSimulationData.cs` 425–476, `MySQLSimulationData.cs` 818–882 and
-//! `PGSQLSimulationData.cs` 829–889. The cell is the string the caller passes.
+//! `PGSQLSimulationData.cs` 829–889. Pin9 does not change those three
+//! functions. The cell is the string the caller passes.
 //! `StoreOnRegion` (`EnvironmentModule.cs` 222) passes
 //! `SerializeLLSDNotationFull` of the environment, or removes the row when
-//! the environment is null. This module does not parse that document.
+//! the environment is null. [`apply_region_environment`] is the
+//! `RegionLoaded` parse. It does not rewrite a WindLight array.
 //!
 //! The table is `regionenvironment`, created by each backend's `RegionStore`
 //! migrations. SQLite version 31 stores `region_id` as varchar and
@@ -32,10 +63,306 @@
 //! a failed insert does not leave the row missing. A cell longer than
 //! [`ENVIRONMENT_BYTES`] is refused (`region.environment-bytes`).
 
-use ferroan_db::Pool;
+use ferroan_db::{Backend, Pool};
 use ferroan_diag::{Kind, REGION_ENVIRONMENT_BYTES};
+use ferroan_llsd::Llsd;
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::objects::ObjectStoreKind;
+
+/// What `RegionLoaded` installs for one stored document.
+///
+/// `applied` is false and `version` is -1 when the cell is empty or the
+/// document does not deserialize. A map uses `FromOSD`. An array is the
+/// legacy WindLight body: the scalars stay at the fresh `ViewerEnvironment`
+/// and `windlight` is set. This does not call `StoreOnRegion`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppliedRegionEnvironment {
+    pub applied: bool,
+    pub version: i32,
+    pub day_length: i32,
+    pub day_offset: i32,
+    pub flags: i32,
+    pub altitudes: [f32; 3],
+    pub windlight: bool,
+}
+
+impl AppliedRegionEnvironment {
+    /// No row, an empty cell, or a document that did not deserialize.
+    pub fn absent() -> Self {
+        Self {
+            applied: false,
+            version: -1,
+            day_length: 14_400,
+            day_offset: 57_600,
+            flags: 0,
+            altitudes: [1000.0, 2000.0, 3000.0],
+            windlight: false,
+        }
+    }
+
+    fn fresh() -> Self {
+        Self {
+            applied: true,
+            version: 0,
+            ..Self::absent()
+        }
+    }
+}
+
+/// `RegionLoaded` after `LoadRegionEnvironmentSettings`.
+pub fn apply_region_environment(text: &str) -> AppliedRegionEnvironment {
+    if text.is_empty() {
+        return AppliedRegionEnvironment::absent();
+    }
+    let body = match deserialize_document(text) {
+        Ok(body) => body,
+        Err(()) => return AppliedRegionEnvironment::absent(),
+    };
+    if matches!(body, Osd::Array(_)) {
+        return AppliedRegionEnvironment {
+            windlight: true,
+            ..AppliedRegionEnvironment::fresh()
+        };
+    }
+    let mut environment = AppliedRegionEnvironment::fresh();
+    from_osd(&mut environment, &body);
+    environment
+}
+
+/// Open the region store and load one region's environment text.
+/// A missing SQLite file is an empty string, the same as a missing row.
+pub async fn open_region_environment(
+    connection: &str,
+    kind: ObjectStoreKind,
+    region: Uuid,
+) -> Result<String, EnvironmentError> {
+    if kind == ObjectStoreKind::Sqlite {
+        let path = ferroan_db::sqlite_filename(connection)
+            .map_err(|error| EnvironmentError::Store(error.to_string()))?;
+        if !path.exists() {
+            return Ok(String::new());
+        }
+    }
+    let backend = match kind {
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+    };
+    let pool = Pool::open(backend, connection, &["RegionStore"])
+        .await
+        .map_err(|error| EnvironmentError::Store(error.to_string()))?;
+    let result = load_region_environment(&pool, region).await;
+    pool.close().await;
+    result
+}
+
+enum Osd {
+    Undef,
+    Bool(bool),
+    Int(i32),
+    Long(i64),
+    Real(f64),
+    String(String),
+    Array(Vec<Osd>),
+    Map(Vec<(String, Osd)>),
+}
+
+fn deserialize_document(text: &str) -> Result<Osd, ()> {
+    let bytes = text.as_bytes();
+    let starts = |prefix: &[u8]| {
+        bytes
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    // OSDParser.Deserialize(string). A body with none of these prefixes is JSON.
+    if starts(b"<llsd>") || starts(b"<?xml") || starts(b"<? llsd/xml") {
+        return ferroan_llsd::from_xml(bytes)
+            .map(osd_from_llsd)
+            .map_err(|_| ());
+    }
+    if starts(b"<? llsd/notatio") {
+        return ferroan_llsd::from_notation(bytes)
+            .map(osd_from_llsd)
+            .map_err(|_| ());
+    }
+    if starts(b"<? llsd/binary") {
+        return ferroan_llsd::from_binary(bytes)
+            .map(|(value, _)| osd_from_llsd(value))
+            .map_err(|_| ());
+    }
+    json_document(text)
+}
+
+fn osd_from_llsd(value: Llsd) -> Osd {
+    match value {
+        Llsd::Undef => Osd::Undef,
+        Llsd::Boolean(bit) => Osd::Bool(bit),
+        Llsd::Integer(number) => Osd::Int(number),
+        Llsd::Real(number) => Osd::Real(number),
+        Llsd::String(text) | Llsd::Uri(text) => Osd::String(text),
+        Llsd::Uuid(id) => Osd::String(id.as_hyphenated().to_string()),
+        Llsd::Array(items) => Osd::Array(items.into_iter().map(osd_from_llsd).collect()),
+        Llsd::Map(map) => Osd::Map(
+            map.into_iter()
+                .map(|(key, value)| (key, osd_from_llsd(value)))
+                .collect(),
+        ),
+        Llsd::Date(_) | Llsd::Binary(_) => Osd::Undef,
+    }
+}
+
+fn json_document(text: &str) -> Result<Osd, ()> {
+    // LitJSON reads whitespace and, with nothing left, returns a JsonData of
+    // type None. DeserializeJson turns that into an undefined OSD, and
+    // FromOSD leaves the fresh defaults. serde_json rejects the same text.
+    if text.trim().is_empty() {
+        return Ok(Osd::Undef);
+    }
+    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| ())?;
+    Ok(osd_from_json(value))
+}
+
+fn osd_from_json(value: serde_json::Value) -> Osd {
+    match value {
+        serde_json::Value::Null => Osd::Undef,
+        serde_json::Value::Bool(bit) => Osd::Bool(bit),
+        serde_json::Value::Number(number) => {
+            if let Some(integer) = number.as_i64() {
+                match i32::try_from(integer) {
+                    Ok(narrow) => Osd::Int(narrow),
+                    Err(_) => Osd::Long(integer),
+                }
+            } else if let Some(unsigned) = number.as_u64() {
+                match i64::try_from(unsigned) {
+                    Ok(wide) => match i32::try_from(wide) {
+                        Ok(narrow) => Osd::Int(narrow),
+                        Err(_) => Osd::Long(wide),
+                    },
+                    Err(_) => Osd::Real(unsigned as f64),
+                }
+            } else {
+                Osd::Real(number.as_f64().unwrap_or(0.0))
+            }
+        }
+        // OSDJson turns an empty JSON string into an undefined OSD.
+        serde_json::Value::String(text) if text.is_empty() => Osd::Undef,
+        serde_json::Value::String(text) => Osd::String(text),
+        serde_json::Value::Array(items) => {
+            Osd::Array(items.into_iter().map(osd_from_json).collect())
+        }
+        serde_json::Value::Object(map) => Osd::Map(
+            map.into_iter()
+                .map(|(key, value)| (key, osd_from_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+fn from_osd(environment: &mut AppliedRegionEnvironment, body: &Osd) {
+    let Osd::Map(map) = body else {
+        return;
+    };
+    let field = |key: &str| {
+        map.iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    };
+    if let Some(value) = field("day_length") {
+        environment.day_length = as_integer(value);
+    }
+    if let Some(value) = field("day_offset") {
+        environment.day_offset = as_integer(value);
+    }
+    if let Some(value) = field("flags") {
+        environment.flags = as_integer(value);
+    }
+    if let Some(value) = field("env_version") {
+        environment.version = as_integer(value);
+    } else {
+        environment.version += 1;
+    }
+    if let Some(Osd::Array(items)) = field("track_altitudes") {
+        for (index, item) in items.iter().take(3).enumerate() {
+            environment.altitudes[index] = as_real(item) as f32;
+        }
+        sort_altitudes(&mut environment.altitudes);
+    }
+}
+
+/// `OSD.AsInteger`. A real uses `Math.Round` (midpoint to even). A string
+/// uses `Math.Floor` of a parsed double.
+fn as_integer(value: &Osd) -> i32 {
+    match value {
+        Osd::Bool(bit) => i32::from(*bit),
+        Osd::Int(number) => *number,
+        Osd::Long(number) => *number as i32,
+        Osd::Real(number) => integer_from_real(*number),
+        Osd::String(text) => integer_from_text(text),
+        Osd::Undef | Osd::Array(_) | Osd::Map(_) => 0,
+    }
+}
+
+fn integer_from_real(value: f64) -> i32 {
+    if value.is_nan() {
+        return 0;
+    }
+    if value > f64::from(i32::MAX) {
+        return i32::MAX;
+    }
+    if value < f64::from(i32::MIN) {
+        return i32::MIN;
+    }
+    value.round_ties_even() as i32
+}
+
+fn integer_from_text(text: &str) -> i32 {
+    let Ok(number) = text.trim().parse::<f64>() else {
+        return 0;
+    };
+    if !number.is_finite() {
+        return 0;
+    }
+    let floored = number.floor();
+    if floored > f64::from(i32::MAX) {
+        return i32::MAX;
+    }
+    if floored < f64::from(i32::MIN) {
+        return i32::MIN;
+    }
+    floored as i32
+}
+
+fn as_real(value: &Osd) -> f64 {
+    match value {
+        Osd::Bool(bit) => {
+            if *bit {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Osd::Int(number) => f64::from(*number),
+        Osd::Long(number) => *number as f64,
+        Osd::Real(number) => *number,
+        Osd::String(text) => text.trim().parse().unwrap_or(0.0),
+        Osd::Undef | Osd::Array(_) | Osd::Map(_) => 0.0,
+    }
+}
+
+fn sort_altitudes(altitudes: &mut [f32; 3]) {
+    for index in 0..2 {
+        let mut height = altitudes[index];
+        for other in (index + 1)..3 {
+            if height > altitudes[other] {
+                altitudes[index] = altitudes[other];
+                altitudes[other] = height;
+                height = altitudes[index];
+            }
+        }
+    }
+}
 
 /// MySQL `MEDIUMTEXT` holds at most this many bytes. Pin8 has no matching cap.
 pub const ENVIRONMENT_BYTES: usize = 16_777_215;
@@ -224,16 +551,73 @@ pub async fn remove_region_environment(pool: &Pool, region: Uuid) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::{
-        ENVIRONMENT_BYTES, EnvironmentError, load_region_environment, remove_region_environment,
-        store_region_environment,
+        ENVIRONMENT_BYTES, EnvironmentError, apply_region_environment, load_region_environment,
+        open_region_environment, remove_region_environment, store_region_environment,
     };
     use ferroan_db::{Backend, Pool};
     use ferroan_diag::REGION_ENVIRONMENT_BYTES;
     use uuid::Uuid;
 
+    use crate::estate::open_estate_on;
     use crate::objects::ObjectStoreKind;
+    use crate::parcels::open_stored_parcels_at;
+    use crate::settings::{SettingsSource, open_region_settings};
 
     const REGION: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0001);
+
+    #[test]
+    fn stored_environment_matches_the_pin9_apply_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/environment-apply.json");
+        let dump: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let pin = dump["pin"].as_str().unwrap();
+        assert!(
+            pin.starts_with("41f18f983b"),
+            "environment fixture pin {pin}"
+        );
+        let cases = dump["cases"].as_array().unwrap();
+        assert!(cases.len() >= 8);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let text = case["text"].as_str().unwrap();
+            let got = apply_region_environment(text);
+            assert_eq!(got.applied, case["applied"].as_bool().unwrap(), "{name}");
+            assert_eq!(
+                i64::from(got.version),
+                case["version"].as_i64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                got.windlight,
+                case["windlight"].as_bool().unwrap(),
+                "{name}"
+            );
+            if !got.applied {
+                continue;
+            }
+            assert_eq!(
+                i64::from(got.day_length),
+                case["day_length"].as_i64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                i64::from(got.day_offset),
+                case["day_offset"].as_i64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                i64::from(got.flags),
+                case["flags"].as_i64().unwrap(),
+                "{name}"
+            );
+            let altitudes = case["altitudes"].as_array().unwrap();
+            for index in 0..3 {
+                let expected = altitudes[index].as_f64().unwrap() as f32;
+                assert_eq!(got.altitudes[index], expected, "{name} altitude {index}");
+            }
+        }
+    }
     const OTHER: Uuid = Uuid::from_u128(0x7e45_0000_0000_4000_8000_0000_0000_0002);
 
     fn scratch_store(name: &str) -> (std::path::PathBuf, String) {
@@ -566,5 +950,422 @@ mod tests {
             return;
         };
         server_swap(cross).await;
+    }
+
+    /// The sample document from the Pin9 apply fixture, stored in a copy of
+    /// the C#-written settings file and read back through the startup loader.
+    #[tokio::test]
+    async fn a_pin9_sample_in_settings_db_applies_on_sqlite() {
+        let dump = apply_fixture();
+        let sample = case(&dump, "sample");
+        let text = sample["text"].as_str().unwrap();
+        let (dir, connection) = copied_settings_db();
+        let region = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+        let pool = open(ObjectStoreKind::Sqlite, &connection).await;
+        sqlx::query(
+            "INSERT INTO regionenvironment (region_id, llsd_settings) VALUES (?1, ?2)
+             ON CONFLICT(region_id) DO UPDATE SET llsd_settings = excluded.llsd_settings",
+        )
+        .bind(region.as_hyphenated().to_string())
+        .bind(text)
+        .execute(pool.sqlite().unwrap())
+        .await
+        .unwrap();
+        pool.close().await;
+        let loaded = open_region_environment(&connection, ObjectStoreKind::Sqlite, region)
+            .await
+            .unwrap();
+        assert_eq!(loaded, text);
+        assert_applied(&apply_region_environment(&loaded), sample);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Region `33333333-3333-3333-3333-333333333333` is the Pin9 reopen seed.
+    /// It is not the object fixture and not the environment round-trip region.
+    const REOPEN_REGION: Uuid = Uuid::from_u128(0x3333_3333_3333_3333_3333_3333_3333_3333);
+
+    #[tokio::test]
+    async fn regionstore_mysql_reopen_matches_the_pin() {
+        reopen_matches(ObjectStoreKind::Mysql).await;
+    }
+
+    #[tokio::test]
+    async fn regionstore_postgres_reopen_matches_the_pin() {
+        reopen_matches(ObjectStoreKind::Postgres).await;
+    }
+
+    async fn reopen_matches(kind: ObjectStoreKind) {
+        let Some(target) = cross(kind) else {
+            eprintln!("regionstore reopen skipped");
+            return;
+        };
+        let dll = std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap();
+        let pin = ferroan_db::TRANQUILLITY_REVISION;
+        let region = REOPEN_REGION.as_hyphenated().to_string();
+        let backend = match kind {
+            ObjectStoreKind::Mysql => "mysql",
+            ObjectStoreKind::Postgres => "postgres",
+            ObjectStoreKind::Sqlite => unreachable!(),
+        };
+        let seeded = std::process::Command::new("dotnet")
+            .arg(&dll)
+            .args(["reopen-seed", backend, &target.ado, &region])
+            .env("MSBUILDDISABLENODEREUSE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            seeded.status.success(),
+            "reopen-seed: {}",
+            String::from_utf8_lossy(&seeded.stderr)
+        );
+        let dump = oracle(&dll, &["reopen-load", backend, &target.ado, &region, pin]);
+        assert!(dump["pin"].as_str().unwrap().starts_with("41f18f983b"));
+        assert_eq!(dump["region"].as_str(), Some(region.as_str()));
+
+        let SettingsSource::Row(Some(settings)) =
+            open_region_settings(&target.connection, REOPEN_REGION, kind)
+                .await
+                .unwrap()
+        else {
+            panic!("the seeded region has no settings row");
+        };
+        assert_eq!(
+            settings.water_height,
+            dump["water_height"].as_f64().unwrap()
+        );
+        assert_ne!(settings.water_height, 20.0);
+        assert_eq!(
+            settings.allow_damage,
+            dump["allow_damage"].as_bool().unwrap()
+        );
+        assert_eq!(
+            settings.restrict_pushing,
+            dump["restrict_pushing"].as_bool().unwrap()
+        );
+        assert_eq!(
+            settings.allow_land_resell,
+            dump["allow_land_resell"].as_bool().unwrap()
+        );
+        assert!(!settings.allow_land_resell);
+        assert_eq!(settings.sandbox, dump["sandbox"].as_bool().unwrap());
+        assert!(settings.sandbox);
+        assert_eq!(
+            i64::from(settings.agent_limit),
+            dump["agent_limit"].as_i64().unwrap()
+        );
+        assert_ne!(settings.agent_limit, 40);
+        assert_eq!(
+            settings.object_bonus,
+            dump["object_bonus"].as_f64().unwrap()
+        );
+        assert_ne!(settings.object_bonus, 1.0);
+        assert_eq!(
+            i64::from(settings.maturity),
+            dump["maturity"].as_i64().unwrap()
+        );
+        assert!(!settings.fixed_sun);
+        assert!(!dump["fixed_sun"].as_bool().unwrap());
+        assert_eq!(
+            settings.cache_id.unwrap().as_hyphenated().to_string(),
+            dump["cache_id"].as_str().unwrap()
+        );
+        let textures = dump["terrain_textures"].as_array().unwrap();
+        let pbr = dump["terrain_pbr"].as_array().unwrap();
+        for index in 0..4 {
+            assert_eq!(
+                settings.terrain_textures[index].as_hyphenated().to_string(),
+                textures[index].as_str().unwrap()
+            );
+            assert_eq!(
+                settings.terrain_pbr[index].as_hyphenated().to_string(),
+                pbr[index].as_str().unwrap()
+            );
+            assert!(!settings.terrain_textures[index].is_nil());
+            assert!(!settings.terrain_pbr[index].is_nil());
+        }
+        let mut got_spawns: Vec<_> = settings
+            .spawn_points
+            .iter()
+            .map(|point| {
+                (
+                    point.yaw.to_bits(),
+                    point.pitch.to_bits(),
+                    point.distance.to_bits(),
+                )
+            })
+            .collect();
+        got_spawns.sort_unstable();
+        let mut want_spawns: Vec<_> = dump["spawn_points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|point| {
+                let yaw = point["yaw"].as_f64().unwrap() as f32;
+                let pitch = point["pitch"].as_f64().unwrap() as f32;
+                let distance = point["distance"].as_f64().unwrap() as f32;
+                (yaw.to_bits(), pitch.to_bits(), distance.to_bits())
+            })
+            .collect();
+        want_spawns.sort_unstable();
+        assert_eq!(got_spawns, want_spawns);
+        assert!(!got_spawns.is_empty());
+
+        let text = open_region_environment(&target.connection, kind, REOPEN_REGION)
+            .await
+            .unwrap();
+        assert_eq!(text, dump["environment"].as_str().unwrap());
+        assert_applied(
+            &apply_region_environment(&text),
+            &dump["environment_applied"],
+        );
+        assert!(apply_region_environment(&text).applied);
+        assert_ne!(apply_region_environment(&text).version, -1);
+
+        let now = 1_700_000_100;
+        let map = open_stored_parcels_at(
+            Some(&target.connection),
+            kind,
+            REOPEN_REGION,
+            [32, 16],
+            Uuid::nil(),
+            now,
+        )
+        .await
+        .unwrap();
+        let stored = dump["parcels"].as_array().unwrap();
+        assert_eq!(stored.len(), 1);
+        let want = &stored[0];
+        assert_eq!(want["local_id"].as_i64(), Some(91));
+        assert_eq!(want["area"].as_i64(), Some(48));
+        assert_eq!(want["bitmap"].as_str(), Some("8201"));
+        // One stored parcel takes the unclaimed cells (D80). The stored local
+        // id and area stay in the C# field dump.
+        assert_eq!(map.parcels().len(), 1);
+        let parcel = &map.parcels()[0];
+        assert_eq!(parcel.local_id, 1);
+        assert_eq!(parcel.area, 32 * 16);
+        assert_eq!(
+            parcel.id.as_hyphenated().to_string(),
+            want["id"].as_str().unwrap()
+        );
+        assert_eq!(parcel.name, want["name"].as_str().unwrap());
+        assert_ne!(parcel.name, "Your Parcel");
+        assert_eq!(parcel.description, want["description"].as_str().unwrap());
+        assert_eq!(
+            parcel.owner.as_hyphenated().to_string(),
+            want["owner"].as_str().unwrap()
+        );
+        assert_eq!(parcel.group_owned, want["group_owned"].as_bool().unwrap());
+        assert_eq!(parcel.flags, want["flags"].as_u64().unwrap() as u32);
+        assert_eq!(
+            i64::from(parcel.environment_version),
+            want["environment_version"].as_i64().unwrap()
+        );
+        assert_ne!(parcel.environment_version, -1);
+        assert_eq!(parcel.see_avs, want["see_avs"].as_bool().unwrap());
+        assert!(!parcel.see_avs);
+        assert_eq!(
+            parcel.any_av_sounds,
+            want["any_av_sounds"].as_bool().unwrap()
+        );
+        assert_eq!(
+            parcel.group_av_sounds,
+            want["group_av_sounds"].as_bool().unwrap()
+        );
+        assert_eq!(
+            parcel.location[0],
+            want["location"][0].as_f64().unwrap() as f32
+        );
+        assert_eq!(
+            parcel.location[1],
+            want["location"][1].as_f64().unwrap() as f32
+        );
+        assert_eq!(
+            parcel.location[2],
+            want["location"][2].as_f64().unwrap() as f32
+        );
+        assert_eq!(
+            parcel.look_at[0],
+            want["look_at"][0].as_f64().unwrap() as f32
+        );
+        assert_eq!(
+            parcel.claim_date,
+            want["claim_date"].as_i64().unwrap() as i32
+        );
+        assert_eq!(parcel.media_loop, want["media_loop"].as_bool().unwrap());
+        assert_eq!(
+            parcel.pass_hours,
+            want["pass_hours"].as_f64().unwrap() as f32
+        );
+        let want_access = &want["access"][0];
+        assert_eq!(parcel.access.len(), 1);
+        assert_eq!(
+            parcel.access[0].agent.as_hyphenated().to_string(),
+            want_access["agent"].as_str().unwrap()
+        );
+        assert_eq!(
+            u64::from(parcel.access[0].flags),
+            want_access["flags"].as_u64().unwrap()
+        );
+        assert_eq!(
+            i64::from(parcel.access[0].expires),
+            want_access["expires"].as_i64().unwrap()
+        );
+        assert_ne!(parcel.access[0].expires, 0);
+        for y in 0..4 {
+            for x in 0..8 {
+                assert_eq!(map.at_cell(x, y).unwrap().name, "West", "cell {x},{y}");
+            }
+        }
+
+        let estate_dump = &dump["estate"];
+        assert!(estate_dump["present"].as_bool().unwrap());
+        let estate = open_estate_on(&target.connection, kind, REOPEN_REGION)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            estate.owner.unwrap().as_hyphenated().to_string(),
+            estate_dump["owner"].as_str().unwrap()
+        );
+        assert_eq!(estate.tax_free, estate_dump["tax_free"].as_bool().unwrap());
+        assert!(estate.tax_free);
+        assert_eq!(
+            estate.allow_environment_override,
+            estate_dump["allow_environment_override"].as_bool().unwrap()
+        );
+        assert!(estate.allow_environment_override);
+        let managers: Vec<_> = estate
+            .managers
+            .iter()
+            .map(|id| id.as_hyphenated().to_string())
+            .collect();
+        let want_managers: Vec<_> = estate_dump["managers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(managers, want_managers);
+        map.set_estate(estate.owner, estate.managers.clone(), estate.tax_free);
+        let send = crate::parcels::ParcelRegion::from_handshake(
+            0,
+            settings.object_bonus,
+            15_000,
+            estate.tax_free,
+            estate.allow_environment_override,
+        )
+        .element(crate::parcels::PrimCounts::default());
+        let element = map.parcel_properties(parcel.local_id, &send).unwrap();
+        let xml = String::from_utf8(element).unwrap();
+        let bonus = crate::xml::format_f32(settings.object_bonus as f32);
+        assert!(
+            xml.contains(&format!("<key>ParcelPrimBonus</key><real>{bonus}</real>")),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<key>ParcelEnvironmentVersion</key><integer>7</integer>"),
+            "{xml}"
+        );
+        assert!(xml.contains("<key>RegionAllowEnvironmentOverride</key><boolean>1</boolean>"));
+        assert!(xml.contains("<key>RegionAllowAccessOverride</key><boolean>0</boolean>"));
+        assert!(xml.contains("<key>Name</key><string>West</string>"));
+        assert!(xml.contains("<key>SeeAVs</key><boolean>0</boolean>"));
+
+        let other = Uuid::from_u128(0x3333_3333_3333_3333_3333_3333_3333_3334);
+        assert!(matches!(
+            open_region_settings(&target.connection, other, kind)
+                .await
+                .unwrap(),
+            SettingsSource::Row(None)
+        ));
+        assert_eq!(
+            open_region_environment(&target.connection, kind, other)
+                .await
+                .unwrap(),
+            ""
+        );
+        assert!(
+            open_estate_on(&target.connection, kind, other)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    fn apply_fixture() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/regionstore/environment-apply.json");
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    }
+
+    fn case<'a>(dump: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+        dump["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some(name))
+            .unwrap()
+    }
+
+    fn assert_applied(got: &super::AppliedRegionEnvironment, case: &serde_json::Value) {
+        let name = case["name"].as_str().unwrap_or("applied");
+        assert_eq!(got.applied, case["applied"].as_bool().unwrap(), "{name}");
+        assert_eq!(
+            i64::from(got.version),
+            case["version"].as_i64().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            got.windlight,
+            case["windlight"].as_bool().unwrap(),
+            "{name}"
+        );
+        if !got.applied {
+            return;
+        }
+        assert_eq!(
+            i64::from(got.day_length),
+            case["day_length"].as_i64().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            i64::from(got.day_offset),
+            case["day_offset"].as_i64().unwrap(),
+            "{name}"
+        );
+        assert_eq!(
+            i64::from(got.flags),
+            case["flags"].as_i64().unwrap(),
+            "{name}"
+        );
+        let altitudes = case["altitudes"].as_array().unwrap();
+        for index in 0..3 {
+            assert_eq!(
+                got.altitudes[index],
+                altitudes[index].as_f64().unwrap() as f32,
+                "{name} altitude {index}"
+            );
+        }
+    }
+
+    fn copied_settings_db() -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-environment-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        (dir, format!("Data Source={};Version=3", path.display()))
     }
 }

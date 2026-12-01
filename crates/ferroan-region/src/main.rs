@@ -195,6 +195,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     }
     let terrain = load_terrain(&config).await?;
     let region_settings = load_stored_settings(&mut config).await?;
+    let region_environment = load_stored_environment(&config).await?;
     config.resolve_control_plane().await?;
     // Install handlers before registration. A termination received while the
     // bounded grid request is in flight is handled as soon as it completes,
@@ -249,6 +250,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
         SimulationState::with_meters(&config, caps.clone(), accepted, meters.clone());
+    simulation.set_region_environment(region_environment);
     simulation.bind_circuit(circuit.clone());
     // Child HTTP runs on this task. The scene thread only try_sends a notice.
     // Abort the task on the way out: it holds the frame, and the frame holds
@@ -299,17 +301,25 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         }
     }
     let mut stored_estate = None;
-    if let Some(connection) = config.estate_store.as_deref() {
-        match ferroan_scene::open_estate(connection, config.id).await {
-            Ok(Some(access)) => {
-                stored_estate = Some(access.clone());
-                simulation.apply_estate(access);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!("ferroan-region: estate tables were not read: {error}");
+    match (config.estate_store.as_deref(), config.estate_kind) {
+        (Some(connection), Some(kind)) => {
+            match ferroan_scene::open_estate_on(connection, kind, config.id).await {
+                Ok(Some(access)) => {
+                    stored_estate = Some(access.clone());
+                    simulation.apply_estate(access);
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!("ferroan-region: estate tables were not read: {error}");
+                }
             }
         }
+        (Some(_), None) => {
+            tracing::warn!(
+                "ferroan-region: estate connection has no SQLite, MySQL or PostgreSQL provider"
+            );
+        }
+        (None, _) => {}
     }
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
@@ -489,6 +499,29 @@ async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
     }
 }
 
+async fn load_stored_environment(
+    config: &RegionConfig,
+) -> Result<std::sync::Arc<ferroan_scene::AppliedRegionEnvironment>, RunError> {
+    let Some(store) = config.object_store.as_ref() else {
+        return Ok(std::sync::Arc::new(
+            ferroan_scene::AppliedRegionEnvironment::absent(),
+        ));
+    };
+    let text = ferroan_scene::open_region_environment(&store.connection, store.kind, config.id)
+        .await
+        .map_err(|error| RunError::Settings(error.to_string()))?;
+    let applied = ferroan_scene::apply_region_environment(&text);
+    if applied.applied {
+        tracing::info!(
+            "ferroan-region: applied region environment version {}",
+            applied.version
+        );
+    } else {
+        tracing::info!("ferroan-region: no region environment is applied");
+    }
+    Ok(std::sync::Arc::new(applied))
+}
+
 async fn load_stored_settings(
     config: &mut RegionConfig,
 ) -> Result<Option<std::sync::Arc<ferroan_scene::RegionSettings>>, RunError> {
@@ -542,11 +575,21 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         None => None,
     };
     let parcels = match &config.object_store {
-        Some(store) if store.kind != ferroan_scene::ObjectStoreKind::Sqlite => None,
-        store => {
-            let connection = store.as_ref().map(|store| store.connection.as_str());
+        Some(store) => {
+            let parcels = ferroan_scene::parcels::open_stored_parcels(
+                Some(&store.connection),
+                store.kind,
+                config.id,
+                config.size,
+                config.estate_owner,
+            )
+            .await?;
+            tracing::info!("ferroan-region: loaded {} parcels", parcels.parcels().len());
+            Some(parcels)
+        }
+        None => {
             let parcels = ferroan_scene::parcels::open_parcels(
-                connection,
+                None,
                 config.id,
                 config.size,
                 config.estate_owner,
@@ -1816,8 +1859,12 @@ mod tests {
             config.object_store.as_ref().map(|store| store.kind),
             Some(ferroan_scene::ObjectStoreKind::Mysql)
         );
-        let settings = load_stored_settings(&mut config).await.unwrap();
-        assert!(settings.is_none());
+        let settings = load_stored_settings(&mut config).await.unwrap_err();
+        let settings = settings.to_string();
+        assert!(
+            settings.contains("could not connect to mysql"),
+            "{settings}"
+        );
         // Terrain is read from the MySQL store, which is not running: startup
         // stops on the MySQL connect, not on a SQLite file named by the string.
         match load_terrain(&config).await {
@@ -1905,6 +1952,112 @@ mod tests {
         );
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
     }
+
+    /// The region process applies the document stored in a C#-written settings
+    /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
+    #[tokio::test]
+    async fn sqlite_startup_applies_the_stored_region_environment() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/environment-apply.json"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let sample = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"] == "sample")
+            .unwrap();
+        let text = sample["text"].as_str().unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-region-env-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/settings.db"),
+            &path,
+        )
+        .unwrap();
+        let pool = sqlx::SqlitePool::connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new().filename(&path),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO regionenvironment (region_id, llsd_settings) VALUES (?1, ?2)
+             ON CONFLICT(region_id) DO UPDATE SET llsd_settings = excluded.llsd_settings",
+        )
+        .bind("11111111-1111-1111-1111-111111111111")
+        .bind(text)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source={};Version=3\"\n",
+            path.display()
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.object_store.as_ref().map(|store| store.kind),
+            Some(ferroan_scene::ObjectStoreKind::Sqlite)
+        );
+        let _settings = load_stored_settings(&mut config).await.unwrap().unwrap();
+        assert_eq!(config.handshake.water_height, 42.5);
+        let applied = load_stored_environment(&config).await.unwrap();
+        assert_eq!(applied.applied, sample["applied"].as_bool().unwrap());
+        assert_eq!(
+            i64::from(applied.version),
+            sample["version"].as_i64().unwrap()
+        );
+        assert_ne!(applied.version, -1);
+        assert_eq!(
+            i64::from(applied.day_length),
+            sample["day_length"].as_i64().unwrap()
+        );
+        assert_eq!(
+            i64::from(applied.day_offset),
+            sample["day_offset"].as_i64().unwrap()
+        );
+        assert_eq!(i64::from(applied.flags), sample["flags"].as_i64().unwrap());
+        assert!(!applied.windlight);
+        let altitudes = sample["altitudes"].as_array().unwrap();
+        for index in 0..3 {
+            assert_eq!(
+                applied.altitudes[index],
+                altitudes[index].as_f64().unwrap() as f32
+            );
+        }
+        config.object_store = None;
+        let absent = load_stored_environment(&config).await.unwrap();
+        assert!(!absent.applied);
+        assert_eq!(absent.version, -1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn terrain_is_stored_in_the_simulation_data_store() {
         let dir = std::env::temp_dir().join(format!(
