@@ -36,6 +36,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -51,6 +52,7 @@ using Luau::Executor::RunResult;
 using Luau::Executor::RunWindow;
 using Luau::Executor::Script;
 using Luau::Executor::ScriptConfig;
+using Luau::Executor::kDefaultMemoryLimit;
 
 namespace {
 
@@ -399,6 +401,180 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *chan
     return 0;
 }
 
+double still_clock() { return 0.0; }
+
+int ll_get_memory_limit(lua_State *L) {
+    lua_pushinteger(L, kDefaultMemoryLimit);
+    return 1;
+}
+
+int ll_get_used_memory(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    int used = script == nullptr ? 0 : script->getUsedMemory();
+    lua_pushinteger(L, used);
+    return 1;
+}
+
+int ll_get_free_memory(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    int free_mem = 0;
+    if (script != nullptr) {
+        free_mem = script->getMemoryLimit() - script->getUsedMemory();
+    }
+    lua_pushinteger(L, free_mem);
+    return 1;
+}
+
+int ll_set_memory_limit(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    int is_integer = 0;
+    int limit = lua_tointegerx(L, 1, &is_integer);
+    int result = 0;
+    if (is_integer != 0 && script != nullptr && limit == kDefaultMemoryLimit) {
+        script->setMemoryLimit(limit);
+        result = 1;
+    }
+    lua_pushinteger(L, result);
+    return 1;
+}
+
+void register_memory(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_get_memory_limit, "GetMemoryLimit");
+        lua_rawsetfield(L, -2, "GetMemoryLimit");
+        lua_pushcfunction(L, ll_set_memory_limit, "SetMemoryLimit");
+        lua_rawsetfield(L, -2, "SetMemoryLimit");
+        lua_pushcfunction(L, ll_get_free_memory, "GetFreeMemory");
+        lua_rawsetfield(L, -2, "GetFreeMemory");
+        lua_pushcfunction(L, ll_get_used_memory, "GetUsedMemory");
+        lua_rawsetfield(L, -2, "GetUsedMemory");
+    }
+    lua_pop(L, 1);
+}
+
+void populate_memory(IEnvironment &, lua_State *L) {
+    register_memory(L, "ll");
+    register_memory(L, "llcompat");
+}
+
+int finish_handler(Script &script, char *err, size_t err_cap, bool event, int event_index) {
+    RunResult result;
+    if (event) {
+        RunWindow window(script, 1.0);
+        result = script.callEventHandler(event_index, nullptr);
+    } else {
+        for (int slice = 0; slice < 8; slice += 1) {
+            if (slice > 0 && !script.isHandlerActive()) {
+                break;
+            }
+            RunWindow window(script, 1.0);
+            result = script.resumeEventHandler();
+            if (result.status != HandlerRunStatus::Preempted) {
+                break;
+            }
+        }
+    }
+    if (result.status == HandlerRunStatus::Fault) {
+        const char *fault = script.getFaultString().c_str();
+        if (fault == nullptr || fault[0] == '\0') {
+            fault = "script faulted";
+        }
+        write_cstr(err, err_cap, fault);
+        return 1;
+    }
+    if (result.status != HandlerRunStatus::Ok) {
+        write_cstr(err, err_cap, "script did not finish");
+        return 1;
+    }
+    return 0;
+}
+
+bool read_global(Script &script, const char *name, int *out) {
+    lua_State *L = script.getInstanceState();
+    if (L == nullptr || out == nullptr) {
+        return false;
+    }
+    lua_getglobal(L, name);
+    int is_integer = 0;
+    int value = lua_tointegerx(L, -1, &is_integer);
+    lua_pop(L, 1);
+    if (is_integer == 0) {
+        return false;
+    }
+    *out = value;
+    return true;
+}
+
+struct Image {
+    std::shared_ptr<Provisioner<Script>> provisioner;
+    std::shared_ptr<Luau::Executor::IImage> image;
+};
+
+int compile_luau(const uint8_t *source, size_t len, std::string &asset, char *err, size_t err_cap) {
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    init_builtins();
+    const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+    asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+    Luau::BytecodeHeader header;
+    size_t bytecode_start = 0;
+    if (!Luau::readBytecodeHeader(asset.data(), asset.size(), header, bytecode_start) || header.isLSL ||
+        header.apiVersion != 0) {
+        write_cstr(err, err_cap, "asset header does not match the environment");
+        return 1;
+    }
+    return 0;
+}
+
+int open_image(const std::string &asset, Image &out, char *err, size_t err_cap) {
+    HostCallbacks callbacks;
+    callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+    callbacks.quantaClockProvider = still_clock;
+    callbacks.populateEnvironment = populate_memory;
+    auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+    auto environment = provisioner->createEnvironment(false, 0);
+    if (!environment || environment->getBaseState() == nullptr) {
+        write_cstr(err, err_cap, "script environment did not open");
+        return 1;
+    }
+    ImageConfig image_config;
+    image_config.asset = asset.data();
+    image_config.assetSize = asset.size();
+    image_config.name = "memory";
+    auto image = provisioner->buildImage(std::move(environment), image_config);
+    if (!image || !image->isValid()) {
+        const char *why = image ? image->getError().c_str() : "script image did not build";
+        if (why == nullptr || why[0] == '\0') {
+            why = "script image did not build";
+        }
+        write_cstr(err, err_cap, why);
+        return 1;
+    }
+    out.provisioner = std::move(provisioner);
+    out.image = std::move(image);
+    return 0;
+}
+
+std::shared_ptr<Script> start_script(Image &image, char *err, size_t err_cap) {
+    ScriptConfig script_config;
+    auto script = image.provisioner->instantiateScript(image.image, script_config);
+    if (!script || !script->loadDefaultState()) {
+        write_cstr(err, err_cap, "default state did not load");
+        return nullptr;
+    }
+    if (finish_handler(*script, err, err_cap, false, 0) != 0) {
+        return nullptr;
+    }
+    return script;
+}
+
 } // namespace
 
 extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl, int32_t *channel,
@@ -437,6 +613,126 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         return run_compiled(asset.data(), asset.size(), false, channel, message, message_cap, message_len, err,
                             err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_memory_grow(const uint8_t *source, size_t len, int *grew, int *kept, int *used,
+                                            int *limit, char *err, size_t err_cap) {
+    if (grew == nullptr || kept == nullptr || used == nullptr || limit == nullptr) {
+        write_cstr(err, err_cap, "missing memory record");
+        return 1;
+    }
+    try {
+        std::string asset;
+        if (compile_luau(source, len, asset, err, err_cap) != 0) {
+            return 1;
+        }
+        Image image;
+        if (open_image(asset, image, err, err_cap) != 0) {
+            return 1;
+        }
+        auto script = start_script(image, err, err_cap);
+        if (!script) {
+            return 1;
+        }
+        if (!read_global(*script, "grew", grew) || !read_global(*script, "kept", kept)) {
+            write_cstr(err, err_cap, "memory globals are missing");
+            return 1;
+        }
+        *used = script->getUsedMemory();
+        *limit = script->getMemoryLimit();
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_memory_host(const uint8_t *source, size_t len, int *limit, int *same, int *other,
+                                            int *free_mem, int *used, int *vm_limit, int *vm_used, char *err,
+                                            size_t err_cap) {
+    if (limit == nullptr || same == nullptr || other == nullptr || free_mem == nullptr || used == nullptr ||
+        vm_limit == nullptr || vm_used == nullptr) {
+        write_cstr(err, err_cap, "missing memory record");
+        return 1;
+    }
+    try {
+        std::string asset;
+        if (compile_luau(source, len, asset, err, err_cap) != 0) {
+            return 1;
+        }
+        Image image;
+        if (open_image(asset, image, err, err_cap) != 0) {
+            return 1;
+        }
+        auto script = start_script(image, err, err_cap);
+        if (!script) {
+            return 1;
+        }
+        if (!read_global(*script, "limit", limit) || !read_global(*script, "same", same) ||
+            !read_global(*script, "other", other) || !read_global(*script, "free", free_mem) ||
+            !read_global(*script, "used", used)) {
+            write_cstr(err, err_cap, "memory globals are missing");
+            return 1;
+        }
+        *vm_limit = script->getMemoryLimit();
+        *vm_used = script->getUsedMemory();
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_memory_pair(const uint8_t *source, size_t len, int *first_base, int *second_base,
+                                            int *first_after, int *second_after, int *first_reading,
+                                            int *second_reading, char *err, size_t err_cap) {
+    if (first_base == nullptr || second_base == nullptr || first_after == nullptr || second_after == nullptr ||
+        first_reading == nullptr || second_reading == nullptr) {
+        write_cstr(err, err_cap, "missing memory record");
+        return 1;
+    }
+    try {
+        std::string asset;
+        if (compile_luau(source, len, asset, err, err_cap) != 0) {
+            return 1;
+        }
+        Image image;
+        if (open_image(asset, image, err, err_cap) != 0) {
+            return 1;
+        }
+        auto first = start_script(image, err, err_cap);
+        auto second = start_script(image, err, err_cap);
+        if (!first || !second) {
+            return 1;
+        }
+        *first_base = first->getUsedMemory();
+        *second_base = second->getUsedMemory();
+        if (finish_handler(*first, err, err_cap, true, Luau::LSLEvent::MovingStart) != 0) {
+            return 1;
+        }
+        *first_after = first->getUsedMemory();
+        if (finish_handler(*second, err, err_cap, true, Luau::LSLEvent::MovingEnd) != 0) {
+            return 1;
+        }
+        *second_after = second->getUsedMemory();
+        if (!read_global(*first, "reading", first_reading) || !read_global(*second, "reading", second_reading)) {
+            write_cstr(err, err_cap, "memory globals are missing");
+            return 1;
+        }
+        return 0;
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
         return 1;

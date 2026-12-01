@@ -42,7 +42,7 @@
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread. A command is refused once 64 are
 //! already waiting, and the source is copied only after the queue accepts it.
-//! Park and wake are a later row.
+//! The memory account runs on the caller. Park and wake are a later row.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -57,7 +57,10 @@ mod slots;
 mod thread;
 mod tokenize;
 
-pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
+pub use executor::{
+    CHUNK_BYTES, ExecError, Executor, HostSay, MemoryGrow, MemoryHost, MemoryPair, memory_grow,
+    memory_host, memory_pair,
+};
 
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};

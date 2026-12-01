@@ -7,6 +7,8 @@
 //! returns the integer that chunk returns. A second chunk is refused. The
 //! script thread opens that value and is the only thread that calls `eval`.
 //! [`run_script`] runs one default script on that thread and records `ll.Say`.
+//! The memory account runs on the caller: one source, its own environment,
+//! then free.
 //! Park and wake are a later row.
 
 use std::error::Error;
@@ -125,6 +127,208 @@ impl fmt::Display for ExecError {
 }
 
 impl Error for ExecError {}
+
+/// The resize near the limit, and the VM's own used count and limit.
+#[derive(Debug)]
+pub struct MemoryGrow {
+    /// 0 when the resize that would cross the limit fails.
+    pub grew: i32,
+    /// 1 when the table's contents stay reachable through that failure.
+    pub kept: i32,
+    /// `Script::getUsedMemory` after the source finishes.
+    pub used: i32,
+    /// `Script::getMemoryLimit` after the source finishes.
+    pub limit: i32,
+}
+
+/// The host functions the source called, then the VM limit and used count.
+#[derive(Debug)]
+pub struct MemoryHost {
+    /// What `ll.GetMemoryLimit` returned.
+    pub limit: i32,
+    /// What `ll.SetMemoryLimit` of the default limit returned.
+    pub same: i32,
+    /// What `ll.SetMemoryLimit` of any other value returned.
+    pub other: i32,
+    /// Linden's free count, the limit minus the used count.
+    pub free: i32,
+    /// What `ll.GetUsedMemory` returned.
+    pub used: i32,
+    /// The VM limit after the source. Another value does not change it.
+    pub vm_limit: i32,
+    /// The VM used count after the source.
+    pub vm_used: i32,
+}
+
+/// Two scripts from one image.
+#[derive(Debug)]
+pub struct MemoryPair {
+    /// Used memory of each script before either event.
+    pub first_base: i32,
+    pub second_base: i32,
+    /// Used memory after `moving_start` on the first and `moving_end` on the second.
+    pub first_after: i32,
+    pub second_after: i32,
+    /// Each script's own `gcinfo` reading.
+    pub first_reading: i32,
+    pub second_reading: i32,
+}
+
+/// Run the resize source. The clock does not advance, and this does not call `lua_gc`.
+pub fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    bound_source(source)?;
+    let mut grew = 0;
+    let mut kept = 0;
+    let mut used = 0;
+    let mut limit = 0;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the shim opens an environment, runs this source, and frees
+    // that environment before it returns. The caller does not receive a pointer.
+    // Lifetime: `source` is borrowed for the call and the shim copies what it
+    // compiles. `err` and the integer outs live until the call returns, and
+    // the shim does not keep them.
+    // Threading: the call runs on this thread. The shim's clock does not start
+    // a watchdog. The script thread is not this call.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
+    // capacity the shim writes, including the trailing NUL.
+    let code = unsafe {
+        ferroan_executor_memory_grow(
+            source.as_ptr(),
+            source.len(),
+            &mut grew,
+            &mut kept,
+            &mut used,
+            &mut limit,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(MemoryGrow {
+            grew,
+            kept,
+            used,
+            limit,
+        })
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
+/// Run the host-function source.
+pub fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
+    bound_source(source)?;
+    let mut limit = 0;
+    let mut same = 0;
+    let mut other = 0;
+    let mut free_mem = 0;
+    let mut used = 0;
+    let mut vm_limit = 0;
+    let mut vm_used = 0;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the shim opens an environment, runs this source, and frees
+    // that environment before it returns. The caller does not receive a pointer.
+    // Lifetime: `source` is borrowed for the call and the shim copies what it
+    // compiles. `err` and the integer outs live until the call returns, and
+    // the shim does not keep them.
+    // Threading: the call runs on this thread. The shim's clock does not start
+    // a watchdog. The script thread is not this call.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
+    // capacity the shim writes, including the trailing NUL.
+    let code = unsafe {
+        ferroan_executor_memory_host(
+            source.as_ptr(),
+            source.len(),
+            &mut limit,
+            &mut same,
+            &mut other,
+            &mut free_mem,
+            &mut used,
+            &mut vm_limit,
+            &mut vm_used,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(MemoryHost {
+            limit,
+            same,
+            other,
+            free: free_mem,
+            used,
+            vm_limit,
+            vm_used,
+        })
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
+/// Run two scripts from one image. `moving_start` grows the first.
+pub fn memory_pair(source: &[u8]) -> Result<MemoryPair, ExecError> {
+    bound_source(source)?;
+    let mut first_base = 0;
+    let mut second_base = 0;
+    let mut first_after = 0;
+    let mut second_after = 0;
+    let mut first_reading = 0;
+    let mut second_reading = 0;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the shim opens one environment, instantiates two scripts,
+    // and frees them before it returns. The caller does not receive a pointer.
+    // Lifetime: `source` is borrowed for the call and the shim copies what it
+    // compiles. `err` and the integer outs live until the call returns, and
+    // the shim does not keep them.
+    // Threading: the call runs on this thread. The shim's clock does not start
+    // a watchdog. The script thread is not this call.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
+    // capacity the shim writes, including the trailing NUL.
+    let code = unsafe {
+        ferroan_executor_memory_pair(
+            source.as_ptr(),
+            source.len(),
+            &mut first_base,
+            &mut second_base,
+            &mut first_after,
+            &mut second_after,
+            &mut first_reading,
+            &mut second_reading,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(MemoryPair {
+            first_base,
+            second_base,
+            first_after,
+            second_after,
+            first_reading,
+            second_reading,
+        })
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
+fn bound_source(source: &[u8]) -> Result<(), ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    Ok(())
+}
 
 /// One environment from `Executor::createEnvironment`.
 ///
@@ -253,6 +457,41 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    fn ferroan_executor_memory_grow(
+        source: *const u8,
+        len: usize,
+        grew: *mut c_int,
+        kept: *mut c_int,
+        used: *mut c_int,
+        limit: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_memory_host(
+        source: *const u8,
+        len: usize,
+        limit: *mut c_int,
+        same: *mut c_int,
+        other: *mut c_int,
+        free_mem: *mut c_int,
+        used: *mut c_int,
+        vm_limit: *mut c_int,
+        vm_used: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_memory_pair(
+        source: *const u8,
+        len: usize,
+        first_base: *mut c_int,
+        second_base: *mut c_int,
+        first_after: *mut c_int,
+        second_after: *mut c_int,
+        first_reading: *mut c_int,
+        second_reading: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
 }
 
 #[cfg(test)]
@@ -307,6 +546,8 @@ mod tests {
         let chunk = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = worker.eval(&chunk).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
+        let memory = memory_grow(&chunk).unwrap_err();
+        assert!(matches!(memory, ExecError::Chunk));
     }
 
     #[test]
@@ -345,5 +586,80 @@ mod tests {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn memory_account_matches_the_pin() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let grow_src = include_str!("../../../fixtures/script-memory/grow.lua");
+        let pair_src = include_str!("../../../fixtures/script-memory/pair.lua");
+        let host_src = include_str!("../../../fixtures/script-memory/host.lua");
+        let digest = include_str!("../../../fixtures/script-memory/digest.sha256");
+        assert_eq!(
+            sha256_memory(header, grow_src, pair_src, host_src),
+            digest.trim()
+        );
+        let limit = field(header, "limit");
+        let grew = field(header, "grew");
+        let kept = field(header, "kept");
+        let grow_by = field(header, "grow_by");
+        let slack = field(header, "slack");
+        let gap = field(header, "gap");
+        let same = field(header, "same");
+        let other = field(header, "other");
+        assert_eq!(field_text(header, "free"), "limit-used");
+
+        let grow = memory_grow(grow_src.as_bytes()).unwrap();
+        assert_eq!(grow.grew, grew);
+        assert_eq!(grow.kept, kept);
+        assert_eq!(grow.limit, limit);
+        assert!(grow.used >= 0);
+        assert!(grow.used <= grow.limit);
+
+        let host = memory_host(host_src.as_bytes()).unwrap();
+        assert_eq!(host.limit, limit);
+        assert_eq!(host.same, same);
+        assert_eq!(host.other, other);
+        assert_eq!(host.vm_limit, limit);
+        assert!(host.free >= 0);
+        assert!(host.used >= 0);
+        assert!(host.vm_used >= 0);
+        assert!(host.used <= host.vm_limit);
+        assert!(host.vm_used <= host.vm_limit);
+        assert!(host.free <= host.vm_limit);
+
+        let pair = memory_pair(pair_src.as_bytes()).unwrap();
+        assert_eq!(pair.first_base, pair.second_base);
+        assert!(pair.first_after > pair.first_base + grow_by);
+        assert!(pair.second_after < pair.second_base + slack);
+        assert!(pair.first_reading > pair.second_reading + gap);
+    }
+
+    fn field(text: &str, key: &str) -> i32 {
+        field_text(text, key).parse().unwrap()
+    }
+
+    fn field_text<'a>(text: &'a str, key: &str) -> &'a str {
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some(key) {
+                return parts.next().unwrap();
+            }
+        }
+        panic!("missing {key}");
+    }
+
+    fn sha256_memory(header: &str, grow: &str, pair: &str, host: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(header.as_bytes());
+        hasher.update(grow.as_bytes());
+        hasher.update(pair.as_bytes());
+        hasher.update(host.as_bytes());
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }
