@@ -2414,18 +2414,13 @@ fn griduser_snapshot(
     };
     let rows = folded_griduser_rows(&path)?;
     let user = live::ESTATE_OWNER;
-    if !rows.contains(user) {
+    if !observation_has_principal(&rows, user) {
         return Err(format!("griduser snapshot is missing {user}: {rows}"));
     }
     if scenario == "hop" {
         let saved = live::live_root().join("griduser-hop-csharp.txt");
         if rust_griduser {
-            let csharp = fs::read_to_string(&saved).map_err(|error| {
-                format!(
-                    "missing C# hop griduser observation {}: {error}",
-                    saved.display()
-                )
-            })?;
+            let csharp = read_capped_text(&saved, ferroan_http::MAX_QUERY_BYTES)?;
             compare_griduser_observations(csharp.trim(), &rows, user)?;
         } else if let Err(error) = fs::write(&saved, &rows) {
             return Err(format!(
@@ -2439,13 +2434,13 @@ fn griduser_snapshot(
     Ok(Some(line))
 }
 
-/// Both hop observations, after clock folding. The estate owner has to be in
-/// each row. A different position, region or user fails the run.
+/// Both hop observations, after clock folding. The estate owner has to be the
+/// `UserID` column of a row. A different position, region or user fails the run.
 fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Result<(), String> {
-    if !csharp.contains(user) {
+    if !observation_has_principal(csharp, user) {
         return Err(format!("C# hop griduser row is missing {user}"));
     }
-    if !ferroan.contains(user) {
+    if !observation_has_principal(ferroan, user) {
         return Err(format!("Ferroan hop griduser row is missing {user}"));
     }
     if csharp != ferroan {
@@ -2454,6 +2449,45 @@ fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Res
         ));
     }
     Ok(())
+}
+
+/// The stored principal is the first column. A prefix, or the same id in a
+/// region column, is a different user.
+fn observation_has_principal(text: &str, user: &str) -> bool {
+    text.split(" ;; ")
+        .any(|row| row.split('|').next().unwrap_or(row).trim() == user)
+}
+
+/// Stop at `cap` bytes. A longer file is refused before the extra bytes are kept.
+fn read_capped_text(path: &Path, cap: usize) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|error| {
+        format!(
+            "missing C# hop griduser observation {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(format!(
+                    "could not read C# hop griduser observation {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+        if out.len().saturating_add(read) > cap {
+            return Err(format!(
+                "C# hop griduser observation exceeds http.query-bytes ({cap} bytes)"
+            ));
+        }
+        out.extend_from_slice(&buf[..read]);
+    }
+    String::from_utf8(out).map_err(|_| "C# hop griduser observation is not utf-8".to_string())
 }
 
 #[cfg(target_os = "linux")]
@@ -3439,6 +3473,20 @@ mod tests {
         assert!(error.contains("differ"), "{error}");
         assert!(compare_griduser_observations("missing table", &row, user).is_err());
         assert!(compare_griduser_observations("(none)", "(none)", user).is_err());
+        let prefixed = format!("{user}-extra|00000000-0000-0000-0000-000000000000|<0,0,0>");
+        assert!(compare_griduser_observations(&prefixed, &prefixed, user).is_err());
+        let other_column = format!(
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|{user}|<0,0,0>|<0,0,0>|{user}|<128, 128, 26>|<1, 0, 0>|False|clock|clock"
+        );
+        assert!(compare_griduser_observations(&other_column, &other_column, user).is_err());
+        let dir = std::env::temp_dir().join(format!("ferroan-q26f-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("observation.txt");
+        std::fs::write(&path, "abcde").unwrap();
+        let error = read_capped_text(&path, 4).unwrap_err();
+        assert!(error.contains("http.query-bytes"), "{error}");
+        assert_eq!(read_capped_text(&path, 5).unwrap(), "abcde");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A stand-in server whose stop finds its upstream gone, as the C#
