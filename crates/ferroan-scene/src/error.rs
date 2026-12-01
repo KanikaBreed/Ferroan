@@ -37,4 +37,6 @@ pub enum ObjectError {
     Linkset { configured: u64, observed: u64 },
     #[error("task inventory count {observed} exceeds {configured}")]
     TaskItems { configured: u64, observed: u64 },
+    #[error("spawn point count {observed} exceeds {configured}")]
+    SpawnPoints { configured: u64, observed: u64 },
 }

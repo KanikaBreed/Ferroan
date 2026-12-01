@@ -46,17 +46,24 @@
 //! MySQL and PostgreSQL apply that fill in memory and do not write it.
 //! Elevations clamp to −100..4000, water to 0..8000, the raise limit to 0..200
 //! and the lower limit to −200..0. Spawn points stay in insertion order, as
-//! pitch, yaw and distance relative to the telehub. A null or unreadable cell
+//! pitch, yaw and distance relative to the telehub. More than 255 rows is
+//! `region.spawn-points`: each backend fetches `LIMIT 256` and refuses the
+//! load when the extra row is present. A null or unreadable cell
 //! keeps the fresh default and the region still loads (TB70, D53). A terrain
 //! save persists a missing cache id. Otherwise a null cache id leaves the
 //! handshake on its existing id. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 use ferroan_db::{Backend, Pool};
+use ferroan_diag::{Kind, REGION_SPAWN_POINTS};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::ObjectError;
 use crate::objects::ObjectStoreKind;
+
+/// `TelehubInfo.SpawnPointBlock` is counted with one byte.
+pub const MAX_SPAWN_POINTS: i64 = 255;
+const SPAWN_FETCH: i64 = MAX_SPAWN_POINTS + 1;
 
 const MIN_TERRAIN: f64 = -100.0;
 const MAX_TERRAIN: f64 = 4000.0;
@@ -182,9 +189,11 @@ async fn read_region_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
     let settings = resolve_terrain_settings(sqlite, read_settings_row(&row, region)?).await?;
     let spawns = sqlx::query(SPAWN_SQL)
         .bind(&wanted)
+        .bind(SPAWN_FETCH)
         .fetch_all(sqlite)
         .await
         .map_err(|error| ObjectError::Store(error.to_string()))?;
+    let spawns = bound_spawns(spawns)?;
     let mut spawn_points = Vec::with_capacity(spawns.len());
     for spawn in &spawns {
         spawn_points.push(read_spawn(spawn)?);
@@ -227,11 +236,11 @@ FROM regionsettings WHERE \"regionUUID\" = $1 LIMIT 1";
 
 const MYSQL_SPAWN_SQL: &str = "\
 SELECT Yaw AS yaw, Pitch AS pitch, Distance AS distance \
-FROM spawn_points WHERE RegionID = ?";
+FROM spawn_points WHERE RegionID = ? LIMIT ?";
 
 const POSTGRES_SPAWN_SQL: &str = "\
 SELECT \"Yaw\" AS yaw, \"Pitch\" AS pitch, \"Distance\" AS distance \
-FROM spawn_points WHERE \"RegionUUID\" = $1";
+FROM spawn_points WHERE \"RegionUUID\" = $1 LIMIT $2";
 
 async fn read_remote_settings(pool: &Pool, region: Uuid) -> Result<SettingsSource, ObjectError> {
     let failed = |error: sqlx::Error| ObjectError::Store(error.to_string());
@@ -247,10 +256,11 @@ async fn read_remote_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
         let mut settings = fill_terrain_defaults(read_any_row(&row, region)?);
         let spawns = sqlx::query(MYSQL_SPAWN_SQL)
             .bind(region.as_hyphenated().to_string())
+            .bind(SPAWN_FETCH)
             .fetch_all(mysql)
             .await
             .map_err(failed)?;
-        for spawn in &spawns {
+        for spawn in &bound_spawns(spawns)? {
             settings.spawn_points.push(read_any_spawn(spawn)?);
         }
         return Ok(SettingsSource::Row(Some(Box::new(settings))));
@@ -267,10 +277,11 @@ async fn read_remote_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
         let mut settings = fill_terrain_defaults(read_any_row(&row, region)?);
         let spawns = sqlx::query(POSTGRES_SPAWN_SQL)
             .bind(region)
+            .bind(SPAWN_FETCH)
             .fetch_all(postgres)
             .await
             .map_err(failed)?;
-        for spawn in &spawns {
+        for spawn in &bound_spawns(spawns)? {
             settings.spawn_points.push(read_any_spawn(spawn)?);
         }
         return Ok(SettingsSource::Row(Some(Box::new(settings))));
@@ -627,7 +638,25 @@ FROM regionsettings WHERE regionUUID = ?1 LIMIT 1";
 
 const SPAWN_SQL: &str = "\
 SELECT Yaw AS yaw, Pitch AS pitch, Distance AS distance \
-FROM spawn_points WHERE RegionID = ?1 ORDER BY rowid";
+FROM spawn_points WHERE RegionID = ?1 ORDER BY rowid LIMIT ?2";
+
+fn bound_spawns<T>(rows: Vec<T>) -> Result<Vec<T>, ObjectError> {
+    let observed = rows.len() as u64;
+    if observed > MAX_SPAWN_POINTS as u64 {
+        ferroan_diag::refuse(
+            REGION_SPAWN_POINTS,
+            Kind::Hard,
+            MAX_SPAWN_POINTS as u64,
+            observed,
+            "region",
+        );
+        return Err(ObjectError::SpawnPoints {
+            configured: MAX_SPAWN_POINTS as u64,
+            observed,
+        });
+    }
+    Ok(rows)
+}
 
 fn read_settings_row(
     row: &sqlx::sqlite::SqliteRow,
@@ -1155,6 +1184,51 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(counts, [(REGION.to_owned(), 2)]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn regionstore_spawn_points_stop_at_the_telehub_block_count() {
+        let store = CopiedStore::new("regionstore/settings.db");
+        let connection = store.connection();
+        let region = Uuid::parse_str(REGION).unwrap();
+        let pool = settings_test_pool(&connection).await;
+        for n in 0..(MAX_SPAWN_POINTS - 2) {
+            sqlx::query(
+                "INSERT INTO spawn_points (RegionID, Yaw, Pitch, Distance) VALUES (?, ?, 0, 1)",
+            )
+            .bind(REGION)
+            .bind(n)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let full = loaded(
+            open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(full.spawn_points.len(), MAX_SPAWN_POINTS as usize);
+        sqlx::query(
+            "INSERT INTO spawn_points (RegionID, Yaw, Pitch, Distance) VALUES (?, 9, 0, 1)",
+        )
+        .bind(REGION)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                ObjectError::SpawnPoints {
+                    configured: 255,
+                    observed: 256
+                }
+            ),
+            "{refused}"
+        );
         pool.close().await;
     }
 
