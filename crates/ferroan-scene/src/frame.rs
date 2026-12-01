@@ -483,6 +483,11 @@ enum Request {
         token: String,
         reply: oneshot::Sender<bool>,
     },
+    /// The flag without changing it. The estate path reads this when the
+    /// commands module is absent.
+    PhysicsFlag {
+        reply: oneshot::Sender<bool>,
+    },
     /// Count one ray that simulate has not taken. Tests only.
     #[cfg(test)]
     NotePendingRay {
@@ -1435,6 +1440,28 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The estate debug request (`EstateManagementModule.cs` 1633–1657).
+    ///
+    /// The stored disable flag is the caller's. `PhysicsEnabled` changes only
+    /// when the commands module is present, through the physics key
+    /// `(!disablePhysics).ToString()` (`SceneCommandsModule.cs` 195–199).
+    /// Without that module the worker's flag stays. The viewer packet that
+    /// delivers this request is not decoded here.
+    pub fn estate_debug(
+        &self,
+        commands_present: bool,
+        disable_physics: bool,
+    ) -> Result<Pending<bool>, TerrainError> {
+        if commands_present {
+            let token = if disable_physics { "False" } else { "True" };
+            self.set_physics(token)
+        } else {
+            let (reply, answer) = pending();
+            self.request(Request::PhysicsFlag { reply })?;
+            Ok(answer)
+        }
+    }
+
     /// Note one ray that the next simulate would drain. The disabled frame
     /// leaves it. Draining it is P3.59.
     #[cfg(test)]
@@ -1616,6 +1643,9 @@ fn answer(
         }
         Request::SetPhysics { token, reply } => {
             scene.physics_enabled = console_physics(scene.physics_enabled, &token);
+            let _ = reply.send(scene.physics_enabled);
+        }
+        Request::PhysicsFlag { reply } => {
             let _ = reply.send(scene.physics_enabled);
         }
         #[cfg(test)]
@@ -6150,6 +6180,55 @@ mod tests {
             .expect("sample");
         assert_eq!(sampled.total_steps, frozen.total_steps);
         assert!(!frame.set_physics("nope").unwrap().blocking_wait().unwrap());
+    }
+
+    /// The estate request reaches the worker only when the commands module
+    /// is present. Absent, the flag and the step count stay.
+    #[test]
+    fn estate_debug_reaches_the_worker_only_with_the_commands_module() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let started = wait_for_physics_steps(&frame, 4);
+        assert!(started.total_steps >= 4);
+        assert!(
+            frame
+                .estate_debug(false, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        let still = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert!(still.total_steps > started.total_steps);
+        assert!(
+            !frame
+                .estate_debug(true, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(pose.total_steps, frozen.total_steps);
+        assert!(
+            !frame
+                .estate_debug(false, false)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        let still_off = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(still_off.total_steps, frozen.total_steps);
+        assert!(
+            frame
+                .estate_debug(true, false)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 2);
+        assert!(resumed.total_steps >= frozen.total_steps + 2);
     }
 
     #[test]
