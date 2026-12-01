@@ -12,7 +12,9 @@
 //! the first land-start. A terrain body the backend cannot allocate is counted
 //! and leaves the terrain missing.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
-//! and reads the pose after the reply. P3.3b replays the dilation window and
+//! and reads the pose after the reply. P3.3c steps the harness drop on a
+//! region scene: both stored drop fixtures match bit for bit. P3.3b replays
+//! the dilation window and
 //! the stats
 //! transform. A successful simulate contributes 1, and `SimPhysicsStepMs`
 //! stays 20. P3.4 chooses an analytic box, sphere or cylinder. The dimensions

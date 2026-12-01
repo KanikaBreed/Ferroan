@@ -156,6 +156,13 @@ enum Job {
     Native {
         reply: Sender<Result<(), NativeError>>,
     },
+    /// One closure on the physics thread. The drop scene uses it. The closure
+    /// does not outlive the call.
+    #[cfg(test)]
+    Work {
+        work: Box<dyn FnOnce() + Send>,
+        done: Sender<()>,
+    },
 }
 
 /// Test gate. The step signals `entered`, then waits until `release` or until
@@ -320,6 +327,31 @@ impl Physics {
     /// Create one [`PhysicsSystem`] on this thread and drop it there.
     pub fn create_and_drop_system(&self) -> Result<(), NativeError> {
         self.share.create_and_drop_system()
+    }
+
+    /// Runs `work` on this physics thread and returns what it returns.
+    #[cfg(test)]
+    pub(crate) fn on_thread<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Refusal> {
+        let (result_tx, result_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let job = Job::Work {
+            work: Box::new(move || {
+                let _ = result_tx.send(work());
+            }),
+            done: done_tx,
+        };
+        self.share.try_post(job)?;
+        match done_rx.recv() {
+            Ok(()) => {}
+            Err(_) => return Err(Refusal::Stopped),
+        }
+        match result_rx.recv() {
+            Ok(value) => Ok(value),
+            Err(_) => Err(Refusal::Stopped),
+        }
     }
 }
 
@@ -535,6 +567,12 @@ fn dispatch(engine: &mut Engine, job: Job) {
         Job::Native { reply } => {
             let result = PhysicsSystem::new().map(drop);
             let _ = reply.send(result);
+        }
+        #[cfg(test)]
+        Job::Work { work, done } => {
+            debug_assert!(on_physics_thread());
+            work();
+            let _ = done.send(());
         }
     }
 }
