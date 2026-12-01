@@ -1317,13 +1317,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let home_log = require_started(&grid.home, "home region")?.log.clone();
     let meter = watch_grid(&grid, ferroan, docker)?;
     let stored_appearance = if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
-        let port = if rust_avatar {
-            rust_avatar_port(avatar_uri.as_deref())?
+        // Grid Robust listens on 127.0.0.4. The Rust avatar process listens on
+        // 127.0.0.1. The compare service also listens on 127.0.0.1.
+        let address = if rust_avatar {
+            SocketAddr::from((
+                Ipv4Addr::LOCALHOST,
+                rust_avatar_port(avatar_uri.as_deref())?,
+            ))
         } else {
-            robust_private
+            SocketAddr::from((ROBUST_BIND, robust_private))
         };
         Some(crate::avatar_live::seed_stored_appearance(
-            port,
+            address,
             live::ESTATE_OWNER,
         )?)
     } else {
