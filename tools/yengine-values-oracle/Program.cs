@@ -60,6 +60,7 @@ var rows = new List<CaseRow>
     Capture("shared", false, 0, names, fields, Shared),
     Capture("empty-int-array", false, 0, names, fields, EmptyIntArray),
     Capture("escapes", false, 0, names, fields, Escapes),
+    CaptureBytes("bad-utf8", false, 0, names, fields, BadUtf8()),
     Capture("after-empty", false, 1, names, fields, AfterEmpty),
     Capture("self-list", true, 0, names, fields, SelfList),
     Capture("null-in-list", true, 0, names, fields, NullInList),
@@ -150,26 +151,57 @@ static void BoolInObjects(XMRInstArrays arrays)
 
 static byte[] WrongSlot()
 {
-    // A char[] in the integers slot. RecvArrays casts that slot to int[].
+    // A char[] in the integers slot, then the seven slots after it.
+    // RecvArrays casts that slot to int[]. The tail is there so a reader
+    // that skips the cast still reaches the end of the blob.
     return new byte[]
     {
         0, 0, 0,
         9, 2, (byte)'c', (byte)'h',
         1, 0, 0, 0,
         20, (byte)'A',
+        0, 0, 0, 0, 0, 0, 0,
     };
 }
 
 static byte[] LslKeyInt()
 {
-    // LSLKEY whose inner value is SYSINT. The cast to string fails.
-    return new byte[] { 4, 12, 0, 0, 0, 0 };
+    // LSLKEY whose inner value is SYSINT, inside an ob[] in iarObjects.
+    // At the top level the slot check would refuse the key before the cast.
+    return new byte[]
+    {
+        0, 0, 0, 0, 0,
+        9, 2, (byte)'o', (byte)'b',
+        1, 0, 0, 0,
+        4, 12, 0, 0, 0, 0,
+        0, 0, 0, 0, 0,
+    };
 }
 
 static byte[] UnknownCode()
 {
-    // SYSARRAY whose type code is not in String2SysType. The length is not read.
-    return new byte[] { 9, 2, (byte)'z', (byte)'z' };
+    // SYSARRAY whose type code is not in String2SysType. The length follows,
+    // then ten null slots, so a reader that skips the type check can finish.
+    return new byte[]
+    {
+        9, 2, (byte)'z', (byte)'z',
+        0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+}
+
+static byte[] BadUtf8()
+{
+    // iarStrings. ReadString replaces each ill-formed subsequence with U+FFFD.
+    return new byte[]
+    {
+        0, 0, 0, 0, 0, 0, 0,
+        9, 2, (byte)'s', (byte)'t',
+        1, 0, 0, 0,
+        13, 6,
+        0x61, 0xFF, 0x62, 0x80, 0xC3, 0xA9,
+        0, 0, 0,
+    };
 }
 
 static void Set(XMRInstArrays arrays, string name, object value)
