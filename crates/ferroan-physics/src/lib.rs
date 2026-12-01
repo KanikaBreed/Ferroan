@@ -75,7 +75,7 @@ pub use native::{
     JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
-pub use terrain::{TerrainBody, note_terrain_allocation, pad_heightfield};
+pub use terrain::{TerrainOwner, pad_heightfield};
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
 
 #[cfg(test)]

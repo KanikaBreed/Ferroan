@@ -28,12 +28,13 @@
 //! A side past [`REGION_EDGE_M`] is `terrain.edge`. The square is not
 //! reserved. Reservation of an accepted square is fallible.
 //!
-//! `SetTerrain` also owns the first terrain body. When `CreateAndAddBody`
-//! returns an invalid id the failure count grows by one and the terrain
-//! stays missing. A stored body clears that flag and does not change the
-//! count (`JoltPhysicsBackend.cs` 4573–4582).
+//! `SetTerrain` also owns the first terrain body (`JoltPhysicsBackend.cs`
+//! 4555–4582). A held terrain body is removed before the next one is created.
+//! When the live count is already `MaxBodies`, the create is refused: the
+//! failure count grows by one, the terrain stays missing, and nothing is
+//! stored. That refusal is `physics.max-bodies`.
 
-use ferroan_diag::{Kind, TERRAIN_EDGE};
+use ferroan_diag::{Kind, PHYSICS_MAX_BODIES, TERRAIN_EDGE};
 
 /// `Constants.MaximumRegionSize`. `docs/LIMITS.md` lists this as `terrain.edge`.
 const REGION_EDGE_M: i32 = 4096;
@@ -86,36 +87,91 @@ pub fn pad_heightfield(width: i32, height: i32, samples: &[f32]) -> Option<Vec<f
     Some(field)
 }
 
-/// The terrain-body counters `SetTerrain` keeps after one create.
+/// The body table `SetTerrain` consults.
+///
+/// `max_bodies` is the configured `MaxBodies`. `live` counts bodies already
+/// stored, none of which is the terrain body until [`TerrainOwner::set_terrain`]
+/// keeps one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TerrainBody {
-    /// `PhysicsCapacityStats.BodyCreateFailures`.
-    pub failures: u64,
-    /// `PhysicsCapacityStats.TerrainBodyMissing`.
-    pub missing: bool,
+pub struct TerrainOwner {
+    max_bodies: u64,
+    live: u64,
+    failures: u64,
+    missing: bool,
+    held: bool,
 }
 
-/// Apply one `SetTerrain` create.
-///
-/// `created` is false when `CreateAndAddBody` returns an invalid id. The
-/// failure count increments and the terrain stays missing. A stored body
-/// clears the flag and leaves the count alone.
-#[must_use]
-pub fn note_terrain_allocation(mut state: TerrainBody, created: bool) -> TerrainBody {
-    if created {
-        state.missing = false;
-    } else {
-        state.failures = state.failures.wrapping_add(1);
-        state.missing = true;
+impl TerrainOwner {
+    /// A table with `live` other bodies and no terrain body yet.
+    #[must_use]
+    pub fn new(max_bodies: u64, live: u64) -> Self {
+        Self {
+            max_bodies,
+            live,
+            failures: 0,
+            missing: false,
+            held: false,
+        }
     }
-    state
+
+    /// `PhysicsCapacityStats.BodyCreateFailures`.
+    #[must_use]
+    pub fn failures(&self) -> u64 {
+        self.failures
+    }
+
+    /// `PhysicsCapacityStats.TerrainBodyMissing`.
+    #[must_use]
+    pub fn missing(&self) -> bool {
+        self.missing
+    }
+
+    /// Bodies stored after the last call, including a held terrain body.
+    #[must_use]
+    pub fn live(&self) -> u64 {
+        self.live
+    }
+
+    /// True when the table holds the terrain body.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// One `SetTerrain`. Removes a held terrain body, then creates.
+    ///
+    /// Returns whether a terrain body is stored afterwards. A full table
+    /// reports `physics.max-bodies`, increments the failure count, sets the
+    /// terrain missing, and stores nothing.
+    pub fn set_terrain(&mut self) -> bool {
+        if self.held {
+            self.live = self.live.saturating_sub(1);
+            self.held = false;
+        }
+        if self.live >= self.max_bodies {
+            self.failures = self.failures.saturating_add(1);
+            self.missing = true;
+            ferroan_diag::refuse(
+                PHYSICS_MAX_BODIES,
+                Kind::Hard,
+                self.max_bodies,
+                self.live.saturating_add(1),
+                "physics.terrain",
+            );
+            return false;
+        }
+        self.live = self.live.saturating_add(1);
+        self.held = true;
+        self.missing = false;
+        true
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{REGION_EDGE_M, TerrainBody, note_terrain_allocation, pad_heightfield};
+    use super::{REGION_EDGE_M, TerrainOwner, pad_heightfield};
 
     #[test]
     fn padded_samples_match_set_terrain() {
@@ -530,54 +586,54 @@ mod tests {
             text.lines()
                 .any(|row| row == "source JoltPhysicsBackend.cs 4573-4582")
         );
+        let _guard = limits_lock();
+        let before = limit_hits(ferroan_diag::PHYSICS_MAX_BODIES);
         let mut cases = 0u32;
+        let mut refused = 0u64;
         for chunk in text.split("\ncase ").skip(1) {
             let (name, body) = chunk.split_once('\n').expect("case");
-            let created = match name {
-                "filled" => [false, false],
-                "open" => [true, true],
-                other => panic!("unexpected case {other}"),
-            };
-            let mut state = TerrainBody {
-                failures: line(body, "failures_before ").parse().expect("before"),
-                missing: line(body, "missing_before ") == "true",
-            };
-            assert!(!state.missing);
-            assert_eq!(state.failures, 0);
-            state = note_terrain_allocation(state, created[0]);
+            assert!(name == "filled" || name == "open", "unexpected case {name}");
+            let max_bodies: u64 = line(body, "max_bodies ").parse().expect("max");
+            let live_before: u64 = line(body, "live_before ").parse().expect("live");
+            let mut owner = TerrainOwner::new(max_bodies, live_before);
             assert_eq!(
-                state.failures,
+                owner.failures(),
+                line(body, "failures_before ")
+                    .parse::<u64>()
+                    .expect("before")
+            );
+            assert_eq!(owner.missing(), line(body, "missing_before ") == "true");
+            assert!(!owner.held());
+            assert_eq!(owner.live(), live_before);
+            owner.set_terrain();
+            assert_eq!(
+                owner.failures(),
                 line(body, "failures_first ").parse::<u64>().expect("first")
             );
-            assert_eq!(state.missing, line(body, "missing_first ") == "true");
-            let live_before: u64 = line(body, "live_before ").parse().expect("live");
-            let live_first: u64 = line(body, "live_first ").parse().expect("live");
-            state = note_terrain_allocation(state, created[1]);
+            assert_eq!(owner.missing(), line(body, "missing_first ") == "true");
             assert_eq!(
-                state.failures,
+                owner.live(),
+                line(body, "live_first ").parse::<u64>().expect("live")
+            );
+            assert_eq!(owner.held(), !owner.missing());
+            owner.set_terrain();
+            assert_eq!(
+                owner.failures(),
                 line(body, "failures_swap ").parse::<u64>().expect("swap")
             );
-            assert_eq!(state.missing, line(body, "missing_swap ") == "true");
-            let live_swap: u64 = line(body, "live_swap ").parse().expect("live");
-            match name {
-                "filled" => {
-                    assert_eq!(live_before, 16);
-                    assert_eq!(live_first, 16);
-                    assert_eq!(live_swap, 16);
-                    assert_eq!(state.failures, 2);
-                    assert!(state.missing);
-                }
-                "open" => {
-                    assert_eq!(live_before, 0);
-                    assert_eq!(live_first, 1);
-                    assert_eq!(live_swap, 1);
-                    assert_eq!(state.failures, 0);
-                    assert!(!state.missing);
-                }
-                _ => unreachable!(),
-            }
+            assert_eq!(owner.missing(), line(body, "missing_swap ") == "true");
+            assert_eq!(
+                owner.live(),
+                line(body, "live_swap ").parse::<u64>().expect("live")
+            );
+            assert_eq!(owner.held(), !owner.missing());
+            refused += owner.failures();
             cases += 1;
         }
         assert_eq!(cases, 2);
+        assert_eq!(
+            limit_hits(ferroan_diag::PHYSICS_MAX_BODIES),
+            before + refused
+        );
     }
 }
