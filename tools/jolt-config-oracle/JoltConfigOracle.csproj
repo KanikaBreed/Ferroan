@@ -29,6 +29,7 @@
     <Compile Remove="RecordOracle.cs;RestOracle.cs;SlopeOracle.cs;FallingOracle.cs;SettingsOracle.cs" />
     <Compile Remove="RecordProgram.cs" />
     <Compile Remove="ToggleOracle.cs" />
+    <Compile Remove="ResizeOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />

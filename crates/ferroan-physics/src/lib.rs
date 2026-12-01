@@ -95,6 +95,7 @@ mod live_flags;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
+mod physical_limits;
 mod physics_enabled;
 mod prim_rings;
 mod sculpt;
@@ -157,6 +158,7 @@ pub use native::{
     AnalyticKind, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError,
     PhysicsSystem, SceneBodyState, SceneRayHit,
 };
+pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{
     Interval, console_physics, estate_physics, estate_scripts, interval_frame,
     physics_enabled_text, startup_override,

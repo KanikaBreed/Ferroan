@@ -20,6 +20,7 @@
 // spin, a hover-only Second Life interval, and a move held until the box rests.
 // It also writes toggle.txt: a live physical recreate, a phantom pass, and
 // volume detect winning over phantom.
+// It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -155,6 +156,7 @@ static partial class RecordOracle
         manifest.Append("hover-ground").Append('\n');
         manifest.Append("hover-ground-east").Append('\n');
         manifest.Append("toggle").Append('\n');
+        manifest.Append("resize").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -190,6 +192,9 @@ static partial class RecordOracle
         string toggle = ToggleText();
         RejectMachinePaths(toggle, reference);
         File.WriteAllText(Path.Combine(directory, "toggle.txt"), toggle);
+        string resize = ResizeText();
+        RejectMachinePaths(resize, reference);
+        File.WriteAllText(Path.Combine(directory, "resize.txt"), resize);
     }
 
 
