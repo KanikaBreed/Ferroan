@@ -95,7 +95,9 @@
 #[path = "xml_float.rs"]
 mod xml_float;
 
+use ferroan_diag::{EXTRA_BYTES, Kind};
 use ferroan_llsd::{Llsd, Map, to_xml_string};
+use ferroan_types::{MAX_EXTRA_BYTES, WireError};
 use uuid::Uuid;
 
 use crate::objects::{InventoryItem, ObjectGroup, ObjectPart, ObjectShape};
@@ -929,6 +931,110 @@ pub(crate) fn shape_update_entries(data: &[u8]) -> (bool, bool) {
         parse_extras(&mut extras, data);
     }
     (extras.mesh_flags.is_some(), extras.probe.is_some())
+}
+
+/// Sculpt type when `SculptEntry` is set. A mesh written as type `0x60` is
+/// still this entry. Absent means the geometric side count.
+pub(crate) fn extra_sculpt(data: &[u8]) -> Option<u8> {
+    let mut extras = Extras::blank();
+    if data.first().is_some_and(|count| *count != 0) {
+        parse_extras(&mut extras, data);
+    }
+    extras.sculpt.then_some(extras.sculpt_type)
+}
+
+/// `ReadInUpdateExtraParam`, then `ExtraParamsToBytes`. A short probe or
+/// materials payload leaves the previous entry. A short mesh-flags payload
+/// stores flags zero. Either blob past `extra.bytes` is refused.
+pub(crate) fn apply_extra_param(
+    existing: &[u8],
+    kind: u16,
+    in_use: bool,
+    data: &[u8],
+) -> Result<Vec<u8>, WireError> {
+    if existing.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(existing.len()));
+    }
+    if data.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(data.len()));
+    }
+    let mut extras = Extras::blank();
+    if existing.len() > 1 && existing.first().is_some_and(|count| *count != 0) {
+        parse_extras(&mut extras, existing);
+    }
+    match kind {
+        0x10 => {
+            if in_use {
+                read_flexi(&mut extras, data, 0);
+            } else {
+                extras.flexi = false;
+            }
+        }
+        0x20 => {
+            if in_use {
+                read_light(&mut extras, data, 0);
+            } else {
+                extras.light_on = false;
+            }
+        }
+        0x30 | 0x60 => {
+            if in_use {
+                read_sculpt(&mut extras, data, 0);
+            } else {
+                extras.sculpt = false;
+            }
+        }
+        0x40 => {
+            if in_use {
+                read_projection(&mut extras, data, 0);
+            } else {
+                extras.projection = None;
+            }
+        }
+        0x70 => {
+            if in_use {
+                extras.mesh_flags = Some(le_u32(data, 0).unwrap_or(0));
+            } else {
+                extras.mesh_flags = None;
+            }
+        }
+        0x90 => {
+            if in_use {
+                read_probe(&mut extras, data, 0);
+            } else {
+                extras.probe = None;
+            }
+        }
+        0x80 => {
+            if in_use {
+                if data.len() > 17 {
+                    read_material_entries(&mut extras, data, 0, data.len() as i32);
+                }
+            } else {
+                extras.materials.clear();
+            }
+        }
+        _ => {}
+    }
+    let encoded = encode_extras(&extras);
+    if encoded.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(encoded.len()));
+    }
+    Ok(encoded)
+}
+
+fn extra_limit(got: usize) -> WireError {
+    ferroan_diag::refuse(
+        EXTRA_BYTES,
+        Kind::Hard,
+        MAX_EXTRA_BYTES as u64,
+        got as u64,
+        "prim appearance",
+    );
+    WireError::Limit {
+        limit: MAX_EXTRA_BYTES,
+        got,
+    }
 }
 
 fn decode_extras(data: &[u8]) -> Extras {

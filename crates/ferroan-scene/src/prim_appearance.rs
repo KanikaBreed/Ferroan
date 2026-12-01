@@ -1,0 +1,868 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//     (GetNumberOfSides, GetPrimType, UpdateTextureEntry, UpdateShape,
+//      the Material setter)
+//   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
+//     (UpdatePrimTexture, UpdatePrimShape, UpdateExtraParam, PrimClickAction,
+//      PrimMaterial)
+//   Source/OpenSim.Region.Framework/Scenes/SOPMaterial.cs
+//   Source/OpenSim.Framework/PrimitiveBaseShape.cs (ReadInUpdateExtraParam)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (HandleObjectShape, HandleObjectExtraParams, HandleObjectImage,
+//      HandleObjectClickAction, HandleObjectMaterial)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Texture, shape, extra parameters, click action and material.
+//!
+//! A texture that does not change a compared face is left as it was.
+//! `MaterialID` is not one of those fields. One-sided prims store face 0's
+//! effective values as the default face. A child shape edit restarts the
+//! root's rez clock. Click action is stored and does not schedule a full
+//! update. Material also rewrites friction and restitution and asks for a
+//! physics-properties send. Dynamics stay on the later physics row.
+
+use ferroan_diag::TEXTURE_BYTES;
+use ferroan_types::{MAX_TEXTURE_BYTES, TextureEntry, TextureFaceSet, TextureFaceView, WireError};
+use uuid::Uuid;
+
+use crate::objects::{ObjectPart, ObjectShape};
+use crate::xml::apply_extra_param;
+
+/// `Util.BLANK_TEXTURE_UUID`.
+const BLANK_TEXTURE: Uuid = Uuid::from_u128(0x5748_decc_f629_461c_9a36_a35a_221f_e21f);
+
+const PROFILE_CIRCLE: u8 = 0;
+const PROFILE_SQUARE: u8 = 1;
+const PROFILE_EQUILATERAL: u8 = 3;
+const PROFILE_HALF: u8 = 5;
+const HOLLOW_TRIANGLE: u8 = 48;
+const PATH_STRAIGHT: u8 = 16;
+const PATH_CURVE1: u8 = 32;
+const PATH_CURVE2: u8 = 48;
+const PATH_FLEXIBLE: u8 = 128;
+const SCULPT_MESH: u8 = 5;
+const MAX_MATERIAL: u8 = 7;
+
+/// Friction and bounce from `SOPMaterialData`, stone through the old light value.
+const MATERIAL_SURFACE: [(f32, f32); 8] = [
+    (0.8, 0.4),
+    (0.3, 0.4),
+    (0.2, 0.7),
+    (0.6, 0.5),
+    (0.9, 0.3),
+    (0.4, 0.7),
+    (0.9, 0.9),
+    (0.6, 0.5),
+];
+
+/// The eighteen `ObjectShape` fields `UpdateShape` copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShapeFields {
+    pub path_begin: u16,
+    pub path_end: u16,
+    pub path_scale_x: u8,
+    pub path_scale_y: u8,
+    pub path_shear_x: u8,
+    pub path_shear_y: u8,
+    pub path_skew: i8,
+    pub profile_begin: u16,
+    pub profile_end: u16,
+    pub path_curve: u8,
+    pub profile_curve: u8,
+    pub profile_hollow: u16,
+    pub path_radius_offset: i8,
+    pub path_revolutions: u8,
+    pub path_taper_x: i8,
+    pub path_taper_y: i8,
+    pub path_twist: i8,
+    pub path_twist_begin: i8,
+}
+
+/// One appearance block after the circuit has decoded the packet.
+#[derive(Clone, Debug)]
+pub enum AppearanceEdit {
+    Texture {
+        local_id: u32,
+        bytes: Vec<u8>,
+    },
+    Shape {
+        local_id: u32,
+        fields: ShapeFields,
+    },
+    Extra {
+        local_id: u32,
+        kind: u16,
+        in_use: bool,
+        data: Vec<u8>,
+    },
+    Click {
+        local_id: u32,
+        action: u8,
+    },
+    Material {
+        local_id: u32,
+        material: u8,
+    },
+}
+
+/// What applying one edit did to the stored part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AppearanceEffect {
+    /// The part bytes or the click/material fields were written.
+    pub stored: bool,
+    /// `ScheduleFullUpdate` or `ScheduleUpdate(Textures)`.
+    pub full: bool,
+    /// `SendPartPhysicsProprieties`.
+    pub physics: bool,
+    /// A non-root shape edit. The caller stamps the root rez clock.
+    pub child_shape: bool,
+}
+
+impl AppearanceEffect {
+    const fn untouched() -> Self {
+        Self {
+            stored: false,
+            full: false,
+            physics: false,
+            child_shape: false,
+        }
+    }
+}
+
+/// `GetNumberOfSides`. A sculpt that is not a mesh is one side. A mesh whose
+/// hollow nibble is not a triangle is eight. Otherwise the geometric type.
+pub(crate) fn number_of_sides(shape: &ObjectShape) -> i32 {
+    if let Some(sculpt) = crate::xml::extra_sculpt(&shape.extra_params) {
+        if sculpt != SCULPT_MESH {
+            return 1;
+        }
+        if shape.profile_curve & 0xf0 != HOLLOW_TRIANGLE {
+            return 8;
+        }
+    }
+    let mut sides = match prim_type(shape) {
+        PrimKind::Box => cut_box(6, shape.profile_begin, shape.profile_end),
+        PrimKind::Prism => cut_prism(5, shape.profile_begin, shape.profile_end),
+        PrimKind::Cylinder => {
+            let mut sides = 3;
+            if shape.profile_begin > 0 || shape.profile_end > 0 {
+                sides += 2;
+            }
+            sides
+        }
+        PrimKind::Sphere => {
+            let mut sides = 1;
+            if shape.path_begin > 0
+                || shape.path_end > 0
+                || shape.path_skew != 0
+                || shape.path_twist_begin != shape.path_twist
+            {
+                sides += 2;
+            }
+            if shape.profile_begin > 0 || shape.profile_end > 0 || shape.profile_hollow > 0 {
+                sides += 2;
+            }
+            sides
+        }
+        PrimKind::Torus => {
+            let mut sides = 1;
+            if path_opened(shape) {
+                sides += 2;
+            }
+            if shape.profile_begin > 0 || shape.profile_end > 0 {
+                sides += 2;
+            }
+            sides
+        }
+        PrimKind::Tube => {
+            let mut sides = 4;
+            if path_opened(shape) {
+                sides += 2;
+            }
+            if shape.profile_begin > 0 || shape.profile_end > 0 {
+                sides = cut_box(sides, shape.profile_begin, shape.profile_end);
+            }
+            sides
+        }
+        PrimKind::Ring => {
+            let mut sides = 3;
+            if path_opened(shape) {
+                sides += 2;
+            }
+            if shape.profile_begin > 0 || shape.profile_end > 0 {
+                sides = cut_prism(sides, shape.profile_begin, shape.profile_end);
+            }
+            sides
+        }
+    };
+    if shape.profile_hollow > 0 {
+        sides += 1;
+    }
+    sides
+}
+
+fn path_opened(shape: &ObjectShape) -> bool {
+    shape.path_begin > 0
+        || shape.path_end > 0
+        || shape.path_skew != 0
+        || shape.path_taper_x != 0
+        || shape.path_taper_y != 0
+        || shape.path_revolutions > 0
+        || shape.path_radius_offset != 0
+        || shape.path_twist_begin != shape.path_twist
+}
+
+fn cut_box(start: i32, begin: u16, end: u16) -> i32 {
+    if begin == 0 && end == 0 {
+        return start;
+    }
+    let mut sides = start;
+    if begin > 0 {
+        sides -= i32::from(begin) / 12_500;
+    }
+    if end > 0 {
+        sides -= i32::from(end) / 12_500;
+    }
+    sides + 2
+}
+
+fn cut_prism(start: i32, begin: u16, end: u16) -> i32 {
+    if begin == 0 && end == 0 {
+        return start;
+    }
+    let mut sides = start;
+    for cut in [begin, end] {
+        if cut >= 16_667 {
+            sides -= 1;
+        }
+        if cut >= 33_333 {
+            sides -= 1;
+        }
+    }
+    sides + 2
+}
+
+#[derive(Clone, Copy)]
+enum PrimKind {
+    Box,
+    Prism,
+    Cylinder,
+    Sphere,
+    Torus,
+    Tube,
+    Ring,
+}
+
+/// `GetPrimType(true)`. Sculpt is ignored. Anything else is a box.
+fn prim_type(shape: &ObjectShape) -> PrimKind {
+    let profile = shape.profile_curve & 0x07;
+    let path = shape.path_curve;
+    if profile == PROFILE_SQUARE {
+        if path == PATH_STRAIGHT || path == PATH_FLEXIBLE {
+            return PrimKind::Box;
+        }
+        if path == PATH_CURVE1 {
+            return PrimKind::Tube;
+        }
+    } else if profile == PROFILE_CIRCLE {
+        if path == PATH_STRAIGHT || path == PATH_FLEXIBLE {
+            return PrimKind::Cylinder;
+        }
+        if path == PATH_CURVE1 {
+            return PrimKind::Torus;
+        }
+    } else if profile == PROFILE_HALF {
+        if path == PATH_CURVE1 || path == PATH_CURVE2 {
+            return PrimKind::Sphere;
+        }
+    } else if profile == PROFILE_EQUILATERAL {
+        if path == PATH_STRAIGHT || path == PATH_FLEXIBLE {
+            return PrimKind::Prism;
+        }
+        if path == PATH_CURVE1 {
+            return PrimKind::Ring;
+        }
+    }
+    PrimKind::Box
+}
+
+/// `UpdateTextureEntry(byte[])`. `None` means the stored bytes stay.
+/// A payload past `texture.bytes` is refused and the part is unchanged.
+pub(crate) fn update_texture(
+    shape: &ObjectShape,
+    incoming: &[u8],
+) -> Result<Option<Vec<u8>>, WireError> {
+    if incoming.len() > MAX_TEXTURE_BYTES {
+        return Err(too_big(TEXTURE_BYTES, MAX_TEXTURE_BYTES, incoming.len()));
+    }
+    let mut new_tex = parsed_entry(incoming);
+    let mut old_tex = parsed_entry(&shape.texture);
+    ensure_default(&mut new_tex);
+    ensure_default(&mut old_tex);
+    let sides = number_of_sides(shape);
+    if !texture_changed(&old_tex, &new_tex, sides) {
+        return Ok(None);
+    }
+    let stored = if sides == 1 && new_tex.has_face(0) {
+        compact_face0(&new_tex)
+    } else {
+        new_tex
+    };
+    let limit = if sides <= 0 { 0 } else { sides as usize };
+    Ok(Some(stored.to_bytes_max(limit)))
+}
+
+fn parsed_entry(data: &[u8]) -> TextureEntry {
+    // A short buffer is `new TextureEntry(bytes, 0, length)` with a zero
+    // texture, not a null default face. A null default is still `BLANK_TEXTURE`.
+    // Bytes that do not parse become `new TextureEntry(UUID.Zero)`, as
+    // `Shape.Textures` does.
+    match TextureEntry::from_bytes(data) {
+        Ok(entry) if entry.default_view().is_none() && data.len() < 16 => {
+            TextureEntry::new(Uuid::nil())
+        }
+        Ok(entry) => entry,
+        Err(_) => TextureEntry::new(Uuid::nil()),
+    }
+}
+
+fn ensure_default(entry: &mut TextureEntry) {
+    if entry.default_view().is_none() {
+        *entry = TextureEntry::new(BLANK_TEXTURE);
+    }
+}
+
+fn texture_changed(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -> bool {
+    if sides <= 0 {
+        return false;
+    }
+    let mut texture = false;
+    let mut color = false;
+    for index in 0..sides as usize {
+        let Some(old_face) = effective_face(old_tex, index) else {
+            continue;
+        };
+        let Some(new_face) = effective_face(new_tex, index) else {
+            continue;
+        };
+        if old_face.texture_id != new_face.texture_id {
+            texture = true;
+        }
+        if old_face.rgba != new_face.rgba {
+            color = true;
+        }
+        if texture && color {
+            return true;
+        }
+        if other_face_field(&old_face, &new_face) {
+            texture = true;
+        }
+    }
+    texture || color
+}
+
+fn effective_face(entry: &TextureEntry, index: usize) -> Option<TextureFaceView> {
+    entry.face_view(index).or_else(|| entry.default_view())
+}
+
+fn other_face_field(old_face: &TextureFaceView, new_face: &TextureFaceView) -> bool {
+    old_face.bump != new_face.bump
+        || old_face.fullbright != new_face.fullbright
+        || old_face.glow != new_face.glow
+        || old_face.media_flags != new_face.media_flags
+        || old_face.offset_u != new_face.offset_u
+        || old_face.offset_v != new_face.offset_v
+        || old_face.repeat_u != new_face.repeat_u
+        || old_face.repeat_v != new_face.repeat_v
+        || old_face.rotation != new_face.rotation
+        || old_face.shiny != new_face.shiny
+        || old_face.mapping != new_face.mapping
+}
+
+fn compact_face0(entry: &TextureEntry) -> TextureEntry {
+    let Some(view) = entry.face_view(0) else {
+        return entry.clone();
+    };
+    let mut fresh = TextureEntry::new(Uuid::nil());
+    fresh.apply_default(&TextureFaceSet {
+        texture_id: Some(view.texture_id),
+        rgba: Some(view.rgba),
+        repeat_u: Some(view.repeat_u),
+        repeat_v: Some(view.repeat_v),
+        offset_u: Some(view.offset_u),
+        offset_v: Some(view.offset_v),
+        rotation: Some(view.rotation),
+        glow: Some(view.glow),
+        bump: Some(view.bump),
+        shiny: Some(view.shiny),
+        fullbright: Some(view.fullbright),
+        media_flags: Some(view.media_flags),
+        mapping: Some(view.mapping),
+        material_id: Some(view.material_id),
+    });
+    fresh
+}
+
+/// `UpdateShape`. Scale, texture and extra parameters stay.
+pub(crate) fn apply_shape(shape: &mut ObjectShape, fields: &ShapeFields) {
+    shape.path_begin = fields.path_begin;
+    shape.path_end = fields.path_end;
+    shape.path_scale_x = fields.path_scale_x;
+    shape.path_scale_y = fields.path_scale_y;
+    shape.path_shear_x = fields.path_shear_x;
+    shape.path_shear_y = fields.path_shear_y;
+    shape.path_skew = fields.path_skew;
+    shape.profile_begin = fields.profile_begin;
+    shape.profile_end = fields.profile_end;
+    shape.path_curve = fields.path_curve;
+    shape.profile_curve = fields.profile_curve;
+    shape.profile_hollow = fields.profile_hollow;
+    shape.path_radius_offset = fields.path_radius_offset;
+    shape.path_revolutions = fields.path_revolutions;
+    shape.path_taper_x = fields.path_taper_x;
+    shape.path_taper_y = fields.path_taper_y;
+    shape.path_twist = fields.path_twist;
+    shape.path_twist_begin = fields.path_twist_begin;
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn shape_fields(shape: &ObjectShape) -> ShapeFields {
+    ShapeFields {
+        path_begin: shape.path_begin,
+        path_end: shape.path_end,
+        path_scale_x: shape.path_scale_x,
+        path_scale_y: shape.path_scale_y,
+        path_shear_x: shape.path_shear_x,
+        path_shear_y: shape.path_shear_y,
+        path_skew: shape.path_skew,
+        profile_begin: shape.profile_begin,
+        profile_end: shape.profile_end,
+        path_curve: shape.path_curve,
+        profile_curve: shape.profile_curve,
+        profile_hollow: shape.profile_hollow,
+        path_radius_offset: shape.path_radius_offset,
+        path_revolutions: shape.path_revolutions,
+        path_taper_x: shape.path_taper_x,
+        path_taper_y: shape.path_taper_y,
+        path_twist: shape.path_twist,
+        path_twist_begin: shape.path_twist_begin,
+    }
+}
+
+/// `ReadInUpdateExtraParam` followed by `ExtraParams`. A blob past
+/// `extra.bytes` is refused.
+pub(crate) fn apply_extra(
+    existing: &[u8],
+    kind: u16,
+    in_use: bool,
+    data: &[u8],
+) -> Result<Vec<u8>, WireError> {
+    apply_extra_param(existing, kind, in_use, data)
+}
+
+/// The `Material` setter. `None` is a value above `MaxMaterial`: the fields stay.
+/// `Some` is the stored material, friction and restitution, changed or not.
+pub(crate) fn apply_material(
+    material: u8,
+    friction: f32,
+    restitution: f32,
+    next: u8,
+) -> Option<(u8, f32, f32)> {
+    if next > MAX_MATERIAL {
+        return None;
+    }
+    let (next_friction, next_bounce) = MATERIAL_SURFACE[usize::from(next)];
+    let material = if material == next { material } else { next };
+    let friction = if friction == next_friction {
+        friction
+    } else {
+        next_friction
+    };
+    let restitution = if restitution == next_bounce {
+        restitution
+    } else {
+        next_bounce
+    };
+    Some((material, friction, restitution))
+}
+
+/// Apply one edit to a part already checked for `CanEditObject`.
+pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> AppearanceEffect {
+    match edit {
+        AppearanceEdit::Texture { bytes, .. } => match update_texture(&part.shape, bytes) {
+            Ok(Some(next)) => {
+                part.shape.texture = next;
+                AppearanceEffect {
+                    stored: true,
+                    full: true,
+                    physics: false,
+                    child_shape: false,
+                }
+            }
+            _ => AppearanceEffect::untouched(),
+        },
+        AppearanceEdit::Shape { fields, .. } => {
+            apply_shape(&mut part.shape, fields);
+            AppearanceEffect {
+                stored: true,
+                full: true,
+                physics: false,
+                child_shape: true,
+            }
+        }
+        AppearanceEdit::Extra {
+            kind, in_use, data, ..
+        } => match apply_extra(&part.shape.extra_params, *kind, *in_use, data) {
+            Ok(next) => {
+                part.shape.extra_params = next;
+                AppearanceEffect {
+                    stored: true,
+                    full: true,
+                    physics: false,
+                    child_shape: false,
+                }
+            }
+            Err(_) => AppearanceEffect::untouched(),
+        },
+        AppearanceEdit::Click { action, .. } => {
+            part.click_action = *action;
+            AppearanceEffect {
+                stored: true,
+                full: false,
+                physics: false,
+                child_shape: false,
+            }
+        }
+        AppearanceEdit::Material { material, .. } => {
+            let Some((next, friction, restitution)) =
+                apply_material(part.material, part.friction, part.restitution, *material)
+            else {
+                return AppearanceEffect {
+                    stored: true,
+                    full: false,
+                    physics: true,
+                    child_shape: false,
+                };
+            };
+            let changed = part.material != next
+                || part.friction != friction
+                || part.restitution != restitution;
+            part.material = next;
+            part.friction = friction;
+            part.restitution = restitution;
+            AppearanceEffect {
+                stored: true,
+                full: changed,
+                physics: true,
+                child_shape: false,
+            }
+        }
+    }
+}
+
+fn too_big(id: &'static str, limit: usize, got: usize) -> WireError {
+    ferroan_diag::refuse(
+        id,
+        ferroan_diag::Kind::Hard,
+        limit as u64,
+        got as u64,
+        "prim appearance",
+    );
+    WireError::Limit { limit, got }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_shape() -> ObjectShape {
+        ObjectShape {
+            default_box: true,
+            scale: [0.5, 0.5, 0.5],
+            pcode: 9,
+            path_begin: 0,
+            path_end: 0,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_skew: 0,
+            path_curve: PATH_STRAIGHT,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            profile_begin: 0,
+            profile_end: 0,
+            profile_curve: PROFILE_SQUARE,
+            profile_hollow: 0,
+            state: 0,
+            last_attach_point: 0,
+            texture: Vec::new(),
+            extra_params: vec![0],
+            media_entries: None,
+            materials: None,
+        }
+    }
+
+    #[test]
+    fn a_box_has_six_sides_and_a_hollow_adds_one() {
+        let mut shape = box_shape();
+        assert_eq!(number_of_sides(&shape), 6);
+        shape.profile_hollow = 1;
+        assert_eq!(number_of_sides(&shape), 7);
+    }
+
+    #[test]
+    fn a_non_mesh_sculpt_is_one_side_and_a_mesh_is_eight() {
+        let mut shape = box_shape();
+        let mut payload = [0u8; 17];
+        payload[16] = 1;
+        shape.extra_params = apply_extra(&[0], 0x30, true, &payload).expect("sculpt");
+        assert_eq!(number_of_sides(&shape), 1);
+        payload[16] = SCULPT_MESH;
+        shape.extra_params = apply_extra(&[0], 0x30, true, &payload).expect("mesh");
+        assert_eq!(number_of_sides(&shape), 8);
+        shape.profile_curve = PROFILE_SQUARE | HOLLOW_TRIANGLE;
+        assert_eq!(number_of_sides(&shape), 6);
+    }
+
+    #[test]
+    fn wood_to_stone_rewrites_friction_and_an_unknown_material_does_not() {
+        let stone = apply_material(3, 0.6, 0.5, 0).expect("stone");
+        assert_eq!(stone.0, 0);
+        assert_eq!(stone.1.to_bits(), 0.8f32.to_bits());
+        assert_eq!(stone.2.to_bits(), 0.4f32.to_bits());
+        assert!(apply_material(3, 0.6, 0.5, 8).is_none());
+    }
+
+    #[test]
+    fn the_prim_edit_fixture_matches_pin9() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/prim-edit/cases.json"
+        );
+        let text = std::fs::read_to_string(path).expect("prim-edit fixture");
+        let digest = sha256_hex(text.as_bytes());
+        let recorded = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/prim-edit/digest.txt"
+        ))
+        .expect("digest")
+        .trim()
+        .to_owned();
+        assert_eq!(digest, recorded, "prim-edit digest");
+        let cases: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let list = cases.as_array().expect("cases");
+        assert!(
+            list.len() < 40,
+            "fixture stays a digest plus representative cases"
+        );
+        for case in list {
+            let name = case["name"].as_str().unwrap_or("case");
+            match case["kind"].as_str() {
+                Some("texture") => check_texture(name, case),
+                Some("shape") => check_shape(name, case),
+                Some("extra") => check_extra(name, case),
+                Some("click") => check_click(name, case),
+                Some("material") => check_material(name, case),
+                other => panic!("{name}: unexpected kind {other:?}"),
+            }
+        }
+    }
+
+    fn check_texture(name: &str, case: &serde_json::Value) {
+        let mut shape = shape_from(case);
+        shape.texture = hex_bytes(&case["before"]);
+        shape.extra_params = hex_bytes(&case["extra"]);
+        assert_eq!(
+            number_of_sides(&shape),
+            json_i32(&case["sides"]),
+            "{name} sides"
+        );
+        let packet = hex_bytes(&case["packet"]);
+        let got = update_texture(&shape, &packet).unwrap_or_else(|error| {
+            panic!("{name}: {error}");
+        });
+        let expect = case["after"].as_str().map(decode_hex);
+        assert_eq!(got, expect, "{name}");
+    }
+
+    fn check_shape(name: &str, case: &serde_json::Value) {
+        let mut shape = shape_from(&case["before"]);
+        let fields = fields_from(&case["packet"]);
+        apply_shape(&mut shape, &fields);
+        assert_eq!(shape_fields(&shape), fields_from(&case["after"]), "{name}");
+    }
+
+    fn check_extra(name: &str, case: &serde_json::Value) {
+        let before = hex_bytes(&case["before"]);
+        let data = hex_bytes(&case["data"]);
+        let kind = json_u16(&case["type"]);
+        let in_use = case["in_use"].as_bool().unwrap_or(false);
+        let got = apply_extra(&before, kind, in_use, &data).unwrap_or_else(|error| {
+            panic!("{name}: {error}");
+        });
+        assert_eq!(
+            got,
+            decode_hex(case["after"].as_str().unwrap_or("")),
+            "{name}"
+        );
+    }
+
+    fn check_click(name: &str, case: &serde_json::Value) {
+        let mut part = bare_part();
+        part.click_action = json_u8(&case["before"]);
+        let edit = AppearanceEdit::Click {
+            local_id: 1,
+            action: json_u8(&case["action"]),
+        };
+        let effect = apply_edit(&mut part, &edit);
+        assert!(effect.stored && !effect.full, "{name}");
+        assert_eq!(part.click_action, json_u8(&case["after"]), "{name}");
+    }
+
+    fn check_material(name: &str, case: &serde_json::Value) {
+        let mut part = bare_part();
+        part.material = json_u8(&case["before_material"]);
+        part.friction = f32::from_bits(json_u32(&case["before_friction_bits"]));
+        part.restitution = f32::from_bits(json_u32(&case["before_restitution_bits"]));
+        let edit = AppearanceEdit::Material {
+            local_id: 1,
+            material: json_u8(&case["next"]),
+        };
+        let effect = apply_edit(&mut part, &edit);
+        assert!(effect.physics, "{name}");
+        assert_eq!(part.material, json_u8(&case["after_material"]), "{name}");
+        assert_eq!(
+            part.friction.to_bits(),
+            json_u32(&case["after_friction_bits"]),
+            "{name} friction"
+        );
+        assert_eq!(
+            part.restitution.to_bits(),
+            json_u32(&case["after_restitution_bits"]),
+            "{name} restitution"
+        );
+        assert_eq!(
+            effect.full,
+            case["full"].as_bool().unwrap_or(false),
+            "{name} full"
+        );
+    }
+
+    fn bare_part() -> ObjectPart {
+        crate::xml::blank_part()
+    }
+
+    fn shape_from(value: &serde_json::Value) -> ObjectShape {
+        let mut shape = box_shape();
+        let fields = fields_from(value);
+        apply_shape(&mut shape, &fields);
+        shape
+    }
+
+    fn fields_from(value: &serde_json::Value) -> ShapeFields {
+        ShapeFields {
+            path_begin: json_u16(&value["path_begin"]),
+            path_end: json_u16(&value["path_end"]),
+            path_scale_x: json_u8(&value["path_scale_x"]),
+            path_scale_y: json_u8(&value["path_scale_y"]),
+            path_shear_x: json_u8(&value["path_shear_x"]),
+            path_shear_y: json_u8(&value["path_shear_y"]),
+            path_skew: json_i8(&value["path_skew"]),
+            profile_begin: json_u16(&value["profile_begin"]),
+            profile_end: json_u16(&value["profile_end"]),
+            path_curve: json_u8(&value["path_curve"]),
+            profile_curve: json_u8(&value["profile_curve"]),
+            profile_hollow: json_u16(&value["profile_hollow"]),
+            path_radius_offset: json_i8(&value["path_radius_offset"]),
+            path_revolutions: json_u8(&value["path_revolutions"]),
+            path_taper_x: json_i8(&value["path_taper_x"]),
+            path_taper_y: json_i8(&value["path_taper_y"]),
+            path_twist: json_i8(&value["path_twist"]),
+            path_twist_begin: json_i8(&value["path_twist_begin"]),
+        }
+    }
+
+    fn json_u8(value: &serde_json::Value) -> u8 {
+        value.as_u64().unwrap_or(0) as u8
+    }
+
+    fn json_u16(value: &serde_json::Value) -> u16 {
+        value.as_u64().unwrap_or(0) as u16
+    }
+
+    fn json_i8(value: &serde_json::Value) -> i8 {
+        value.as_i64().unwrap_or(0) as i8
+    }
+
+    fn json_i32(value: &serde_json::Value) -> i32 {
+        value.as_i64().unwrap_or(0) as i32
+    }
+
+    fn json_u32(value: &serde_json::Value) -> u32 {
+        value.as_u64().unwrap_or(0) as u32
+    }
+
+    fn hex_bytes(value: &serde_json::Value) -> Vec<u8> {
+        decode_hex(value.as_str().unwrap_or(""))
+    }
+
+    fn decode_hex(text: &str) -> Vec<u8> {
+        let mut out = Vec::with_capacity(text.len() / 2);
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        while index + 1 < bytes.len() {
+            let high = hex_nibble(bytes[index]);
+            let low = hex_nibble(bytes[index + 1]);
+            out.push((high << 4) | low);
+            index += 2;
+        }
+        out
+    }
+
+    fn hex_nibble(byte: u8) -> u8 {
+        match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => 0,
+        }
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}

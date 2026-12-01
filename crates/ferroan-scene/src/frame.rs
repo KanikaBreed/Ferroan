@@ -688,6 +688,11 @@ enum Inbound {
         agent: Uuid,
         edits: Vec<PrimEdit>,
     },
+    /// Texture, shape, extra parameters, click action or material.
+    PrimAppearance {
+        agent: Uuid,
+        edits: Vec<crate::AppearanceEdit>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1135,6 +1140,16 @@ impl TerrainFrame {
         self.push(Inbound::ObjectChange { agent, edits })
     }
 
+    /// `ObjectImage`, `ObjectShape`, `ObjectExtraParams`, `ObjectClickAction`
+    /// or `ObjectMaterial`. One inbound slot, no answer. A refused post is lost.
+    pub fn prim_appearance(
+        &self,
+        agent: Uuid,
+        edits: Vec<crate::AppearanceEdit>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::PrimAppearance { agent, edits })
+    }
+
     pub fn has_map(&self) -> bool {
         self.has_map
     }
@@ -1515,6 +1530,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
+        Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
     }
 }
 
@@ -3342,6 +3358,43 @@ impl Scene {
             };
             let applied = self.objects.apply_change(edit.local_id, change, decision);
             self.offer_edit(&applied.offers);
+        }
+    }
+
+    /// `CanEditObject`, then the part update. A missing part is left alone.
+    /// Click action does not schedule a full update. Material sends physics
+    /// properties. A child shape edit restarts the root rez clock.
+    fn apply_appearances(&self, agent: Uuid, edits: &[crate::AppearanceEdit]) {
+        for edit in edits {
+            let local_id = match edit {
+                crate::AppearanceEdit::Texture { local_id, .. }
+                | crate::AppearanceEdit::Shape { local_id, .. }
+                | crate::AppearanceEdit::Extra { local_id, .. }
+                | crate::AppearanceEdit::Click { local_id, .. }
+                | crate::AppearanceEdit::Material { local_id, .. } => *local_id,
+            };
+            if !self.allows_edit(agent, local_id) {
+                continue;
+            }
+            let effect = self.objects.apply_appearance(local_id, edit);
+            if effect.full {
+                self.offer_edit(&[crate::object_change::Offer::Full(local_id)]);
+            }
+            if effect.physics {
+                self.offer_physics(local_id);
+            }
+        }
+    }
+
+    fn offer_physics(&self, local_id: u32) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                continue;
+            };
+            viewer.link.feed.enqueue_physics(local_id);
         }
     }
 

@@ -87,8 +87,8 @@ use crate::entity_queue::{
     TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
-    FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PropertyDrain, PropertyQueue, family_payload,
-    object_block, physics_of,
+    FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PHYSICS, PHYSICS_COST, PropertyDrain, PropertyQueue,
+    family_payload, object_block, physics_of,
 };
 
 use crate::prim_update::{PrimUpdateError, StoredPrimUpdate};
@@ -869,6 +869,12 @@ impl ViewerFeed {
         self.wake.notify_one();
     }
 
+    /// `SendPartPhysicsProprieties` without an object-properties block.
+    pub(crate) fn enqueue_physics(&self, local_id: u32) {
+        self.properties().enqueue_physics(local_id);
+        self.wake.notify_one();
+    }
+
     pub(crate) fn drop_properties(&self, local_ids: &[u32]) {
         self.properties().remove(local_ids);
     }
@@ -902,6 +908,9 @@ impl ViewerFeed {
                 objects.push(object_block(&part, &root));
                 physics.push(physics_of(&part));
                 budget = budget.saturating_sub(OBJECT_COST);
+            } else if slot.flags & PHYSICS != 0 {
+                physics.push(physics_of(&part));
+                budget = budget.saturating_sub(PHYSICS_COST);
             }
             if slot.flags & FAMILY != 0 {
                 families.push(family_payload(&part, &root, slot.request_flags));

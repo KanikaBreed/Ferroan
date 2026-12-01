@@ -100,11 +100,12 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, String> {
 
 /// `NBGV_SetCloudBuildVersionVars=false` skips the target that appends to
 /// `GITHUB_ENV`. Removing the variable is not enough while `GITHUB_ACTIONS` is set.
-fn build_properties() -> [&'static str; 4] {
+fn build_properties() -> [&'static str; 5] {
     [
         "-p:UseArtifactsOutput=true",
         "-p:GeneratePackageOnBuild=false",
         "-p:ContinuousIntegrationBuild=true",
+        "-p:UseSharedCompilation=false",
         crate::dotnet_ci::CLOUD_BUILD_VERSION_VARS_OFF,
     ]
 }
