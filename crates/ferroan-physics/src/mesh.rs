@@ -883,7 +883,7 @@ mod tests {
         assert_eq!(super::as_i32(&Llsd::String("1,024\0".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("1,024 \0".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("1,024\0 ".to_string())), 0);
-        assert_eq!(super::as_i32(&Llsd::String("\01,024".to_string())), 0);
+        assert_eq!(super::as_i32(&Llsd::String("\x001,024".to_string())), 0);
         assert_eq!(super::as_i32(&Llsd::String("1,024.9".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("+1,024".to_string())), 1024);
         assert_eq!(super::as_i32(&Llsd::String("-1,024.2".to_string())), -1025);
