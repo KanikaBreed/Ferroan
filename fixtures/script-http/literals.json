@@ -140,6 +140,18 @@
     "line": "redirect-block | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://127.0.0.1/x completes=1"
   },
   {
+    "id": "allow-shaped",
+    "line": "allow-shaped | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | allow=no | allow=no | allow=no"
+  },
+  {
+    "id": "redirect-query",
+    "line": "redirect-query | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://127.0.0.1/?x completes=1"
+  },
+  {
+    "id": "redirect-embedded",
+    "line": "redirect-embedded | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | redirect=http://example.test//login?next=http://example.com/ n=1"
+  },
+  {
     "id": "redirect-relative",
     "line": "redirect-relative | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | redirect=http://example.test/next n=1 | redirect=http://example.test//bar n=2"
   },

@@ -488,4 +488,29 @@ fn refuses_outside_sizes() {
         )
         .unwrap_err();
     assert_eq!(error, Bound::ThrottleKeys);
+    assert!(
+        module
+            .check_throttle(
+                ferroan_region::script_http::THROTTLE_KEY_CAP as u32,
+                owner,
+                2.0,
+            )
+            .unwrap()
+    );
+
+    let mut wide = HttpConfig::pin_defaults(0);
+    wide.prim_burst = 10_000.0;
+    wide.owner_burst = 10_000.0;
+    wide.owner_per_sec = 1.0;
+    let mut owners = ScriptHttp::new(wide, &Dns::default()).unwrap();
+    for index in 0..ferroan_region::script_http::THROTTLE_KEY_CAP {
+        let id = Uuid::from_u128(index as u128 + 1);
+        assert!(owners.check_throttle(7, id, 0.0).unwrap(), "{index}");
+    }
+    let extra = Uuid::from_u128(ferroan_region::script_http::THROTTLE_KEY_CAP as u128 + 1);
+    assert_eq!(
+        owners.check_throttle(7, extra, 0.0).unwrap_err(),
+        Bound::ThrottleKeys
+    );
+    assert!(owners.check_throttle(7, extra, 2.0).unwrap());
 }

@@ -512,6 +512,11 @@ impl ScriptHttp {
             advance_prim(slot, at, self.prim_per_sec, self.prim_burst)
         } else {
             if self.prims.len() >= THROTTLE_KEY_CAP {
+                self.prims.retain(|_, slot| {
+                    !bucket_refilled(slot, at, self.prim_per_sec, self.prim_burst)
+                });
+            }
+            if self.prims.len() >= THROTTLE_KEY_CAP {
                 refuse(
                     ferroan_diag::SCRIPT_HTTP_THROTTLE_KEYS,
                     Kind::Hard,
@@ -540,6 +545,10 @@ impl ScriptHttp {
                 self.owner_per_sec,
                 self.owner_burst,
             ));
+        }
+        if self.owners.len() >= THROTTLE_KEY_CAP {
+            self.owners
+                .retain(|_, slot| !bucket_refilled(slot, at, self.owner_per_sec, self.owner_burst));
         }
         if self.owners.len() >= THROTTLE_KEY_CAP {
             refuse(
@@ -857,6 +866,13 @@ fn clamp_timeout(timeout: i32) -> i32 {
     timeout.clamp(200, 60_000)
 }
 
+/// A bucket `CheckThrottle` would reset to `burst - 1` (`HttpRequestModule.cs` 299).
+/// That is the same control a fresh key is stored with, so it can leave a full map.
+fn bucket_refilled(slot: &Throttle, at: f64, per_sec: f32, burst: f32) -> bool {
+    let add = (f64::from(per_sec) * (at - slot.last)) as f32;
+    slot.control + add > burst
+}
+
 fn advance_prim(slot: &mut Throttle, at: f64, per_sec: f32, burst: f32) -> bool {
     let add = (f64::from(per_sec) * (at - slot.last)) as f32;
     slot.last = at;
@@ -1109,6 +1125,8 @@ fn is_redirect(status: i32) -> bool {
 #[derive(Clone, Debug)]
 struct UrlParts {
     scheme: String,
+    /// Empty, or the userinfo without the trailing `@`. `AbsoluteUri` keeps it.
+    userinfo: String,
     host: String,
     port: u16,
     path: String,
@@ -1124,10 +1142,20 @@ fn parse_http_url(input: &str) -> Option<UrlParts> {
     if scheme != "http" && scheme != "https" || rest.is_empty() {
         return None;
     }
-    let (authority, path) = match rest.find('/') {
-        Some(index) => (&rest[..index], rest[index..].to_owned()),
-        None => (rest, String::new()),
-    };
+    // `System.Uri` ends the authority at `/`, `?` or `#` and drops userinfo from
+    // `Uri.Host`. A `\` in the host is not a URI (`new Uri` throws). A `\` in
+    // the path becomes `/`.
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let mut authority = &rest[..end];
+    let tail = &rest[end..];
+    if authority.contains('\\') {
+        return None;
+    }
+    let mut userinfo = String::new();
+    if let Some(index) = authority.rfind('@') {
+        userinfo = authority[..index].to_owned();
+        authority = &authority[index + 1..];
+    }
     if authority.is_empty() || authority.starts_with('[') {
         return None;
     }
@@ -1137,13 +1165,25 @@ fn parse_http_url(input: &str) -> Option<UrlParts> {
     }
     let mut parts = UrlParts {
         scheme,
+        userinfo,
         host: host.to_ascii_lowercase(),
         port,
-        path,
+        path: normalize_tail(tail),
         absolute: String::new(),
     };
     parts.absolute = absolute_of(&parts);
     Some(parts)
+}
+
+fn normalize_tail(tail: &str) -> String {
+    let split_at = tail.find(['?', '#']).unwrap_or(tail.len());
+    let (path, rest) = tail.split_at(split_at);
+    let path = path.replace('\\', "/");
+    if path.is_empty() {
+        format!("/{rest}")
+    } else {
+        format!("{path}{rest}")
+    }
 }
 
 fn split_host_port(authority: &str, scheme: &str) -> Option<(String, u16)> {
@@ -1171,16 +1211,26 @@ fn absolute_of(parts: &UrlParts) -> String {
     } else {
         &parts.path
     };
+    let user = if parts.userinfo.is_empty() {
+        String::new()
+    } else {
+        format!("{}@", parts.userinfo)
+    };
     let default_port = if parts.scheme == "https" { 443 } else { 80 };
     if parts.port == default_port {
-        format!("{}://{}{path}", parts.scheme, parts.host)
+        format!("{}://{user}{}{path}", parts.scheme, parts.host)
     } else {
-        format!("{}://{}:{}{path}", parts.scheme, parts.host, parts.port)
+        format!(
+            "{}://{user}{}:{}{path}",
+            parts.scheme, parts.host, parts.port
+        )
     }
 }
 
 fn join_location(current: &UrlParts, location: &str) -> Option<UrlParts> {
-    if location.contains("://") {
+    // Absolute only when a leading RFC 3986 scheme appears before `/`, `?`, `#` or `\`.
+    // `Location: /login?next=http://example.com/` is relative.
+    if is_absolute_location(location) {
         return parse_http_url(location);
     }
     let joined = format!(
@@ -1188,6 +1238,27 @@ fn join_location(current: &UrlParts, location: &str) -> Option<UrlParts> {
         current.scheme, current.host, current.port, location
     );
     parse_http_url(&joined)
+}
+
+fn is_absolute_location(location: &str) -> bool {
+    let bytes = location.as_bytes();
+    if bytes.first().is_none_or(|byte| !byte.is_ascii_alphabetic()) {
+        return false;
+    }
+    let mut index = 1;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b':' {
+            return location[index..].starts_with("://");
+        }
+        if matches!(byte, b'/' | b'?' | b'#' | b'\\')
+            || !(byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
+        {
+            return false;
+        }
+        index += 1;
+    }
+    false
 }
 
 fn goes_to_target(parts: &UrlParts, via_host: &str, via_port: u16) -> bool {

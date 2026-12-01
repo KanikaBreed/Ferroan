@@ -201,6 +201,23 @@
     {"op": "start", "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "local": 4, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "url": "http://example.test/a"},
     {"op": "respond", "status": 302, "location": "http://127.0.0.1/x"}
   ]},
+  {"id": "allow-shaped", "steps": [
+    {"op": "module"},
+    {"op": "allow", "url": "http://127.0.0.1?x"},
+    {"op": "allow", "url": "http://127.0.0.1#x"},
+    {"op": "allow", "url": "http://u@127.0.0.1/"},
+    {"op": "allow", "url": "http://127.0.0.1/\\x"}
+  ]},
+  {"id": "redirect-query", "steps": [
+    {"op": "module"},
+    {"op": "start", "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "local": 4, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "url": "http://example.test/a"},
+    {"op": "respond", "status": 302, "location": "http://127.0.0.1?x"}
+  ]},
+  {"id": "redirect-embedded", "steps": [
+    {"op": "module", "dns": {"example.test": ["1.1.1.1"]}},
+    {"op": "start", "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "local": 4, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "url": "http://example.test/a"},
+    {"op": "respond", "status": 302, "location": "/login?next=http://example.com/"}
+  ]},
   {"id": "redirect-relative", "steps": [
     {"op": "module", "dns": {"example.test": ["1.1.1.1"]}},
     {"op": "start", "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "local": 4, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "url": "http://example.test/a"},

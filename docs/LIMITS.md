@@ -170,7 +170,7 @@ The recent-events ring keeps 1000 warning, error and limit lines per process. A 
 | `script-http.value-bytes` | 8,192 bytes | `crates/ferroan-region/src/script_http.rs` | hard | no | A header name, header value, parameter string, or filter entry has no cap. Ferroan refuses a longer value. |
 | `script-http.parameters` | 64 parameter strings | `crates/ferroan-region/src/script_http.rs` | hard | no | The parameter list has no cap. Ferroan refuses a longer list before `int.Parse`. |
 | `script-http.pending` | 4,096 queued requests | `crates/ferroan-region/src/script_http.rs` | hard | no | `m_pendingRequests` has no cap. Ferroan refuses a new id past 4,096. |
-| `script-http.throttle-keys` | 4,096 prim ids or owner ids | `crates/ferroan-region/src/script_http.rs` | hard | no | Each throttle map grows with every new id. Ferroan refuses a new key past 4,096. The fixtures stay under the cap. |
+| `script-http.throttle-keys` | 4,096 prim ids or owner ids | `crates/ferroan-region/src/script_http.rs` | hard | no | Each throttle map grows with every new id. When a map is full, a new key first drops buckets that `CheckThrottle` would reset to `burst - 1`. Ferroan refuses the key only when the map is still full, and reports that refusal. |
 | `script-http.filter-entries` | 256 blacklist or exception entries | `crates/ferroan-region/src/script_http.rs` | hard | no | `ParseConfigList` keeps every entry that parses. Ferroan refuses the entry past 256. |
 | `script-http.host-bytes` | 253 bytes | `crates/ferroan-region/src/script_http.rs` | hard | no | A host name in the filter list has no cap. Ferroan refuses a longer host. |
 
