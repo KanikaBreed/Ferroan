@@ -586,6 +586,12 @@ enum Request {
         settings: CullSettings,
         reply: oneshot::Sender<()>,
     },
+    /// `RegionSettings.WaterHeight` for later rez placement. A missing row
+    /// leaves [`rez::DEFAULT_WATER_HEIGHT`].
+    WaterHeight {
+        height: f32,
+        reply: oneshot::Sender<()>,
+    },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
@@ -729,6 +735,8 @@ struct Scene {
     fly_slow: bool,
     /// `[InterestManagement]`. Off unless the ini turns culling on.
     interest: CullSettings,
+    /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
+    water_height: f32,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -853,6 +861,7 @@ impl TerrainFrame {
             objects: Arc::clone(&objects),
             fly_slow: false,
             interest,
+            water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -971,6 +980,15 @@ impl TerrainFrame {
             ),
             reply,
         })?;
+        Ok(answer)
+    }
+
+    /// `GetNewRezLocation` reads `RegionInfo.RegionSettings.WaterHeight`.
+    /// The region calls this when a settings row was loaded. A missing row
+    /// leaves the 20 m default.
+    pub fn set_water_height(&self, height: f32) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WaterHeight { height, reply })?;
         Ok(answer)
     }
 
@@ -1392,10 +1410,6 @@ impl Drop for TerrainFrame {
             let _ = thread.join();
         }
     }
-}
-
-fn no_group_powers(_: Uuid) -> Option<u64> {
-    None
 }
 
 fn no_friend_grant(_: Uuid, _: Uuid) -> bool {
@@ -1832,6 +1846,10 @@ fn answer(
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
+            let _ = reply.send(());
+        }
+        Request::WaterHeight { height, reply } => {
+            scene.water_height = height;
             let _ = reply.send(());
         }
         Request::ParcelProperties {
@@ -3050,10 +3068,13 @@ impl Scene {
             let Some(viewer) = self.viewers.get(agent) else {
                 return;
             };
-            viewer.link.feed.enqueue_object(local_id);
+            // Queue the full update before properties. A drain between the two
+            // calls would otherwise emit ObjectProperties first (`SelectPrim`
+            // sends `SendFullUpdate` and then `SendPropertiesToClient`).
             if let Some(priority) = priority {
                 viewer.link.feed.offer_full(priority, local_id);
             }
+            viewer.link.feed.enqueue_object(local_id);
         }
     }
 
@@ -3117,7 +3138,7 @@ impl Scene {
             target_set,
             known: known.as_ref(),
             scene: &traces,
-            water_height: rez::DEFAULT_WATER_HEIGHT,
+            water_height: self.water_height,
         });
         if !self.can_rez_at(agent, position) {
             self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
@@ -3129,12 +3150,16 @@ impl Scene {
         }
         let local_id = self.local_ids.allocate();
         let mut built = rez::build(request, agent, local_id, position);
-        let requested = built.part.shape.scale;
-        self.objects.clamp_new_part(&mut built.part);
-        if built.part.shape.scale != requested {
-            let linkset = LinksetPermissions::from_parts(&built.part, &[]);
-            built.update =
-                StoredPrimUpdate::from_rez(&built.part, &linkset, local_id, built.selected);
+        // CreateEntity writes the adapted scale onto the shape and does not
+        // clamp. The default prim path still runs ClampPrimSize and ClampScale.
+        if !rez::is_vegetation(built.part.shape.pcode) {
+            let requested = built.part.shape.scale;
+            self.objects.clamp_new_part(&mut built.part);
+            if built.part.shape.scale != requested {
+                let linkset = LinksetPermissions::from_parts(&built.part, &[]);
+                built.update =
+                    StoredPrimUpdate::from_rez(&built.part, &linkset, local_id, built.selected);
+            }
         }
         let id = built.part.uuid;
         let placed = built.position;
@@ -3216,7 +3241,18 @@ impl Scene {
     }
 
     fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
-        let actor = self.actor(agent);
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
         let Some(parcels) = &self.parcels else {
             return false;
         };
@@ -3224,17 +3260,74 @@ impl Scene {
     }
 
     fn allows_edit(&self, agent: Uuid, local_id: u32) -> bool {
-        let actor = self.actor(agent);
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let administrator = self.is_administrator(agent);
         self.with_target(local_id, |target| {
+            let membership = groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers));
+            let actor = ActionPermissions {
+                agent,
+                is_god: false,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator,
+                bypass_value: true,
+                service_group_powers: &|group| groups.get(&group).copied(),
+                friend_grant: &no_friend_grant,
+            };
             actor.allows(ObjectAction::Edit, Some(target))
         })
         .unwrap_or(false)
     }
 
     fn may_select(&self, agent: Uuid, local_id: u32) -> bool {
-        let actor = self.actor(agent);
-        self.with_target(local_id, |target| actor.can_select(Some(target)))
-            .unwrap_or(false)
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let administrator = self.is_administrator(agent);
+        self.with_target(local_id, |target| {
+            let membership = groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers));
+            let actor = ActionPermissions {
+                agent,
+                is_god: false,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator,
+                bypass_value: true,
+                service_group_powers: &|group| groups.get(&group).copied(),
+                friend_grant: &no_friend_grant,
+            };
+            actor.can_select(Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// Login membership map. `CanRezObject` answers `IsGroupMember` from it,
+    /// and edit and select use the object's group the way `CanDeleteObject` does.
+    fn login_groups(&self, agent: Uuid) -> HashMap<Uuid, u64> {
+        self.viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.rights.groups.clone())
+            .unwrap_or_default()
+    }
+
+    fn presence_state(&self, agent: Uuid) -> PresenceState {
+        if self.presences.contains_key(&agent) {
+            PresenceState::Active
+        } else {
+            PresenceState::Missing
+        }
+    }
+
+    fn is_administrator(&self, agent: Uuid) -> bool {
+        self.parcels
+            .as_ref()
+            .is_some_and(|parcels| parcels.is_administrator(agent))
     }
 
     fn offer_priority(&self, viewer: Uuid, local_id: u32) -> Option<u8> {
@@ -3251,33 +3344,11 @@ impl Scene {
             id: part.uuid,
             linkset: root.uuid,
             position: root.group_position,
-            attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            // `Prioritizer` reads `IsAttachment`, which ObjectAdd does not set.
+            attachment: false,
             physical: false,
         };
         Some(best_avatar_responsiveness(&looker, &entity))
-    }
-
-    fn actor(&self, agent: Uuid) -> ActionPermissions<'static> {
-        let administrator = self
-            .parcels
-            .as_ref()
-            .is_some_and(|parcels| parcels.is_administrator(agent));
-        let presence = if self.presences.contains_key(&agent) {
-            PresenceState::Active
-        } else {
-            PresenceState::Missing
-        };
-        ActionPermissions {
-            agent,
-            is_god: false,
-            mode: PermissionMode::Enforce,
-            membership: None,
-            presence,
-            administrator,
-            bypass_value: true,
-            service_group_powers: &no_group_powers,
-            friend_grant: &no_friend_grant,
-        }
     }
 
     fn with_target<T>(
@@ -3291,7 +3362,8 @@ impl Scene {
             root: &root,
             part: &part,
             masks,
-            attachment: root.shape.pcode == 9 && root.shape.state != 0,
+            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
+            attachment: false,
             deleted: false,
         };
         Some(body(&target))
@@ -3577,6 +3649,7 @@ mod tests {
             objects,
             fly_slow: false,
             interest,
+            water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
         }
@@ -4644,6 +4717,7 @@ mod tests {
                 region_y: 256,
                 viewer_cache: true,
             },
+            water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
         }
@@ -7397,6 +7471,138 @@ mod tests {
         let second = full_flags(&owner_feed, owner);
         assert_eq!(second.len(), 1, "the next frames send the follow-up");
         assert_eq!(second[0] & CREATE_SELECTED, 0);
+    }
+
+    /// A stored water height of 30 m replaces the 20 m default when the ray crosses it.
+    #[test]
+    fn a_stored_water_height_places_the_prim() {
+        let owner = Uuid::from_u128(77);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .set_water_height(30.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut request = rez::tests_request(0.5, 0);
+        request.ray_start = [128.0, 130.0, 40.0];
+        request.ray_end = [128.0, 130.0, 10.0];
+        frame.object_add(owner, request).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let position = frame.objects.view(local_id).unwrap().part.group_position;
+        assert_eq!(position, [128.0, 130.0, 30.0]);
+    }
+
+    /// `CanRezObject` allows a group member on a CreateGroupObjects parcel.
+    /// A group-modifiable prim with a nonzero state is still editable: that
+    /// state is not `IsAttachment`.
+    #[test]
+    fn a_group_member_can_rez_and_rename() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MODIFY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let member = Uuid::from_u128(79);
+        let group = Uuid::from_u128(80);
+        let mut parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 26) | (1 << 27) | (1 << 29),
+        );
+        parcels.set_group(group);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.group_id = group;
+        root.name = "Stored".into();
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.group_mask = PERM_MODIFY;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.state = 3;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, _owner_feed, _) = attach(&frame, owner);
+        let (_member_id, member_feed, _) = attach(&frame, member);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, member, pose_at([120.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+
+        frame
+            .object_add(member, rez::tests_request(0.5, 0))
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert_eq!(alert_texts(&member_feed), [rez::DENIED_REZ.to_owned()]);
+
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(group, 1);
+        frame.set_delete_rights(member, rights).unwrap();
+        frame
+            .object_add(member, rez::tests_request(0.5, 0))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let rezzed = frame.objects.runtime_ids()[0];
+        assert_eq!(frame.objects.view(rezzed).unwrap().part.owner_id, member);
+
+        frame
+            .object_name(member, vec![(stored_id, "Group".into())])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Group");
+    }
+
+    /// A cypress keeps AdaptTree's scale. ClampPrimSize does not run on that path,
+    /// and CreateSelected does not select it.
+    #[test]
+    fn a_cypress_keeps_the_vegetation_scale() {
+        let owner = Uuid::from_u128(81);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut request = rez::tests_request(40.0, rez::CREATE_SELECTED);
+        request.pcode = 255;
+        request.state = 7;
+        frame.object_add(owner, request).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = &frame.objects.view(local_id).unwrap().part;
+        assert_eq!(part.shape.scale, [320.0, 320.0, 800.0]);
+        assert_eq!(part.flags & 0x400, 0x400);
+        assert!(!frame.objects.group_selected_for_test(local_id));
     }
 
     fn alert_texts(feed: &ViewerFeed) -> Vec<String> {

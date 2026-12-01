@@ -415,6 +415,13 @@ impl ParcelMap {
         map.set_estate(Some(owner), Vec::new(), false);
         map
     }
+
+    /// The single parcel from [`Self::test_cover`] belongs to this group.
+    pub(crate) fn set_group(&mut self, group: Uuid) {
+        if let Some(parcel) = self.parcels.first_mut() {
+            parcel.group = group;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -688,7 +688,9 @@ impl StoredScene {
             root_local_id: local_id,
             owner_id: prim.part.owner_id,
             is_root: true,
-            attachment: prim.part.shape.pcode == 9 && prim.part.shape.state != 0,
+            // `IsAttachment` is `m_isAttachment`. ObjectAdd never sets it.
+            // `IsAttachmentCheckFull` (primitive, nonzero state) is the physics test.
+            attachment: false,
         })
     }
 
