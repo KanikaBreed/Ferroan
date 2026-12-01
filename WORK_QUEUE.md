@@ -327,6 +327,12 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q103 | P3.0d: Pin move | DONE (this PR) |
 | Q104 | P3.0e: Decision entry | DONE (this PR) |
 | Q381 | P3.0g: deterministic win-x64 joltc in the C# module | READY |
+| Q389 | P3.3c: Native scene, stepped drop | READY |
+| Q390 | P3.3d: Native scene, rays | READY after Q389 |
+| Q391 | P3.3e: Native scene, hull and mesh cooks | READY after Q389 |
+| Q392 | P3.3f: Native scene, contacts | READY after Q389 |
+| Q393 | P3.3g: Native scene, forces and step listeners | READY after Q389 |
+| Q394 | P3.3h: Native scene, character | READY after Q389 |
 | Q388 | P0.14: TODO rows cite C# at Pin9: refresh the file and line references in TODO rows of TASKS.md that cite Pin6 `1d7abb8337` or Pin8 `c401bceecd` | READY |
 | Q105 | P3.1: Bind `oxijolt-sys` | DONE (this PR) |
 | Q106 | P3.1b: Notices and the vendored-fork fallback | DONE (this PR) |
@@ -342,7 +348,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q183 | P3.63: Free fall until first contact | READY after Q111 and Q177 |
 | Q112 | P3.2b: Box at rest on terrain | READY after Q183 |
 | Q113 | P3.2d: Slope and hill | READY after Q111 and Q183 |
-| Q114 | P3.2e: Runtime terrain and water | READY after Q112 |
+| Q114 | P3.2e: Runtime terrain and water | READY after Q112 and Q389 |
 | Q115 | P3.3: Physics thread and the request queue | DONE (this PR) |
 | Q184 | P3.64: Stock stepped frame reads the box pose | READY after Q115 and Q183 |
 | Q116 | P3.3b: Dilation window and stats transform | DONE (this PR) |
@@ -350,30 +356,30 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q117 | P3.4: Analytic box, sphere and cylinder | DONE (this PR) |
 | Q118 | P3.5: Create-time body flags | READY after Q117 |
 | Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
-| Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118 and Q183 |
+| Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118, Q183 and Q392 |
 | Q120 | P3.6: Gravity command matrix | DONE (this PR) |
 | Q185 | P3.65: Three falling boxes | READY after Q120 and Q118 |
 | Q121 | P3.40: Live physical, phantom and volume-detect toggle | READY after Q118 |
 | Q122 | P3.41: Resize and reshape, uncut | READY after Q117 and Q118 |
 | Q123 | P3.42: Set position and rotation of a physical body | READY after Q118 |
-| Q124 | P3.43: Grab | READY after Q118 |
+| Q124 | P3.43: Grab | READY after Q118 and Q393 |
 | Q125 | P3.44: Angular lock | READY after Q126 |
-| Q126 | P3.45: Impulse and push | READY after Q118 |
-| Q127 | P3.46: Constant force and torque | READY after Q118 |
+| Q126 | P3.45: Impulse and push | READY after Q118 and Q393 |
+| Q127 | P3.46: Constant force and torque | READY after Q118 and Q393 |
 | Q128 | P3.47: Prim move-to-target, hover and ground repel | READY after Q118 and Q120 |
-| Q129 | P3.48: Look-at | READY after Q118 |
-| Q130 | P3.49: Keyframed motion | READY after Q118 |
-| Q131 | P3.50: Materials | READY after Q120 and Q107 and Q118 |
+| Q129 | P3.48: Look-at | READY after Q118 and Q393 |
+| Q130 | P3.49: Keyframed motion | READY after Q118 and Q389 |
+| Q131 | P3.50: Materials | READY after Q120 and Q107 and Q118 and Q389 |
 | Q132 | P3.7a: Profile and path rings | READY after Q100a |
-| Q187 | P3.67: Ray through the cut | READY after Q132 and Q117 |
+| Q187 | P3.67: Ray through the cut | READY after Q132 and Q117 and Q390 and Q391 |
 | Q133 | P3.7b: Straight extrusions | READY after Q132 |
 | Q188 | P3.68: Circular extrusions, including a torus | READY after Q132 |
 | Q189 | P3.69: Hollow and cut seams | READY after Q132 |
 | Q190 | P3.70: Profile and path parameter sweep | READY after Q132 |
-| Q134 | P3.8: One hull: convex type, and the cell fallback | READY after Q132 and Q118 |
+| Q134 | P3.8: One hull: convex type, and the cell fallback | READY after Q132 and Q118 and Q391 |
 | Q192 | P3.72: Single-hull fallback after failed cells | READY after Q134, Q191, Q193 and Q139 |
 | Q135 | P3.9: Cell candidates | READY after Q132 |
-| Q191 | P3.71: Hole stays open | READY after Q135 and Q118 |
+| Q191 | P3.71: Hole stays open | READY after Q135 and Q118 and Q390 and Q391 |
 | Q136 | P3.40b: Toggle that re-cooks a cut prim | READY after Q121 and Q191 |
 | Q137 | P3.41b: Resize and reshape a cut prim | READY after Q122 and Q191 |
 | Q138 | P3.51: Physics shape type | READY after Q134, Q191 and Q142 |
@@ -381,10 +387,10 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
 | Q141 | P3.11b: Hull-list and triangle selection | READY after Q110 |
 | Q193 | P3.73: Shared mesh cache and asynchronous cook | READY after Q141 and Q117 |
-| Q142 | P3.12: Linkset of uncut boxes | READY after Q118 |
+| Q142 | P3.12: Linkset of uncut boxes | READY after Q118 and Q391 |
 | Q143 | P3.12b: Cells in a compound | READY after Q142 and Q191 |
-| Q144 | P3.18b: Linkset struck child | READY after Q186 |
-| Q145 | P3.13b: Walk and run | READY after Q109a and Q115 and Q112 |
+| Q144 | P3.18b: Linkset struck child | READY after Q186 and Q142 |
+| Q145 | P3.13b: Walk and run | READY after Q109a and Q115 and Q112 and Q394 |
 | Q146 | P3.13c: Fly | READY after Q145 |
 | Q147 | P3.14a: Fall, land, jump | READY after Q145 and Q114 |
 | Q148 | P3.14b: Stairs, slope and a loose object | READY after Q147 and Q113 |
@@ -395,7 +401,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q152 | P3.18c: Avatar feet and avatar pairs | READY after Q147 and Q186 |
 | Q153 | P3.15: Jolt live selection before the stand-in is removed | READY after Q145 and Q118 and Q152 |
 | Q196 | P3.76: Remove the walking stand-in | READY after Q153 |
-| Q154 | P3.16: Arrival landing ray | READY after Q109a and Q118 and Q115 |
+| Q154 | P3.16: Arrival landing ray | READY after Q109a and Q118 and Q115 and Q390 |
 | Q155 | P3.16b: Rez ray | READY after Q154 and Q68 |
 | Q156 | P3.17: Camera ray | READY after Q115 and Q118 |
 | Q157 | P3.17b: Ray budgets and the sit query | READY after Q154 and Q142 |
@@ -403,7 +409,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q204 | P3.84: Motor-stop on a vehicle | READY after Q158 and Q161 |
 | Q159 | P3.19: Vehicle parameter store | READY |
 | Q160 | P3.20a: `IVehicleBody` replay and the vehicle clock | READY after Q159 |
-| Q161 | P3.20b: Boat linear motor and buoyancy | READY after Q160, Q120, Q177 and Q118 |
+| Q161 | P3.20b: Boat linear motor and buoyancy | READY after Q160, Q120, Q177, Q118 and Q393 |
 | Q162 | P3.20c: Angular motor and banking | READY after Q161 |
 | Q163 | P3.21a: Hover | READY after Q161 |
 | Q164 | P3.21b: Vertical attraction | READY after Q162 |
@@ -425,8 +431,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
 | Q178 | P3.58: `PhysicsEnabled` off | READY after Q115 |
 | Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |
-| Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 |
-| Q181 | P3.61: Compound hull-count threshold | READY after Q142 and Q191 |
+| Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 and Q392 |
+| Q181 | P3.61: Compound hull-count threshold | READY after Q142 |
 | Q182 | P3.62: Terrain diagnostic probe | READY after Q112 and Q175 |
 | Q200 | P3.80: Sensor diagnostic query | READY after Q118 and Q175 |
 | Q201 | P3.81: Avatar diagnostic query | READY after Q145 and Q175 |
@@ -580,7 +586,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q375 | P4.F3.11: async notecard reads | READY after Q232, Q234, Q256 and Q271 |
 | Q376 | P4.F3.12: synchronous and `os` notecard reads | READY after Q232, Q253, Q256, Q270, Q273 and Q327 |
 
-Q100 to Q205 are the Phase 3 rows, with Q381. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
+Q100 to Q205 are the Phase 3 rows, with Q381. Q389 to Q394 are the Rust native-scene rows ([D150](docs/DECISIONS.md)): a row that needs bodies, steps, rays, cooks, contacts, forces or a character in Rust waits on them. It may commit its C# recording first, but closes only on the Rust comparison. The maintainer deferred the C# module move (Q102) on 26 November 2026 and reversed the deferral the same day. Q102 landed as `dev-build` `41f18f983b` (OpenSim-NGC #550), Q103 moved the pin to it (Pin9) and Q104 recorded D144. Q100's linux-x64 wrapper is done. Q176 no longer waits on Q104. Q381, a deterministic win-x64 joltc built and recorded the way the linux-x64 one is, is C# work on `dev-build` (the maintainer approved it as a follow-up on 26 November 2026); until it lands, the C# side of the matched-native compare is linux-x64 only. Q108 stays blocked because it is split into Q108a and Q108b. Q109 stays blocked because it is split into Q109a and Q109b. Q109a is done. Q109b waits on the character bind (Q145). Q100a, Q101, Q105, Q106, Q107, Q108a and Q109a are done. Q177 records stock Pin8 output and is done. Q183 to Q205 are the review splits, each about a day, and each is READY or READY after the items named in its status. The other rows are READY, or READY after the items named in their status. The plan is [docs/plans/PHASE3-PHYSICS.md](docs/plans/PHASE3-PHYSICS.md).
 
 Q206 to Q228 are the Phase 2 rows from the gate map: the P2.5b, P2.5c, P2.8b2 and P2.8d splits, the P2.0e4 load and its four store writers, and the Ferrobot harness. Q66, Q67, Q70 and Q72 are blocked on those splits. Q68 waits on Q208, so rez-and-select starts after properties and does not wait for culling. Q71 and Q74 wait on Q211, the flags part. Q73 waits on Q212, the take part, and does not wait for delete. Q230 to Q294 are Phase 4 stage 1, from [the Phase 4 plan](docs/plans/PHASE4-SCRIPTING.md). Q295 to Q321 are the stage 2 placeholders. The pure-function plan and the communication plan replace P4.S1, P4.S2, P4.S3, P4.S13, P4.S24 and P4.S25, and they narrow P4.S4, P4.S5, P4.S6, P4.S19 and P4.S27. A replaced placeholder does not start. Q322 to Q376 are those rows. A row is READY only when every dependency is already DONE. The others are READY after the items named in the status.
 
