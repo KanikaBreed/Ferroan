@@ -2387,6 +2387,7 @@ mod tests {
                 hover: 0.0,
             }),
             teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -2396,7 +2397,12 @@ mod tests {
             control_flags: 0,
             draw_distance: 255.0,
         };
-        frame.post_login(owner, pose).unwrap().wait().await.unwrap();
+        frame
+            .post_login(owner, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         let moved_x = if root.group_position[0] < 200.0 {
             root.group_position[0] + 5.0
         } else {
