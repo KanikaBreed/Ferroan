@@ -26,6 +26,7 @@
 //! `console_cmds` replays that fixture. It names the physics-enabled compile;
 //! `physics_enabled` replays that fixture. `targets` calls
 //! `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover`.
+//! `cook-select` calls `CookMeshShape` and records the backend calls.
 
 use std::path::PathBuf;
 
@@ -61,6 +62,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(revision.chars().all(|ch| ch.is_ascii_hexdigit()));
     assert_eq!(revision, value(&config, "revision "));
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs\n"));
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs\n"));
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs\n"));
     assert!(manifest.contains("compile OpenSim.Region.Framework/Scenes/SimStatsReporter.cs\n"));
     assert!(
@@ -146,6 +148,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "physics-enabled"));
     assert!(manifest.lines().any(|line| line == "sculpt"));
     assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(manifest.lines().any(|line| line == "cook-select"));
     assert!(
         manifest
             .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n")

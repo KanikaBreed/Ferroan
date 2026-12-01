@@ -98,6 +98,7 @@ static class FileOracle
             || first.PhysicsEnabled != second.PhysicsEnabled
             || first.Sculpt != second.Sculpt
             || first.Targets != second.Targets
+            || first.Cook != second.Cook
             || first.Wire != second.Wire)
             throw new InvalidOperationException(CaseId + " differed between two reads");
         RejectMachinePaths(first.Calls, reference);
@@ -123,12 +124,14 @@ static class FileOracle
         RejectMachinePaths(first.PhysicsEnabled, reference);
         RejectMachinePaths(first.Sculpt, reference);
         RejectMachinePaths(first.Targets, reference);
+        RejectMachinePaths(first.Cook, reference);
         RejectMachinePaths(first.Wire, reference);
 
         var manifest = new StringBuilder();
         manifest.Append(FormatLine).Append('\n');
         manifest.Append("revision ").Append(revision).Append('\n');
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs\n");
         manifest.Append("compile OpenSim.Region.Framework/Scenes/SimStatsReporter.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs\n");
@@ -176,6 +179,7 @@ static class FileOracle
         manifest.Append("physics-enabled\n");
         manifest.Append("sculpt\n");
         manifest.Append("targets\n");
+        manifest.Append("cook-select\n");
 
         string caseDir = Path.Combine(directory, CaseId);
         Directory.CreateDirectory(caseDir);
@@ -241,6 +245,9 @@ static class FileOracle
         string targetsDir = Path.Combine(directory, "targets");
         Directory.CreateDirectory(targetsDir);
         File.WriteAllText(Path.Combine(targetsDir, "step.txt"), first.Targets);
+        string cookDir = Path.Combine(directory, "cook-select");
+        Directory.CreateDirectory(cookDir);
+        File.WriteAllText(Path.Combine(cookDir, "calls.txt"), first.Cook);
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
     }
 
@@ -306,10 +313,11 @@ static class FileOracle
         string physicsEnabled = PhysicsEnabledOracle.Capture();
         string sculpt = SculptOracle.Capture();
         string targets = TargetsOracle.Capture();
+        string cook = CookSelectOracle.Capture();
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, sculpt, targets, wire.ToString());
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, sculpt, targets, cook, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -817,7 +825,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Wire);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Wire);
 
     static string AnalyticText(string directory)
     {

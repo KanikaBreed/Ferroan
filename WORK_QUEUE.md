@@ -386,7 +386,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q138 | P3.51: Physics shape type | READY after Q134, Q191 and Q142 |
 | Q139 | P3.10a: Sculpt vertices | DONE (this PR) |
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
-| Q141 | P3.11b: Hull-list and triangle selection | READY after Q110 |
+| Q141 | P3.11b: Hull-list and triangle selection | DONE (this PR) |
 | Q193 | P3.73: Shared mesh cache and asynchronous cook | READY after Q141 and Q117 |
 | Q142 | P3.12: Linkset of uncut boxes | READY after Q118 and Q391 |
 | Q143 | P3.12b: Cells in a compound | READY after Q142 and Q191 |
