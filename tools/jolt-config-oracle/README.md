@@ -38,9 +38,10 @@ It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
 It constructs a `Scene`, calls the estate debug handler and the console physics
 key, and runs one `Update` with physics off and one `Update` on a separate scene.
-It writes `fixtures/jolt-file/physics-enabled`.
-A later row
-can add its own fixture in this producer. The producer compiles the Jolt
+It writes `fixtures/jolt-file/physics-enabled`. The same capture turns
+physics back on through the estate request and through the console key, and
+the next `Update` drains the held ray.
+A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
 Neither command copies those sources or loads joltc. The physics-enabled capture

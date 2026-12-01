@@ -988,8 +988,8 @@ struct Scene {
     /// `Scene.PhysicsEnabled`. The constructor default is true. The estate
     /// and console keys change it through [`console_physics`].
     physics_enabled: bool,
-    /// Rays waiting for simulate. A disabled frame leaves them. The simulate
-    /// that drains them is P3.59. The counter is the frame test's pending work.
+    /// Stand-in rays waiting for simulate. A disabled frame leaves them. The
+    /// next enabled heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]
     pending_rays: u32,
     /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
@@ -1834,8 +1834,8 @@ impl TerrainFrame {
         }
     }
 
-    /// Note one ray that the next simulate would drain. The disabled frame
-    /// leaves it. Draining it is P3.59.
+    /// Note one stand-in ray that the next enabled heartbeat clears. The
+    /// disabled frame leaves it. This counter is not a queued simulator ray.
     #[cfg(test)]
     pub(crate) fn note_pending_ray(&self) -> Result<Pending<u32>, TerrainError> {
         let (reply, answer) = pending();
@@ -3030,8 +3030,8 @@ fn run(
             // P3.76 is what removes the stand-in. A refused heartbeat is logged.
             // The time is not dropped without a trace. Physics off skips the
             // worker and keeps the last dilation word. Objects and presences
-            // still run. Draining pending rays on the next enabled simulate
-            // is P3.59.
+            // still run. The next enabled heartbeat is the simulate: it clears
+            // the stand-in ray counter. That counter is not a queued simulator ray.
             if scene.physics_enabled {
                 match physics.frame_tick(f64::from(FRAME_TIME)) {
                     Ok(pose) => {
@@ -3041,6 +3041,12 @@ fn run(
                         physics_pose = pose;
                     }
                     Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
+                }
+                // The counter exists only in the frame test. Production has
+                // no simulator ray queue on this row.
+                #[cfg(test)]
+                {
+                    scene.pending_rays = 0;
                 }
             }
             frames = tick(&mut scene, map.as_ref(), frames);
@@ -7967,6 +7973,47 @@ mod tests {
         );
         let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 2);
         assert!(resumed.total_steps >= frozen.total_steps + 2);
+    }
+
+    /// The off interval holds the stand-in ray and the pose. The estate
+    /// request turns physics on, and the next heartbeat clears the ray.
+    #[test]
+    fn an_enabled_heartbeat_clears_the_ray_the_off_interval_held() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let _started = wait_for_physics_steps(&frame, 2);
+        assert!(
+            !frame
+                .estate_debug(true, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        assert_eq!(
+            frame.note_pending_ray().unwrap().blocking_wait().unwrap(),
+            1
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 1);
+        assert_eq!(
+            frame
+                .last_physics_pose()
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .total_steps,
+            frozen.total_steps
+        );
+        assert!(
+            frame
+                .estate_debug(true, false)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 1);
+        assert!(resumed.total_steps > frozen.total_steps);
+        assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 0);
     }
 
     #[test]

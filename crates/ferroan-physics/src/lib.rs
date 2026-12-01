@@ -63,7 +63,8 @@
 //! debug request and the console physics key change it later. `UpdatePhysics`
 //! does not run. Scheduled object updates and presence updates still run.
 //! Pending rays and the pose stay as they were. That frame is not one physics
-//! step. Turning physics back on is P3.59.
+//! step. P3.59 turns the flag back on through the same estate request and the
+//! same console key. The next simulate drains the held ray and advances the pose.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 

@@ -3,7 +3,9 @@
 
 // Calls the pinned region constructor, JoltScene.RegionLoaded, the estate debug
 // handler and the console physics key, then one Scene.Update frame with physics
-// off and one frame on a separate scene that was never disabled.
+// off and one frame on a separate scene that was never disabled. A later pair
+// turns physics back on through that same estate request and that same key.
+// The next Update is the simulate that drains the held ray and advances the pose.
 // Scene.cs 98-117, 961, 1783-1784, 1820-1823 and 1837-1849.
 // EstateManagementModule.cs 1633-1657. SceneCommandsModule.cs 195-199.
 // JoltScene.cs 568-586. Initialise is not called. Re-enable is a later row.
@@ -49,7 +51,7 @@ static class PhysicsEnabledOracle
         text.Append("simulated false\n");
         text.Append("native unloaded\n");
         text.Append("initialise not_called\n");
-        text.Append("reenable not_called\n");
+        text.Append("reenable called\n");
         Startup(text);
         EstateWithoutCommands(text);
         EstateWithCommands(text);
@@ -58,6 +60,8 @@ static class PhysicsEnabledOracle
         // bool.TryParse trims NUL. The scene starts with physics enabled.
         ConsoleKey(text, "console-nul-false", "\0false\0");
         FrameOn(text);
+        EstateReenable(text);
+        ConsoleReenable(text);
         string payload = text.ToString();
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
         return payload + "digest " + digest + "\n";
@@ -209,6 +213,96 @@ static class PhysicsEnabledOracle
             text.Append("case frame-on\n");
             text.Append("trigger none\n");
             Line(text, "physics_enabled", Bool(scene.PhysicsEnabled));
+            Line(text, "scene_frame", scene.Frame.ToString(CultureInfo.InvariantCulture));
+            Line(text, "simulate_calls", physics.SimulateCalls.ToString(CultureInfo.InvariantCulture));
+            Line(text, "physics_steps", physics.Steps.ToString(CultureInfo.InvariantCulture));
+            Line(text, "object_updates", group.Updates.ToString(CultureInfo.InvariantCulture));
+            Line(text, "presence_updates", presence.Updates.ToString(CultureInfo.InvariantCulture));
+            Line(text, "pending_rays", physics.PendingRays.ToString(CultureInfo.InvariantCulture));
+            Line(text, "pose", physics.Pose.ToString(CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            Quiet(scene);
+        }
+    }
+
+    /// <summary>
+    /// Disable through the estate request, hold the ray and the pose across that
+    /// frame, then enable through the same request. The next Update simulates.
+    /// </summary>
+    static void EstateReenable(StringBuilder text)
+    {
+        Scene scene = null;
+        try
+        {
+            scene = OpenScene("EstateOn", false);
+            var commands = new SceneCommandsModule();
+            commands.AddRegion(scene);
+            var physics = new RecordingPhysics();
+            physics.PendingRays = RaysBefore;
+            physics.Pose = PoseBefore;
+            scene.PhysicsScene = physics;
+            CountingGroup group = ScheduleGroup(scene);
+            CountingPresence presence = SchedulePresence(scene);
+            InvokeEstate(scene, true);
+            scene.Update(1);
+            InvokeEstate(scene, false);
+            int raysHeld = physics.PendingRays;
+            int poseHeld = physics.Pose;
+            bool enabled = scene.PhysicsEnabled;
+            scene.Update(1);
+            text.Append("case estate-reenable\n");
+            text.Append("trigger estate\n");
+            text.Append("commands present\n");
+            Line(text, "physics_enabled", Bool(enabled));
+            Line(text, "rays_held", raysHeld.ToString(CultureInfo.InvariantCulture));
+            Line(text, "pose_held", poseHeld.ToString(CultureInfo.InvariantCulture));
+            Line(text, "scene_frame", scene.Frame.ToString(CultureInfo.InvariantCulture));
+            Line(text, "simulate_calls", physics.SimulateCalls.ToString(CultureInfo.InvariantCulture));
+            Line(text, "physics_steps", physics.Steps.ToString(CultureInfo.InvariantCulture));
+            Line(text, "object_updates", group.Updates.ToString(CultureInfo.InvariantCulture));
+            Line(text, "presence_updates", presence.Updates.ToString(CultureInfo.InvariantCulture));
+            Line(text, "pending_rays", physics.PendingRays.ToString(CultureInfo.InvariantCulture));
+            Line(text, "pose", physics.Pose.ToString(CultureInfo.InvariantCulture));
+        }
+        finally
+        {
+            Quiet(scene);
+        }
+    }
+
+    /// <summary>
+    /// The console physics key turns the flag off and then on. The Update after
+    /// the on token is the simulate.
+    /// </summary>
+    static void ConsoleReenable(StringBuilder text)
+    {
+        Scene scene = null;
+        try
+        {
+            scene = OpenScene("ConsoleOn", false);
+            var commands = new SceneCommandsModule();
+            commands.AddRegion(scene);
+            var physics = new RecordingPhysics();
+            physics.PendingRays = RaysBefore;
+            physics.Pose = PoseBefore;
+            scene.PhysicsScene = physics;
+            CountingGroup group = ScheduleGroup(scene);
+            CountingPresence presence = SchedulePresence(scene);
+            commands.SetSceneDebugOptions(new Dictionary<string, string> { { "physics", "false" } });
+            scene.Update(1);
+            commands.SetSceneDebugOptions(new Dictionary<string, string> { { "physics", "True" } });
+            int raysHeld = physics.PendingRays;
+            int poseHeld = physics.Pose;
+            bool enabled = scene.PhysicsEnabled;
+            scene.Update(1);
+            text.Append("case console-reenable\n");
+            text.Append("trigger console\n");
+            text.Append("token True\n");
+            Line(text, "physics_enabled", Bool(enabled));
+            Line(text, "rays_held", raysHeld.ToString(CultureInfo.InvariantCulture));
+            Line(text, "pose_held", poseHeld.ToString(CultureInfo.InvariantCulture));
             Line(text, "scene_frame", scene.Frame.ToString(CultureInfo.InvariantCulture));
             Line(text, "simulate_calls", physics.SimulateCalls.ToString(CultureInfo.InvariantCulture));
             Line(text, "physics_steps", physics.Steps.ToString(CultureInfo.InvariantCulture));
