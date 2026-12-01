@@ -831,6 +831,10 @@ static string ReplaceRecord(ReplaceCase row)
     {
         text.Append("ERR\n").Append(ex.Message).Append('\n');
     }
+    catch (RegexParseException ex)
+    {
+        text.Append("ERR\n").Append(ex.Message).Append('\n');
+    }
     catch (Exception ex)
     {
         throw new InvalidOperationException(row.pattern + " " + ex.GetType().FullName + " " + ex.Message, ex);

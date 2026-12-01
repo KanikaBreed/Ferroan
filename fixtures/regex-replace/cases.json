@@ -38,5 +38,12 @@
   {"pattern": "a", "subject": "a😀", "replacement": "X", "count": -1, "start": 0},
   {"pattern": "😀", "subject": "a😀b", "replacement": "Z", "count": -1, "start": 0},
   {"pattern": "(a)(b)", "subject": "xab y", "replacement": "$'", "count": -1, "start": 0},
-  {"pattern": "a", "subject": "a", "replacement": "$_", "count": -1, "start": 0}
+  {"pattern": "a", "subject": "a", "replacement": "$_", "count": -1, "start": 0},
+  {"pattern": "(a)", "subject": "a", "replacement": "${x$1}", "count": -1, "start": 0},
+  {"pattern": "(a)", "subject": "a", "replacement": "${1$1}", "count": -1, "start": 0},
+  {"pattern": "(?<n>a)", "subject": "a", "replacement": "${n$1}", "count": -1, "start": 0},
+  {"pattern": "a", "subject": "a", "replacement": "$99999999999", "count": -1, "start": 0},
+  {"pattern": "a", "subject": "a", "replacement": "${99999999999}", "count": -1, "start": 0},
+  {"pattern": "a", "subject": "a", "replacement": "$99999999999", "count": 0, "start": 0},
+  {"pattern": "a", "subject": "a", "replacement": "${99999999999}", "count": 0, "start": 0}
 ]

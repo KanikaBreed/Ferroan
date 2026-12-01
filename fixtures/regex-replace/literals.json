@@ -319,6 +319,62 @@
       "count": -1,
       "start": 0,
       "text": "a\na\n$_\n-1\n0\nOK\t97,\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a",
+      "replacement": "${x$1}",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\na\n${x$1}\n-1\n0\nOK\t36,123,120,97,125,\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a",
+      "replacement": "${1$1}",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\na\n${1$1}\n-1\n0\nOK\t36,123,49,97,125,\n"
+    },
+    {
+      "pattern": "(?\u003Cn\u003Ea)",
+      "subject": "a",
+      "replacement": "${n$1}",
+      "count": -1,
+      "start": 0,
+      "text": "(?\u003Cn\u003Ea)\na\n${n$1}\n-1\n0\nOK\t36,123,110,97,125,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "$99999999999",
+      "count": -1,
+      "start": 0,
+      "text": "a\na\n$99999999999\n-1\n0\nERR\nInvalid pattern \u0027$99999999999\u0027 at offset 11. Quantifier and capture group numbers must be less than or equal to Int32.MaxValue.\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "${99999999999}",
+      "count": -1,
+      "start": 0,
+      "text": "a\na\n${99999999999}\n-1\n0\nERR\nInvalid pattern \u0027${99999999999}\u0027 at offset 12. Quantifier and capture group numbers must be less than or equal to Int32.MaxValue.\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "$99999999999",
+      "count": 0,
+      "start": 0,
+      "text": "a\na\n$99999999999\n0\n0\nERR\nInvalid pattern \u0027$99999999999\u0027 at offset 11. Quantifier and capture group numbers must be less than or equal to Int32.MaxValue.\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "${99999999999}",
+      "count": 0,
+      "start": 0,
+      "text": "a\na\n${99999999999}\n0\n0\nERR\nInvalid pattern \u0027${99999999999}\u0027 at offset 12. Quantifier and capture group numbers must be less than or equal to Int32.MaxValue.\n"
     }
   ]
 }
