@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The grid-services process. This build listens for the asset, user-account,
-//! user-alias, authentication, authorization, avatar and grid-user routes whose ini
-//! sections are present. It also serves the configured XBakes connector on this
-//! listener. When the appearance connector is selected, the viewer bake read is
-//! served on the connector's public port. A port of 0, or `[Network] port`,
-//! shares this listener. Any other port is its own listener, and `GET /texture`
-//! is not mounted here.
+//! user-alias, authentication, authorization, avatar, agent-preferences and
+//! grid-user routes whose ini sections are present. It also serves the
+//! configured XBakes connector on this listener. When the appearance connector
+//! is selected, the viewer bake read is served on the connector's public port.
+//! A port of 0, or `[Network] port`, shares this listener. Any other port is
+//! its own listener, and `GET /texture` is not mounted here.
 //!
 //! Configuration is loaded the way `GridServerConfigSource` loads it.
 //! `--inimaster` defaults to `OpenSim.Server.GridServer.ini` in the working
@@ -19,8 +19,9 @@
 //! already be at UserAccount version 4. An authentication database must
 //! already be an AuthStore: SQLite version 2, MySQL version 4, or PostgreSQL
 //! version 3. A grid-user database must already be a GridUserStore: SQLite
-//! version 1, MySQL version 2, or PostgreSQL version 2. This program does not
-//! create or migrate those files. User aliases need a table the pin does not
+//! version 1, MySQL version 2, or PostgreSQL version 2. An agent preferences
+//! database must already be AgentPrefs: SQLite version 2, MySQL version 1, or
+//! PostgreSQL version 1. This program does not create or migrate those files. User aliases need a table the pin does not
 //! ship for SQLite; the process refuses to start that section until the table
 //! exists. Authorization does not open a database.
 
@@ -33,8 +34,9 @@ use axum::Router;
 use ferroan_config::GridLoad;
 use ferroan_services::bakes::Bakes;
 use ferroan_services::{
-    AccountHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp, GridUserHttp,
-    PresenceHttp, authorization_router, listen_address, network_port, open_authorization,
+    AccountHttp, AgentPreferencesHttp, AliasHttp, AppearanceHttp, AssetHttp, AuthHttp, AvatarHttp,
+    GridUserHttp, PresenceHttp, authorization_router, listen_address, network_port,
+    open_authorization,
 };
 
 mod status;
@@ -92,9 +94,23 @@ fn run() -> Result<(), String> {
                 "AppearanceService requires AvatarService and AssetService".to_string(),
             );
         }
-        if !presence && !assets && !accounts && !aliases && !auth && !authorization && !griduser && !avatars && bakes.is_none() && appearance.is_none() {
+        let agentprefs = config
+            .section_names()
+            .any(|name| name == "AgentPreferencesService");
+        if !presence
+            && !assets
+            && !accounts
+            && !aliases
+            && !auth
+            && !authorization
+            && !griduser
+            && !avatars
+            && !agentprefs
+            && bakes.is_none()
+            && appearance.is_none()
+        {
             return Err(
-                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService or GridUserService section"
+                "no AssetService, UserAccountService, UserAliasService, AuthenticationService, AuthorizationService, AvatarService, AppearanceService, BakedTextureService, PresenceService, AgentPreferencesService or GridUserService section"
                     .to_string(),
             );
         }
@@ -189,6 +205,14 @@ fn run() -> Result<(), String> {
             pools = pools.griduser(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid user service on {listen}:{port}");
+        }
+        if agentprefs {
+            let http = AgentPreferencesHttp::open(config)
+                .await
+                .map_err(|error| error.to_string())?;
+            pools = pools.agentprefs(http.clone());
+            router = router.merge(http.into_router());
+            tracing::info!("ferroan-robust: agent preferences service on {listen}:{port}");
         }
         if let Some(console) = log_guard.console_router() {
             router = router.merge(console);

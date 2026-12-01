@@ -71,6 +71,15 @@ const PRESENCE_CROSS: PluginCross = PluginCross {
     ado_prefix: "FERROAN_PRESENCE_ADO",
 };
 
+const AGENTPREFS_CROSS: PluginCross = PluginCross {
+    label: "agentprefs",
+    artifacts: ".scratch/agentprefs-oracle/artifacts",
+    project: "tools/agentprefs-oracle/AgentPrefsOracle.csproj",
+    dll: "bin/AgentPrefsOracle/release/AgentPrefsOracle.dll",
+    oracle_env: "FERROAN_AGENTPREFS_ORACLE",
+    ado_prefix: "FERROAN_AGENTPREFS_ADO",
+};
+
 /// Both providers use the same disposable MySQL connection from the environment. The C# constructor runs the Presence migration.
 pub fn presence_mysql_cross() -> ExitCode {
     run_plugin_cross(
@@ -213,6 +222,37 @@ pub fn presence_service(writing: bool) -> ExitCode {
                 Some("FERROAN_PRESENCE_ADO_POSTGRES"),
             ),
         ],
+    )
+}
+
+/// `POST /agentprefs` on SQLite, and on MySQL and PostgreSQL when their ADO strings are set.
+pub fn agentprefs_service(writing: bool) -> ExitCode {
+    service_http(
+        &AGENTPREFS_CROSS,
+        writing,
+        &[
+            ("service", "service.json", None),
+            (
+                "service-mysql",
+                "service-mysql.json",
+                Some("FERROAN_AGENTPREFS_ADO_MYSQL"),
+            ),
+            (
+                "service-postgres",
+                "service-postgres.json",
+                Some("FERROAN_AGENTPREFS_ADO_POSTGRES"),
+            ),
+        ],
+    )
+}
+
+/// Rust and the pinned plugins read each other's AgentPrefs rows on SQLite, MySQL and PostgreSQL.
+pub fn agentprefs_cross() -> ExitCode {
+    run_plugin_cross(
+        &AGENTPREFS_CROSS,
+        "agentprefs_plugins_cross_read",
+        "FERROAN_AGENTPREFS_CROSS",
+        true,
     )
 }
 

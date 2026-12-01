@@ -1,0 +1,468 @@
+{
+  "pin": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "backend": "sqlite",
+  "steps": [
+    {
+      "label": "missing prefs",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e7365202f3e"
+    },
+    {
+      "label": "missing language",
+      "body": "METHOD=getagentlang\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c4c616e67756167653e656e2d75733c2f4c616e67756167653e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "missing method",
+      "body": "UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "unknown method",
+      "body": "METHOD=nope\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "bad user",
+      "body": "METHOD=getagentprefs\u0026UserID=not-a-uuid",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "set missing fields",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "bool digit rejected",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=0\u0026Language=en-us\u0026LanguageIsPublic=1\u0026PermEveryone=0\u0026PermGroup=0\u0026PermNextOwner=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "bad hover",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=nope\u0026Language=en-us\u0026LanguageIsPublic=True\u0026PermEveryone=0\u0026PermGroup=0\u0026PermNextOwner=0",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "set public",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=1.25\u0026Language=fr\u0026LanguageIsPublic=True\u0026PermEveryone=1\u0026PermGroup=2\u0026PermNextOwner=4",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get public",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e413c2f41636365737350726566733e3c486f7665724865696768743e312e32353c2f486f7665724865696768743e3c4c616e67756167653e66723c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e313c2f5065726d45766572796f6e653e3c5065726d47726f75703e323c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e343c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "lang public",
+      "body": "METHOD=getagentlang\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c4c616e67756167653e66723c2f4c616e67756167653e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "set private",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=M\u0026HoverHeight=0\u0026Language=de\u0026LanguageIsPublic=False\u0026PermEveryone=0\u0026PermGroup=0\u0026PermNextOwner=532480",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "lang private",
+      "body": "METHOD=getagentlang\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c4c616e67756167653e656e2d75733c2f4c616e67756167653e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get private",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e4d3c2f41636365737350726566733e3c486f7665724865696768743e303c2f486f7665724865696768743e3c4c616e67756167653e64653c2f4c616e67756167653e3c4c616e677561676549735075626c69633e46616c73653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e303c2f5065726d45766572796f6e653e3c5065726d47726f75703e303c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e3533323438303c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "set second",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=22222222-2222-4222-8222-222222222222\u0026AccessPrefs=GA\u0026HoverHeight=-0.5\u0026Language=en-us\u0026LanguageIsPublic=True\u0026PermEveryone=8\u0026PermGroup=16\u0026PermNextOwner=32",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get second",
+      "body": "METHOD=getagentprefs\u0026UserID=22222222-2222-4222-8222-222222222222",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e32323232323232322d323232322d343232322d383232322d3232323232323232323232323c2f5072696e636970616c49443e3c41636365737350726566733e47413c2f41636365737350726566733e3c486f7665724865696768743e2d302e353c2f486f7665724865696768743e3c4c616e67756167653e656e2d75733c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e383c2f5065726d45766572796f6e653e3c5065726d47726f75703e31363c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e33323c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "uppercase id",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e4d3c2f41636365737350726566733e3c486f7665724865696768743e303c2f486f7665724865696768743e3c4c616e67756167653e64653c2f4c616e67756167653e3c4c616e677561676549735075626c69633e46616c73653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e303c2f5065726d45766572796f6e653e3c5065726d47726f75703e303c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e3533323438303c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "whitespace perm",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=1.25\u0026Language=fr\u0026LanguageIsPublic=true\u0026PermEveryone= 7 \u0026PermGroup=2\u0026PermNextOwner=4",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "get after whitespace",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e413c2f41636365737350726566733e3c486f7665724865696768743e312e32353c2f486f7665724865696768743e3c4c616e67756167653e66723c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e373c2f5065726d45766572796f6e653e3c5065726d47726f75703e323c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e343c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "shard refused",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": true,
+      "status": 403,
+      "contentType": "text/plain",
+      "reply": ""
+    },
+    {
+      "label": "empty body",
+      "body": "",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e"
+    },
+    {
+      "label": "braced principal rejected",
+      "body": "METHOD=setagentprefs\u0026PrincipalID={11111111-1111-4111-8111-111111111111}\u0026AccessPrefs=Z\u0026HoverHeight=9\u0026Language=es\u0026LanguageIsPublic=True\u0026PermEveryone=1\u0026PermGroup=1\u0026PermNextOwner=1",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1.25",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "braced user rejected",
+      "body": "METHOD=getagentprefs\u0026UserID={11111111-1111-4111-8111-111111111111}",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e4661696c7572653c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1.25",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "set negative zero",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=-0\u0026Language=fr\u0026LanguageIsPublic=True\u0026PermEveryone=7\u0026PermGroup=2\u0026PermNextOwner=4",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "0",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "get negative zero",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e413c2f41636365737350726566733e3c486f7665724865696768743e303c2f486f7665724865696768743e3c4c616e67756167653e66723c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e373c2f5065726d45766572796f6e653e3c5065726d47726f75703e323c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e343c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "0",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "set grouped hover",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=1,234.5\u0026Language=fr\u0026LanguageIsPublic=True\u0026PermEveryone=7\u0026PermGroup=2\u0026PermNextOwner=4",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1234.5",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "get grouped hover",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e413c2f41636365737350726566733e3c486f7665724865696768743e313233342e353c2f486f7665724865696768743e3c4c616e67756167653e66723c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e373c2f5065726d45766572796f6e653e3c5065726d47726f75703e323c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e343c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1234.5",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "set small hover",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=0.00001\u0026Language=fr\u0026LanguageIsPublic=True\u0026PermEveryone=7\u0026PermGroup=2\u0026PermNextOwner=4",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1E-05",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "get small hover",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e413c2f41636365737350726566733e3c486f7665724865696768743e31452d30353c2f486f7665724865696768743e3c4c616e67756167653e66723c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e373c2f5065726d45766572796f6e653e3c5065726d47726f75703e323c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e343c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1E-05",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "set boundary hover",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=1E9\u0026Language=fr\u0026LanguageIsPublic=True\u0026PermEveryone=7\u0026PermGroup=2\u0026PermNextOwner=4",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1000000000",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "get boundary hover",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e413c2f41636365737350726566733e3c486f7665724865696768743e31452b30393c2f486f7665724865696768743e3c4c616e67756167653e66723c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e373c2f5065726d45766572796f6e653e3c5065726d47726f75703e323c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e343c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1000000000",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "set large hover",
+      "body": "METHOD=setagentprefs\u0026PrincipalID=11111111-1111-4111-8111-111111111111\u0026AccessPrefs=A\u0026HoverHeight=1E20\u0026Language=fr\u0026LanguageIsPublic=True\u0026PermEveryone=7\u0026PermGroup=2\u0026PermNextOwner=4",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e0a3c536572766572526573706f6e73653e0a20203c726573756c743e537563636573733c2f726573756c743e0a3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1E\u002B20",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    },
+    {
+      "label": "get large hover",
+      "body": "METHOD=getagentprefs\u0026UserID=11111111-1111-4111-8111-111111111111",
+      "shard": false,
+      "status": 200,
+      "contentType": "application/xml",
+      "reply": "3c3f786d6c2076657273696f6e3d22312e30223f3e3c536572766572526573706f6e73653e3c5072696e636970616c49443e31313131313131312d313131312d343131312d383131312d3131313131313131313131313c2f5072696e636970616c49443e3c41636365737350726566733e413c2f41636365737350726566733e3c486f7665724865696768743e31452b32303c2f486f7665724865696768743e3c4c616e67756167653e66723c2f4c616e67756167653e3c4c616e677561676549735075626c69633e547275653c2f4c616e677561676549735075626c69633e3c5065726d45766572796f6e653e373c2f5065726d45766572796f6e653e3c5065726d47726f75703e323c2f5065726d47726f75703e3c5065726d4e6578744f776e65723e343c2f5065726d4e6578744f776e65723e3c2f536572766572526573706f6e73653e",
+      "stored": {
+        "principal": "11111111-1111-4111-8111-111111111111",
+        "found": true,
+        "data": {
+          "AccessPrefs": "A",
+          "HoverHeight": "1E\u002B20",
+          "Language": "fr",
+          "LanguageIsPublic": "True",
+          "PermEveryone": "7",
+          "PermGroup": "2",
+          "PermNextOwner": "4",
+          "PrincipalID": "11111111-1111-4111-8111-111111111111"
+        }
+      }
+    }
+  ],
+  "rows": [
+    {
+      "principal": "11111111-1111-4111-8111-111111111111",
+      "found": true,
+      "data": {
+        "AccessPrefs": "A",
+        "HoverHeight": "1E\u002B20",
+        "Language": "fr",
+        "LanguageIsPublic": "True",
+        "PermEveryone": "7",
+        "PermGroup": "2",
+        "PermNextOwner": "4",
+        "PrincipalID": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "principal": "22222222-2222-4222-8222-222222222222",
+      "found": true,
+      "data": {
+        "AccessPrefs": "GA",
+        "HoverHeight": "-0.5",
+        "Language": "en-us",
+        "LanguageIsPublic": "True",
+        "PermEveryone": "8",
+        "PermGroup": "16",
+        "PermNextOwner": "32",
+        "PrincipalID": "22222222-2222-4222-8222-222222222222"
+      }
+    }
+  ]
+}
