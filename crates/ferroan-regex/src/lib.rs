@@ -24,7 +24,9 @@
 //! [`captures`] is that sequence for `Regex.Match` and `Match.NextMatch`. A
 //! balancing group is refused. [`replace`] applies the `$` substitutions of
 //! `Regex.Replace`. [`captures_timeout`] stops each search at 250 ms.
-//! [`captures`] has no deadline. A null
+//! [`is_match_timeout`] stops after the first match. [`replace_timeout`]
+//! shares one 250 ms across the whole replacement. [`captures`] and
+//! [`replace`] have no deadline. A null
 //! pattern is not representable here; the script wrapper turns a null pattern
 //! into an empty one before it compiles.
 
@@ -41,8 +43,8 @@ mod tree;
 
 use parse::Parser;
 
-pub use r#match::{Capture, MatchError, captures, captures_timeout};
-pub use replace::replace;
+pub use r#match::{Capture, MatchError, captures, captures_timeout, is_match_timeout};
+pub use replace::{replace, replace_timeout};
 pub use tree::Node;
 
 /// Most UTF-16 code units `parse` will read. .NET has no pattern-length cap.

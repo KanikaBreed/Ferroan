@@ -16,8 +16,11 @@
 //! The pattern is parsed first, then the replacement. A count below -1 is
 //! refused after those checks and before the start check. A count of 0
 //! returns the subject after the pattern and the replacement have been
-//! parsed, and it does not search. A count of -1 replaces every match. The
-//! script wrapper's negative start stays outside this function.
+//! parsed, and it does not search. A count of -1 replaces every match.
+//! [`replace_timeout`] shares one 250 ms deadline across every match in the
+//! call. The script wrapper's negative start stays outside this function.
+
+use std::time::Duration;
 
 use crate::Parsed;
 use crate::r#match::{self, MatchError, START_MESSAGE};
@@ -51,6 +54,45 @@ pub fn replace(
     count: i32,
     start: usize,
 ) -> Result<String, MatchError> {
+    replace_at(pattern, subject, replacement, count, start, None)
+}
+
+/// Replace matches, stopped at one 250 ms deadline for the whole call.
+///
+/// `osReplaceString` builds the pattern with `ScriptRegex.Create` and calls
+/// `Regex.Replace`. That call shares one deadline across every match. The
+/// clock starts after the pattern parse, the replacement check and the count
+/// and start checks. A count of 0 returns `subject` and does not start it.
+///
+/// # Errors
+///
+/// Returns the same errors as [`replace`], and [`MatchError::Timeout`] with
+/// `RegexMatchTimeoutException.Message` when the shared deadline passes.
+pub fn replace_timeout(
+    pattern: &str,
+    subject: &str,
+    replacement: &str,
+    count: i32,
+    start: usize,
+) -> Result<String, MatchError> {
+    replace_at(
+        pattern,
+        subject,
+        replacement,
+        count,
+        start,
+        Some(r#match::MATCH_TIMEOUT),
+    )
+}
+
+fn replace_at(
+    pattern: &str,
+    subject: &str,
+    replacement: &str,
+    count: i32,
+    start: usize,
+    timeout: Option<Duration>,
+) -> Result<String, MatchError> {
     let units: Vec<u16> = subject.encode_utf16().collect();
     let (parsed, slots) = r#match::prepare(pattern)?;
     check_replacement(replacement)?;
@@ -67,6 +109,7 @@ pub fn replace(
     if count == 0 {
         return Ok(subject.to_owned());
     }
+    let (deadline, started) = r#match::clock(timeout);
     let mut out = Vec::new();
     let mut cursor = 0usize;
     let mut pos = start;
@@ -76,7 +119,9 @@ pub fn replace(
         if left == 0 {
             break;
         }
-        let Some(span) = r#match::next_span(&parsed, &units, slots, pos, anchor)? else {
+        let Some(span) =
+            r#match::next_span(&parsed, &units, slots, pos, anchor, deadline, started)?
+        else {
             break;
         };
         if let Some(gap) = units.get(cursor..span.start) {

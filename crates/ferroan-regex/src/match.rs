@@ -16,7 +16,8 @@
 //! entry of `Match.Groups` is emitted in that order, as `Value` then `Index`.
 //! That is the sequence `osMatchString` pushes. A hole in the group walk is
 //! never successful. A balancing group is refused. [`captures_timeout`] stops
-//! each `Match` and `NextMatch` at 250 ms. [`captures`] has no deadline.
+//! each `Match` and `NextMatch` at 250 ms. [`is_match_timeout`] stops after
+//! the first match. [`captures`] has no deadline.
 //!
 //! The backtrack stack and the list of nodes still to match live on the heap.
 //! A choice stores one continuation index and the length of the capture undo
@@ -79,6 +80,8 @@ pub(crate) const START_MESSAGE: &str =
     "Start index cannot be less than 0 or greater than input length. (Parameter 'startat')";
 
 /// `ScriptRegex.MatchTimeout`. Each timed `Match` and `NextMatch` gets this long.
+/// [`is_match_timeout`] uses it once. `replace_timeout` uses one interval for
+/// the whole call.
 pub const MATCH_TIMEOUT: Duration = Duration::from_millis(250);
 
 const MATCH_TIMEOUT_MS: u64 = 250;
@@ -117,6 +120,28 @@ pub fn captures_timeout(
     start: usize,
 ) -> Result<Vec<Capture>, MatchError> {
     collect(pattern, subject, start, Some(MATCH_TIMEOUT))
+}
+
+/// Whether the first match succeeds, stopped at [`MATCH_TIMEOUT`].
+///
+/// This is `Regex.IsMatch`. It does not call `NextMatch`. `osRegexIsMatch`
+/// and `iwMatchString` use that call, so a later search that would pass the
+/// deadline does not run.
+///
+/// # Errors
+///
+/// Returns the same errors as [`captures`], and [`MatchError::Timeout`] with
+/// `RegexMatchTimeoutException.Message` when the first search passes 250 ms.
+pub fn is_match_timeout(pattern: &str, subject: &str, start: usize) -> Result<bool, MatchError> {
+    let (parsed, slots) = prepare(pattern)?;
+    let units: Vec<u16> = subject.encode_utf16().collect();
+    if start > units.len() {
+        return Err(MatchError::Argument {
+            message: START_MESSAGE.to_owned(),
+        });
+    }
+    let (deadline, started) = clock(Some(MATCH_TIMEOUT));
+    Ok(next_span(&parsed, &units, slots, start, start, deadline, started)?.is_some())
 }
 
 fn collect(
@@ -250,6 +275,8 @@ pub(crate) fn next_span(
     slots: usize,
     from: usize,
     anchor: usize,
+    deadline: Option<Instant>,
+    started: Option<Instant>,
 ) -> Result<Option<MatchSpan>, MatchError> {
     let mut run = Run {
         input: units,
@@ -259,8 +286,8 @@ pub(crate) fn next_span(
         origin: anchor,
         fault: None,
         rtl: false,
-        deadline: None,
-        started: None,
+        deadline,
+        started,
         steps: 0,
     };
     match run.search(parsed.tree(), from)? {
@@ -313,7 +340,7 @@ struct Run<'a> {
     steps: u32,
 }
 
-fn clock(timeout: Option<Duration>) -> (Option<Instant>, Option<Instant>) {
+pub(crate) fn clock(timeout: Option<Duration>) -> (Option<Instant>, Option<Instant>) {
     let Some(limit) = timeout else {
         return (None, None);
     };

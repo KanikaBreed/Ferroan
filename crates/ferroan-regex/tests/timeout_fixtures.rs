@@ -81,7 +81,7 @@ fn timeouts_match_dotnet_digest_and_literals() {
         serde_json::from_str(&fs::read_to_string(fixture("literals.json")).unwrap()).unwrap();
     let rows = literals["cases"].as_array().unwrap();
     assert_eq!(rows.len(), cases.len());
-    assert!(rows.len() >= 2, "timeout sample is too small");
+    assert!(rows.len() >= 3, "timeout sample is too small");
     let mut canonical = String::new();
     for (case, row) in cases.iter().zip(rows) {
         let pattern = case["pattern"].as_str().unwrap();
