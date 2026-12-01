@@ -242,7 +242,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q216a | P2.0e4.3a: OAR terrain merge (`MergeWithBounding`) | DONE (this PR) |
 | Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk | READY after Q214 and Q216a |
 | Q217 | P2.0e4.4: OAR deferred terrain save | DONE (this PR) |
-| Q382 | P2.0e4.4b: wire the terrain check and tick into the frame loop | TODO |
+| Q382 | P2.0e4.4b: wire the terrain check and tick into the frame loop | READY after Q217 |
 | Q218 | P2.0e4.5a: OAR owner and group resolution | DONE (this PR) |
 | Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | READY after Q218 |
 | Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75, Q225 and Q377 |

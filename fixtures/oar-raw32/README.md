@@ -26,7 +26,7 @@ The member's first row holds NaN, positive infinity, negative infinity, a zero w
 
 [terrain-row.bin](terrain-row.bin) is `GetDatabaseBlob` after a fresh default `load oar` of [region.oar](region.oar): the island is written back, the archive is loaded, the patch check runs, and the terrain tick calls `SaveTerrain`. The file is revision 23's gzip heightfield (the revision number is not in the file; the run requires 23). Its cells are [loaded.r32](loaded.r32) rounded to three decimals, away from zero. A tick before that check does not store. A later check and tick do not store again. The scene's region id is not in the blob.
 
-[baked-row.bin](baked-row.bin) is `GetDatabaseBlob` of the baked row stored during that load, before the tick. It is the same rounded heightfield, and on this run the gzip bytes match [terrain-row.bin](terrain-row.bin). The copy's taint flags start clear, and the live map stays tainted so the tick still writes the terrain row.
+[baked-row.bin](baked-row.bin) is `GetDatabaseBlob` of the baked row stored during that load, before the tick. A sentinel baked row is stored just before the load, and the load must replace it. It is the same rounded heightfield, and on this run the gzip bytes match [terrain-row.bin](terrain-row.bin). The copy's taint flags start clear, and the live map stays tainted so the tick still writes the terrain row.
 
 ## Reproduce
 

@@ -264,25 +264,28 @@ Console.WriteLine("load oar matches LoadStream");
 return 0;
 
 /// A default `load oar`, then the patch check and the terrain tick.
+/// A sentinel baked row is stored first. The load must replace it.
 /// `GetDatabaseBlob` of the row `SaveTerrain` stored is `terrain-row.bin`.
 /// The tick before the check does not store. A later check and tick do not
 /// store again.
 static bool StoreLoadedTerrain(Scene scene, ArchiverModule archiver, byte[] initial, string oarPath)
 {
     Restore(scene, initial);
+    UUID region = scene.RegionInfo.RegionID;
+    int sizeX = (int)scene.RegionInfo.RegionSizeX;
+    int sizeY = (int)scene.RegionInfo.RegionSizeY;
+    int sizeZ = (int)scene.RegionInfo.RegionSizeZ;
+    var bakedSentinel = new TerrainData(sizeX, sizeY, sizeZ);
+    scene.SimulationDataService.StoreBakedTerrain(bakedSentinel, region);
     archiver.HandleLoadOarConsoleCommand(
         "RegionArchiverModule",
         new[] { "load", "oar", oarPath });
 
     TerrainData live = scene.Heightmap.GetTerrainData();
-    UUID region = scene.RegionInfo.RegionID;
-    int sizeX = (int)scene.RegionInfo.RegionSizeX;
-    int sizeY = (int)scene.RegionInfo.RegionSizeY;
-    int sizeZ = (int)scene.RegionInfo.RegionSizeZ;
     TerrainData baked = scene.SimulationDataService.LoadBakedTerrain(region, sizeX, sizeY, sizeZ);
-    if (baked is null)
+    if (baked is null || ReferenceEquals(baked, bakedSentinel))
     {
-        Console.WriteLine("load oar did not store a baked terrain row");
+        Console.WriteLine("load oar did not replace the baked terrain row");
         return false;
     }
     baked.GetDatabaseBlob(out int bakedRevision, out Array bakedBlob);
