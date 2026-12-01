@@ -9,9 +9,9 @@
 //! z 40 the linkset is outside the range and the tree is inside. Draw rises
 //! to 512 and the killed groups return. Each viewer then stops flying,
 //! teleports to (20, 20, 30), stands on the ground, and draw drops to 32.
-//! Distances from that stand straddle the 160 m static priority bucket. A
-//! root in a better bucket is sent before an earlier one. The owner finishes
-//! before the observer starts, and the capture keeps each order.
+//! Distances from that stand straddle the 160 m static priority bucket. The
+//! owner finishes before the observer starts, and the capture keeps each
+//! viewer's kill and re-entry order.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
