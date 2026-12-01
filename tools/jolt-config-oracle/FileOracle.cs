@@ -95,6 +95,7 @@ static class FileOracle
             || first.Vehicle != second.Vehicle
             || first.Console != second.Console
             || first.PhysicsEnabled != second.PhysicsEnabled
+            || first.Sculpt != second.Sculpt
             || first.Wire != second.Wire)
             throw new InvalidOperationException(CaseId + " differed between two reads");
         RejectMachinePaths(first.Calls, reference);
@@ -118,6 +119,7 @@ static class FileOracle
         RejectMachinePaths(first.Vehicle, reference);
         RejectMachinePaths(first.Console, reference);
         RejectMachinePaths(first.PhysicsEnabled, reference);
+        RejectMachinePaths(first.Sculpt, reference);
         RejectMachinePaths(first.Wire, reference);
 
         var manifest = new StringBuilder();
@@ -132,6 +134,8 @@ static class FileOracle
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMesh.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs\n");
@@ -166,6 +170,7 @@ static class FileOracle
         manifest.Append("vehicle\n");
         manifest.Append("console\n");
         manifest.Append("physics-enabled\n");
+        manifest.Append("sculpt\n");
 
         string caseDir = Path.Combine(directory, CaseId);
         Directory.CreateDirectory(caseDir);
@@ -225,6 +230,9 @@ static class FileOracle
         string enabledDir = Path.Combine(directory, "physics-enabled");
         Directory.CreateDirectory(enabledDir);
         File.WriteAllText(Path.Combine(enabledDir, "interval.txt"), first.PhysicsEnabled);
+        string sculptDir = Path.Combine(directory, "sculpt");
+        Directory.CreateDirectory(sculptDir);
+        File.WriteAllText(Path.Combine(sculptDir, "vertices.txt"), first.Sculpt);
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
     }
 
@@ -288,10 +296,11 @@ static class FileOracle
         string vehicle = VehicleParamsOracle.Capture();
         string console = ConsoleOracle.Capture();
         string physicsEnabled = PhysicsEnabledOracle.Capture();
+        string sculpt = SculptOracle.Capture();
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, wire.ToString());
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, sculpt, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -799,7 +808,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Wire);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Sculpt, string Wire);
 
     static string AnalyticText(string directory)
     {

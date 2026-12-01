@@ -27,6 +27,10 @@ shear, including that skewed torus with path taper X +100 and Y −100, and writ
 It calls `PrimHullCells.CandidateCellCounts` and the private profile and path
 splits for a box, a cut box, a hollow box, a circle with a square hole and a hollow torus, and writes
 `fixtures/jolt-file/cells`. It does not cook a hull.
+It builds `SculptMap` and `SculptMesh` for an 8×8 plane, that plane inverted and
+mirrored, a 64×64 sphere, a 128×128 torus and a missing image, and writes
+`fixtures/jolt-file/sculpt`. SkiaSharp 4.153.1 samples with nearest filtering.
+Ferroan does not link SkiaSharp. JPEG 2000 is not decoded.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.

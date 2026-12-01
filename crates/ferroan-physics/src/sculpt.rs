@@ -1,0 +1,523 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+// THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs
+//   (constructor 46-129, ToRows 131-161)
+//   Source/OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMesh.cs
+//   (_SculptMesh 275-440, Scale 580-588)
+//   Source/OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs
+//   (empty sculpt data 669-674, type and mirror and invert 709-733)
+//   and the missing-image box
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   (null mesh 1608-1613, box half extents 1223 and 1271-1275)
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The mesher remains available under BSD-3-Clause. The Jolt scene file remains
+// available under MPL-2.0. Both form part of Ferroan's GPL-3.0-or-later work.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: BSD-3-Clause
+
+//! Sampled sculpt vertices. JPEG 2000 stays on P3.10b. Nothing is cooked.
+
+use ferroan_diag::{Kind, PHYSICS_PRIM_POINTS, refuse};
+
+/// `JoltScene.MeshLod`.
+pub const SCULPT_LOD: i32 = 32;
+
+/// Output vertices and triangles share `physics.prim-points`.
+const PRIM_POINTS: usize = 65_536;
+
+/// Source pixels, counted before the scaled copy. A 64×64 map does not scale.
+/// A 128×128 map does. Larger maps are refused before that copy grows.
+const SCULPT_PIXELS: usize = 512 * 512;
+
+const MIRROR_BIT: u8 = 128;
+const INVERT_BIT: u8 = 64;
+
+/// Low three bits of the sculpt type byte, after `Meshmerizer`'s switch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SculptKind {
+    Sphere = 1,
+    Torus = 2,
+    Plane = 3,
+    Cylinder = 4,
+}
+
+/// One decoded sculpt image. `rgb` is `width * height * 3`, row major, no alpha.
+#[derive(Clone, Debug)]
+pub struct SculptImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+/// Physics sculpt: viewer mode is off, so there are no normals or UVs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SculptMesh {
+    pub coords: Vec<[f32; 3]>,
+    pub faces: Vec<[u32; 3]>,
+}
+
+/// `CookPrimShape` half extents when the sculpt image is missing.
+#[must_use]
+pub fn missing_sculpt_box(size: [f32; 3]) -> [f32; 3] {
+    [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5]
+}
+
+/// Map the type byte the way `Meshmerizer` does, then build the mesh.
+pub fn sculpt_from_type_byte(
+    image: &SculptImage,
+    sculpt_type: u8,
+    lod: i32,
+    size: [f32; 3],
+) -> Option<SculptMesh> {
+    let kind = match sculpt_type & 0x07 {
+        1 => SculptKind::Sphere,
+        2 => SculptKind::Torus,
+        4 => SculptKind::Cylinder,
+        _ => SculptKind::Plane,
+    };
+    sculpt_mesh(
+        image,
+        kind,
+        lod,
+        sculpt_type & MIRROR_BIT != 0,
+        sculpt_type & INVERT_BIT != 0,
+        size,
+    )
+}
+
+/// `SculptMap` plus `SculptMesh` at `viewerMode` false, then `Scale`.
+pub fn sculpt_mesh(
+    image: &SculptImage,
+    kind: SculptKind,
+    lod: i32,
+    mirror: bool,
+    invert: bool,
+    size: [f32; 3],
+) -> Option<SculptMesh> {
+    let rows = sample_rows(image, lod, mirror)?;
+    build_mesh(rows, kind, mirror, invert, size)
+}
+
+fn sample_rows(image: &SculptImage, lod: i32, mirror: bool) -> Option<Vec<Vec<[f32; 3]>>> {
+    if lod < 1 || image.width == 0 || image.height == 0 {
+        return None;
+    }
+    let src_w = image.width;
+    let src_h = image.height;
+    let src_pixels = (src_w as usize).checked_mul(src_h as usize)?;
+    if image.rgb.len() != src_pixels.checked_mul(3)? {
+        return None;
+    }
+    if src_pixels > SCULPT_PIXELS {
+        refuse(
+            PHYSICS_PRIM_POINTS,
+            Kind::Hard,
+            SCULPT_PIXELS as u64,
+            src_pixels as u64,
+            "physics.sculpt",
+        );
+        return None;
+    }
+    let lod_u = lod as u32;
+    let num = lod_u.checked_mul(lod_u)?;
+    let small = src_pixels <= num as usize;
+    let mut width = src_w;
+    let mut height = src_h;
+    let mut needs_scaling = false;
+    let cap = num.checked_mul(4)?;
+    loop {
+        let area = width.checked_mul(height)?;
+        if area <= cap {
+            break;
+        }
+        width >>= 1;
+        height >>= 1;
+        needs_scaling = true;
+        if width == 0 || height == 0 {
+            return None;
+        }
+    }
+    let scaled_w = width;
+    let scaled_h = height;
+    if width.checked_mul(height)? > num {
+        width >>= 1;
+        height >>= 1;
+        if width == 0 || height == 0 {
+            return None;
+        }
+    }
+    let bitmap = if needs_scaling {
+        nearest(&image.rgb, src_w, src_h, scaled_w, scaled_h)?
+    } else {
+        image.rgb.clone()
+    };
+    let bitmap_w = if needs_scaling { scaled_w } else { src_w };
+    let bitmap_h = if needs_scaling { scaled_h } else { src_h };
+    let samples_x = width + 1;
+    let samples_y = height + 1;
+    let mut red = Vec::new();
+    let mut green = Vec::new();
+    let mut blue = Vec::new();
+    let count = (samples_x as usize).checked_mul(samples_y as usize)?;
+    red.try_reserve(count).ok()?;
+    green.try_reserve(count).ok()?;
+    blue.try_reserve(count).ok()?;
+    for y in 0..samples_y {
+        for x in 0..samples_x {
+            let (px, py) = if small {
+                (
+                    if x < width { x } else { x - 1 },
+                    if y < height { y } else { y - 1 },
+                )
+            } else {
+                (
+                    if x < width { x * 2 } else { x * 2 - 1 },
+                    if y < height { y * 2 } else { y * 2 - 1 },
+                )
+            };
+            if px >= bitmap_w || py >= bitmap_h {
+                return None;
+            }
+            let index = (py as usize * bitmap_w as usize + px as usize) * 3;
+            red.push(bitmap[index]);
+            green.push(bitmap[index + 1]);
+            blue.push(bitmap[index + 2]);
+        }
+    }
+    let pix_scale = 1.0_f32 / 255.0;
+    let mut rows = Vec::with_capacity(samples_y as usize);
+    let mut ndx = 0;
+    for _row in 0..samples_y {
+        let mut row = Vec::with_capacity(samples_x as usize);
+        for _col in 0..samples_x {
+            let x = f32::from(red[ndx]) * pix_scale - 0.5;
+            let y = f32::from(green[ndx]) * pix_scale - 0.5;
+            let z = f32::from(blue[ndx]) * pix_scale - 0.5;
+            let x = if mirror { -x } else { x };
+            row.push([x, y, z]);
+            ndx += 1;
+        }
+        rows.push(row);
+    }
+    Some(rows)
+}
+
+/// `SKSamplingOptions.Default` at SkiaSharp 4.153.1 is nearest, no mipmap.
+fn nearest(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
+    if dst_w == 0 || dst_h == 0 {
+        return None;
+    }
+    let mut out = Vec::new();
+    let count = (dst_w as usize)
+        .checked_mul(dst_h as usize)?
+        .checked_mul(3)?;
+    out.try_reserve(count).ok()?;
+    for y in 0..dst_h {
+        for x in 0..dst_w {
+            let sx = x * src_w / dst_w;
+            let sy = y * src_h / dst_h;
+            if sx >= src_w || sy >= src_h {
+                return None;
+            }
+            let index = (sy as usize * src_w as usize + sx as usize) * 3;
+            out.extend_from_slice(&src[index..index + 3]);
+        }
+    }
+    Some(out)
+}
+
+fn build_mesh(
+    mut rows: Vec<Vec<[f32; 3]>>,
+    kind: SculptKind,
+    mirror: bool,
+    mut invert: bool,
+    size: [f32; 3],
+) -> Option<SculptMesh> {
+    if rows.is_empty() || rows[0].is_empty() {
+        return None;
+    }
+    if mirror {
+        invert = !invert;
+    }
+    if kind != SculptKind::Plane {
+        if rows.len().is_multiple_of(2) {
+            for row in &mut rows {
+                let first = *row.first()?;
+                row.push(first);
+            }
+        } else {
+            for row in &mut rows {
+                let last = *row.last()?;
+                *row.first_mut()? = last;
+            }
+        }
+    }
+    let width = rows[0].len();
+    let top = *rows.first()?.get(width / 2)?;
+    let bottom = *rows.last()?.get(width / 2)?;
+    if kind == SculptKind::Sphere {
+        if rows.len().is_multiple_of(2) {
+            let count = rows[0].len();
+            rows.insert(0, vec![top; count]);
+            rows.push(vec![bottom; count]);
+        } else {
+            let count = rows[0].len();
+            let last = rows.len() - 1;
+            for i in 0..count {
+                rows[0][i] = top;
+                rows[last][i] = bottom;
+            }
+        }
+    }
+    if kind == SculptKind::Torus {
+        let first = rows.first()?.clone();
+        rows.push(first);
+    }
+    let coords_down = rows.len();
+    let coords_across = rows[0].len();
+    if coords_down < 2 || coords_across < 2 {
+        return None;
+    }
+    let coord_count = coords_down.checked_mul(coords_across)?;
+    let face_count = (coords_down - 1)
+        .checked_mul(coords_across - 1)?
+        .checked_mul(2)?;
+    let total = coord_count.checked_add(face_count)?;
+    if total > PRIM_POINTS {
+        refuse(
+            PHYSICS_PRIM_POINTS,
+            Kind::Hard,
+            PRIM_POINTS as u64,
+            u64::try_from(total).unwrap_or(u64::MAX),
+            "physics.sculpt",
+        );
+        return None;
+    }
+    let mut coords = Vec::with_capacity(coord_count);
+    let mut faces = Vec::with_capacity(face_count);
+    for (image_y, row) in rows.iter().enumerate() {
+        for (image_x, point) in row.iter().enumerate() {
+            let p4 = image_y * coords_across + image_x;
+            coords.push(*point);
+            if image_y > 0 && image_x > 0 {
+                let p3 = p4 - 1;
+                let p2 = p4 - coords_across;
+                let p1 = p3 - coords_across;
+                if invert {
+                    faces.push([p1 as u32, p4 as u32, p3 as u32]);
+                    faces.push([p1 as u32, p2 as u32, p4 as u32]);
+                } else {
+                    faces.push([p1 as u32, p3 as u32, p4 as u32]);
+                    faces.push([p1 as u32, p4 as u32, p2 as u32]);
+                }
+            }
+        }
+    }
+    for coord in &mut coords {
+        coord[0] *= size[0];
+        coord[1] *= size[1];
+        coord[2] *= size[2];
+    }
+    Some(SculptMesh { coords, faces })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        SCULPT_LOD, SculptImage, SculptKind, missing_sculpt_box, sculpt_from_type_byte, sculpt_mesh,
+    };
+
+    fn image(width: u32, height: u32) -> SculptImage {
+        let mut rgb = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                rgb.push(((x.wrapping_mul(17) + y.wrapping_mul(3)) & 255) as u8);
+                rgb.push(((y.wrapping_mul(13) + 40) & 255) as u8);
+                rgb.push(((x.wrapping_mul(5) + y.wrapping_mul(7) + 9) & 255) as u8);
+            }
+        }
+        SculptImage { width, height, rgb }
+    }
+
+    #[test]
+    fn a_source_past_the_pixel_cap_is_refused() {
+        let image = SculptImage {
+            width: 513,
+            height: 513,
+            rgb: vec![0; 513 * 513 * 3],
+        };
+        assert!(
+            sculpt_mesh(&image, SculptKind::Plane, 32, false, false, [1.0, 1.0, 1.0]).is_none()
+        );
+    }
+
+    #[test]
+    fn a_missing_image_is_the_half_extent_box() {
+        let half = missing_sculpt_box([2.0, 3.0, 4.0]);
+        assert_eq!(half[0].to_bits(), 0x3F800000);
+        assert_eq!(half[1].to_bits(), 0x3FC00000);
+        assert_eq!(half[2].to_bits(), 0x40000000);
+    }
+
+    #[test]
+    fn sculpt_vertices_match_the_pinned_maps() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-file/sculpt/vertices.txt");
+        let text = std::fs::read_to_string(&path).expect("sculpt fixture");
+        assert!(text.contains("filter nearest\n"));
+        assert!(text.contains("mipmap none\n"));
+        assert!(text.contains("cubic false\n"));
+        let mut cases = text.split("case ").skip(1);
+        let mut seen = 0;
+        for case in &mut cases {
+            seen += 1;
+            let mut lines = case.lines();
+            let name = lines.next().expect("name");
+            if name == "missing" {
+                assert_eq!(lines.next(), Some("mesh null"));
+                assert_eq!(lines.next(), Some("kind bbox(fallback)"));
+                let half = lines.next().expect("half");
+                let words: Vec<&str> = half.split_whitespace().collect();
+                assert_eq!(words[0], "half");
+                let got = missing_sculpt_box([2.0, 3.0, 4.0]);
+                assert_eq!(format!("{:08X}", got[0].to_bits()), words[1]);
+                assert_eq!(format!("{:08X}", got[1].to_bits()), words[2]);
+                assert_eq!(format!("{:08X}", got[2].to_bits()), words[3]);
+                continue;
+            }
+            let width = value(lines.next().expect("width"), "width");
+            let height = value(lines.next().expect("height"), "height");
+            let kind = match lines.next().expect("kind") {
+                "kind plane" => SculptKind::Plane,
+                "kind sphere" => SculptKind::Sphere,
+                "kind torus" => SculptKind::Torus,
+                "kind cylinder" => SculptKind::Cylinder,
+                other => panic!("kind {other}"),
+            };
+            let mirror = lines.next() == Some("mirror true");
+            let invert = lines.next() == Some("invert true");
+            let vertex_count = value(lines.next().expect("verts"), "vertex_count");
+            let face_count = value(lines.next().expect("faces"), "face_count");
+            let first = bits3(lines.next().expect("first"), "first");
+            let edge_line = lines.next().expect("edge");
+            let mut edge_words = edge_line.split_whitespace();
+            assert_eq!(edge_words.next(), Some("edge"));
+            let edge_index: usize = edge_words
+                .next()
+                .expect("index")
+                .parse()
+                .expect("edge index");
+            let edge = [
+                u32::from_str_radix(edge_words.next().expect("x"), 16).expect("x"),
+                u32::from_str_radix(edge_words.next().expect("y"), 16).expect("y"),
+                u32::from_str_radix(edge_words.next().expect("z"), 16).expect("z"),
+            ];
+            let edge_prev = bits3(lines.next().expect("edge_prev"), "edge_prev");
+            let face = lines.next().expect("face");
+            let face_words: Vec<&str> = face.split_whitespace().collect();
+            assert_eq!(face_words[0], "face");
+            let want_face = [
+                face_words[1].parse::<u32>().expect("v1"),
+                face_words[2].parse::<u32>().expect("v2"),
+                face_words[3].parse::<u32>().expect("v3"),
+            ];
+            let digest = lines
+                .next()
+                .expect("digest")
+                .strip_prefix("digest ")
+                .expect("digest");
+            let mesh = sculpt_from_type_byte(
+                &image(width, height),
+                type_byte(kind, mirror, invert),
+                SCULPT_LOD,
+                [2.0, 3.0, 4.0],
+            )
+            .expect(name);
+            assert_eq!(mesh.coords.len(), vertex_count as usize, "{name}");
+            assert_eq!(mesh.faces.len(), face_count as usize, "{name}");
+            assert_eq!(mesh.coords[0].map(f32::to_bits), first, "{name}");
+            assert_eq!(
+                mesh.coords[edge_index].map(f32::to_bits),
+                edge,
+                "{name} edge"
+            );
+            assert_eq!(
+                mesh.coords[edge_index - 1].map(f32::to_bits),
+                edge_prev,
+                "{name} edge_prev"
+            );
+            assert_eq!(mesh.faces[0], want_face, "{name}");
+            assert_eq!(digest_mesh(&mesh), digest, "{name}");
+        }
+        assert_eq!(seen, 6);
+    }
+
+    fn type_byte(kind: SculptKind, mirror: bool, invert: bool) -> u8 {
+        let mut byte = kind as u8;
+        if mirror {
+            byte |= super::MIRROR_BIT;
+        }
+        if invert {
+            byte |= super::INVERT_BIT;
+        }
+        byte
+    }
+
+    fn value(line: &str, key: &str) -> u32 {
+        line.strip_prefix(key)
+            .expect(key)
+            .trim()
+            .parse()
+            .expect(key)
+    }
+
+    fn bits3(line: &str, key: &str) -> [u32; 3] {
+        let rest = line.strip_prefix(key).expect(key);
+        let mut words = rest.split_whitespace();
+        [
+            u32::from_str_radix(words.next().expect("x"), 16).expect("x"),
+            u32::from_str_radix(words.next().expect("y"), 16).expect("y"),
+            u32::from_str_radix(words.next().expect("z"), 16).expect("z"),
+        ]
+    }
+
+    fn digest_mesh(mesh: &super::SculptMesh) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for coord in &mesh.coords {
+            for value in coord {
+                hasher.update(value.to_le_bytes());
+            }
+        }
+        for face in &mesh.faces {
+            for index in face {
+                hasher.update(index.to_le_bytes());
+            }
+        }
+        format!("{:X}", hasher.finalize())
+    }
+}

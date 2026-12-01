@@ -40,6 +40,9 @@
 //! square hole, a square with a circular hole, and a hollow torus. P3.70 sweeps path scale, shear, twist,
 //! taper, skew, radius offset and revolutions on that same extrusion.
 //! Vertices and triangles stop at `physics.prim-points`.
+//! P3.10a samples a sculpt map: an asymmetric image, a 64×64 stride, a map that
+//! must resize, poles, mirror, invert and the repeated edge pixel. A missing
+//! image stays a box. JPEG 2000 is P3.10b. Nothing is cooked.
 //! P3.9 splits a swept profile into candidate sectors and spans, including a
 //! circle with a square hole. A fine
 //! split past 64 cells is coarsened. Materialising a split past
@@ -83,6 +86,7 @@ mod mesh;
 mod native;
 mod physics_enabled;
 mod prim_rings;
+mod sculpt;
 mod substep;
 mod terrain;
 mod thread;
@@ -143,6 +147,10 @@ pub use physics_enabled::{
 };
 pub use prim_rings::{
     CircularPrim, CutBox, PrimRings, StraightPrim, circular_rings, cut_box_rings, straight_rings,
+};
+pub use sculpt::{
+    SCULPT_LOD, SculptImage, SculptKind, SculptMesh, missing_sculpt_box, sculpt_from_type_byte,
+    sculpt_mesh,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::{TerrainOwner, pad_heightfield};

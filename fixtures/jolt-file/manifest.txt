@@ -9,6 +9,8 @@ compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
+compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs
+compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMesh.cs
 compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs
 compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs
@@ -43,3 +45,4 @@ crossing
 vehicle
 console
 physics-enabled
+sculpt
