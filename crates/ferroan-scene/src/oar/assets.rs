@@ -126,7 +126,7 @@ pub trait AssetExistence {
 
 /// `loadNeededAssets` over an already collected list, flushed every 32 files.
 pub async fn load_asset_files<E, L>(
-    files: &[AssetMember],
+    files: &mut [AssetMember],
     options: &AssetOptions,
     exist: &mut E,
     resolver: &mut OwnerResolver<L>,
@@ -139,7 +139,7 @@ where
     let mut start = 0;
     while start < files.len() {
         let end = (start + BATCH).min(files.len());
-        load_needed(&files[start..end], options, exist, resolver, &mut load).await;
+        load_needed(&mut files[start..end], options, exist, resolver, &mut load).await;
         start = end;
     }
     load
@@ -162,7 +162,7 @@ where
     L: OwnerLookups,
 {
     let skip = options.skip_assets && !options.force_cache;
-    let report = load_oar_with(
+    let mut report = load_oar_with(
         root,
         scenes,
         bytes,
@@ -181,14 +181,14 @@ where
         };
     }
     let mut files = Vec::new();
-    for entry in &report.entries {
+    for entry in &mut report.entries {
         if entry.use_entry
             && entry.kind != TYPE_DIRECTORY
             && entry.relative.starts_with(ASSETS_PATH)
         {
             files.push(AssetMember {
                 path: entry.relative.clone(),
-                data: entry.body.clone(),
+                data: std::mem::take(&mut entry.body),
             });
         }
     }
@@ -197,7 +197,7 @@ where
     } else {
         files.len()
     };
-    let mut load = load_asset_files(&files[..end], options, exist, resolver).await;
+    let mut load = load_asset_files(&mut files[..end], options, exist, resolver).await;
     load.error = report.error;
     load
 }
@@ -231,7 +231,7 @@ struct Parsed {
 }
 
 async fn load_needed<E, L>(
-    files: &[AssetMember],
+    files: &mut [AssetMember],
     options: &AssetOptions,
     exist: &mut E,
     resolver: &mut OwnerResolver<L>,
@@ -241,17 +241,18 @@ async fn load_needed<E, L>(
     L: OwnerLookups,
 {
     load.batches.push(files.len());
-    let mut valid: Vec<(&AssetMember, Parsed)> = Vec::new();
-    for file in files {
+    let mut valid: Vec<(usize, Parsed)> = Vec::new();
+    for (index, file) in files.iter().enumerate() {
         match classify(&file.path) {
-            Some(parsed) => valid.push((file, parsed)),
+            Some(parsed) => valid.push((index, parsed)),
             None => add_count(&mut load.failed, 1),
         }
     }
     let direct = options.force_cache && options.cache_available;
     if direct {
-        for (file, parsed) in valid {
-            if store_one(resolver, &parsed, &file.data, true, load).await {
+        for (index, parsed) in valid {
+            let data = std::mem::take(&mut files[index].data);
+            if store_one(resolver, &parsed, data, true, load).await {
                 add_count(&mut load.successful, 1);
             } else {
                 add_count(&mut load.failed, 1);
@@ -272,13 +273,16 @@ async fn load_needed<E, L>(
         add_count(&mut load.failed, valid.len());
         return;
     }
-    for ((file, parsed), exists) in valid.into_iter().zip(flags) {
+    for ((index, parsed), exists) in valid.into_iter().zip(flags) {
         if exists {
             add_count(&mut load.skipped, 1);
-        } else if store_one(resolver, &parsed, &file.data, false, load).await {
-            add_count(&mut load.successful, 1);
         } else {
-            add_count(&mut load.failed, 1);
+            let data = std::mem::take(&mut files[index].data);
+            if store_one(resolver, &parsed, data, false, load).await {
+                add_count(&mut load.successful, 1);
+            } else {
+                add_count(&mut load.failed, 1);
+            }
         }
     }
 }
@@ -286,17 +290,17 @@ async fn load_needed<E, L>(
 async fn store_one<L: OwnerLookups>(
     resolver: &mut OwnerResolver<L>,
     parsed: &Parsed,
-    data: &[u8],
+    data: Vec<u8>,
     cache: bool,
     load: &mut AssetLoad,
 ) -> bool {
     let stored = if parsed.type_code == OBJECT_TYPE {
-        match rewrite_object_asset(resolver, data).await {
+        match rewrite_object_asset(resolver, &data).await {
             Some(rewritten) => rewritten,
             None => return false,
         }
     } else {
-        data.to_vec()
+        data
     };
     load.stored.push(StoredAsset {
         id: parsed.id,
@@ -357,8 +361,9 @@ fn asset_type(extension: &str) -> Option<i8> {
     })
 }
 
-/// `UUID.TryParse`: at least 32 UTF-16 units after leading spaces. A hyphen
-/// at unit 8 selects the 36-unit form and requires hyphens at 13, 18 and 23.
+/// `UUID.TryParse`: skip leading spaces. A hyphen at unit 8 selects the
+/// 36-unit form and requires hyphens at 13, 18 and 23. Every unit after that
+/// form must be a space (`UUID.cs` `while (--len > 35)` / `> 31`).
 fn try_parse_asset_id(text: &str) -> Option<Uuid> {
     let units: Vec<u16> = text.encode_utf16().collect();
     if units.len() < 32 {
@@ -373,6 +378,13 @@ fn try_parse_asset_id(text: &str) -> Option<Uuid> {
         return None;
     }
     let hyphen = rest[8] == u16::from(b'-');
+    let length = if hyphen { 36 } else { 32 };
+    if rest.len() < length {
+        return None;
+    }
+    if rest[length..].iter().any(|unit| *unit != u16::from(b' ')) {
+        return None;
+    }
     if hyphen
         && (rest.get(13) != Some(&u16::from(b'-'))
             || rest.get(18) != Some(&u16::from(b'-'))
@@ -380,7 +392,6 @@ fn try_parse_asset_id(text: &str) -> Option<Uuid> {
     {
         return None;
     }
-    let length = if hyphen { 36 } else { 32 };
     let digits = String::from_utf16(rest.get(..length)?).ok()?;
     if !digits
         .bytes()
@@ -391,13 +402,10 @@ fn try_parse_asset_id(text: &str) -> Option<Uuid> {
     Uuid::try_parse(&digits).ok()
 }
 
-/// `Utils.BytesToString`: UTF-8, stopping at the first NUL.
+/// `Utils.BytesToString`: UTF-8, dropping one trailing NUL. An embedded NUL stays.
 fn bytes_to_string(data: &[u8]) -> String {
-    let end = data
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(data.len());
-    String::from_utf8_lossy(&data[..end]).into_owned()
+    let data = data.strip_suffix(&[0]).unwrap_or(data);
+    String::from_utf8_lossy(data).into_owned()
 }
 
 /// `Utils.StringToBytes`: empty stays empty. Any other string is UTF-8 plus a NUL.
@@ -512,16 +520,24 @@ mod tests {
         assert!(modes.contains(&"existence-reply"), "{modes:?}");
         for case in cases {
             let name = case["name"].as_str().unwrap();
-            let files: Vec<AssetMember> = case["files"]
+            let mut files: Vec<AssetMember> = case["files"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .map(|file| AssetMember {
                     path: file["path"].as_str().unwrap().to_string(),
-                    data: if file["object"].as_bool().unwrap() {
-                        object_xml.as_bytes().to_vec()
-                    } else {
-                        file["text"].as_str().unwrap().as_bytes().to_vec()
+                    data: {
+                        let mut data = if file["object"].as_bool().unwrap() {
+                            object_xml.as_bytes().to_vec()
+                        } else {
+                            file["text"].as_str().unwrap().as_bytes().to_vec()
+                        };
+                        if let Some(suffix) = file.get("suffix").and_then(Value::as_array) {
+                            for byte in suffix {
+                                data.push(u8::try_from(byte.as_u64().unwrap()).unwrap());
+                            }
+                        }
+                        data
                     },
                 })
                 .collect();
@@ -549,7 +565,7 @@ mod tests {
                 force_cache: case["forceCache"].as_bool().unwrap(),
                 cache_available: case["cacheAvailable"].as_bool().unwrap(),
             };
-            let load = load_asset_files(&files, &options, &mut exist, &mut resolver).await;
+            let load = load_asset_files(&mut files, &options, &mut exist, &mut resolver).await;
             assert!(load.error.is_none(), "{name}");
             assert_eq!(
                 load.successful as i64,

@@ -257,6 +257,7 @@ where
     K: FnMut(&str, &str, i32, &str, bool) -> bool,
 {
     let mut entries = Vec::new();
+    let mut asset_bytes = 0u64;
     loop {
         let member = match session.next_member() {
             Ok(Some(member)) => member,
@@ -282,6 +283,11 @@ where
         }
         let (use_entry, scene_id, relative) = state.region_from_path(&member.path);
         let body = if keep(&member.path, member.kind, member.size, &relative, use_entry) {
+            if relative.starts_with("assets/")
+                && let Err(error) = tar::asset_bytes(&mut asset_bytes, member.size)
+            {
+                return (entries, Some(error));
+            }
             if let Err(error) = tar::kept_limit(&relative, member.size) {
                 return (entries, Some(error));
             }

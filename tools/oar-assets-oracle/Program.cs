@@ -56,6 +56,9 @@ static class Program
                     [], Pair(), objectXml, emptyArchive),
                 Observe("broken-object", "existence-reply", false, false, "missing",
                     [], [Named("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7_object.xml", "<not-xml")], objectXml, emptyArchive),
+                Observe("trailing-nul", "existence-reply", false, false, "missing",
+                    [], [new InputFile("assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9_object.xml", "", true, [0, 0])],
+                    objectXml, emptyArchive),
                 Observe("empty-coalesced", "existence-reply", false, false, "missing",
                     [], [Named("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8_object.xml", "<CoalescedObject></CoalescedObject>")],
                     objectXml, emptyArchive),
@@ -103,9 +106,10 @@ static class Program
         return 0;
     }
 
-    sealed record InputFile(string Path, string Text, bool Object);
+    sealed record InputFile(string Path, string Text, bool Object, byte[] Suffix);
 
-    static InputFile Named(string name, string text) => new("assets/" + name, text, false);
+    static InputFile Named(string name, string text) =>
+        new("assets/" + name, text, false, Array.Empty<byte>());
 
     static InputFile[] MixedFiles() =>
     [
@@ -114,7 +118,8 @@ static class Program
         Named("abc_texture.jp2", "short"),
         Named("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4_unknown.bin", "nope"),
         Named("zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzz5_texture.jp2", "bad-id"),
-        new("assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6_object.xml", "", true),
+        new("assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6_object.xml", "", true, Array.Empty<byte>()),
+        Named("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1x_texture.jp2", "trailing-unit"),
     ];
 
     static InputFile[] Pair() =>
@@ -202,7 +207,13 @@ static class Program
             cacheAvailable = cache,
             reply,
             scripted,
-            files = files.Select(file => new { path = file.Path, text = file.Text, @object = file.Object }).ToArray(),
+            files = files.Select(file => new
+            {
+                path = file.Path,
+                text = file.Text,
+                @object = file.Object,
+                suffix = file.Suffix.Select(b => (int)b).ToArray(),
+            }).ToArray(),
             successful,
             failed,
             skipped,
@@ -241,6 +252,13 @@ static class Program
         foreach (InputFile file in files)
         {
             byte[] data = file.Object ? Encoding.UTF8.GetBytes(objectXml) : Encoding.UTF8.GetBytes(file.Text);
+            if (file.Suffix.Length > 0)
+            {
+                byte[] with = new byte[data.Length + file.Suffix.Length];
+                Buffer.BlockCopy(data, 0, with, 0, data.Length);
+                Buffer.BlockCopy(file.Suffix, 0, with, data.Length, file.Suffix.Length);
+                data = with;
+            }
             object slot = Activator.CreateInstance(infoType);
             pathField.SetValue(slot, file.Path);
             dataField.SetValue(slot, data);

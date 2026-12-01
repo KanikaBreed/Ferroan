@@ -8,3 +8,5 @@ The program calls `ArchiveReadRequest.loadNeededAssets` (the private method) in 
 - `forced-cache` uploads every parsed asset and then caches it. `AssetsExist` is not called.
 
 An object asset goes through `TryUploadAsset`, which rewrites it with `ModifySerializedObject` and `ModifySceneObject`. No account or group is present, so the stranger owner becomes the estate owner and the group becomes the zero id. The stored bytes are what Pin9's original-XML writer emits after that rewrite.
+
+`trailing-unit` is a dashed id with one extra non-space unit. `UUID.TryParse` rejects it, so it is a failed restore and is not passed to `AssetsExist`. `trailing-nul` is an object asset whose bytes are the original XML plus two NULs. `Utils.BytesToString` drops one trailing NUL. Pin9 still parses the document and stores the rewritten object, the same bytes as the clean object.

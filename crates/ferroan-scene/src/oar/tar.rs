@@ -37,14 +37,14 @@
 //! GNU long-name header's following header is not tested for a zero block or
 //! an empty read. A negative size throws and aborts. A member above
 //! `oar.member-bytes` is refused before its body, whether the caller keeps or
-//! skips it. A kept member can also hit a path-class cap. There is no
-//! archive-wide decompressed total. Each bound is one row in `docs/LIMITS.md`.
+//! skips it. A kept member can also hit a path-class cap. Kept `assets/`
+//! members share `oar.asset-bytes`. Each bound is one row in `docs/LIMITS.md`.
 
 use std::io::Read;
 
 use ferroan_diag::{
-    Kind, OAR_CONTROL_BYTES, OAR_LANDDATA_BYTES, OAR_MEMBER_BYTES, OAR_MEMBERS, OAR_OBJECT_BYTES,
-    OAR_PATH_BYTES, OAR_SETTINGS_BYTES, OAR_TERRAIN_BYTES,
+    Kind, OAR_ASSET_BYTES, OAR_CONTROL_BYTES, OAR_LANDDATA_BYTES, OAR_MEMBER_BYTES, OAR_MEMBERS,
+    OAR_OBJECT_BYTES, OAR_PATH_BYTES, OAR_SETTINGS_BYTES, OAR_TERRAIN_BYTES,
 };
 
 pub(super) const TYPE_UNKNOWN: &str = "TYPE_UNKNOWN";
@@ -82,6 +82,9 @@ pub(super) const MAX_TERRAIN_BYTES: u64 = 128 * 1024 * 1024;
 pub(super) const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
 /// Kept `landdata/` member.
 pub(super) const MAX_LANDDATA_BYTES: u64 = 32 * 1024 * 1024;
+/// Kept `assets/` members, added together. Pin9 stores one batch and drops
+/// the body. This stops a multi-gigabyte archive from being retained whole.
+pub(super) const MAX_ASSET_BYTES: u64 = 1024 * 1024 * 1024;
 /// 1024 bytes after the ASCII replacement Pin8 applies to a path.
 const MAX_PATH_BYTES: u64 = 1024;
 
@@ -243,6 +246,20 @@ impl<R: Read> Session<R> {
     fn read_chunk(&mut self, buf: &mut [u8]) -> Result<usize, String> {
         self.reader.read(buf).map_err(|error| error.to_string())
     }
+}
+
+/// A kept `assets/` member whose declared size would pass `oar.asset-bytes`.
+/// A negative size is left for the read.
+pub(super) fn asset_bytes(total: &mut u64, size: i32) -> Result<(), String> {
+    if size < 0 {
+        return Ok(());
+    }
+    let next = total.saturating_add(u64::from(size as u32));
+    if next > MAX_ASSET_BYTES {
+        return Err(refuse(OAR_ASSET_BYTES, MAX_ASSET_BYTES, next));
+    }
+    *total = next;
+    Ok(())
 }
 
 /// Refuse a declaration above `oar.member-bytes` before the body is read.
@@ -537,6 +554,21 @@ mod tests {
             assert!(error.contains(id), "{path}: {error}");
             assert_eq!(hits(id), before + 1, "{path}");
         }
+    }
+
+    #[test]
+    fn kept_asset_bytes_stop_at_one_gib() {
+        let _guard = LIMIT_TEST.lock().unwrap();
+        let mut total = MAX_ASSET_BYTES - 10;
+        assert!(asset_bytes(&mut total, -1).is_ok());
+        assert_eq!(total, MAX_ASSET_BYTES - 10);
+        assert!(asset_bytes(&mut total, 10).is_ok());
+        assert_eq!(total, MAX_ASSET_BYTES);
+        let before = hits(OAR_ASSET_BYTES);
+        let error = asset_bytes(&mut total, 1).unwrap_err();
+        assert!(error.contains(OAR_ASSET_BYTES), "{error}");
+        assert_eq!(total, MAX_ASSET_BYTES);
+        assert_eq!(hits(OAR_ASSET_BYTES), before + 1);
     }
 
     struct Repeat {

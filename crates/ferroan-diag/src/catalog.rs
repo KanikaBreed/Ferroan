@@ -46,6 +46,7 @@ pub const LIBRARY_FILE_BYTES: &str = "library.file-bytes";
 pub const LIBRARY_TOTAL_BYTES: &str = "library.total-bytes";
 pub const OAR_MEMBERS: &str = "oar.members";
 pub const OAR_MEMBER_BYTES: &str = "oar.member-bytes";
+pub const OAR_ASSET_BYTES: &str = "oar.asset-bytes";
 pub const OAR_PATH_BYTES: &str = "oar.path-bytes";
 pub const OAR_CONTROL_BYTES: &str = "oar.control-bytes";
 pub const OAR_OBJECT_BYTES: &str = "oar.object-bytes";
