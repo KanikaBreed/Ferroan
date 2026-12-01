@@ -835,6 +835,7 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "edit-linkset",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -869,6 +870,7 @@ mod tests {
                         | "rez-prim"
                         | "rez-ray"
                         | "edit-transform"
+                        | "edit-linkset"
                 )
             );
             assert!(run(&["run", scenario, "grid", "--physics", "basicphysics"]).basic_physics);
@@ -1084,6 +1086,7 @@ mod tests {
             "rez-prim",
             "rez-ray",
             "edit-transform",
+            "edit-linkset",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -1155,6 +1158,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "edit-linkset"
         ) && region
             && !grid
         {
@@ -1221,6 +1225,7 @@ mod tests {
                 | "rez-prim"
                 | "rez-ray"
                 | "edit-transform"
+                | "edit-linkset"
         ) && !region))
             && (!grid || region || !physics)
         {

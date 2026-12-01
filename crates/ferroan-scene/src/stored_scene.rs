@@ -235,12 +235,14 @@ enum EditBack {
 }
 
 impl EditBack {
+    /// `doChangeObject` and `ScheduleTerseUpdate` read `IsAttachment`
+    /// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331, 6056;
+    /// `SceneObjectPart.cs` 3457–3463). ObjectAdd and a restored group never
+    /// set it. `IsAttachmentCheckFull` stays the physics-size test.
     fn attachment(&self) -> bool {
-        let part = match self {
-            Self::Runtime { part, .. } => part,
-            Self::Stored { parts, .. } => &parts[0],
-        };
-        part.shape.pcode == 9 && part.shape.state != 0
+        match self {
+            Self::Runtime { .. } | Self::Stored { .. } => false,
+        }
     }
 
     fn root_local(&self) -> u32 {

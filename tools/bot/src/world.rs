@@ -45,6 +45,12 @@ pub const UPDATE_POSITION: u8 = 1;
 pub const UPDATE_ROTATION: u8 = 2;
 /// `MultipleObjectUpdate` scale.
 pub const UPDATE_SCALE: u8 = 4;
+/// Group position. `ObjectChangeType.groupP`.
+pub const UPDATE_GROUP_POSITION: u8 = 9;
+/// Group rotation. The twelve data bytes are packed X, Y and Z.
+pub const UPDATE_GROUP_ROTATION: u8 = 0x0A;
+/// Uniform group scale. `ObjectChangeType.groupUS`.
+pub const UPDATE_GROUP_SCALE: u8 = 0x1C;
 /// `DeRezAction.Delete`. The region does not handle `ObjectDelete`.
 const DEREZ_DELETE: u8 = 6;
 const CHAT_BYTES: usize = 1023;
