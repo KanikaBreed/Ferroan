@@ -154,6 +154,32 @@ pub fn scales(writing: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Record `RegionLoaded`'s parse of a few stored documents. The cell is not rewritten.
+pub fn environment_apply() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pin = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(json) = oracle_stdout(&dll, &["environment-apply", &pin]) else {
+        return ExitCode::FAILURE;
+    };
+    let path = root.join("fixtures/regionstore/environment-apply.json");
+    if let Err(error) = fs::write(&path, json) {
+        eprintln!("{LABEL}: could not write {}: {error}", path.display());
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: wrote {}", path.display());
+    ExitCode::SUCCESS
+}
+
 /// Regenerate the SQLite parcel load from the same schema and seed as the Rust test.
 pub fn parcels() -> ExitCode {
     let root = crate::repo_root();

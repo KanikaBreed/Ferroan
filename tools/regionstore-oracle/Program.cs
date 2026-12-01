@@ -48,7 +48,7 @@ const string RewriteChild = "88888888-8888-8888-8888-888888888882";
 
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
+    Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
     return 2;
 }
 
@@ -121,6 +121,15 @@ try
         case "environment-text" when args.Length == 2:
             WriteEnvironment(args[1], null, SampleEnvironment());
             return 0;
+        case "environment-apply" when args.Length == 2:
+            EnvironmentApply(args[1]);
+            return 0;
+        case "reopen-seed" when args.Length == 4:
+            ReopenSeed(args[1], args[2], args[3]);
+            return 0;
+        case "reopen-load" when args.Length == 5:
+            ReopenLoad(args[1], args[2], args[3], args[4]);
+            return 0;
         case "environment-load" when args.Length == 4:
             EnvironmentLoad(new SQLiteSimulationData(), "Data Source=" + Path.GetFullPath(args[1]) + ";Version=3;", args[2], args[3]);
             return 0;
@@ -152,7 +161,7 @@ try
             ScaleProbe.Run(args[1]);
             return 0;
         default:
-            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
+            Console.Error.WriteLine("usage: regionstore-oracle seed <db> | prim-seed <db> <region-uuid> <owner-uuid> | prim-load-seed <db> <region-uuid> <owner-uuid> | load <db> <region-uuid> <pin> | bulk <db> <region-uuid> <count> | mysql-seed <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-seed <ado> | postgres-load <ado> <region-uuid> <pin> | settings-seed <db> | settings-load <db> <region-uuid> <pin> | serialize <db> <region-uuid> <pin> | read <xml-json> <pin> | coalesced <xml-dump> <pin> | probe <probe-json> <pin> | parcels <scratch-db> <seed-sql> <region-uuid> <pin> | terrain-load <db> <region-uuid> <pin> | mysql-terrain-load <ado> <region-uuid> <pin> | postgres-terrain-load <ado> <region-uuid> <pin> | mysql-terrain-seed <ado> <region-uuid> | postgres-terrain-seed <ado> <region-uuid> | environment-text <pin> | environment-apply <pin> | reopen-seed <mysql|postgres> <ado> <region> | reopen-load <mysql|postgres> <ado> <region> <pin> | environment-load <db> <region-uuid> <pin> | environment-store <db> <region-uuid> <pin> | environment-remove <db> <region-uuid> <pin> | mysql-environment-load <ado> <region-uuid> <pin> | mysql-environment-store <ado> <region-uuid> <pin> | mysql-environment-remove <ado> <region-uuid> <pin> | postgres-environment-load <ado> <region-uuid> <pin> | postgres-environment-store <ado> <region-uuid> <pin> | postgres-environment-remove <ado> <region-uuid> <pin> | scales <pin>");
             return 2;
     }
 }
@@ -2082,6 +2091,433 @@ static string SampleEnvironment()
     if (ViewerEnvironment.ToOSDString(again) != text)
         throw new InvalidOperationException("sample environment is not stable");
     return text;
+}
+
+// One non-default region on a migrated MySQL or PostgreSQL store: settings,
+// the sample environment, one parcel and one estate. Load is the observation.
+static ISimulationDataStore OpenSimulation(string backend)
+{
+    return backend switch
+    {
+        "mysql" => new MySQLSimulationData(),
+        "postgres" => new PGSQLSimulationData(),
+        _ => throw new ArgumentException("backend must be mysql or postgres"),
+    };
+}
+
+static void SeedEstate(string backend, string ado, UUID region)
+{
+    UUID estateOwner = new UUID("00000000-0000-0000-0000-000000000002");
+    UUID manager = new UUID("00000000-0000-0000-0000-000000000021");
+    if (backend == "mysql")
+    {
+        MySQLEstateStore estate = new MySQLEstateStore(ado);
+        EstateSettings row = estate.LoadEstateSettings(region, true);
+        row.EstateOwner = estateOwner;
+        row.TaxFree = true;
+        row.AllowEnvironmentOverride = true;
+        row.EstateManagers = new[] { manager };
+        estate.StoreEstateSettings(row);
+        return;
+    }
+    if (backend == "postgres")
+    {
+        PGSQLEstateStore estate = new PGSQLEstateStore(ado);
+        EstateSettings row = estate.LoadEstateSettings(region, true);
+        row.EstateOwner = estateOwner;
+        row.TaxFree = true;
+        row.AllowEnvironmentOverride = true;
+        row.EstateManagers = new[] { manager };
+        estate.StoreEstateSettings(row);
+        return;
+    }
+    throw new ArgumentException("backend must be mysql or postgres");
+}
+
+static (bool present, EstateSettings row) LoadEstate(string backend, string ado, UUID region)
+{
+    if (backend == "mysql")
+    {
+        MySQLEstateStore estate = new MySQLEstateStore(ado);
+        EstateSettings row = estate.LoadEstateSettings(region, false);
+        return (row != null && row.EstateID != 0, row);
+    }
+    if (backend == "postgres")
+    {
+        PGSQLEstateStore estate = new PGSQLEstateStore(ado);
+        EstateSettings row = estate.LoadEstateSettings(region, false);
+        return (row != null && row.EstateID != 0, row);
+    }
+    throw new ArgumentException("backend must be mysql or postgres");
+}
+
+static void ReopenSeed(string backend, string ado, string regionText)
+{
+    UUID region = new UUID(regionText);
+    UUID parcel = new UUID("aaaaaaaa-0000-0000-0000-000000000001");
+    UUID owner = new UUID("00000000-0000-0000-0000-000000000001");
+    UUID group = new UUID("00000000-0000-0000-0000-000000000003");
+    UUID buyer = new UUID("00000000-0000-0000-0000-000000000006");
+    UUID media = new UUID("00000000-0000-0000-0000-000000000004");
+    UUID snapshot = new UUID("00000000-0000-0000-0000-000000000005");
+    UUID access = new UUID("00000000-0000-0000-0000-000000000011");
+    ISimulationDataStore store = OpenSimulation(backend);
+    try
+    {
+        store.Initialise(ado);
+        RegionSettings settings = new RegionSettings
+        {
+            RegionUUID = region,
+            WaterHeight = 42.5,
+            AllowDamage = true,
+            RestrictPushing = true,
+            AllowLandResell = false,
+            Sandbox = true,
+            AgentLimit = 7,
+            ObjectBonus = 1.5,
+            Maturity = 13,
+            CacheID = new UUID("5e77e5c0-0000-4000-8000-000000000056"),
+            TerrainTexture1 = new UUID("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+            TerrainTexture2 = new UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2"),
+            TerrainTexture3 = new UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3"),
+            TerrainTexture4 = new UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4"),
+            TerrainPBR1 = new UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1"),
+            TerrainPBR2 = new UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2"),
+            TerrainPBR3 = new UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3"),
+            TerrainPBR4 = new UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4"),
+        };
+        settings.AddSpawnPoint(new SpawnPoint { Yaw = 0.5f, Pitch = 0.25f, Distance = 3f });
+        store.StoreRegionSettings(settings);
+        store.StoreRegionEnvironmentSettings(region, SampleEnvironment());
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    if (backend == "mysql")
+        SeedMysqlParcel(ado, region, parcel, owner, group, buyer, media, snapshot, access);
+    else
+        SeedPostgresParcel(ado, region, parcel, owner, group, buyer, media, snapshot, access);
+    SeedEstate(backend, ado, region);
+}
+
+static void SeedMysqlParcel(string ado, UUID region, UUID parcel, UUID owner, UUID group, UUID buyer, UUID media, UUID snapshot, UUID access)
+{
+    using MySqlConnection db = new MySqlConnection(ado);
+    db.Open();
+    using MySqlCommand cmd = db.CreateCommand();
+    cmd.CommandText = "DELETE FROM landaccesslist WHERE LandUUID = ?id";
+    cmd.Parameters.AddWithValue("?id", parcel.ToString());
+    cmd.ExecuteNonQuery();
+    cmd.Parameters.Clear();
+    cmd.CommandText = "DELETE FROM land WHERE UUID = ?id";
+    cmd.Parameters.AddWithValue("?id", parcel.ToString());
+    cmd.ExecuteNonQuery();
+    cmd.Parameters.Clear();
+    cmd.CommandText = "REPLACE INTO land (UUID, RegionUUID, LocalLandID, Bitmap, Name, Description, OwnerUUID, IsGroupOwned, Area, AuctionID, Category, ClaimDate, ClaimPrice, GroupUUID, SalePrice, LandStatus, LandFlags, LandingType, MediaAutoScale, MediaTextureUUID, MediaURL, MusicURL, PassHours, PassPrice, SnapshotUUID, UserLocationX, UserLocationY, UserLocationZ, UserLookAtX, UserLookAtY, UserLookAtZ, AuthbuyerID, OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize, MediaLoop, ObscureMusic, ObscureMedia, SeeAVs, AnyAVSounds, GroupAVSounds, environment) VALUES (?UUID, ?RegionUUID, ?LocalLandID, ?Bitmap, ?Name, ?Description, ?OwnerUUID, ?IsGroupOwned, ?Area, ?AuctionID, ?Category, ?ClaimDate, ?ClaimPrice, ?GroupUUID, ?SalePrice, ?LandStatus, ?LandFlags, ?LandingType, ?MediaAutoScale, ?MediaTextureUUID, ?MediaURL, ?MusicURL, ?PassHours, ?PassPrice, ?SnapshotUUID, ?UserLocationX, ?UserLocationY, ?UserLocationZ, ?UserLookAtX, ?UserLookAtY, ?UserLookAtZ, ?AuthbuyerID, ?OtherCleanTime, ?Dwell, ?MediaType, ?MediaDescription, ?MediaSize, ?MediaLoop, ?ObscureMusic, ?ObscureMedia, ?SeeAVs, ?AnyAVSounds, ?GroupAVSounds, ?environment)";
+    cmd.Parameters.AddWithValue("?UUID", parcel.ToString());
+    cmd.Parameters.AddWithValue("?RegionUUID", region.ToString());
+    cmd.Parameters.AddWithValue("?LocalLandID", 91);
+    cmd.Parameters.AddWithValue("?Bitmap", new byte[] { 0x82, 0x01 });
+    cmd.Parameters.AddWithValue("?Name", "West");
+    cmd.Parameters.AddWithValue("?Description", "First parcel");
+    cmd.Parameters.AddWithValue("?OwnerUUID", owner.ToString());
+    cmd.Parameters.AddWithValue("?IsGroupOwned", 0);
+    cmd.Parameters.AddWithValue("?Area", 48);
+    cmd.Parameters.AddWithValue("?AuctionID", 7);
+    cmd.Parameters.AddWithValue("?Category", 3);
+    cmd.Parameters.AddWithValue("?ClaimDate", 1700000000);
+    cmd.Parameters.AddWithValue("?ClaimPrice", 21);
+    cmd.Parameters.AddWithValue("?GroupUUID", group.ToString());
+    cmd.Parameters.AddWithValue("?SalePrice", 41);
+    cmd.Parameters.AddWithValue("?LandStatus", 1);
+    cmd.Parameters.AddWithValue("?LandFlags", 2147516420u);
+    cmd.Parameters.AddWithValue("?LandingType", 1);
+    cmd.Parameters.AddWithValue("?MediaAutoScale", 1);
+    cmd.Parameters.AddWithValue("?MediaTextureUUID", media.ToString());
+    cmd.Parameters.AddWithValue("?MediaURL", "https://example.invalid/media");
+    cmd.Parameters.AddWithValue("?MusicURL", "https://example.invalid/music");
+    cmd.Parameters.AddWithValue("?PassHours", 1.5f);
+    cmd.Parameters.AddWithValue("?PassPrice", 8);
+    cmd.Parameters.AddWithValue("?SnapshotUUID", snapshot.ToString());
+    cmd.Parameters.AddWithValue("?UserLocationX", 1.25f);
+    cmd.Parameters.AddWithValue("?UserLocationY", 2.5f);
+    cmd.Parameters.AddWithValue("?UserLocationZ", 3.75f);
+    cmd.Parameters.AddWithValue("?UserLookAtX", -1f);
+    cmd.Parameters.AddWithValue("?UserLookAtY", 0f);
+    cmd.Parameters.AddWithValue("?UserLookAtZ", 1f);
+    cmd.Parameters.AddWithValue("?AuthbuyerID", buyer.ToString());
+    cmd.Parameters.AddWithValue("?OtherCleanTime", 12);
+    cmd.Parameters.AddWithValue("?Dwell", 17);
+    cmd.Parameters.AddWithValue("?MediaType", "video/test");
+    cmd.Parameters.AddWithValue("?MediaDescription", "Screen");
+    cmd.Parameters.AddWithValue("?MediaSize", "640,320");
+    cmd.Parameters.AddWithValue("?MediaLoop", 1);
+    cmd.Parameters.AddWithValue("?ObscureMusic", 1);
+    cmd.Parameters.AddWithValue("?ObscureMedia", 0);
+    cmd.Parameters.AddWithValue("?SeeAVs", 0);
+    cmd.Parameters.AddWithValue("?AnyAVSounds", 1);
+    cmd.Parameters.AddWithValue("?GroupAVSounds", 0);
+    cmd.Parameters.AddWithValue("?environment", "<? llsd/notation ?>{\"env_version\":i7}");
+    cmd.ExecuteNonQuery();
+    cmd.Parameters.Clear();
+    cmd.CommandText = "INSERT INTO landaccesslist (LandUUID, AccessUUID, Flags, Expires) VALUES (?LandUUID, ?AccessUUID, ?Flags, ?Expires)";
+    cmd.Parameters.AddWithValue("?LandUUID", parcel.ToString());
+    cmd.Parameters.AddWithValue("?AccessUUID", access.ToString());
+    cmd.Parameters.AddWithValue("?Flags", 1);
+    cmd.Parameters.AddWithValue("?Expires", 9);
+    cmd.ExecuteNonQuery();
+}
+
+static void SeedPostgresParcel(string ado, UUID region, UUID parcel, UUID owner, UUID group, UUID buyer, UUID media, UUID snapshot, UUID access)
+{
+    using NpgsqlConnection db = new NpgsqlConnection(ado);
+    db.Open();
+    using NpgsqlCommand cmd = db.CreateCommand();
+    cmd.CommandText = "DELETE FROM landaccesslist WHERE \"LandUUID\" = @id";
+    cmd.Parameters.AddWithValue("id", parcel.Guid);
+    cmd.ExecuteNonQuery();
+    cmd.Parameters.Clear();
+    cmd.CommandText = "DELETE FROM land WHERE \"UUID\" = @id";
+    cmd.Parameters.AddWithValue("id", parcel.Guid);
+    cmd.ExecuteNonQuery();
+    cmd.Parameters.Clear();
+    cmd.CommandText = "INSERT INTO land (\"UUID\",\"RegionUUID\",\"LocalLandID\",\"Bitmap\",\"Name\",\"Description\",\"OwnerUUID\",\"IsGroupOwned\",\"Area\",\"AuctionID\",\"Category\",\"ClaimDate\",\"ClaimPrice\",\"GroupUUID\",\"SalePrice\",\"LandStatus\",\"LandFlags\",\"LandingType\",\"MediaAutoScale\",\"MediaTextureUUID\",\"MediaURL\",\"MusicURL\",\"PassHours\",\"PassPrice\",\"SnapshotUUID\",\"UserLocationX\",\"UserLocationY\",\"UserLocationZ\",\"UserLookAtX\",\"UserLookAtY\",\"UserLookAtZ\",\"AuthbuyerID\",\"OtherCleanTime\",\"Dwell\",\"MediaType\",\"MediaDescription\",\"MediaSize\",\"MediaLoop\",\"ObscureMusic\",\"ObscureMedia\",\"SeeAVs\",\"AnyAVSounds\",\"GroupAVSounds\",\"environment\") VALUES (@UUID,@RegionUUID,@LocalLandID,@Bitmap,@Name,@Description,@OwnerUUID,@IsGroupOwned,@Area,@AuctionID,@Category,@ClaimDate,@ClaimPrice,@GroupUUID,@SalePrice,@LandStatus,@LandFlags,@LandingType,@MediaAutoScale,@MediaTextureUUID,@MediaURL,@MusicURL,@PassHours,@PassPrice,@SnapshotUUID,@UserLocationX,@UserLocationY,@UserLocationZ,@UserLookAtX,@UserLookAtY,@UserLookAtZ,@AuthbuyerID,@OtherCleanTime,@Dwell,@MediaType,@MediaDescription,@MediaSize,@MediaLoop,@ObscureMusic,@ObscureMedia,@SeeAVs,@AnyAVSounds,@GroupAVSounds,@environment)";
+    cmd.Parameters.AddWithValue("UUID", parcel.Guid);
+    cmd.Parameters.AddWithValue("RegionUUID", region.Guid);
+    cmd.Parameters.AddWithValue("LocalLandID", 91);
+    cmd.Parameters.AddWithValue("Bitmap", new byte[] { 0x82, 0x01 });
+    cmd.Parameters.AddWithValue("Name", "West");
+    cmd.Parameters.AddWithValue("Description", "First parcel");
+    cmd.Parameters.AddWithValue("OwnerUUID", owner.Guid);
+    cmd.Parameters.AddWithValue("IsGroupOwned", false);
+    cmd.Parameters.AddWithValue("Area", 48);
+    cmd.Parameters.AddWithValue("AuctionID", 7);
+    cmd.Parameters.AddWithValue("Category", 3);
+    cmd.Parameters.AddWithValue("ClaimDate", 1700000000);
+    cmd.Parameters.AddWithValue("ClaimPrice", 21);
+    cmd.Parameters.AddWithValue("GroupUUID", group.Guid);
+    cmd.Parameters.AddWithValue("SalePrice", 41);
+    cmd.Parameters.AddWithValue("LandStatus", 1);
+    cmd.Parameters.AddWithValue("LandFlags", 2147516420L);
+    cmd.Parameters.AddWithValue("LandingType", 1);
+    cmd.Parameters.AddWithValue("MediaAutoScale", 1);
+    cmd.Parameters.AddWithValue("MediaTextureUUID", media.Guid);
+    cmd.Parameters.AddWithValue("MediaURL", "https://example.invalid/media");
+    cmd.Parameters.AddWithValue("MusicURL", "https://example.invalid/music");
+    cmd.Parameters.AddWithValue("PassHours", 1.5);
+    cmd.Parameters.AddWithValue("PassPrice", 8);
+    cmd.Parameters.AddWithValue("SnapshotUUID", snapshot.Guid);
+    cmd.Parameters.AddWithValue("UserLocationX", 1.25);
+    cmd.Parameters.AddWithValue("UserLocationY", 2.5);
+    cmd.Parameters.AddWithValue("UserLocationZ", 3.75);
+    cmd.Parameters.AddWithValue("UserLookAtX", -1.0);
+    cmd.Parameters.AddWithValue("UserLookAtY", 0.0);
+    cmd.Parameters.AddWithValue("UserLookAtZ", 1.0);
+    cmd.Parameters.AddWithValue("AuthbuyerID", buyer.Guid);
+    cmd.Parameters.AddWithValue("OtherCleanTime", 12);
+    cmd.Parameters.AddWithValue("Dwell", 17);
+    cmd.Parameters.AddWithValue("MediaType", "video/test");
+    cmd.Parameters.AddWithValue("MediaDescription", "Screen");
+    cmd.Parameters.AddWithValue("MediaSize", "640,320");
+    cmd.Parameters.AddWithValue("MediaLoop", true);
+    cmd.Parameters.AddWithValue("ObscureMusic", true);
+    cmd.Parameters.AddWithValue("ObscureMedia", false);
+    cmd.Parameters.AddWithValue("SeeAVs", (short)0);
+    cmd.Parameters.AddWithValue("AnyAVSounds", (short)1);
+    cmd.Parameters.AddWithValue("GroupAVSounds", (short)0);
+    cmd.Parameters.AddWithValue("environment", "<? llsd/notation ?>{\"env_version\":i7}");
+    cmd.ExecuteNonQuery();
+    cmd.Parameters.Clear();
+    cmd.CommandText = "INSERT INTO landaccesslist (\"LandUUID\",\"AccessUUID\",\"Flags\",\"Expires\") VALUES (@LandUUID,@AccessUUID,@Flags,@Expires)";
+    cmd.Parameters.AddWithValue("LandUUID", parcel.Guid);
+    cmd.Parameters.AddWithValue("AccessUUID", access.Guid);
+    cmd.Parameters.AddWithValue("Flags", 1);
+    cmd.Parameters.AddWithValue("Expires", 9);
+    cmd.ExecuteNonQuery();
+}
+
+static void ReopenLoad(string backend, string ado, string regionText, string pin)
+{
+    UUID region = new UUID(regionText);
+    RegionSettings settings;
+    string environment;
+    List<LandData> parcels;
+    ISimulationDataStore store = OpenSimulation(backend);
+    try
+    {
+        store.Initialise(ado);
+        settings = store.LoadRegionSettings(region);
+        environment = store.LoadRegionEnvironmentSettings(region) ?? "";
+        parcels = store.LoadLandObjects(region);
+    }
+    finally
+    {
+        store.Dispose();
+    }
+    (bool estatePresent, EstateSettings estate) = LoadEstate(backend, ado, region);
+    JsonObject applied = AppliedEnvironment(environment);
+    List<SpawnPoint> points = settings.SpawnPoints();
+    JsonArray spawns = new();
+    foreach (SpawnPoint point in points)
+    {
+        spawns.Add(new JsonObject
+        {
+            ["yaw"] = point.Yaw,
+            ["pitch"] = point.Pitch,
+            ["distance"] = point.Distance,
+        });
+    }
+    JsonArray land = new();
+    foreach (LandData parcel in parcels)
+        land.Add(JsonSerializer.SerializeToNode(ParcelFields(parcel)));
+    JsonObject dump = new()
+    {
+        ["pin"] = pin,
+        ["region"] = region.ToString(),
+        ["water_height"] = (float)settings.WaterHeight,
+        ["allow_damage"] = settings.AllowDamage,
+        ["restrict_pushing"] = settings.RestrictPushing,
+        ["allow_land_resell"] = settings.AllowLandResell,
+        ["sandbox"] = settings.Sandbox,
+        ["agent_limit"] = settings.AgentLimit,
+        ["object_bonus"] = settings.ObjectBonus,
+        ["maturity"] = settings.Maturity,
+        ["fixed_sun"] = settings.FixedSun,
+        ["cache_id"] = settings.CacheID.ToString(),
+        ["terrain_textures"] = new JsonArray
+        {
+            settings.TerrainTexture1.ToString(),
+            settings.TerrainTexture2.ToString(),
+            settings.TerrainTexture3.ToString(),
+            settings.TerrainTexture4.ToString(),
+        },
+        ["terrain_pbr"] = new JsonArray
+        {
+            settings.TerrainPBR1.ToString(),
+            settings.TerrainPBR2.ToString(),
+            settings.TerrainPBR3.ToString(),
+            settings.TerrainPBR4.ToString(),
+        },
+        ["spawn_points"] = spawns,
+        ["environment"] = environment,
+        ["environment_applied"] = applied,
+        ["parcels"] = land,
+        ["estate"] = estatePresent
+            ? new JsonObject
+            {
+                ["present"] = true,
+                ["owner"] = estate.EstateOwner.ToString(),
+                ["managers"] = new JsonArray(estate.EstateManagers.Select(id => (JsonNode)JsonValue.Create(id.ToString())).ToArray()),
+                ["tax_free"] = estate.TaxFree,
+                ["allow_environment_override"] = estate.AllowEnvironmentOverride,
+            }
+            : new JsonObject { ["present"] = false },
+    };
+    Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    Console.Out.Write('\n');
+}
+
+static JsonObject AppliedEnvironment(string text)
+{
+    JsonObject one = new()
+    {
+        ["applied"] = false,
+        ["version"] = -1,
+        ["windlight"] = false,
+    };
+    if (string.IsNullOrEmpty(text))
+        return one;
+    try
+    {
+        OSD body = OSDParser.Deserialize(text);
+        ViewerEnvironment env = new();
+        bool windlight = body is OSDArray;
+        if (windlight)
+            env.FromWLOSD(body);
+        else
+            env.FromOSD(body);
+        one["applied"] = true;
+        one["version"] = env.version;
+        one["windlight"] = windlight;
+        one["day_length"] = env.DayLength;
+        one["day_offset"] = env.DayOffset;
+        one["flags"] = env.Flags;
+        one["altitudes"] = new JsonArray { env.Altitudes[0], env.Altitudes[1], env.Altitudes[2] };
+    }
+    catch (Exception error)
+    {
+        one["failure"] = error.GetType().Name;
+    }
+    return one;
+}
+
+// RegionLoaded's parse, without StoreOnRegion. An empty string is unset.
+// A document that deserializes is applied. An array is the WindLight path.
+// Anything else goes through FromOSD. A throw leaves version -1.
+static void EnvironmentApply(string pin)
+{
+    (string name, string text)[] cases = new (string, string)[]
+    {
+        ("empty", ""),
+        ("blank", " "),
+        ("garbage", "not-a-document"),
+        ("empty-map", "{}"),
+        ("json-version", "{\"env_version\":7,\"day_length\":14400,\"day_offset\":57600,\"flags\":1,\"track_altitudes\":[3300,1100,2200]}"),
+        ("json-real", "{\"env_version\":2.5,\"day_length\":2.5}"),
+        ("json-string", "{\"env_version\":\"-1.6\",\"day_length\":\"100\"}"),
+        ("json-bool", "{\"env_version\":true}"),
+        ("json-missing", "{\"day_length\":100}"),
+        ("notation", "<? llsd/notation ?>\n{'env_version':i3,'day_length':i100,'day_offset':i200,'flags':i4,'track_altitudes':[r9,r8,r7]}"),
+        ("xml", "<llsd><map><key>env_version</key><integer>3</integer><key>day_length</key><integer>100</integer><key>track_altitudes</key><array><real>9</real><real>8</real><real>7</real></array></map></llsd>"),
+        ("integer", "i7"),
+        ("array", "[1,2]"),
+        ("sample", SampleEnvironment()),
+    };
+    JsonArray list = new();
+    foreach ((string name, string text) in cases)
+    {
+        JsonObject one = new()
+        {
+            ["name"] = name,
+            ["text"] = text,
+            ["applied"] = false,
+            ["version"] = -1,
+            ["windlight"] = false,
+        };
+        if (!string.IsNullOrEmpty(text))
+        {
+            try
+            {
+                OSD body = OSDParser.Deserialize(text);
+                ViewerEnvironment env = new();
+                bool windlight = body is OSDArray;
+                if (windlight)
+                    env.FromWLOSD(body);
+                else
+                    env.FromOSD(body);
+                one["applied"] = true;
+                one["version"] = env.version;
+                one["windlight"] = windlight;
+                one["day_length"] = env.DayLength;
+                one["day_offset"] = env.DayOffset;
+                one["flags"] = env.Flags;
+                one["altitudes"] = new JsonArray { env.Altitudes[0], env.Altitudes[1], env.Altitudes[2] };
+            }
+            catch (Exception error)
+            {
+                one["failure"] = error.GetType().Name;
+            }
+        }
+        list.Add(one);
+    }
+    JsonObject dump = new()
+    {
+        ["pin"] = pin,
+        ["cases"] = list,
+    };
+    Console.Out.Write(dump.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+    Console.Out.Write('\n');
 }
 
 static void WriteEnvironment(string pin, string region, string settings)

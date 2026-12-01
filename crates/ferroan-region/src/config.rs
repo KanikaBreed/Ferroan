@@ -152,10 +152,14 @@ pub struct RegionConfig {
     /// This grid's gatekeeper, which tells a GridUser visitor's name from a
     /// resident's for `UUIDNameRequest`.
     pub grid_home: crate::names::GridHome,
-    /// SQLite estate connection, resolved like `EstateDataService`: DatabaseService
+    /// Estate connection, resolved like `EstateDataService`: DatabaseService
     /// `ConnectionString`, then `EstateConnectionString`, then
     /// `[EstateDataStore] ConnectionString`. Absent means no estate tables.
     pub estate_store: Option<String>,
+    /// Estate provider, resolved like `EstateDataService`: DatabaseService
+    /// `StorageProvider`, then `[EstateDataStore] StorageProvider` when that
+    /// key is present. A SQLite connection with no provider is SQLite.
+    pub estate_kind: Option<ferroan_scene::ObjectStoreKind>,
     pub handshake: HandshakeConfig,
     pub circuit_timing: CircuitTiming,
     /// `[ClientStack.LindenUDP]` client and scene throttle caps.
@@ -459,6 +463,7 @@ impl RegionConfig {
             groups: crate::groups::GroupsClient::from_config(server)?,
             grid_home,
             estate_store: estate_connection(server),
+            estate_kind: estate_provider(server),
             handshake,
             circuit_timing: circuit_timing(server)?,
             circuit_throttle: circuit_throttle(server)?,
@@ -1081,6 +1086,15 @@ fn sqlite_connection(connection: &str) -> bool {
 }
 
 /// Later keys replace earlier ones. An empty value clears the string.
+fn estate_provider(config: &Config) -> Option<ferroan_scene::ObjectStoreKind> {
+    let mut provider = nonempty(config, "DatabaseService", "StorageProvider");
+    if config.get("EstateDataStore", "StorageProvider").is_some() {
+        provider = nonempty(config, "EstateDataStore", "StorageProvider");
+    }
+    let connection = estate_connection(config).unwrap_or_default();
+    provider_kind(provider, &connection)
+}
+
 fn estate_connection(config: &Config) -> Option<String> {
     let mut current = None;
     for (section, key) in [

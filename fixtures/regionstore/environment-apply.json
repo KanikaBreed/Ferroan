@@ -1,0 +1,193 @@
+{
+  "pin": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "cases": [
+    {
+      "name": "empty",
+      "text": "",
+      "applied": false,
+      "version": -1,
+      "windlight": false
+    },
+    {
+      "name": "blank",
+      "text": " ",
+      "applied": true,
+      "version": 0,
+      "windlight": false,
+      "day_length": 14400,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        1000,
+        2000,
+        3000
+      ]
+    },
+    {
+      "name": "garbage",
+      "text": "not-a-document",
+      "applied": false,
+      "version": -1,
+      "windlight": false,
+      "failure": "JsonException"
+    },
+    {
+      "name": "empty-map",
+      "text": "{}",
+      "applied": true,
+      "version": 1,
+      "windlight": false,
+      "day_length": 14400,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        1000,
+        2000,
+        3000
+      ]
+    },
+    {
+      "name": "json-version",
+      "text": "{\u0022env_version\u0022:7,\u0022day_length\u0022:14400,\u0022day_offset\u0022:57600,\u0022flags\u0022:1,\u0022track_altitudes\u0022:[3300,1100,2200]}",
+      "applied": true,
+      "version": 7,
+      "windlight": false,
+      "day_length": 14400,
+      "day_offset": 57600,
+      "flags": 1,
+      "altitudes": [
+        1100,
+        2200,
+        3300
+      ]
+    },
+    {
+      "name": "json-real",
+      "text": "{\u0022env_version\u0022:2.5,\u0022day_length\u0022:2.5}",
+      "applied": true,
+      "version": 2,
+      "windlight": false,
+      "day_length": 2,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        1000,
+        2000,
+        3000
+      ]
+    },
+    {
+      "name": "json-string",
+      "text": "{\u0022env_version\u0022:\u0022-1.6\u0022,\u0022day_length\u0022:\u0022100\u0022}",
+      "applied": true,
+      "version": -2,
+      "windlight": false,
+      "day_length": 100,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        1000,
+        2000,
+        3000
+      ]
+    },
+    {
+      "name": "json-bool",
+      "text": "{\u0022env_version\u0022:true}",
+      "applied": true,
+      "version": 1,
+      "windlight": false,
+      "day_length": 14400,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        1000,
+        2000,
+        3000
+      ]
+    },
+    {
+      "name": "json-missing",
+      "text": "{\u0022day_length\u0022:100}",
+      "applied": true,
+      "version": 1,
+      "windlight": false,
+      "day_length": 100,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        1000,
+        2000,
+        3000
+      ]
+    },
+    {
+      "name": "notation",
+      "text": "\u003C? llsd/notation ?\u003E\n{\u0027env_version\u0027:i3,\u0027day_length\u0027:i100,\u0027day_offset\u0027:i200,\u0027flags\u0027:i4,\u0027track_altitudes\u0027:[r9,r8,r7]}",
+      "applied": true,
+      "version": 3,
+      "windlight": false,
+      "day_length": 100,
+      "day_offset": 200,
+      "flags": 4,
+      "altitudes": [
+        7,
+        8,
+        9
+      ]
+    },
+    {
+      "name": "xml",
+      "text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Eenv_version\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003Ckey\u003Eday_length\u003C/key\u003E\u003Cinteger\u003E100\u003C/integer\u003E\u003Ckey\u003Etrack_altitudes\u003C/key\u003E\u003Carray\u003E\u003Creal\u003E9\u003C/real\u003E\u003Creal\u003E8\u003C/real\u003E\u003Creal\u003E7\u003C/real\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "applied": true,
+      "version": 3,
+      "windlight": false,
+      "day_length": 100,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        7,
+        8,
+        9
+      ]
+    },
+    {
+      "name": "integer",
+      "text": "i7",
+      "applied": false,
+      "version": -1,
+      "windlight": false,
+      "failure": "JsonException"
+    },
+    {
+      "name": "array",
+      "text": "[1,2]",
+      "applied": true,
+      "version": 0,
+      "windlight": true,
+      "day_length": 14400,
+      "day_offset": 57600,
+      "flags": 0,
+      "altitudes": [
+        1000,
+        2000,
+        3000
+      ]
+    },
+    {
+      "name": "sample",
+      "text": "\u003C? llsd/notation ?\u003E{\u0027day_cycle\u0027:{\u0027frames\u0027:{},\u0027name\u0027:\u0027prob\u00E9-day\u0027,\u0027tracks\u0027:[[],[],[],[],[]],\u0027type\u0027:\u0027daycycle\u0027},\u0027day_length\u0027:i14400,\u0027day_offset\u0027:i57600,\u0027flags\u0027:i1,\u0027env_version\u0027:i7,\u0027track_altitudes\u0027:[r1100,r2200,r3300]}",
+      "applied": true,
+      "version": 7,
+      "windlight": false,
+      "day_length": 14400,
+      "day_offset": 57600,
+      "flags": 1,
+      "altitudes": [
+        1100,
+        2200,
+        3300
+      ]
+    }
+  ]
+}

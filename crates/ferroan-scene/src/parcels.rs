@@ -27,11 +27,18 @@
 //   Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs
 //   Source/OpenSim.Framework/{LandData,ViewerDaycycle,ViewerEnvironment,ViewerSky,ViewerWater}.cs
 //   Source/OpenSim.Region.CoreModules/World/Land/{LandObject,LandManagementModule}.cs
+//   Source/OpenSim.Data.MySQL/MySQLSimulationData.cs (LoadLandObjects, BuildLandData)
+//   Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs (LoadLandObjects, BuildLandData)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   MySQL and PostgreSQL land load: OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! SQLite land rows and the immutable region parcel map, in four-metre cells.
+//! Land rows and the immutable region parcel map, in four-metre cells.
+//!
+//! SQLite reads `Desc`. MySQL and PostgreSQL read `Description`
+//! (`MySQLSimulationData.BuildLandData`, `PGSQLSimulationData.BuildLandData`).
+//! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 pub mod oar;
 mod overlay;
@@ -50,6 +57,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ferroan_db::{Backend, Pool};
 use ferroan_diag::{Kind, REGION_PARCEL_ACCESS, REGION_PARCEL_BYTES, REGION_PARCELS};
 use ferroan_llsd::Llsd;
+
+use crate::objects::ObjectStoreKind;
+use crate::row_cell::{Cell, CellRow};
 use futures_util::TryStreamExt;
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
@@ -443,22 +453,79 @@ pub async fn open_parcels_at(
     estate: Uuid,
     now: i32,
 ) -> Result<ParcelMap, ParcelError> {
+    open_stored_parcels_at(
+        connection,
+        ObjectStoreKind::Sqlite,
+        region,
+        size,
+        estate,
+        now,
+    )
+    .await
+}
+
+/// Load this region's land on SQLite, MySQL or PostgreSQL.
+/// A missing file, or an absent store, has no parcels. The generated default
+/// exists only in memory. MySQL and PostgreSQL do not insert a row.
+pub async fn open_stored_parcels(
+    connection: Option<&str>,
+    kind: ObjectStoreKind,
+    region: Uuid,
+    size: [u32; 2],
+    estate: Uuid,
+) -> Result<ParcelMap, ParcelError> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i32;
+    open_stored_parcels_at(connection, kind, region, size, estate, now).await
+}
+
+/// [`open_stored_parcels`] with the default parcel's claim time supplied by the caller.
+pub async fn open_stored_parcels_at(
+    connection: Option<&str>,
+    kind: ObjectStoreKind,
+    region: Uuid,
+    size: [u32; 2],
+    estate: Uuid,
+    now: i32,
+) -> Result<ParcelMap, ParcelError> {
     let mut map = ParcelMap::empty(size)?;
     map.set_estate(Some(estate), Vec::new(), false);
-    if let Some(connection) = connection
-        && ferroan_db::sqlite_filename(connection)?
-            .try_exists()
-            .map_err(sqlx::Error::Io)?
-    {
-        let pool = Pool::open(Backend::Sqlite, connection, &["RegionStore"]).await?;
-        let result = match pool.sqlite() {
-            Some(sqlite) => {
-                load_rows(sqlite, region, map.cells.len() / 8, |row| map.insert(row)).await
+    if let Some(connection) = connection {
+        match kind {
+            ObjectStoreKind::Sqlite => {
+                if ferroan_db::sqlite_filename(connection)?
+                    .try_exists()
+                    .map_err(sqlx::Error::Io)?
+                {
+                    let pool = Pool::open(Backend::Sqlite, connection, &["RegionStore"]).await?;
+                    let result = match pool.sqlite() {
+                        Some(sqlite) => {
+                            load_rows(sqlite, region, map.cells.len() / 8, |row| map.insert(row))
+                                .await
+                        }
+                        None => Err(ParcelError::Column("SQLite provider")),
+                    };
+                    pool.close().await;
+                    result?;
+                }
             }
-            None => Err(ParcelError::Column("SQLite provider")),
-        };
-        pool.close().await;
-        result?;
+            ObjectStoreKind::Mysql | ObjectStoreKind::Postgres => {
+                let backend = match kind {
+                    ObjectStoreKind::Mysql => Backend::Mysql,
+                    ObjectStoreKind::Postgres => Backend::Postgres,
+                    ObjectStoreKind::Sqlite => Backend::Sqlite,
+                };
+                let pool = Pool::open(backend, connection, &["RegionStore"]).await?;
+                let result = load_remote_rows(&pool, kind, region, map.cells.len() / 8, |row| {
+                    map.insert(row)
+                })
+                .await;
+                pool.close().await;
+                result?;
+            }
+        }
     }
     map.fill_unclaimed(estate, now);
     Ok(map)
@@ -871,6 +938,312 @@ fn build_land_data(row: &SqliteRow) -> Result<Parcel, ParcelError> {
         simwide_area: 0,
         access: Vec::new(),
     })
+}
+
+async fn load_remote_rows(
+    pool: &Pool,
+    kind: ObjectStoreKind,
+    region: Uuid,
+    bitmap_bytes: usize,
+    mut visit: impl FnMut(StoredParcel),
+) -> Result<(), ParcelError> {
+    let clip = i64::try_from(bitmap_bytes).unwrap_or(i64::MAX);
+    let limit = MAX_PARCELS + 1;
+    let (land_count, land_bytes, access_count, access_bytes) = match kind {
+        ObjectStoreKind::Mysql => {
+            let mysql = pool.mysql().ok_or(ParcelError::Column("MySQL provider"))?;
+            let region = region.as_hyphenated().to_string();
+            let (count, bytes): (i64, i64) = sqlx::query_as(MYSQL_LAND_BUDGET)
+                .bind(clip)
+                .bind(&region)
+                .bind(limit)
+                .fetch_one(mysql)
+                .await?;
+            let (access_count, access_bytes): (i64, i64) = sqlx::query_as(MYSQL_ACCESS_BUDGET)
+                .bind(&region)
+                .bind(MAX_ACCESS + 1)
+                .fetch_one(mysql)
+                .await?;
+            (count, bytes, access_count, access_bytes)
+        }
+        ObjectStoreKind::Postgres => {
+            let postgres = pool
+                .postgres()
+                .ok_or(ParcelError::Column("PostgreSQL provider"))?;
+            let (count, bytes): (i64, i64) = sqlx::query_as(POSTGRES_LAND_BUDGET)
+                .bind(clip)
+                .bind(region)
+                .bind(limit)
+                .fetch_one(postgres)
+                .await?;
+            let (access_count, access_bytes): (i64, i64) = sqlx::query_as(POSTGRES_ACCESS_BUDGET)
+                .bind(region)
+                .bind(MAX_ACCESS + 1)
+                .fetch_one(postgres)
+                .await?;
+            (count, bytes, access_count, access_bytes)
+        }
+        ObjectStoreKind::Sqlite => {
+            return Err(ParcelError::Column("SQLite provider"));
+        }
+    };
+    check_limit(REGION_PARCELS, MAX_PARCELS, land_count)?;
+    check_limit(REGION_PARCEL_ACCESS, MAX_ACCESS, access_count)?;
+    check_limit(REGION_PARCEL_BYTES, MAX_BYTES, land_bytes + access_bytes)?;
+
+    let mut access: HashMap<Uuid, Vec<LandAccess>> = HashMap::new();
+    match kind {
+        ObjectStoreKind::Mysql => {
+            let mysql = pool.mysql().ok_or(ParcelError::Column("MySQL provider"))?;
+            let region = region.as_hyphenated().to_string();
+            let rows = sqlx::query(MYSQL_ACCESS_SQL)
+                .bind(&region)
+                .bind(MAX_ACCESS)
+                .fetch_all(mysql)
+                .await?;
+            for row in &rows {
+                push_access(&mut access, row)?;
+            }
+            let parcels = sqlx::query(MYSQL_LAND_SQL)
+                .bind(clip)
+                .bind(&region)
+                .bind(MAX_PARCELS)
+                .fetch_all(mysql)
+                .await?;
+            for row in &parcels {
+                visit(remote_parcel(row, &mut access)?);
+            }
+        }
+        ObjectStoreKind::Postgres => {
+            let postgres = pool
+                .postgres()
+                .ok_or(ParcelError::Column("PostgreSQL provider"))?;
+            let rows = sqlx::query(POSTGRES_ACCESS_SQL)
+                .bind(region)
+                .bind(MAX_ACCESS)
+                .fetch_all(postgres)
+                .await?;
+            for row in &rows {
+                push_access(&mut access, row)?;
+            }
+            let parcels = sqlx::query(POSTGRES_LAND_SQL)
+                .bind(clip)
+                .bind(region)
+                .bind(MAX_PARCELS)
+                .fetch_all(postgres)
+                .await?;
+            for row in &parcels {
+                visit(remote_parcel(row, &mut access)?);
+            }
+        }
+        ObjectStoreKind::Sqlite => return Err(ParcelError::Column("SQLite provider")),
+    }
+    Ok(())
+}
+
+const MYSQL_LAND_BUDGET: &str = "SELECT COUNT(*), CAST(COALESCE(SUM(bytes),0) AS SIGNED) FROM (SELECT COALESCE(LENGTH(Name),0)+COALESCE(LENGTH(Description),0)+COALESCE(LENGTH(UUID),0)+COALESCE(LENGTH(RegionUUID),0)+COALESCE(LENGTH(OwnerUUID),0)+COALESCE(LENGTH(GroupUUID),0)+COALESCE(LENGTH(MediaTextureUUID),0)+COALESCE(LENGTH(MediaURL),0)+COALESCE(LENGTH(MusicURL),0)+COALESCE(LENGTH(SnapshotUUID),0)+COALESCE(LENGTH(AuthbuyerID),0)+COALESCE(LENGTH(MediaType),0)+COALESCE(LENGTH(MediaDescription),0)+COALESCE(LENGTH(MediaSize),0)+COALESCE(LENGTH(environment),0)+LEAST(COALESCE(LENGTH(Bitmap),0), ?) AS bytes FROM land WHERE RegionUUID = ? LIMIT ?) AS sized";
+
+const MYSQL_ACCESS_BUDGET: &str = "SELECT COUNT(*), CAST(COALESCE(SUM(bytes),0) AS SIGNED) FROM (SELECT COALESCE(LENGTH(a.LandUUID),0)+COALESCE(LENGTH(a.AccessUUID),0)+16 AS bytes FROM landaccesslist AS a JOIN land AS l ON a.LandUUID = l.UUID WHERE l.RegionUUID = ? LIMIT ?) AS sized";
+
+const MYSQL_LAND_SQL: &str = "SELECT UUID, LocalLandID, Name, Description, OwnerUUID, IsGroupOwned, Area, AuctionID, Category, ClaimDate, ClaimPrice, GroupUUID, SalePrice, LandStatus, LandFlags, LandingType, MediaAutoScale, MediaTextureUUID, MediaURL, MusicURL, PassHours, PassPrice, SnapshotUUID, UserLocationX, UserLocationY, UserLocationZ, UserLookAtX, UserLookAtY, UserLookAtZ, AuthbuyerID, OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize, MediaLoop, ObscureMedia, ObscureMusic, SeeAVs, AnyAVSounds, GroupAVSounds, environment, SUBSTRING(Bitmap, 1, ?) AS Bitmap FROM land WHERE RegionUUID = ? LIMIT ?";
+
+const MYSQL_ACCESS_SQL: &str = "SELECT a.LandUUID, a.AccessUUID, a.Flags, a.Expires FROM landaccesslist AS a JOIN land AS l ON a.LandUUID = l.UUID WHERE l.RegionUUID = ? LIMIT ?";
+
+const POSTGRES_LAND_BUDGET: &str = "SELECT COUNT(*)::bigint, COALESCE(SUM(bytes),0)::bigint FROM (SELECT COALESCE(octet_length(\"Name\"),0)+COALESCE(octet_length(\"Description\"),0)+COALESCE(octet_length(\"MediaURL\"),0)+COALESCE(octet_length(\"MusicURL\"),0)+COALESCE(octet_length(\"MediaType\"),0)+COALESCE(octet_length(\"MediaDescription\"),0)+COALESCE(octet_length(\"MediaSize\"),0)+COALESCE(octet_length(environment),0)+LEAST(COALESCE(octet_length(\"Bitmap\"),0), $1)+128 AS bytes FROM land WHERE \"RegionUUID\" = $2 LIMIT $3) AS sized";
+
+const POSTGRES_ACCESS_BUDGET: &str = "SELECT COUNT(*)::bigint, COALESCE(SUM(32),0)::bigint FROM (SELECT 1 FROM landaccesslist AS a JOIN land AS l ON a.\"LandUUID\" = l.\"UUID\" WHERE l.\"RegionUUID\" = $1 LIMIT $2) AS sized";
+
+const POSTGRES_LAND_SQL: &str = "SELECT \"UUID\", \"LocalLandID\", \"Name\", \"Description\", \"OwnerUUID\", \"IsGroupOwned\", \"Area\", \"AuctionID\", \"Category\", \"ClaimDate\", \"ClaimPrice\", \"GroupUUID\", \"SalePrice\", \"LandStatus\", \"LandFlags\", \"LandingType\", \"MediaAutoScale\", \"MediaTextureUUID\", \"MediaURL\", \"MusicURL\", \"PassHours\", \"PassPrice\", \"SnapshotUUID\", \"UserLocationX\", \"UserLocationY\", \"UserLocationZ\", \"UserLookAtX\", \"UserLookAtY\", \"UserLookAtZ\", \"AuthbuyerID\", \"OtherCleanTime\", \"Dwell\", \"MediaType\", \"MediaDescription\", \"MediaSize\", \"MediaLoop\", \"ObscureMedia\", \"ObscureMusic\", \"SeeAVs\", \"AnyAVSounds\", \"GroupAVSounds\", environment, substring(\"Bitmap\" from 1 for CAST($1 AS integer)) AS \"Bitmap\" FROM land WHERE \"RegionUUID\" = $2 LIMIT $3";
+
+const POSTGRES_ACCESS_SQL: &str = "SELECT a.\"LandUUID\", a.\"AccessUUID\", a.\"Flags\", a.\"Expires\" FROM landaccesslist AS a JOIN land AS l ON a.\"LandUUID\" = l.\"UUID\" WHERE l.\"RegionUUID\" = $1 LIMIT $2";
+
+fn push_access(
+    access: &mut HashMap<Uuid, Vec<LandAccess>>,
+    row: &impl CellRow,
+) -> Result<(), ParcelError> {
+    let land = remote_uuid(row, "LandUUID")?;
+    access.entry(land).or_default().push(LandAccess {
+        agent: remote_uuid(row, "AccessUUID")?,
+        flags: u32::try_from(remote_i64(row, "Flags")?)
+            .map_err(|_| ParcelError::Column("Flags"))?,
+        expires: i32::try_from(remote_i64(row, "Expires")?).unwrap_or(0),
+    });
+    Ok(())
+}
+
+fn remote_parcel(
+    row: &impl CellRow,
+    access: &mut HashMap<Uuid, Vec<LandAccess>>,
+) -> Result<StoredParcel, ParcelError> {
+    let id = remote_uuid(row, "UUID")?;
+    let env = match row.read_cell("environment").map_err(stored_cell)? {
+        Cell::Null | Cell::Missing => None,
+        Cell::Text(text) => Some(text),
+        _ => return Err(ParcelError::Column("environment")),
+    };
+    let version = env.as_deref().and_then(environment_version);
+    let (location, look_at) = remote_vectors(row)?;
+    Ok(StoredParcel {
+        data: Parcel {
+            id,
+            local_id: remote_i32(row, "LocalLandID")?,
+            name: remote_text(row, "Name")?,
+            description: remote_text(row, "Description")?,
+            owner: remote_uuid(row, "OwnerUUID")?,
+            group_owned: remote_flag(row, "IsGroupOwned")?,
+            area: remote_i32(row, "Area")?,
+            auction: u32::try_from(remote_i64(row, "AuctionID")?)
+                .map_err(|_| ParcelError::Column("AuctionID"))?,
+            category: i32::from(remote_i32(row, "Category")? as i8),
+            claim_date: remote_i32(row, "ClaimDate")?,
+            claim_price: remote_i32(row, "ClaimPrice")?,
+            group: remote_uuid(row, "GroupUUID")?,
+            sale_price: remote_i32(row, "SalePrice")?,
+            status: i32::from(remote_i32(row, "LandStatus")? as i8),
+            flags: u32::try_from(remote_i64(row, "LandFlags")?)
+                .map_err(|_| ParcelError::Column("LandFlags"))?,
+            landing_type: u8::try_from(remote_i64(row, "LandingType")?)
+                .map_err(|_| ParcelError::Column("LandingType"))?,
+            media_auto_scale: u8::try_from(remote_i64(row, "MediaAutoScale")?)
+                .map_err(|_| ParcelError::Column("MediaAutoScale"))?,
+            media_id: remote_uuid(row, "MediaTextureUUID")?,
+            media_url: remote_text(row, "MediaURL")?,
+            music_url: remote_text(row, "MusicURL")?,
+            pass_hours: remote_f32(row, "PassHours")?,
+            pass_price: remote_i32(row, "PassPrice")?,
+            snapshot: remote_uuid(row, "SnapshotUUID")?,
+            dwell: remote_f32(row, "Dwell")?,
+            media_type: remote_text(row, "MediaType")?,
+            media_description: remote_text(row, "MediaDescription")?,
+            media_size: media_size(&remote_text(row, "MediaSize")?)?,
+            media_loop: remote_flag(row, "MediaLoop")?,
+            obscure_media: remote_flag(row, "ObscureMedia")?,
+            obscure_music: remote_flag(row, "ObscureMusic")?,
+            see_avs: remote_flag_or_false(row, "SeeAVs")?,
+            any_av_sounds: remote_flag_or_false(row, "AnyAVSounds")?,
+            group_av_sounds: remote_flag_or_false(row, "GroupAVSounds")?,
+            location,
+            look_at,
+            aabb_min: [0.0; 3],
+            aabb_max: [0.0; 3],
+            auth_buyer: remote_uuid_or_nil(row, "AuthbuyerID")?,
+            other_clean_time: remote_i32(row, "OtherCleanTime")?,
+            environment: env.filter(|_| version.is_some()),
+            environment_version: version.unwrap_or(-1),
+            simwide_area: 0,
+            access: access.remove(&id).unwrap_or_default(),
+        },
+        bitmap: remote_bytes(row, "Bitmap")?,
+    })
+}
+
+fn remote_vectors(row: &impl CellRow) -> Result<([f32; 3], [f32; 3]), ParcelError> {
+    let keys = [
+        "UserLocationX",
+        "UserLocationY",
+        "UserLocationZ",
+        "UserLookAtX",
+        "UserLookAtY",
+        "UserLookAtZ",
+    ];
+    let mut values = [None; 6];
+    for (out, key) in values.iter_mut().zip(keys) {
+        *out = match row.read_cell(key).map_err(stored_cell)? {
+            Cell::Null => None,
+            Cell::Int(value) => Some(value as f32),
+            Cell::Float(value) => Some(value as f32),
+            Cell::Missing => return Err(ParcelError::Column("UserLocation")),
+            _ => return Err(ParcelError::Column("UserLocation")),
+        };
+    }
+    if values.iter().any(Option::is_none) {
+        return Ok(([0.0; 3], [0.0; 3]));
+    }
+    let numbers = values.map(|value| value.unwrap_or(0.0));
+    Ok((
+        [numbers[0], numbers[1], numbers[2]],
+        [numbers[3], numbers[4], numbers[5]],
+    ))
+}
+
+fn remote_text(row: &impl CellRow, name: &'static str) -> Result<String, ParcelError> {
+    match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Text(text) => Ok(text),
+        _ => Err(ParcelError::Column(name)),
+    }
+}
+
+fn remote_uuid(row: &impl CellRow, name: &'static str) -> Result<Uuid, ParcelError> {
+    match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Text(text) => Uuid::parse_str(text.trim()).map_err(|_| ParcelError::Column(name)),
+        _ => Err(ParcelError::Column(name)),
+    }
+}
+
+fn remote_uuid_or_nil(row: &impl CellRow, name: &'static str) -> Result<Uuid, ParcelError> {
+    match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Null => Ok(Uuid::nil()),
+        Cell::Text(text) => Ok(text.trim().parse().unwrap_or_else(|_| Uuid::nil())),
+        _ => Err(ParcelError::Column(name)),
+    }
+}
+
+fn remote_i64(row: &impl CellRow, name: &'static str) -> Result<i64, ParcelError> {
+    match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Int(value) => Ok(value),
+        Cell::Float(value) if value.fract() == 0.0 => Ok(value as i64),
+        Cell::Bool(value) => Ok(i64::from(value)),
+        _ => Err(ParcelError::Column(name)),
+    }
+}
+
+fn remote_i32(row: &impl CellRow, name: &'static str) -> Result<i32, ParcelError> {
+    i32::try_from(remote_i64(row, name)?).map_err(|_| ParcelError::Column(name))
+}
+
+fn remote_f32(row: &impl CellRow, name: &'static str) -> Result<f32, ParcelError> {
+    let value = match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Int(value) => value as f64,
+        Cell::Float(value) => value,
+        Cell::Bool(value) => f64::from(u8::from(value)),
+        _ => return Err(ParcelError::Column(name)),
+    };
+    let narrow = value as f32;
+    if narrow.is_finite() {
+        Ok(narrow)
+    } else {
+        Err(ParcelError::Column(name))
+    }
+}
+
+fn remote_flag(row: &impl CellRow, name: &'static str) -> Result<bool, ParcelError> {
+    match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Int(value) => Ok(value != 0),
+        Cell::Float(value) => Ok(value != 0.0),
+        Cell::Bool(value) => Ok(value),
+        Cell::Text(text) if text.eq_ignore_ascii_case("true") || text == "1" => Ok(true),
+        Cell::Text(text) if text.eq_ignore_ascii_case("false") || text == "0" => Ok(false),
+        _ => Err(ParcelError::Column(name)),
+    }
+}
+
+fn remote_flag_or_false(row: &impl CellRow, name: &'static str) -> Result<bool, ParcelError> {
+    match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Null => Ok(false),
+        _ => remote_flag(row, name),
+    }
+}
+
+fn stored_cell(error: String) -> ParcelError {
+    ParcelError::Store(ferroan_db::DbError::Input(error))
+}
+
+fn remote_bytes(row: &impl CellRow, name: &'static str) -> Result<Vec<u8>, ParcelError> {
+    match row.read_cell(name).map_err(stored_cell)? {
+        Cell::Bytes(bytes) => Ok(bytes),
+        Cell::Text(text) => Ok(text.into_bytes()),
+        _ => Err(ParcelError::Column(name)),
+    }
 }
 
 #[cfg(test)]

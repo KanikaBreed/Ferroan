@@ -27,21 +27,29 @@
 // StoreRegionSettings, buildRegionSettings, LoadSpawnPoints, RegionSettings
 // and Source/OpenSim.Region.Framework/Scenes/Scene.cs (terrain PBR defaults) at
 // OpenSim-Tranquillity `dev-build` @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// MySQLSimulationData.LoadRegionSettings and the spawn-point read, and
+// PGSQLSimulationData.LoadRegionSettings and the spawn-point read, at
+// OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Region settings and spawn points from a SQLite region store.
+//! Region settings and spawn points from a region store.
 //!
-//! A missing file leaves the caller on fresh handshake defaults. In an existing
-//! store, first open saves a settings row and its cache id. A zero classic
-//! texture takes the shipped default. An entirely empty PBR set inherits the
-//! four resolved classic textures and is saved for subsequent opens.
+//! A missing SQLite file leaves the caller on fresh handshake defaults. In an
+//! existing SQLite store, first open saves a settings row and its cache id.
+//! MySQL (`LoadRegionSettings` at `MySQLSimulationData.cs` 772) and PostgreSQL
+//! (`PGSQLSimulationData.cs` 897) read an existing row. A missing row on those
+//! two backends is not inserted: Pin9 would store a fresh `RegionSettings`,
+//! and the handshake the viewer receives is the fresh defaults either way.
+//! A zero classic texture takes the shipped default. On SQLite an entirely
+//! empty PBR set inherits the four resolved classic textures and is saved.
+//! MySQL and PostgreSQL apply that fill in memory and do not write it.
 //! Elevations clamp to −100..4000, water to 0..8000, the raise limit to 0..200
 //! and the lower limit to −200..0. Spawn points stay in insertion order, as
-//! pitch, yaw and distance relative to the telehub. MySQL and PostgreSQL are
-//! left unread. A null or unreadable cell keeps the fresh default and the
-//! region still loads (TB70, D53). A terrain save persists a missing cache id.
-//! Otherwise a null cache id leaves the handshake on its existing id.
+//! pitch, yaw and distance relative to the telehub. A null or unreadable cell
+//! keeps the fresh default and the region still loads (TB70, D53). A terrain
+//! save persists a missing cache id. Otherwise a null cache id leaves the
+//! handshake on its existing id. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 use ferroan_db::{Backend, Pool};
 use sqlx::Row;
@@ -115,34 +123,43 @@ pub struct RegionSettings {
     pub spawn_points: Vec<SpawnPoint>,
 }
 
-/// Where the settings came from. `OtherDatabase` means the connection is MySQL
-/// or PostgreSQL and the caller keeps fresh defaults.
+/// Where the settings came from. `None` means there is no row to apply:
+/// the SQLite file is missing, or MySQL or PostgreSQL has no row for this region.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsSource {
-    Sqlite(Option<Box<RegionSettings>>),
-    OtherDatabase,
+    Row(Option<Box<RegionSettings>>),
 }
 
 /// Open the region store and load one region's settings. A missing SQLite file
-/// gives `Sqlite(None)`. A missing row is initialized. A MySQL or PostgreSQL provider is
-/// `OtherDatabase` and is not opened. A SQLite store that cannot be read is an error.
+/// gives `Row(None)`. A missing SQLite row is initialized. A missing MySQL or
+/// PostgreSQL row is `Row(None)` and is not inserted. A store that cannot be
+/// read is an error.
 pub async fn open_region_settings(
     connection: &str,
     region: Uuid,
     kind: ObjectStoreKind,
 ) -> Result<SettingsSource, ObjectError> {
-    if kind != ObjectStoreKind::Sqlite {
-        return Ok(SettingsSource::OtherDatabase);
+    if kind == ObjectStoreKind::Sqlite {
+        let path = ferroan_db::sqlite_filename(connection)
+            .map_err(|error| ObjectError::Store(error.to_string()))?;
+        if !path.exists() {
+            return Ok(SettingsSource::Row(None));
+        }
     }
-    let path = ferroan_db::sqlite_filename(connection)
-        .map_err(|error| ObjectError::Store(error.to_string()))?;
-    if !path.exists() {
-        return Ok(SettingsSource::Sqlite(None));
-    }
-    let pool = Pool::open(Backend::Sqlite, connection, &["RegionStore"])
+    let backend = match kind {
+        ObjectStoreKind::Sqlite => Backend::Sqlite,
+        ObjectStoreKind::Mysql => Backend::Mysql,
+        ObjectStoreKind::Postgres => Backend::Postgres,
+    };
+    let pool = Pool::open(backend, connection, &["RegionStore"])
         .await
         .map_err(|error| ObjectError::Store(error.to_string()))?;
-    let result = read_region_settings(&pool, region).await;
+    let result = match kind {
+        ObjectStoreKind::Sqlite => read_region_settings(&pool, region).await,
+        ObjectStoreKind::Mysql | ObjectStoreKind::Postgres => {
+            read_remote_settings(&pool, region).await
+        }
+    };
     pool.close().await;
     result
 }
@@ -172,10 +189,314 @@ async fn read_region_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
     for spawn in &spawns {
         spawn_points.push(read_spawn(spawn)?);
     }
-    Ok(SettingsSource::Sqlite(Some(Box::new(RegionSettings {
+    Ok(SettingsSource::Row(Some(Box::new(RegionSettings {
         spawn_points,
         ..settings
     }))))
+}
+
+const MYSQL_SETTINGS_SQL: &str = "\
+SELECT regionUUID AS region_uuid, block_terraform, block_fly, allow_damage, \
+restrict_pushing, allow_land_resell, allow_land_join_divide, block_show_in_search, \
+agent_limit, object_bonus, maturity, disable_scripts, disable_collisions, \
+disable_physics, terrain_texture_1, terrain_texture_2, terrain_texture_3, \
+terrain_texture_4, TerrainPBR1 AS terrain_pbr_1, TerrainPBR2 AS terrain_pbr_2, \
+TerrainPBR3 AS terrain_pbr_3, TerrainPBR4 AS terrain_pbr_4, \
+elevation_1_sw, elevation_1_nw, elevation_1_se, elevation_1_ne, \
+elevation_2_sw, elevation_2_nw, elevation_2_se, elevation_2_ne, \
+water_height, terrain_raise_limit, terrain_lower_limit, use_estate_sun, Sandbox AS sandbox, \
+sunvectorx, sunvectory, sunvectorz, fixed_sun, sun_position, covenant, \
+covenant_datetime, map_tile_ID AS map_tile_id, TelehubObject AS telehub_object, \
+parcel_tile_ID AS parcel_tile_id, block_search, casino, cacheID AS cache_id \
+FROM regionsettings WHERE regionUUID = ? LIMIT 1";
+
+const POSTGRES_SETTINGS_SQL: &str = "\
+SELECT \"regionUUID\" AS region_uuid, \"block_terraform\", \"block_fly\", \"allow_damage\", \
+\"restrict_pushing\", \"allow_land_resell\", \"allow_land_join_divide\", \"block_show_in_search\", \
+\"agent_limit\", \"object_bonus\", \"maturity\", \"disable_scripts\", \"disable_collisions\", \
+\"disable_physics\", \"terrain_texture_1\", \"terrain_texture_2\", \"terrain_texture_3\", \
+\"terrain_texture_4\", \"TerrainPBR1\" AS terrain_pbr_1, \"TerrainPBR2\" AS terrain_pbr_2, \
+\"TerrainPBR3\" AS terrain_pbr_3, \"TerrainPBR4\" AS terrain_pbr_4, \
+\"elevation_1_sw\", \"elevation_1_nw\", \"elevation_1_se\", \"elevation_1_ne\", \
+\"elevation_2_sw\", \"elevation_2_nw\", \"elevation_2_se\", \"elevation_2_ne\", \
+\"water_height\", \"terrain_raise_limit\", \"terrain_lower_limit\", \"use_estate_sun\", \"Sandbox\" AS sandbox, \
+\"sunvectorx\", \"sunvectory\", \"sunvectorz\", \"fixed_sun\", \"sun_position\", \"covenant\", \
+\"covenant_datetime\", \"map_tile_ID\" AS map_tile_id, \"TelehubObject\" AS telehub_object, \
+\"parcel_tile_ID\" AS parcel_tile_id, \"block_search\", \"casino\", \"cacheID\" AS cache_id \
+FROM regionsettings WHERE \"regionUUID\" = $1 LIMIT 1";
+
+const MYSQL_SPAWN_SQL: &str = "\
+SELECT Yaw AS yaw, Pitch AS pitch, Distance AS distance \
+FROM spawn_points WHERE RegionID = ?";
+
+const POSTGRES_SPAWN_SQL: &str = "\
+SELECT \"Yaw\" AS yaw, \"Pitch\" AS pitch, \"Distance\" AS distance \
+FROM spawn_points WHERE \"RegionUUID\" = $1";
+
+async fn read_remote_settings(pool: &Pool, region: Uuid) -> Result<SettingsSource, ObjectError> {
+    let failed = |error: sqlx::Error| ObjectError::Store(error.to_string());
+    if let Some(mysql) = pool.mysql() {
+        let stored = sqlx::query(MYSQL_SETTINGS_SQL)
+            .bind(region.as_hyphenated().to_string())
+            .fetch_optional(mysql)
+            .await
+            .map_err(failed)?;
+        let Some(row) = stored else {
+            return Ok(SettingsSource::Row(None));
+        };
+        let mut settings = fill_terrain_defaults(read_any_row(&row, region)?);
+        let spawns = sqlx::query(MYSQL_SPAWN_SQL)
+            .bind(region.as_hyphenated().to_string())
+            .fetch_all(mysql)
+            .await
+            .map_err(failed)?;
+        for spawn in &spawns {
+            settings.spawn_points.push(read_any_spawn(spawn)?);
+        }
+        return Ok(SettingsSource::Row(Some(Box::new(settings))));
+    }
+    if let Some(postgres) = pool.postgres() {
+        let stored = sqlx::query(POSTGRES_SETTINGS_SQL)
+            .bind(region)
+            .fetch_optional(postgres)
+            .await
+            .map_err(failed)?;
+        let Some(row) = stored else {
+            return Ok(SettingsSource::Row(None));
+        };
+        let mut settings = fill_terrain_defaults(read_any_row(&row, region)?);
+        let spawns = sqlx::query(POSTGRES_SPAWN_SQL)
+            .bind(region)
+            .fetch_all(postgres)
+            .await
+            .map_err(failed)?;
+        for spawn in &spawns {
+            settings.spawn_points.push(read_any_spawn(spawn)?);
+        }
+        return Ok(SettingsSource::Row(Some(Box::new(settings))));
+    }
+    Err(ObjectError::Store(
+        "connection is not MySQL or PostgreSQL".to_owned(),
+    ))
+}
+
+fn fill_terrain_defaults(mut settings: RegionSettings) -> RegionSettings {
+    if !needs_terrain_save(&settings) {
+        return settings;
+    }
+    for (id, default) in settings.terrain_textures.iter_mut().zip(DEFAULT_TEXTURES) {
+        if id.is_nil() {
+            *id = Uuid::from_u128(default);
+        }
+    }
+    if settings.terrain_pbr.iter().all(Uuid::is_nil) {
+        settings.terrain_pbr = settings.terrain_textures;
+    }
+    settings
+}
+
+fn read_any_row(
+    row: &impl crate::row_cell::CellRow,
+    region: Uuid,
+) -> Result<RegionSettings, ObjectError> {
+    let textures = [
+        any_uuid(row, "terrain_texture_1")?,
+        any_uuid(row, "terrain_texture_2")?,
+        any_uuid(row, "terrain_texture_3")?,
+        any_uuid(row, "terrain_texture_4")?,
+    ];
+    let pbr = [
+        any_uuid(row, "terrain_pbr_1")?,
+        any_uuid(row, "terrain_pbr_2")?,
+        any_uuid(row, "terrain_pbr_3")?,
+        any_uuid(row, "terrain_pbr_4")?,
+    ];
+    Ok(RegionSettings {
+        region_id: region,
+        block_terraform: any_flag(row, "block_terraform", false)?,
+        block_fly: any_flag(row, "block_fly", false)?,
+        allow_damage: any_flag(row, "allow_damage", false)?,
+        restrict_pushing: any_flag(row, "restrict_pushing", false)?,
+        allow_land_resell: any_flag(row, "allow_land_resell", true)?,
+        allow_land_join_divide: any_flag(row, "allow_land_join_divide", true)?,
+        block_show_in_search: any_flag(row, "block_show_in_search", false)?,
+        agent_limit: any_integer(row, "agent_limit", 40)?,
+        object_bonus: any_number(row, "object_bonus", 1.0)?,
+        maturity: any_integer(row, "maturity", 0)?,
+        disable_scripts: any_flag(row, "disable_scripts", false)?,
+        disable_collisions: any_flag(row, "disable_collisions", false)?,
+        disable_physics: any_flag(row, "disable_physics", false)?,
+        terrain_textures: textures,
+        terrain_pbr: pbr,
+        terrain_start_heights: [
+            any_clamped(row, "elevation_1_sw", 10.0, MIN_TERRAIN, MAX_TERRAIN)?,
+            any_clamped(row, "elevation_1_nw", 10.0, MIN_TERRAIN, MAX_TERRAIN)?,
+            any_clamped(row, "elevation_1_se", 10.0, MIN_TERRAIN, MAX_TERRAIN)?,
+            any_clamped(row, "elevation_1_ne", 10.0, MIN_TERRAIN, MAX_TERRAIN)?,
+        ],
+        terrain_height_ranges: [
+            any_clamped(row, "elevation_2_sw", 60.0, MIN_TERRAIN, MAX_TERRAIN)?,
+            any_clamped(row, "elevation_2_nw", 60.0, MIN_TERRAIN, MAX_TERRAIN)?,
+            any_clamped(row, "elevation_2_se", 60.0, MIN_TERRAIN, MAX_TERRAIN)?,
+            any_clamped(row, "elevation_2_ne", 60.0, MIN_TERRAIN, MAX_TERRAIN)?,
+        ],
+        water_height: any_clamped(row, "water_height", 20.0, MIN_WATER, MAX_WATER)?,
+        terrain_raise_limit: any_clamped(row, "terrain_raise_limit", 100.0, 0.0, 200.0)?,
+        terrain_lower_limit: any_clamped(row, "terrain_lower_limit", -100.0, -200.0, 0.0)?,
+        use_estate_sun: any_flag(row, "use_estate_sun", true)?,
+        sandbox: any_flag(row, "sandbox", false)?,
+        sun_vector: [
+            any_number(row, "sunvectorx", 0.0)?,
+            any_number(row, "sunvectory", 0.0)?,
+            any_number(row, "sunvectorz", 0.0)?,
+        ],
+        fixed_sun: false,
+        sun_position: any_number(row, "sun_position", 0.0)?,
+        covenant: any_uuid(row, "covenant")?,
+        covenant_datetime: any_integer(row, "covenant_datetime", 0)?,
+        map_tile_id: any_uuid(row, "map_tile_id")?,
+        telehub_object: any_uuid(row, "telehub_object")?,
+        parcel_tile_id: any_uuid(row, "parcel_tile_id")?,
+        god_block_search: any_flag(row, "block_search", false)?,
+        casino: any_flag(row, "casino", false)?,
+        cache_id: any_cache_id(row)?,
+        spawn_points: Vec::new(),
+    })
+}
+
+fn read_any_spawn(row: &impl crate::row_cell::CellRow) -> Result<SpawnPoint, ObjectError> {
+    Ok(SpawnPoint {
+        yaw: finite_f32(any_number(row, "yaw", 0.0)?),
+        pitch: finite_f32(any_number(row, "pitch", 0.0)?),
+        distance: finite_f32(any_number(row, "distance", 0.0)?),
+    })
+}
+
+fn any_cell(
+    row: &impl crate::row_cell::CellRow,
+    name: &str,
+) -> Result<crate::row_cell::Cell, ObjectError> {
+    row.read_cell(name).map_err(ObjectError::Store)
+}
+
+fn any_flag(
+    row: &impl crate::row_cell::CellRow,
+    name: &str,
+    default: bool,
+) -> Result<bool, ObjectError> {
+    Ok(match any_cell(row, name)? {
+        crate::row_cell::Cell::Missing => return Err(missing(name)),
+        crate::row_cell::Cell::Null => {
+            warn_default(name);
+            default
+        }
+        crate::row_cell::Cell::Int(value) => value != 0,
+        crate::row_cell::Cell::Float(value) => value != 0.0,
+        crate::row_cell::Cell::Bool(value) => value,
+        crate::row_cell::Cell::Text(text) if truthy(&text) => true,
+        crate::row_cell::Cell::Text(text) if falsy(&text) => false,
+        crate::row_cell::Cell::Text(_) | crate::row_cell::Cell::Bytes(_) => {
+            warn_default(name);
+            default
+        }
+    })
+}
+
+fn any_number(
+    row: &impl crate::row_cell::CellRow,
+    name: &str,
+    default: f64,
+) -> Result<f64, ObjectError> {
+    Ok(match any_cell(row, name)? {
+        crate::row_cell::Cell::Missing => return Err(missing(name)),
+        crate::row_cell::Cell::Null => {
+            warn_default(name);
+            default
+        }
+        crate::row_cell::Cell::Int(value) => value as f64,
+        crate::row_cell::Cell::Float(value) => value,
+        crate::row_cell::Cell::Bool(value) => {
+            if value {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        crate::row_cell::Cell::Text(text) => text.trim().parse::<f64>().unwrap_or_else(|_| {
+            warn_default(name);
+            default
+        }),
+        crate::row_cell::Cell::Bytes(_) => {
+            warn_default(name);
+            default
+        }
+    })
+}
+
+fn any_clamped(
+    row: &impl crate::row_cell::CellRow,
+    name: &str,
+    default: f64,
+    min: f64,
+    max: f64,
+) -> Result<f64, ObjectError> {
+    Ok(any_number(row, name, default)?.clamp(min, max))
+}
+
+fn any_integer(
+    row: &impl crate::row_cell::CellRow,
+    name: &str,
+    default: i32,
+) -> Result<i32, ObjectError> {
+    let value = any_number(row, name, f64::from(default))?;
+    if value.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
+        Ok(value as i32)
+    } else {
+        warn_default(name);
+        Ok(default)
+    }
+}
+
+fn any_uuid(row: &impl crate::row_cell::CellRow, name: &str) -> Result<Uuid, ObjectError> {
+    Ok(match any_cell(row, name)? {
+        crate::row_cell::Cell::Missing => return Err(missing(name)),
+        crate::row_cell::Cell::Text(text) => match text.trim().parse::<Uuid>() {
+            Ok(id) => id,
+            Err(_) => {
+                warn_default(name);
+                Uuid::nil()
+            }
+        },
+        crate::row_cell::Cell::Null
+        | crate::row_cell::Cell::Int(_)
+        | crate::row_cell::Cell::Float(_)
+        | crate::row_cell::Cell::Bool(_)
+        | crate::row_cell::Cell::Bytes(_) => {
+            warn_default(name);
+            Uuid::nil()
+        }
+    })
+}
+
+fn any_cache_id(row: &impl crate::row_cell::CellRow) -> Result<Option<Uuid>, ObjectError> {
+    Ok(match any_cell(row, "cache_id")? {
+        crate::row_cell::Cell::Missing => return Err(missing("cacheID")),
+        crate::row_cell::Cell::Null => None,
+        crate::row_cell::Cell::Text(text) => match text.trim().parse::<Uuid>() {
+            Ok(id) => Some(id),
+            Err(_) => {
+                log::warn!("region settings cacheID could not be read");
+                None
+            }
+        },
+        crate::row_cell::Cell::Int(_)
+        | crate::row_cell::Cell::Float(_)
+        | crate::row_cell::Cell::Bool(_)
+        | crate::row_cell::Cell::Bytes(_) => {
+            log::warn!("region settings cacheID could not be read");
+            None
+        }
+    })
 }
 
 fn needs_terrain_save(settings: &RegionSettings) -> bool {
@@ -559,8 +880,8 @@ mod tests {
 
     fn loaded(source: SettingsSource) -> RegionSettings {
         match source {
-            SettingsSource::Sqlite(Some(settings)) => *settings,
-            other => panic!("expected a settings row, got {other:?}"),
+            SettingsSource::Row(Some(settings)) => *settings,
+            SettingsSource::Row(None) => panic!("expected a settings row"),
         }
     }
 
@@ -930,28 +1251,25 @@ mod tests {
             open_region_settings(&connection, Uuid::from_u128(1), ObjectStoreKind::Sqlite)
                 .await
                 .unwrap(),
-            SettingsSource::Sqlite(None)
+            SettingsSource::Row(None)
         ));
-        assert!(matches!(
-            open_region_settings(
-                "Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused",
-                Uuid::nil(),
-                ObjectStoreKind::Mysql,
-            )
-            .await
-            .unwrap(),
-            SettingsSource::OtherDatabase
-        ));
-        assert!(matches!(
-            open_region_settings(
-                "Host=127.0.0.1;Database=ferroan;",
-                Uuid::nil(),
-                ObjectStoreKind::Postgres,
-            )
-            .await
-            .unwrap(),
-            SettingsSource::OtherDatabase
-        ));
+        // Port 1 is closed. The open must fail on that connection, not skip the backend.
+        let mysql = open_region_settings(
+            "Data Source=127.0.0.1;Port=1;Database=ferroan;User ID=ferroan;Password=unused",
+            Uuid::nil(),
+            ObjectStoreKind::Mysql,
+        )
+        .await
+        .unwrap_err();
+        assert!(mysql.to_string().contains("mysql"), "{mysql}");
+        let postgres = open_region_settings(
+            "Host=127.0.0.1;Port=1;Database=ferroan;Username=ferroan;Password=unused;SSL Mode=Disable",
+            Uuid::nil(),
+            ObjectStoreKind::Postgres,
+        )
+        .await
+        .unwrap_err();
+        assert!(postgres.to_string().contains("postgres"), "{postgres}");
     }
 
     #[tokio::test]

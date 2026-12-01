@@ -72,7 +72,7 @@
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
 //! Region environment settings load, store and remove are [`environment`].
-//! Startup does not call that writer.
+//! Startup applies a stored document and does not write one.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -101,6 +101,7 @@ mod payloads;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
+mod row_cell;
 mod settings;
 mod store;
 mod stored_scene;
@@ -123,10 +124,11 @@ pub use entity_queue::{
     QueuedUpdate, ROTATION, SCALE, SEND_IN_TRANSIT, TERSE_UPDATE, UPDATE_PROBE, VELOCITY, classify,
 };
 pub use environment::{
-    EnvironmentError, load_region_environment, remove_region_environment, store_region_environment,
+    AppliedRegionEnvironment, EnvironmentError, apply_region_environment, load_region_environment,
+    open_region_environment, remove_region_environment, store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
-pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate};
+pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
