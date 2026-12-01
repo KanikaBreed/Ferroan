@@ -6,10 +6,10 @@
 //! `cargo xtask live gate` prints every required obligation with its C# baseline,
 //! its Ferroan result, and pass, skip, fail or pending. A required obligation
 //! that is absent, skipped, pending, failed, or missing its baseline or its
-//! observation fails the command. A pass or a fail is the outcome recorded in
-//! the C# evidence file and the Ferroan evidence file for that obligation and
-//! side. Skip is reserved for an explicitly optional check. The command does
-//! not start a region.
+//! observation fails the command. A pass or a fail keeps that baseline. It is
+//! the measured value in the C# evidence and the Ferroan evidence for that
+//! obligation and side, and those values must agree. Skip is reserved for an
+//! explicitly optional check. The command does not start a region.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -117,7 +117,7 @@ const ROWS: &[Row] = &[
     },
     Row {
         name: "build",
-        members: &["scale", "rename", "move", "kill"],
+        members: &["scale", "rename", "move", "rotate", "texture", "kill"],
         children: &[],
     },
     Row {
@@ -128,6 +128,7 @@ const ROWS: &[Row] = &[
     Row {
         name: "non-owner-denial",
         members: &[
+            "denied-edit",
             "inventory-result",
             "unchanged-source",
             "denied-alert",
@@ -248,12 +249,19 @@ const ROWS: &[Row] = &[
             "terrain-rows",
             "about-land",
             "restart",
+            "loaded-asset",
         ],
         children: &[],
     },
     Row {
         name: "oar-merge",
-        members: &["survivors", "terrain-rows", "about-land", "restart"],
+        members: &[
+            "survivors",
+            "terrain-rows",
+            "about-land",
+            "restart",
+            "loaded-asset",
+        ],
         children: &[],
     },
     Row {
@@ -344,6 +352,9 @@ struct Citation {
     children: Vec<String>,
     fixture: String,
     sha256: String,
+    /// `(member, allowed measured value)` pairs. An empty list leaves the
+    /// measured text free, apart from agreeing across the two sides.
+    modes: Vec<(String, String)>,
 }
 
 struct Record {
@@ -352,6 +363,15 @@ struct Record {
     member: String,
     child: String,
     outcome: String,
+    literal: String,
+}
+
+struct Index {
+    scenario: String,
+    csharp: String,
+    ferroan: String,
+    fixture: String,
+    sha256: String,
 }
 
 pub(crate) fn run() -> ExitCode {
@@ -563,15 +583,18 @@ fn citation_faults(entry: &Entry, row: &Row, root: &Path) -> Vec<String> {
 }
 
 fn evidence_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<String>) {
-    let mut faults = empty_field_faults(entry);
+    let faults = empty_field_faults(entry);
     if !faults.is_empty() {
-        let shown = if entry.verdict == Verdict::Pass {
-            Verdict::Fail
-        } else {
-            entry.verdict
-        };
-        return (shown, faults);
+        return (unconfirmed(entry.verdict), faults);
     }
+    if row.name == EXTRA.name {
+        return unbound_verdict(entry, row, root);
+    }
+    bound_verdict(entry, row, root)
+}
+
+fn unbound_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<String>) {
+    let mut faults = Vec::new();
     let baseline = read_records(root, &entry.baseline, &entry.name, "baseline", "csharp");
     let observation = read_records(
         root,
@@ -641,6 +664,87 @@ fn evidence_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<Stri
         ));
     }
     let derived = derive(&baseline, &observation, &expected);
+    finish_verdict(entry, derived, faults)
+}
+
+fn bound_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<String>) {
+    let mut faults = citation_faults(entry, row, root);
+    let citation = load_citation(root, entry).ok();
+    let index = match read_index(root, &entry.observation, &entry.name) {
+        Ok(index) => index,
+        Err(fault) => {
+            faults.push(fault);
+            return (unconfirmed(entry.verdict), faults);
+        }
+    };
+    if let Some(citation) = &citation {
+        faults.extend(tie_faults(&entry.name, citation, &index));
+    }
+    let baseline = read_records(root, &index.csharp, &entry.name, "baseline", "csharp");
+    let observation = read_records(root, &index.ferroan, &entry.name, "observation", "ferroan");
+    let (baseline, observation) = match (baseline, observation) {
+        (Ok(baseline), Ok(observation)) => (baseline, observation),
+        (baseline, observation) => {
+            if let Err(fault) = baseline {
+                faults.push(fault);
+            }
+            if let Err(fault) = observation {
+                faults.push(fault);
+            }
+            return (unconfirmed(entry.verdict), faults);
+        }
+    };
+    let kind = if is_aggregate(row) { "child" } else { "member" };
+    let expected = if is_aggregate(row) {
+        expected_children(row)
+    } else {
+        row.members.to_vec()
+    };
+    faults.extend(set_faults(
+        &entry.name,
+        kind,
+        &expected,
+        &keys_of(&baseline, kind),
+    ));
+    faults.extend(set_faults(
+        &entry.name,
+        kind,
+        &expected,
+        &keys_of(&observation, kind),
+    ));
+    faults.extend(identity_faults(
+        &entry.name,
+        "baseline",
+        "csharp",
+        &baseline,
+    ));
+    faults.extend(identity_faults(
+        &entry.name,
+        "observation",
+        "ferroan",
+        &observation,
+    ));
+    let measured = measure_faults(
+        &entry.name,
+        &expected,
+        &baseline,
+        &observation,
+        citation.as_ref(),
+    );
+    let derived = if measured.is_empty() {
+        derive(&baseline, &observation, &expected)
+    } else {
+        faults.extend(measured);
+        Some(Verdict::Fail)
+    };
+    finish_verdict(entry, derived, faults)
+}
+
+fn finish_verdict(
+    entry: &Entry,
+    derived: Option<Verdict>,
+    mut faults: Vec<String>,
+) -> (Verdict, Vec<String>) {
     match (entry.verdict, derived) {
         (_, Some(Verdict::Fail)) => faults.push(format!("{}: failed", entry.name)),
         (Verdict::Fail, Some(Verdict::Pass)) => faults.push(format!(
@@ -649,8 +753,143 @@ fn evidence_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<Stri
         )),
         _ => {}
     }
-    let shown = derived.unwrap_or_else(|| unconfirmed(entry.verdict));
+    let shown = if matches!(derived, Some(Verdict::Pass)) && faults.is_empty() {
+        Verdict::Pass
+    } else {
+        unconfirmed(entry.verdict)
+    };
     (shown, faults)
+}
+
+fn load_citation(root: &Path, entry: &Entry) -> Result<Citation, String> {
+    let text = read_named(root, &entry.baseline, &entry.name, "baseline")?;
+    parse_citation(&text).map_err(|fault| format!("{}: {fault}", entry.name))
+}
+
+fn read_index(root: &Path, field: &str, name: &str) -> Result<Index, String> {
+    let text = read_named(root, field, name, "observation")?;
+    parse_index(&text).map_err(|fault| format!("{name}: observation is not a comparison ({fault})"))
+}
+
+fn parse_index(text: &str) -> Result<Index, String> {
+    let mut index = Index {
+        scenario: String::new(),
+        csharp: String::new(),
+        ferroan: String::new(),
+        fixture: String::new(),
+        sha256: String::new(),
+    };
+    let mut count = 0;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        count += 1;
+        if count > MAX_RECORDS {
+            return Err(refuse(MAX_RECORDS, count, "gate evidence record"));
+        }
+        let Some((key, value)) = split_key(line) else {
+            return Err("unknown field".to_string());
+        };
+        if value.is_empty() {
+            return Err("empty field".to_string());
+        }
+        match key {
+            "scenario" => index.scenario = value.to_string(),
+            "csharp" => index.csharp = value.to_string(),
+            "ferroan" => index.ferroan = value.to_string(),
+            "fixture" => index.fixture = value.to_string(),
+            "sha256" => index.sha256 = value.to_string(),
+            _ => return Err("unknown field".to_string()),
+        }
+    }
+    if index.scenario.is_empty() || !relative_path(&index.csharp) || !relative_path(&index.ferroan)
+    {
+        return Err("incomplete comparison".to_string());
+    }
+    if !index.fixture.is_empty() && !relative_path(&index.fixture) {
+        return Err("incomplete comparison".to_string());
+    }
+    Ok(index)
+}
+
+fn tie_faults(name: &str, citation: &Citation, index: &Index) -> Vec<String> {
+    let fixture_ok = citation.fixture.is_empty() || index.fixture == citation.fixture;
+    let digest_ok =
+        citation.sha256.is_empty() || index.sha256.eq_ignore_ascii_case(&citation.sha256);
+    if index.scenario == name && fixture_ok && digest_ok {
+        Vec::new()
+    } else if !fixture_ok || !digest_ok {
+        vec![format!("{name}: observation is not tied to its baseline")]
+    } else {
+        vec![format!(
+            "{name}: observation is not a comparison for {name}"
+        )]
+    }
+}
+
+fn measure_faults(
+    name: &str,
+    expected: &[&str],
+    baseline: &[Record],
+    observation: &[Record],
+    citation: Option<&Citation>,
+) -> Vec<String> {
+    let mut faults = Vec::new();
+    for key in expected {
+        let Some(left) = literal_for(baseline, key) else {
+            continue;
+        };
+        let Some(right) = literal_for(observation, key) else {
+            continue;
+        };
+        if left != right {
+            faults.push(format!("{name}: measured value differs for {key}"));
+            continue;
+        }
+        if left == *key {
+            faults.push(format!("{name}: measured value is only its label"));
+            continue;
+        }
+        let Some(citation) = citation else {
+            continue;
+        };
+        let mut allowed = false;
+        let mut constrained = false;
+        for (member, value) in &citation.modes {
+            if member == key {
+                constrained = true;
+                if value == left {
+                    allowed = true;
+                }
+            }
+        }
+        if constrained && !allowed {
+            faults.push(format!(
+                "{name}: measured value is not a capture mode for {key}"
+            ));
+        }
+    }
+    faults
+}
+
+fn literal_for<'a>(records: &'a [Record], name: &str) -> Option<&'a str> {
+    let mut found = None;
+    for record in records {
+        let key = if record.child.is_empty() {
+            record.member.as_str()
+        } else {
+            record.child.as_str()
+        };
+        if key == name {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(record.literal.as_str());
+        }
+    }
+    found
 }
 
 fn unconfirmed(declared: Verdict) -> Verdict {
@@ -850,6 +1089,7 @@ fn parse_citation(text: &str) -> Result<Citation, String> {
         children: Vec::new(),
         fixture: String::new(),
         sha256: String::new(),
+        modes: Vec::new(),
     };
     let mut count = 0;
     for line in text.lines() {
@@ -881,6 +1121,17 @@ fn parse_citation(text: &str) -> Result<Citation, String> {
             "fixture" => citation.fixture = value.to_string(),
             "sha256" => citation.sha256 = value.to_string(),
             "literal" => {}
+            "mode" => {
+                let Some((member, allowed)) = value.split_once(' ') else {
+                    return Err("baseline mode is missing its value".to_string());
+                };
+                if member.is_empty() || allowed.is_empty() || allowed.contains(' ') {
+                    return Err("baseline mode is missing its value".to_string());
+                }
+                citation
+                    .modes
+                    .push((member.to_string(), allowed.to_string()));
+            }
             _ => return Err("baseline has an unknown field".to_string()),
         }
     }
@@ -915,7 +1166,7 @@ fn parse_evidence(text: &str) -> Result<Vec<Record>, String> {
             "member" => current.member = value.to_string(),
             "child" => current.child = value.to_string(),
             "outcome" => current.outcome = value.to_string(),
-            "literal" => {}
+            "literal" => current.literal = value.to_string(),
             _ => return Err("unknown field".to_string()),
         }
     }
@@ -933,6 +1184,7 @@ fn blank_record() -> Record {
         member: String::new(),
         child: String::new(),
         outcome: String::new(),
+        literal: String::new(),
     }
 }
 
@@ -950,6 +1202,7 @@ fn push_record(records: &mut Vec<Record>, current: &Record, started: bool) -> Re
     if current.scenario.is_empty()
         || current.side.is_empty()
         || current.outcome.is_empty()
+        || current.literal.is_empty()
         || (current.member.is_empty() && current.child.is_empty())
     {
         return Err("incomplete result".to_string());
@@ -966,6 +1219,7 @@ fn push_record(records: &mut Vec<Record>, current: &Record, started: bool) -> Re
         member: current.member.clone(),
         child: current.child.clone(),
         outcome: current.outcome.clone(),
+        literal: current.literal.clone(),
     });
     Ok(())
 }
@@ -1223,6 +1477,7 @@ mod tests {
 
     struct Pass {
         root: PathBuf,
+        scratch: PathBuf,
         text: String,
     }
 
@@ -1231,6 +1486,17 @@ mod tests {
     }
 
     fn write_side(root: &Path, relative: &str, row: &Row, side: &str, outcome: &str) {
+        write_measured(root, relative, row, side, outcome, |key| key.to_string());
+    }
+
+    fn write_measured(
+        root: &Path,
+        relative: &str,
+        row: &Row,
+        side: &str,
+        outcome: &str,
+        measured: impl Fn(&str) -> String,
+    ) {
         let path = root.join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let keys = if is_aggregate(row) {
@@ -1246,35 +1512,105 @@ mod tests {
             if index > 0 {
                 body.push_str("---\n");
             }
+            let literal = measured(key);
             body.push_str(&format!(
-                "scenario: {}\nside: {side}\n{kind}: {key}\noutcome: {outcome}\nliteral: {key}\n",
+                "scenario: {}\nside: {side}\n{kind}: {key}\noutcome: {outcome}\nliteral: {literal}\n",
                 row.name
             ));
         }
         std::fs::write(path, body).unwrap();
     }
 
+    fn measured_value(citation_text: &str, key: &str) -> String {
+        let citation = parse_citation(citation_text).unwrap();
+        for (member, value) in &citation.modes {
+            if member == key {
+                return value.clone();
+            }
+        }
+        for line in citation_text.lines() {
+            let Some(value) = line.trim().strip_prefix("literal:") else {
+                continue;
+            };
+            let value = value.trim();
+            if !value.is_empty() && value != key {
+                return value.to_string();
+            }
+        }
+        citation.observe
+    }
+
+    fn rel_from_root(root: &Path, path: &Path) -> String {
+        path.strip_prefix(root)
+            .unwrap()
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
     fn passing(label: &str) -> Pass {
-        let root =
-            std::env::temp_dir().join(format!("ferroan-gate-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::repo_root();
+        let scratch = root.join(format!(
+            ".scratch/tmp/ferroan-gate-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
         let mut text = String::new();
         for row in ROWS {
-            let csharp = format!("csharp/{}.txt", row.name);
-            let ferroan = format!("ferroan/{}.txt", row.name);
-            write_side(&root, &csharp, row, "csharp", "pass");
-            write_side(&root, &ferroan, row, "ferroan", "pass");
-            text.push_str(&format!("{} required pass {csharp} {ferroan}\n", row.name));
+            let cite_rel = format!("xtask/src/gate_baselines/{}.txt", row.name);
+            let cite_text = std::fs::read_to_string(root.join(&cite_rel)).unwrap();
+            let citation = parse_citation(&cite_text).unwrap();
+            let csharp_rel =
+                rel_from_root(&root, &scratch.join(format!("{}-csharp.txt", row.name)));
+            let ferroan_rel =
+                rel_from_root(&root, &scratch.join(format!("{}-ferroan.txt", row.name)));
+            write_measured(&root, &csharp_rel, row, "csharp", "pass", |key| {
+                measured_value(&cite_text, key)
+            });
+            write_measured(&root, &ferroan_rel, row, "ferroan", "pass", |key| {
+                measured_value(&cite_text, key)
+            });
+            let index_rel = rel_from_root(&root, &scratch.join(format!("{}.txt", row.name)));
+            let mut index = format!(
+                "scenario: {}\ncsharp: {csharp_rel}\nferroan: {ferroan_rel}\n",
+                row.name
+            );
+            if !citation.fixture.is_empty() {
+                index.push_str(&format!("fixture: {}\n", citation.fixture));
+            }
+            if !citation.sha256.is_empty() {
+                index.push_str(&format!("sha256: {}\n", citation.sha256));
+            }
+            std::fs::write(root.join(&index_rel), index).unwrap();
+            text.push_str(&format!(
+                "{} required pass {cite_rel} {index_rel}\n",
+                row.name
+            ));
         }
-        Pass { root, text }
+        Pass {
+            root,
+            scratch,
+            text,
+        }
     }
 
     fn replace_login(text: &str, line: &str) -> String {
-        text.replace(
-            "login required pass csharp/login.txt ferroan/login.txt",
-            line,
-        )
+        let mut out = String::new();
+        for row in text.lines() {
+            if row.starts_with("login ") {
+                out.push_str(line);
+            } else {
+                out.push_str(row);
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn side_file(pass: &Pass, name: &str, side: &str) -> PathBuf {
+        pass.scratch.join(format!("{name}-{side}.txt"))
     }
 
     #[test]
@@ -1369,6 +1705,28 @@ mod tests {
                     assert_eq!(digest, citation.sha256, "{}", citation.fixture);
                 }
             }
+            if row.name == "oar-replace" || row.name == "oar-merge" {
+                let modes = citation
+                    .modes
+                    .iter()
+                    .filter(|(member, _)| member == "loaded-asset")
+                    .map(|(_, value)| value.as_str())
+                    .collect::<Vec<_>>();
+                assert!(modes.contains(&"forced-cache"), "{}", row.name);
+                assert!(modes.contains(&"existence-reply"), "{}", row.name);
+            }
+            if row.name == "build" {
+                assert!(citation.pin9.iter().any(|pin| pin.ends_with(":9806-9816")));
+                assert!(citation.pin9.iter().any(|pin| pin.ends_with(":9861-9888")));
+            }
+            if row.name == "non-owner-denial" {
+                assert!(
+                    citation
+                        .pin9
+                        .iter()
+                        .any(|pin| pin.ends_with("SceneGraph.cs:1505-1536"))
+                );
+            }
         }
     }
 
@@ -1409,6 +1767,16 @@ mod tests {
                 "{member}"
             );
         }
+        for member in ["rotate", "texture"] {
+            assert!(row_named("build").members.contains(&member), "{member}");
+        }
+        assert!(
+            row_named("non-owner-denial")
+                .members
+                .contains(&"denied-edit")
+        );
+        assert!(row_named("oar-replace").members.contains(&"loaded-asset"));
+        assert!(row_named("oar-merge").members.contains(&"loaded-asset"));
         assert!(!is_required("rider"));
         assert!(row_named("all").children.contains(&"neighbour"));
     }
@@ -1522,28 +1890,20 @@ mod tests {
     #[test]
     fn a_failed_required_scenario_fails() {
         let pass = passing("failed");
-        write_side(
-            &pass.root,
-            "csharp/login.txt",
-            row_named("login"),
-            "csharp",
-            "fail",
-        );
-        write_side(
-            &pass.root,
-            "ferroan/login.txt",
-            row_named("login"),
-            "ferroan",
-            "fail",
-        );
-        let failure = evaluate(
-            &replace_login(
-                &pass.text,
-                "login required fail csharp/login.txt ferroan/login.txt",
-            ),
-            &pass.root,
-        )
-        .unwrap_err();
+        for side in ["csharp", "ferroan"] {
+            let path = side_file(&pass, "login", side);
+            let text = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("outcome: pass", "outcome: fail");
+            std::fs::write(path, text).unwrap();
+        }
+        let login = pass
+            .text
+            .lines()
+            .find(|line| line.starts_with("login "))
+            .unwrap()
+            .replacen(" required pass ", " required fail ", 1);
+        let failure = evaluate(&replace_login(&pass.text, &login), &pass.root).unwrap_err();
         assert!(
             failure.faults.contains("login: failed"),
             "{}",
@@ -1554,23 +1914,34 @@ mod tests {
     #[test]
     fn a_pass_whose_evidence_failed_is_a_failure() {
         let pass = passing("evidence-fail");
-        write_side(
-            &pass.root,
-            "csharp/login.txt",
-            row_named("login"),
-            "csharp",
-            "fail",
-        );
+        let path = side_file(&pass, "login", "csharp");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("outcome: pass", "outcome: fail");
+        std::fs::write(&path, text).unwrap();
         let failure = evaluate(&pass.text, &pass.root).unwrap_err();
         assert!(
             failure.faults.contains("login: failed"),
             "{}",
             failure.faults
         );
+        let login = pass
+            .text
+            .lines()
+            .find(|line| line.starts_with("login "))
+            .unwrap();
+        let mut fields = login.split_whitespace();
+        let _ = fields.next();
+        let _ = fields.next();
+        let _ = fields.next();
+        let baseline = fields.next().unwrap();
+        let observation = fields.next().unwrap();
         assert!(
-            failure
-                .report
-                .contains("login\tbaseline=csharp/login.txt\tferroan=ferroan/login.txt\tfail")
+            failure.report.contains(&format!(
+                "login\tbaseline={baseline}\tferroan={observation}\tfail"
+            )),
+            "{}",
+            failure.report
         );
     }
 
@@ -1632,13 +2003,8 @@ mod tests {
     #[test]
     fn a_pass_for_the_wrong_scenario_fails() {
         let pass = passing("wrong-scenario");
-        write_side(
-            &pass.root,
-            "csharp/login.txt",
-            row_named("walk"),
-            "csharp",
-            "pass",
-        );
+        let relative = rel_from_root(&pass.root, &side_file(&pass, "login", "csharp"));
+        write_side(&pass.root, &relative, row_named("walk"), "csharp", "pass");
         let failure = evaluate(&pass.text, &pass.root).unwrap_err();
         assert!(
             failure
@@ -1649,15 +2015,23 @@ mod tests {
         );
     }
 
+    fn drop_key(path: &Path, key_line: &str) {
+        let text = std::fs::read_to_string(path).unwrap();
+        let kept = text
+            .split("\n---\n")
+            .filter(|record| !record.contains(key_line))
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+        std::fs::write(path, kept).unwrap();
+    }
+
     #[test]
     fn a_missing_member_fails() {
         let pass = passing("missing-member");
-        let path = pass.root.join("csharp/uploads.txt");
-        let text = std::fs::read_to_string(&path).unwrap().replace(
-            "---\nscenario: uploads\nside: csharp\nmember: baked-relog\noutcome: pass\nliteral: baked-relog\n",
-            "",
+        drop_key(
+            &side_file(&pass, "uploads", "csharp"),
+            "member: baked-relog\n",
         );
-        std::fs::write(path, text).unwrap();
         let failure = evaluate(&pass.text, &pass.root).unwrap_err();
         assert!(
             failure
@@ -1671,15 +2045,77 @@ mod tests {
     #[test]
     fn a_missing_child_fails() {
         let pass = passing("missing-child");
-        let path = pass.root.join("ferroan/all.txt");
-        let text = std::fs::read_to_string(&path).unwrap().replace(
-            "---\nscenario: all\nside: ferroan\nchild: neighbour\noutcome: pass\nliteral: neighbour\n",
-            "",
-        );
-        std::fs::write(path, text).unwrap();
+        drop_key(&side_file(&pass, "all", "ferroan"), "child: neighbour\n");
         let failure = evaluate(&pass.text, &pass.root).unwrap_err();
         assert!(
             failure.faults.contains("all: missing child neighbour"),
+            "{}",
+            failure.faults
+        );
+    }
+
+    #[test]
+    fn a_pass_whose_measured_value_differs_fails() {
+        let pass = passing("differs");
+        let path = side_file(&pass, "login", "ferroan");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("literal: login: pass", "literal: login: moved");
+        std::fs::write(&path, text).unwrap();
+        let failure = evaluate(&pass.text, &pass.root).unwrap_err();
+        assert!(
+            failure
+                .faults
+                .contains("login: measured value differs for login"),
+            "{}",
+            failure.faults
+        );
+        assert!(
+            failure
+                .report
+                .lines()
+                .any(|line| line.starts_with("login\t") && line.ends_with("\tfail")),
+            "{}",
+            failure.report
+        );
+    }
+
+    #[test]
+    fn a_pass_whose_measurement_is_only_its_label_fails() {
+        let pass = passing("label");
+        for side in ["csharp", "ferroan"] {
+            let path = side_file(&pass, "login", side);
+            let text = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("literal: login: pass", "literal: login");
+            std::fs::write(&path, text).unwrap();
+        }
+        let failure = evaluate(&pass.text, &pass.root).unwrap_err();
+        assert!(
+            failure
+                .faults
+                .contains("login: measured value is only its label"),
+            "{}",
+            failure.faults
+        );
+    }
+
+    #[test]
+    fn a_pass_that_drops_its_baseline_digest_fails() {
+        let pass = passing("untied");
+        let path = pass.scratch.join("uploads.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("sha256:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, text).unwrap();
+        let failure = evaluate(&pass.text, &pass.root).unwrap_err();
+        assert!(
+            failure
+                .faults
+                .contains("uploads: observation is not tied to its baseline"),
             "{}",
             failure.faults
         );
@@ -1725,32 +2161,19 @@ mod tests {
             "{}",
             failure.faults
         );
-        write_side(
-            &pass.root,
-            "csharp/sample-optional.txt",
-            &Row {
-                name: "sample-optional",
-                members: &[],
-                children: &[],
-            },
-            "csharp",
-            "fail",
-        );
-        write_side(
-            &pass.root,
-            "ferroan/sample-optional.txt",
-            &Row {
-                name: "sample-optional",
-                members: &[],
-                children: &[],
-            },
-            "ferroan",
-            "fail",
-        );
+        let csharp = rel_from_root(&pass.root, &pass.scratch.join("sample-csharp.txt"));
+        let ferroan = rel_from_root(&pass.root, &pass.scratch.join("sample-ferroan.txt"));
+        let extra = Row {
+            name: "sample-optional",
+            members: &[],
+            children: &[],
+        };
+        write_side(&pass.root, &csharp, &extra, "csharp", "fail");
+        write_side(&pass.root, &ferroan, &extra, "ferroan", "fail");
         let mut failed = pass.text.clone();
-        failed.push_str(
-            "sample-optional optional fail csharp/sample-optional.txt ferroan/sample-optional.txt\n",
-        );
+        failed.push_str(&format!(
+            "sample-optional optional fail {csharp} {ferroan}\n"
+        ));
         let failure = evaluate(&failed, &pass.root).unwrap_err();
         assert!(
             failure.faults.contains("sample-optional: failed"),
@@ -1762,8 +2185,14 @@ mod tests {
     #[test]
     fn a_duplicate_name_fails() {
         let pass = passing("duplicate");
+        let login = pass
+            .text
+            .lines()
+            .find(|line| line.starts_with("login "))
+            .unwrap();
         let mut text = pass.text.clone();
-        text.push_str("login required pass csharp/login.txt ferroan/login.txt\n");
+        text.push_str(login);
+        text.push('\n');
         let failure = evaluate(&text, &pass.root).unwrap_err();
         assert!(
             failure.faults.contains("login: duplicate"),
@@ -1818,7 +2247,7 @@ mod tests {
         while body.len() <= MAX_EVIDENCE {
             body.push('x');
         }
-        std::fs::write(pass.root.join("csharp/login.txt"), body).unwrap();
+        std::fs::write(side_file(&pass, "login", "csharp"), body).unwrap();
         let failure = evaluate(&pass.text, &pass.root).unwrap_err();
         assert!(
             failure.faults.contains("gate.evidence"),

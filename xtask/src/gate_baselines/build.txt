@@ -1,9 +1,13 @@
 pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9782-9794
 pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:10012-10017
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9806-9816
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9861-9888
 pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9218-9225
 scenario: build
-observe: a matching scale, a rename, a move and scale, then a kill
+observe: a matching scale, a rename, a move, a rotation, a texture edit, and a kill
 member: scale
 member: rename
 member: move
+member: rotate
+member: texture
 member: kill
