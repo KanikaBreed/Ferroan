@@ -1,0 +1,31 @@
+{
+  "runtime": "10.0.14",
+  "pin": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "cases": [
+    {
+      "name": "shared",
+      "bytes": "000902636802000000144114c3a90902646f060000000a00000000000000000a00000000000000800a000000000000f83f0a000000000000f8ff0a000000000000f07f0a000000000000f0ff0902696e030000000c000000800c000000000c2a00000009026c69020000000509026f62050000000509026f620200000003070000000d06736861726564040d036b657908000000000000f03f0000000000000040000000000000084006000000000000000000000000000000000000000000000000000000000000f03f000f0400000009026f62040000000f080000000f0400000010010b0000c03f0902726f0100000006000000000000000000000000000000000000000000000000000000000000f03f09027374030000000d05706c61696e000f08000000090276650100000008000000000000f03f000000000000004000000000000008400000",
+      "text": "arrays null\nchars (arr 0 ch[] (char 41) (char E9))\nfloats (arr 1 do[] (f64 0000000000000000) (f64 8000000000000000) (f64 3FF8000000000000) (f64 FFF8000000000000) (f64 7FF0000000000000) (f64 FFF0000000000000))\nintegers (arr 2 in[] (i32 -2147483648) (i32 0) (i32 42))\nlists (arr 3 li[] (list 4 (list 5 (i32 7) (str 6 \u0022shared\u0022)) (lslstr (str 7 \u0022key\u0022)) (vec 3FF0000000000000 4000000000000000 4008000000000000) (rot 0000000000000000 0000000000000000 0000000000000000 3FF0000000000000) null) (ref 4))\nobjects (arr 8 ob[] (ref 6) (ref 4) (bool 1) (f32 3FC00000))\nrotations (arr 9 ro[] (rot 0000000000000000 0000000000000000 0000000000000000 3FF0000000000000))\nstrings (arr 10 st[] (str 11 \u0022plain\u0022) null (ref 6))\nvectors (arr 12 ve[] (vec 3FF0000000000000 4000000000000000 4008000000000000))\nsdt-objects null\nsdt-interfaces null\n"
+    },
+    {
+      "name": "empty-int-array",
+      "bytes": "0000000902696e0000000000000009027374010000000d0178000000",
+      "text": "arrays null\nchars null\nfloats null\nintegers null\nlists null\nobjects null\nrotations null\nstrings (arr 0 st[] (str 1 \u0022x\u0022))\nvectors null\nsdt-objects null\nsdt-interfaces null\n"
+    },
+    {
+      "name": "self-array",
+      "bytes": "000000000009026f62010000000f000000000000000000",
+      "text": "arrays null\nchars null\nfloats null\nintegers null\nlists null\nobjects (arr 0 ob[] (ref 0))\nrotations null\nstrings null\nvectors null\nsdt-objects null\nsdt-interfaces null\n"
+    },
+    {
+      "name": "self-list",
+      "bytes": "0000000009026c69010000000509026f62010000000f01000000000000000000",
+      "text": "arrays null\nchars null\nfloats null\nintegers null\nlists (arr 0 li[] (list 1 null))\nobjects null\nrotations null\nstrings null\nvectors null\nsdt-objects null\nsdt-interfaces null\n"
+    },
+    {
+      "name": "escapes",
+      "bytes": "0000000000000009027374010000000d066122625c630a000000",
+      "text": "arrays null\nchars null\nfloats null\nintegers null\nlists null\nobjects null\nrotations null\nstrings (arr 0 st[] (str 1 \u0022a\\\u0022b\\\\c\\u000A\u0022))\nvectors null\nsdt-objects null\nsdt-interfaces null\n"
+    }
+  ]
+}
