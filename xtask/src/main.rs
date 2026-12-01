@@ -79,6 +79,11 @@
 //! digest is the global name, type and index. It does not start the live
 //! harness and it is not part of `cargo xtask check`.
 //!
+//! `yengine-values generate` rebuilds the MigrateOut value oracle at the pin
+//! and writes `fixtures/yengine-values`. `yengine-values verify` diffs that
+//! fixture. Neither starts the live harness, and neither is part of
+//! `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
@@ -166,6 +171,7 @@ mod trailing_fixtures;
 mod twice;
 mod xasset_live;
 mod yengine_tokens;
+mod yengine_values;
 
 use std::env;
 use std::ffi::OsString;
@@ -237,6 +243,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore verify
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
+       cargo xtask yengine-values generate|verify   (MigrateOut value fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
@@ -427,6 +434,8 @@ fn main() -> ExitCode {
         ["regionstore", "verify"] => regionstore::verify(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["yengine-values", "generate"] => yengine_values::generate(),
+        ["yengine-values", "verify"] => yengine_values::verify(),
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "cross"] => regionstore::cross(),
