@@ -6,6 +6,7 @@
 // Samples keep the harness floats. ToCsv is not the trace.
 // The same run writes analytic-envelope.txt: mass, one ray, and the dynamic
 // free-flight position and velocity after each of the first two heartbeats.
+// It also writes falling.txt: three boxes under the gravity law, before contact.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -131,6 +132,7 @@ static partial class RecordOracle
         manifest.Append('\n');
         manifest.Append(ScenarioName).Append('\n');
         manifest.Append("analytic-envelope").Append('\n');
+        manifest.Append("falling").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -139,6 +141,9 @@ static partial class RecordOracle
         string envelope = EnvelopeText();
         RejectMachinePaths(envelope, reference);
         File.WriteAllText(Path.Combine(directory, "analytic-envelope.txt"), envelope);
+        string falling = FallingText();
+        RejectMachinePaths(falling, reference);
+        File.WriteAllText(Path.Combine(directory, "falling.txt"), falling);
     }
 
     // Mass and one horizontal ray for each analytic shape, on the stock rate-0 harness.
