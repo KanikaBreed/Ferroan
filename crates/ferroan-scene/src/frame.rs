@@ -7,10 +7,13 @@
 //! ground. Login, chat, a local teleport and a hop completion store the pose.
 //! An `AgentUpdate` stores movement intent. Teleport packets stay on the circuit.
 //!
-//! Nothing here blocks a caller. A call that needs an answer goes on the
-//! request channel and returns a [`Pending`] reply, a tokio oneshot the async
-//! caller awaits. Each circuit has at most one such call outstanding, so that
-//! channel is bounded by the circuits. `AgentUpdate`, `SetAlwaysRun` and the
+//! A call that needs an answer goes on the request channel and returns a
+//! [`Pending`] reply, a tokio oneshot the async caller awaits.
+//! [`TerrainFrame::object_say`] is the exception: the caller blocks on a
+//! standard-library channel, one call is in flight, and that wait is not the
+//! test-only `blocking_wait`. Each circuit has at most one
+//! [`Pending`] outstanding, so that channel is bounded by the circuits.
+//! `AgentUpdate`, `SetAlwaysRun` and the
 //! child flag are posted with no answer on the bounded inbound queue, behind
 //! one coalesced wake. Every request first applies the posts already queued,
 //! so one caller's calls apply in the order it made them. The serve's end
@@ -53,8 +56,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
-use ferroan_diag::{Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, refuse};
+use ferroan_diag::{
+    Action, Hit, Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, SCRIPT_CHAT_BYTES, hit, refuse,
+};
 use ferroan_physics::{Physics, Pose};
+use ferroan_protocol::msgs::ChatFromSimulator;
+use ferroan_protocol::str_field;
+use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -132,6 +140,49 @@ pub const FRAME_TIME: f32 = 0.0909;
 /// Waiting scene posts. C# `packetInbox` is unbounded. Height queries do not
 /// use this queue.
 pub const SCENE_INBOUND: usize = 256;
+
+/// Phlox `MaxChatBytes`. The API cut, before any viewer field shortens it.
+const OBJECT_SAY_BYTES: usize = 1024;
+/// `ChatSourceType.Object`.
+const SOURCE_OBJECT: u8 = 2;
+/// `ChatTypeEnum.Say`.
+const CHAT_SAY: u8 = 1;
+/// `ChatAudibleLevel.Fully`.
+const AUDIBLE_FULLY: u8 = 1;
+
+/// Clears the object-say flag when the blocking call returns, including
+/// [`TerrainError::Stopped`].
+struct SayFlight<'a>(&'a AtomicBool);
+
+impl Drop for SayFlight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Phlox `CapUtf8Bytes`. A character the cut would split is dropped whole.
+fn cap_object_say(message: &str) -> &str {
+    let bytes = message.as_bytes();
+    if bytes.len() <= OBJECT_SAY_BYTES {
+        return message;
+    }
+    let mut cut = OBJECT_SAY_BYTES;
+    while cut > 0 && (bytes[cut] & 0xC0) == 0x80 {
+        cut -= 1;
+    }
+    let observed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let configured = u64::try_from(OBJECT_SAY_BYTES).unwrap_or(u64::MAX);
+    hit(&Hit {
+        id: SCRIPT_CHAT_BYTES,
+        kind: Kind::Hard,
+        configured,
+        observed,
+        action: Action::Truncate,
+        route: "object-say",
+        agent_id: None,
+    });
+    &message[..cut]
+}
 
 /// Waiting child notices. Pin8's queue is unbounded. A full queue rolls a
 /// movement pass back and defers an arrival.
@@ -544,6 +595,11 @@ enum Request {
         agents: Vec<Uuid>,
         reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
     },
+    /// The pose for one object say. The caller blocks on `reply`.
+    ObjectSay {
+        source: Uuid,
+        reply: Sender<Option<[f32; 3]>>,
+    },
     Teleport {
         agent: Uuid,
         request: LocalTeleport,
@@ -761,6 +817,8 @@ pub struct TerrainFrame {
     /// Set by the first post after the frame last drained. Later posts do not
     /// send another wake until the frame clears it.
     wake: Arc<AtomicBool>,
+    /// One object say blocks. A second call returns while this is set.
+    say_in_flight: AtomicBool,
     thread: Option<JoinHandle<()>>,
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     has_map: bool,
@@ -893,6 +951,7 @@ impl TerrainFrame {
             tx,
             inbound,
             wake,
+            say_in_flight: AtomicBool::new(false),
             thread: Some(thread),
             has_map,
             parcels,
@@ -1328,6 +1387,54 @@ impl TerrainFrame {
     /// inbound slot, no answer.
     pub fn set_always_run(&self, agent: Uuid, always_run: bool) -> Result<(), TerrainError> {
         self.push(Inbound::AlwaysRun { agent, always_run })
+    }
+
+    /// One object say on channel 0. The caller blocks until the frame returns
+    /// the pose it stores for `source`. A missing pose is `Ok(None)`. Any
+    /// channel other than 0 is `Ok(None)` and is not a viewer packet. A second
+    /// call while one is blocked is [`TerrainError::SayInFlight`]. Do not call
+    /// this from the frame thread: the reply would wait for the thread that
+    /// is blocked in the call.
+    pub fn object_say(
+        &self,
+        source: Uuid,
+        owner: Uuid,
+        name: &str,
+        channel: i32,
+        message: &str,
+    ) -> Result<Option<ChatFromSimulator>, TerrainError> {
+        if channel != 0 {
+            return Ok(None);
+        }
+        if self
+            .say_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(TerrainError::SayInFlight);
+        }
+        let _guard = SayFlight(&self.say_in_flight);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(Request::ObjectSay {
+                source,
+                reply: reply_tx,
+            })
+            .map_err(|_| TerrainError::Stopped)?;
+        let Some(position) = reply_rx.recv().map_err(|_| TerrainError::Stopped)? else {
+            return Ok(None);
+        };
+        let text = cap_object_say(message);
+        let mut packet = ChatFromSimulator::default();
+        packet.chat_data.from_name = str_field(name);
+        packet.chat_data.source_id = source;
+        packet.chat_data.owner_id = owner;
+        packet.chat_data.source_type = SOURCE_OBJECT;
+        packet.chat_data.chat_type = CHAT_SAY;
+        packet.chat_data.audible = AUDIBLE_FULLY;
+        packet.chat_data.position = Vec3::from_array(position);
+        packet.chat_data.message = str_field(text);
+        Ok(Some(packet))
     }
 
     /// Positions for one forwarded `ChatFromViewer`. Missing agents are omitted.
@@ -1773,6 +1880,10 @@ fn answer(
                 }
             }
             let _ = reply.send(found);
+        }
+        Request::ObjectSay { source, reply } => {
+            let position = presences.get(&source).map(|avatar| avatar.pose.position);
+            let _ = reply.send(position);
         }
         Request::Teleport {
             agent,
@@ -4323,6 +4434,174 @@ mod tests {
             .unwrap()
             .blocking_wait()
             .unwrap()
+    }
+
+    #[test]
+    fn object_say_on_channel_zero_matches_the_pin() {
+        let fields = include_str!("../../../fixtures/object-say/fields.txt");
+        let say = include_bytes!("../../../fixtures/object-say/say.bin");
+        let over = include_bytes!("../../../fixtures/object-say/over.bin");
+        let split = include_bytes!("../../../fixtures/object-say/split.bin");
+        let digest = include_str!("../../../fixtures/object-say/digest.sha256");
+        let parsed = parse_say_fields(fields);
+        assert_eq!(parsed.source_type, SOURCE_OBJECT);
+        assert_eq!(parsed.chat_type, CHAT_SAY);
+        assert_eq!(parsed.audible, AUDIBLE_FULLY);
+        assert_eq!(parsed.max_bytes, OBJECT_SAY_BYTES);
+        assert_eq!(parsed.other_channel, 0);
+        assert_eq!(sha256_say(fields, say, over, split), digest.trim());
+
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let pose = pose_at([12.5, 40.0, 23.0]);
+        let seated = login(&frame, source, pose);
+        let places = frame
+            .chat_positions(&[source])
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(places.get(&source), Some(&seated.position));
+
+        let packet = frame
+            .object_say(source, owner, "Prim", 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.chat_data.source_type, parsed.source_type);
+        assert_eq!(packet.chat_data.chat_type, parsed.chat_type);
+        assert_eq!(packet.chat_data.audible, parsed.audible);
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(packet.chat_data.from_name, str_field("Prim"));
+        assert_eq!(packet.chat_data.position, Vec3::from_array(seated.position));
+        assert_eq!(packet.chat_data.message, with_nul(say));
+
+        assert!(
+            frame
+                .object_say(source, owner, "Prim", 1, "Script running")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            frame
+                .object_say(Uuid::from_u128(9), owner, "Prim", 0, "Script running")
+                .unwrap()
+                .is_none()
+        );
+        let again = frame
+            .object_say(source, owner, "Prim", 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.chat_data.message, with_nul(say));
+
+        assert!(
+            frame
+                .say_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        );
+        let busy = frame.object_say(source, owner, "Prim", 0, "Script running");
+        assert!(matches!(busy, Err(TerrainError::SayInFlight)));
+        frame.say_in_flight.store(false, Ordering::Release);
+
+        let over_in = parsed.fill(parsed.over_len, parsed.over_byte);
+        let over_packet = frame
+            .object_say(source, owner, "Prim", 0, &over_in)
+            .unwrap()
+            .unwrap();
+        assert_eq!(over_packet.chat_data.message, with_nul(over));
+
+        let mut split_in = parsed.fill(parsed.split_prefix, parsed.split_byte);
+        split_in.push_str(&parsed.split_char);
+        let split_packet = frame
+            .object_say(source, owner, "Prim", 0, &split_in)
+            .unwrap()
+            .unwrap();
+        assert_eq!(split_packet.chat_data.message, with_nul(split));
+    }
+
+    struct SayFields {
+        source_type: u8,
+        chat_type: u8,
+        audible: u8,
+        max_bytes: usize,
+        other_channel: i32,
+        over_len: usize,
+        over_byte: u8,
+        split_prefix: usize,
+        split_byte: u8,
+        split_char: String,
+    }
+
+    impl SayFields {
+        fn fill(&self, len: usize, byte: u8) -> String {
+            String::from_utf8(vec![byte; len]).unwrap()
+        }
+    }
+
+    fn parse_say_fields(text: &str) -> SayFields {
+        let mut source_type = None;
+        let mut chat_type = None;
+        let mut audible = None;
+        let mut max_bytes = None;
+        let mut other_channel = None;
+        let mut over_len = None;
+        let mut over_byte = None;
+        let mut split_prefix = None;
+        let mut split_byte = None;
+        let mut split_char = None;
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            match parts.next() {
+                Some("source_type") => source_type = parts.next().and_then(|s| s.parse().ok()),
+                Some("chat_type") => chat_type = parts.next().and_then(|s| s.parse().ok()),
+                Some("audible") => audible = parts.next().and_then(|s| s.parse().ok()),
+                Some("max_bytes") => max_bytes = parts.next().and_then(|s| s.parse().ok()),
+                Some("other_channel") => other_channel = parts.next().and_then(|s| s.parse().ok()),
+                Some("over") => {
+                    over_len = parts.next().and_then(|s| s.parse().ok());
+                    over_byte = parts.next().and_then(|s| u8::from_str_radix(s, 16).ok());
+                }
+                Some("split") => {
+                    split_prefix = parts.next().and_then(|s| s.parse().ok());
+                    split_byte = parts.next().and_then(|s| u8::from_str_radix(s, 16).ok());
+                    split_char = parts.next().map(str::to_owned);
+                }
+                _ => {}
+            }
+        }
+        SayFields {
+            source_type: source_type.expect("source_type"),
+            chat_type: chat_type.expect("chat_type"),
+            audible: audible.expect("audible"),
+            max_bytes: max_bytes.expect("max_bytes"),
+            other_channel: other_channel.expect("other_channel"),
+            over_len: over_len.expect("over"),
+            over_byte: over_byte.expect("over byte"),
+            split_prefix: split_prefix.expect("split"),
+            split_byte: split_byte.expect("split byte"),
+            split_char: split_char.expect("split char"),
+        }
+    }
+
+    fn with_nul(bytes: &[u8]) -> Vec<u8> {
+        let mut out = bytes.to_vec();
+        out.push(0);
+        out
+    }
+
+    fn sha256_say(fields: &str, say: &[u8], over: &[u8], split: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(fields.as_bytes());
+        hasher.update(say);
+        hasher.update(over);
+        hasher.update(split);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     fn read(frame: &TerrainFrame, agent: Uuid) -> Presence {
