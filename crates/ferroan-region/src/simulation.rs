@@ -5387,7 +5387,9 @@ mod tests {
         stay.start_pos = [10.0, 20.0, 30.0];
         state.accept(stay.clone()).unwrap();
         let _stay_admission = receiver.recv().await.unwrap();
-        state.seat_view_child(stay.agent_id, stay.start_pos).await;
+        state
+            .seat_view_child(stay.agent_id, stay.start_pos, stay.start_far)
+            .await;
         let mut moving = synthetic_agent();
         moving.agent_id = Uuid::from_u128(21);
         moving.session_id = Uuid::from_u128(22);
@@ -5400,7 +5402,7 @@ mod tests {
         state.accept(moving.clone()).unwrap();
         let _moving_admission = receiver.recv().await.unwrap();
         state
-            .seat_view_child(moving.agent_id, moving.start_pos)
+            .seat_view_child(moving.agent_id, moving.start_pos, moving.start_far)
             .await;
 
         let answer = put_raw(
