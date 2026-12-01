@@ -390,16 +390,23 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
 /// byte and the empty texture entry. The root writes `AbsolutePosition`. A
 /// child writes `OffsetPosition`. An attached root writes `AttachedPos`.
 /// `attachment_point` is `ParentGroup.AttachmentPoint`, the root's shape
-/// state, written for every part of the linkset.
+/// state, written for every part of the linkset. The position follows
+/// `IsAttachment` (`SceneObjectPart.RelativePosition`, 973–989): `AttachedPos`
+/// only when this root is a primitive whose state is not zero
+/// (`IsAttachmentCheckFull`). A tree keeps its species in `Shape.State` and
+/// still writes `AbsolutePosition`.
 pub fn prim_block(part: &crate::ObjectPart, attachment_point: u8) -> [u8; PRIM_TERSE_LEN] {
     let mut out = [0u8; PRIM_TERSE_LEN];
     out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
     if attachment_point != 0 {
         out[4] = attachment_point.rotate_right(4);
     }
+    // Byte 4 is the root state. `AttachedPos` is only a real attachment:
+    // pcode 9 and a non-zero state. A tree's species is also a non-zero state.
+    let attached = part.shape.pcode == 9 && part.shape.state != 0;
     let position = if part.parent_id != 0 {
         part.offset
-    } else if attachment_point != 0 {
+    } else if attached {
         part.attached_pos
     } else {
         part.group_position
@@ -1199,6 +1206,29 @@ mod tests {
         assert_eq!(
             &block[30..38],
             &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f, 0xff, 0xff]
+        );
+    }
+
+    /// A tree keeps its species in `Shape.State` (`VegetationModule.cs` 83).
+    /// Byte 4 is that species, nibble-swapped. The position stays the group
+    /// position: the tree is not an attachment (`PCode.Tree` is 255).
+    #[test]
+    fn a_tree_writes_its_species_and_its_group_position() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 11;
+        part.shape.pcode = 255;
+        part.shape.state = 3;
+        part.group_position = [10.0, 20.0, 30.0];
+        part.attached_pos = [0.0, 0.0, 0.0];
+        let block = prim_block(&part, part.shape.state);
+        assert_eq!(block[4], 0x30);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [10.0, 20.0, 30.0]
         );
     }
 

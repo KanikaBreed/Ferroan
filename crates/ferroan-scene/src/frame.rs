@@ -7899,7 +7899,7 @@ mod tests {
         let (_id, _feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
         let stored_id = frame.stored_groups()[0].parts[0].local_id;
-        let placed = [200.0, 40.0, 22.0];
+        let placed = [200.0, 40.0, 30.0];
         frame
             .object_change(owner, vec![prim_edit(stored_id, 1, placed)])
             .unwrap();
@@ -7923,11 +7923,23 @@ mod tests {
         frame.object_add(owner, ray).unwrap();
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
         let hit_id = frame.objects.runtime_ids()[0];
-        // An unknown target lands on the intersection. The box centre is 22,
-        // so the top face is 22.25. A stale pose at x=180 would miss.
+        // An unknown target lands on the intersection. The box centre is 30,
+        // so the top face is 30.25. A stale pose at height 22 would report 22.25.
         assert_eq!(
             frame.objects.view(hit_id).unwrap().part.group_position,
-            [200.0, 40.0, 22.25]
+            [200.0, 40.0, 30.25]
+        );
+        let mut named = rez::tests_request(0.5, 0);
+        named.ray_start = [200.0, 40.0, 40.0];
+        named.ray_end = [200.0, 40.0, 10.0];
+        named.ray_target = Uuid::from_u128(8);
+        frame.object_add(owner, named).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let named_id = frame.objects.runtime_ids()[1];
+        // A known target sits on the top face plus the 0.25 placement offset.
+        assert_eq!(
+            frame.objects.view(named_id).unwrap().part.group_position,
+            [200.0, 40.0, 30.5]
         );
     }
 
@@ -8053,6 +8065,100 @@ mod tests {
             frame.objects.view(foreign_id).unwrap().part.group_position,
             stayed
         );
+    }
+
+    /// `CanObjectEntry` allows a move that stays on the parcel (`PermissionsModule.cs`
+    /// 1607–1612) before it asks who owns the land. The mover owns neither parcel.
+    #[test]
+    fn a_prim_may_move_inside_a_parcel_that_forbids_entry() {
+        let land_owner = Uuid::from_u128(90);
+        let mover = Uuid::from_u128(91);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = mover;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = [20.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_east_west(land_owner, flags)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, mover);
+        login(&frame, mover, pose_at([24.0, 32.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let inside = [40.0, 2.0, 30.0];
+        frame
+            .object_change(mover, vec![prim_edit(stored_id, 9, inside)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == inside
+        });
+        frame
+            .object_change(mover, vec![prim_edit(stored_id, 9, [140.0, 2.0, 30.0])])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(
+            frame.objects.view(stored_id).unwrap().part.group_position,
+            inside
+        );
+    }
+
+    /// `CanObjectEntry` grants an administrator who is not the parcel owner
+    /// (`PermissionsModule.cs` 1615–1621). The grant reads the object's owner.
+    #[test]
+    fn an_administrator_may_move_onto_a_parcel_that_forbids_entry() {
+        let land_owner = Uuid::from_u128(92);
+        let admin = Uuid::from_u128(93);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = admin;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_east_west(land_owner, flags)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        frame
+            .parcels()
+            .expect("parcels")
+            .set_administrator(Arc::new(move |agent| agent == admin));
+        let (_id, _feed, _) = attach(&frame, admin);
+        login(&frame, admin, pose_at([32.0, 32.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let crossed = [140.0, 2.0, 30.0];
+        frame
+            .object_change(admin, vec![prim_edit(stored_id, 9, crossed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == crossed
+        });
     }
 
     /// ParcelProperties counts a rezzed prim, including when it is selected.
