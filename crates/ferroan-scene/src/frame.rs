@@ -3150,16 +3150,15 @@ impl Scene {
         }
         let local_id = self.local_ids.allocate();
         let mut built = rez::build(request, agent, local_id, position);
-        // CreateEntity writes the adapted scale onto the shape and does not
-        // clamp. The default prim path still runs ClampPrimSize and ClampScale.
-        if !rez::is_vegetation(built.part.shape.pcode) {
-            let requested = built.part.shape.scale;
-            self.objects.clamp_new_part(&mut built.part);
-            if built.part.shape.scale != requested {
-                let linkset = LinksetPermissions::from_parts(&built.part, &[]);
-                built.update =
-                    StoredPrimUpdate::from_rez(&built.part, &linkset, local_id, built.selected);
-            }
+        // AddNewSceneObject clamps every part when ClampPrimSize is set,
+        // including a tree after AdaptTree. ApplyPhysics skips actor
+        // ClampScale for the phantom flag this path sets.
+        let requested = built.part.shape.scale;
+        self.objects.clamp_new_part(&mut built.part);
+        if built.part.shape.scale != requested {
+            let linkset = LinksetPermissions::from_parts(&built.part, &[]);
+            built.update =
+                StoredPrimUpdate::from_rez(&built.part, &linkset, local_id, built.selected);
         }
         let id = built.part.uuid;
         let placed = built.position;
@@ -7576,8 +7575,8 @@ mod tests {
         assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Group");
     }
 
-    /// A cypress keeps AdaptTree's scale. ClampPrimSize does not run on that path,
-    /// and CreateSelected does not select it.
+    /// A cypress keeps AdaptTree's scale when ClampPrimSize is unset.
+    /// CreateSelected does not select it.
     #[test]
     fn a_cypress_keeps_the_vegetation_scale() {
         let owner = Uuid::from_u128(81);
@@ -7603,6 +7602,37 @@ mod tests {
         assert_eq!(part.shape.scale, [320.0, 320.0, 800.0]);
         assert_eq!(part.flags & 0x400, 0x400);
         assert!(!frame.objects.group_selected_for_test(local_id));
+    }
+
+    /// ClampPrimSize runs after AdaptTree. A tree rezzed at scale 2 with max 10
+    /// is 10 on each axis. The phantom flag skips the actor clamp.
+    #[test]
+    fn a_tree_is_clamped_after_it_is_adapted() {
+        let owner = Uuid::from_u128(82);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            Some(PrimScaleLimits {
+                min: 0.001,
+                max: 10.0,
+            }),
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut request = rez::tests_request(2.0, 0);
+        request.pcode = 255;
+        request.state = 0;
+        frame.object_add(owner, request).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = &frame.objects.view(local_id).unwrap().part;
+        assert_eq!(part.shape.scale, [10.0, 10.0, 10.0]);
+        assert_eq!(part.flags & 0x400, 0x400);
     }
 
     fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
