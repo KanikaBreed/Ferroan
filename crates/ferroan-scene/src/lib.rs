@@ -104,6 +104,7 @@ pub mod object_properties;
 mod objects;
 pub mod parcels;
 mod payloads;
+mod prim_appearance;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -160,6 +161,7 @@ pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
     ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle,
 };
+pub use prim_appearance::{AppearanceEdit, ShapeFields};
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
 pub use rez::RezRequest;

@@ -54,8 +54,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_client::{
-    AddedPrim, CapsRegistry, CircuitServer, CircuitStop, LandLayer, ObjectEdit, SceneAnswer,
-    SceneCall, SceneRefused, SceneReply,
+    AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, LandLayer, ObjectEdit,
+    SceneAnswer, SceneCall, SceneRefused, SceneReply, ShapeUpdate,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
@@ -1026,6 +1026,64 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
+        SceneCall::PrimAppearance(edits) => {
+            queued(frame.prim_appearance(agent, appearances_of(edits)))
+        }
+    }
+}
+
+fn appearances_of(edits: Vec<AppearanceUpdate>) -> Vec<ferroan_scene::AppearanceEdit> {
+    edits
+        .into_iter()
+        .map(|edit| match edit {
+            AppearanceUpdate::Texture { local_id, bytes } => {
+                ferroan_scene::AppearanceEdit::Texture { local_id, bytes }
+            }
+            AppearanceUpdate::Shape { local_id, fields } => ferroan_scene::AppearanceEdit::Shape {
+                local_id,
+                fields: shape_of(fields),
+            },
+            AppearanceUpdate::Extra {
+                local_id,
+                kind,
+                in_use,
+                data,
+            } => ferroan_scene::AppearanceEdit::Extra {
+                local_id,
+                kind,
+                in_use,
+                data,
+            },
+            AppearanceUpdate::Click { local_id, action } => {
+                ferroan_scene::AppearanceEdit::Click { local_id, action }
+            }
+            AppearanceUpdate::Material { local_id, material } => {
+                ferroan_scene::AppearanceEdit::Material { local_id, material }
+            }
+        })
+        .collect()
+}
+
+fn shape_of(fields: ShapeUpdate) -> ferroan_scene::ShapeFields {
+    ferroan_scene::ShapeFields {
+        path_begin: fields.path_begin,
+        path_end: fields.path_end,
+        path_scale_x: fields.path_scale_x,
+        path_scale_y: fields.path_scale_y,
+        path_shear_x: fields.path_shear_x,
+        path_shear_y: fields.path_shear_y,
+        path_skew: fields.path_skew,
+        profile_begin: fields.profile_begin,
+        profile_end: fields.profile_end,
+        path_curve: fields.path_curve,
+        profile_curve: fields.profile_curve,
+        profile_hollow: fields.profile_hollow,
+        path_radius_offset: fields.path_radius_offset,
+        path_revolutions: fields.path_revolutions,
+        path_taper_x: fields.path_taper_x,
+        path_taper_y: fields.path_taper_y,
+        path_twist: fields.path_twist,
+        path_twist_begin: fields.path_twist_begin,
     }
 }
 
