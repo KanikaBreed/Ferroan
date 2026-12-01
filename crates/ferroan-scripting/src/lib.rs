@@ -42,7 +42,8 @@
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread. A command is refused once 64 are
 //! already waiting, and the source is copied only after the queue accepts it.
-//! Park and wake are a later row.
+//! A sleep leaves the run queue and returns when the injected wake passes.
+//! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -57,12 +58,15 @@ mod slots;
 mod thread;
 mod tokenize;
 
-pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
+pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay, QUANTA_RESUMES, QuantaRun};
 
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::assign_global_slots;
-pub use thread::{ScriptThread, THREAD_NAME, ThreadError};
+pub use thread::{
+    RUN_QUEUE, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, THREAD_NAME,
+    ThreadError, Wake,
+};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };

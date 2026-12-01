@@ -6,34 +6,74 @@
 //! D6 gives the SLua engine its own thread, the same shape as the region frame
 //! thread: a named `std::thread` that starts, parks until it is told to stop,
 //! and is joined by its owner. That thread opens [`crate::Executor`] and runs
-//! its one chunk and the default script. Park and wake are a later row.
-//! An eval is refused once [`MAILBOX`] already holds one. A default-script
-//! command is refused once [`COMMAND_QUEUE`] requests are already waiting.
-//! Each source is copied only after its own queue accepts it.
+//! its one chunk and the default script. It also owns the run queue and the
+//! sleep heap. A sleep leaves the run queue. When the injected clock reaches
+//! that wake, `Wake::None` returns to the run queue and any other wake leaves
+//! the heap without returning. The quanta slice runs on this same thread.
 
 use std::error::Error;
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{JoinHandle, ThreadId};
 
-use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_THREAD_MAILBOX, refuse};
+use ferroan_diag::{
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, refuse,
+};
 
-use crate::executor::{CHUNK_BYTES, ExecError, Executor, HostSay, run_script};
+use crate::executor::{
+    self, CHUNK_BYTES, ExecError, Executor, HostSay, QuantaRun, run_script,
+};
+
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
 
-/// Evals the script thread holds at once. The worker may be inside another
-/// command; this is only the waiting slot.
-const MAILBOX: usize = 1;
+/// Pending wakes the script thread will hold.
+///
+/// Phlox's sleep heap has no cap. This is one wake for each of 64 scripts,
+/// the same count as Phlox `MAX_EVENT_QUEUE_DEPTH`.
+pub const SLEEP_HEAP: usize = 64;
 
-/// Default-script commands that may wait on the script thread. The worker
-/// holds the command it is running, so this many more can sit in the channel.
-pub const COMMAND_QUEUE: usize = 64;
+/// Scripts waiting to run. Phlox does not cap this queue. Ferroan refuses
+/// the 65th.
+pub const RUN_QUEUE: usize = 64;
 
-/// The channel holds one reserved eval and the reserved script commands.
-const JOB_SLOTS: usize = MAILBOX + COMMAND_QUEUE;
+/// Why a script was parked.
+///
+/// Phlox `WakeEvent`. Only [`Self::None`] returns to the run queue. Timer,
+/// touch and the minimum-delay wake leave the heap and are delivered by
+/// later rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wake {
+    /// A plain sleep. The script returns to the run queue.
+    None,
+    /// A timer wake. This row does not post `timer`.
+    Timer,
+    /// A touch repeat. This row does not post `touch`.
+    Touch,
+    /// The minimum event delay. This row does not deliver the next event.
+    MinDelay,
+}
+
+/// One script still asleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sleeping {
+    /// The id the caller parked.
+    pub id: u64,
+    /// The injected clock value that makes this wake due.
+    pub ready_on: u64,
+    /// Why it was parked.
+    pub wake: Wake,
+}
+
+/// The run queue and the sleep heap after one tick.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Schedule {
+    /// Scripts waiting to run, in arrival order.
+    pub running: Vec<u64>,
+    /// Scripts still asleep.
+    pub sleeping: Vec<Sleeping>,
+}
 
 /// The script thread did not start, or it did not finish.
 #[derive(Debug)]
@@ -58,103 +98,236 @@ impl fmt::Display for ThreadError {
 
 impl Error for ThreadError {}
 
-enum Job {
+enum Command {
     Eval {
-        body: Receiver<Vec<u8>>,
+        chunk: Vec<u8>,
         reply: Sender<Result<(i32, ThreadId), ExecError>>,
     },
     Script {
-        source: Receiver<Vec<u8>>,
+        source: Vec<u8>,
         lsl: bool,
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
     },
-    #[cfg(test)]
-    Hold {
-        entered: Sender<()>,
-        release: Receiver<()>,
-    },
-    /// A queued command that does not run the engine. The queue test fills
-    /// [`COMMAND_QUEUE`] with these.
-    #[cfg(test)]
-    Pending {
-        done: Sender<()>,
-    },
     Stop,
+    Enqueue {
+        id: u64,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    Sleep {
+        id: u64,
+        ready_on: u64,
+        wake: Wake,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    Tick {
+        now: u64,
+        reply: Sender<Result<Schedule, ScheduleError>>,
+    },
+    Quanta {
+        source: Vec<u8>,
+        clock_step: f64,
+        quanta: f64,
+        reply: Sender<Result<QuantaRun, ScheduleError>>,
+    },
 }
 
-struct Waiting {
-    mailbox: usize,
-    command: usize,
+/// The script thread refused a schedule or quanta request.
+#[derive(Debug, PartialEq)]
+pub enum ScheduleError {
+    /// The thread has already stopped.
+    Closed,
+    /// The sleep heap is at [`SLEEP_HEAP`].
+    Heap,
+    /// The run queue is at [`RUN_QUEUE`].
+    Run,
+    /// The chunk is longer than the executor's byte cap.
+    Chunk,
+    /// The clock step or the quanta is not a finite value the shim can run.
+    Clock,
+    /// The slice was still preempted when the resume cap stopped it.
+    Resume,
+    /// The engine rejected the slice. The text is the shim's message.
+    Engine(String),
+}
+
+impl fmt::Display for ScheduleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Closed => f.write_str("script thread has stopped"),
+            Self::Heap => write!(f, "script sleep heap is at {SLEEP_HEAP}"),
+            Self::Run => write!(f, "script run queue is at {RUN_QUEUE}"),
+            Self::Chunk => f.write_str("script chunk is too long"),
+            Self::Clock => f.write_str("script clock is not finite"),
+            Self::Resume => f.write_str("quanta resume did not finish"),
+            Self::Engine(message) => f.write_str(message),
+        }
+    }
+}
+
+impl Error for ScheduleError {}
+
+enum Command {
+    Stop,
+    Enqueue {
+        id: u64,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    Sleep {
+        id: u64,
+        ready_on: u64,
+        wake: Wake,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    Tick {
+        now: u64,
+        reply: Sender<Result<Schedule, ScheduleError>>,
+    },
+    Quanta {
+        source: Vec<u8>,
+        clock_step: f64,
+        quanta: f64,
+        reply: Sender<Result<QuantaRun, ScheduleError>>,
+    },
+}
+
+struct Entry {
+    id: u64,
+    ready_on: u64,
+    wake: Wake,
+}
+
+struct Host {
+    running: Vec<u64>,
+    sleeping: Vec<Entry>,
+}
+
+impl Host {
+    fn enqueue(&mut self, id: u64) -> Result<(), ScheduleError> {
+        if self.running.contains(&id) || self.sleeping.iter().any(|entry| entry.id == id) {
+            return Ok(());
+        }
+        if self.running.len() >= RUN_QUEUE {
+            refuse(
+                SCRIPT_RUN_QUEUE,
+                Kind::Hard,
+                count(RUN_QUEUE),
+                count(self.running.len()).saturating_add(1),
+                "script run",
+            );
+            return Err(ScheduleError::Run);
+        }
+        self.running.push(id);
+        Ok(())
+    }
+
+    fn sleep(&mut self, id: u64, ready_on: u64, wake: Wake) -> Result<(), ScheduleError> {
+        if let Some(entry) = self.sleeping.iter_mut().find(|entry| entry.id == id) {
+            entry.ready_on = ready_on;
+            entry.wake = wake;
+            self.running.retain(|running| *running != id);
+            return Ok(());
+        }
+        if self.sleeping.len() >= SLEEP_HEAP {
+            refuse(
+                SCRIPT_SLEEP_HEAP,
+                Kind::Hard,
+                count(SLEEP_HEAP),
+                count(self.sleeping.len()).saturating_add(1),
+                "script sleep",
+            );
+            return Err(ScheduleError::Heap);
+        }
+        self.running.retain(|running| *running != id);
+        self.sleeping.push(Entry { id, ready_on, wake });
+        Ok(())
+    }
+
+    fn tick(&mut self, now: u64) -> Result<Schedule, ScheduleError> {
+        while let Some(index) = earliest(&self.sleeping) {
+            if now < self.sleeping[index].ready_on {
+                break;
+            }
+            let entry = self.sleeping.remove(index);
+            if entry.wake != Wake::None || self.running.contains(&entry.id) {
+                continue;
+            }
+            if self.running.len() >= RUN_QUEUE {
+                self.sleeping.push(entry);
+                refuse(
+                    SCRIPT_RUN_QUEUE,
+                    Kind::Hard,
+                    count(RUN_QUEUE),
+                    count(self.running.len()).saturating_add(1),
+                    "script run",
+                );
+                return Err(ScheduleError::Run);
+            }
+            self.running.push(entry.id);
+        }
+        Ok(self.snapshot())
+    }
+
+    fn snapshot(&self) -> Schedule {
+        let mut sleeping: Vec<Sleeping> = self
+            .sleeping
+            .iter()
+            .map(|entry| Sleeping {
+                id: entry.id,
+                ready_on: entry.ready_on,
+                wake: entry.wake,
+            })
+            .collect();
+        sleeping.sort_by_key(|entry| (entry.ready_on, entry.id));
+        Schedule {
+            running: self.running.clone(),
+            sleeping,
+        }
+    }
+}
+
+fn earliest(sleeping: &[Entry]) -> Option<usize> {
+    sleeping
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, entry)| (entry.ready_on, entry.id))
+        .map(|(index, _)| index)
+}
+
+fn count(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+fn from_exec(error: ExecError) -> ScheduleError {
+    match error {
+        ExecError::Chunk => ScheduleError::Chunk,
+        ExecError::Clock => ScheduleError::Clock,
+        ExecError::Resume => ScheduleError::Resume,
+        other => ScheduleError::Engine(other.to_string()),
+    }
 }
 
 /// One script thread.
 ///
 /// [`Self::start`] returns after the thread is parked. [`Self::eval`] runs the
 /// one chunk on that thread. [`Self::run_script`] runs the default script
-/// there too. [`Self::stop`] joins it. Drop joins it too. There is one thread,
+/// there too. Sleep, wake and the quanta slice run on this thread.
+/// [`Self::stop`] joins it. Drop joins it too. There is one thread,
 /// and it is the only thread this value starts.
 pub struct ScriptThread {
     name: String,
     id: ThreadId,
-    jobs: Option<SyncSender<Job>>,
-    waiting: Arc<Mutex<Waiting>>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    tx: Sender<Command>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl ScriptThread {
     /// Start the script thread and wait until it is parked.
     pub fn start() -> Result<Self, ThreadError> {
-        let (job_tx, job_rx) = mpsc::sync_channel(JOB_SLOTS);
+        let (tx, rx) = mpsc::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
-        let waiting = Arc::new(Mutex::new(Waiting {
-            mailbox: 0,
-            command: 0,
-        }));
-        let worker_waiting = Arc::clone(&waiting);
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || {
-                let name = std::thread::current()
-                    .name()
-                    .unwrap_or(THREAD_NAME)
-                    .to_owned();
-                let _ = ready_tx.send(name);
-                let mut vm = None;
-                while let Ok(job) = job_rx.recv() {
-                    match job {
-                        Job::Stop => break,
-                        Job::Eval { body, reply } => {
-                            release_slot(&worker_waiting, true);
-                            let id = std::thread::current().id();
-                            let outcome = match body.recv() {
-                                Ok(chunk) => eval_chunk(&mut vm, &chunk).map(|value| (value, id)),
-                                Err(_) => Err(ExecError::Open),
-                            };
-                            let _ = reply.send(outcome);
-                        }
-                        Job::Script { source, lsl, reply } => {
-                            release_slot(&worker_waiting, false);
-                            let id = std::thread::current().id();
-                            let outcome = match source.recv() {
-                                Ok(owned) => run_script(&owned, lsl).map(|say| (say, id)),
-                                Err(_) => Err(ExecError::Open),
-                            };
-                            let _ = reply.send(outcome);
-                        }
-                        #[cfg(test)]
-                        Job::Hold { entered, release } => {
-                            release_slot(&worker_waiting, true);
-                            let _ = entered.send(());
-                            let _ = release.recv();
-                        }
-                        #[cfg(test)]
-                        Job::Pending { done } => {
-                            release_slot(&worker_waiting, false);
-                            let _ = done.send(());
-                        }
-                    }
-                }
-            })
+            .spawn(move || script_main(ready_tx, rx))
             .map_err(|_| ThreadError::Spawn)?;
         let name = match ready_rx.recv() {
             Ok(name) => name,
@@ -167,9 +340,8 @@ impl ScriptThread {
         Ok(Self {
             name,
             id,
-            jobs: Some(job_tx),
-            waiting,
-            thread: Mutex::new(Some(thread)),
+            tx,
+            thread: Some(thread),
         })
     }
 
@@ -180,9 +352,8 @@ impl ScriptThread {
 
     /// Run one chunk on the script thread and return its integer.
     ///
-    /// The length is checked, then the mailbox reserves its one slot, and only
-    /// then is the chunk copied. A full mailbox is refused. A second call uses
-    /// the same environment and is refused by the engine.
+    /// The length is checked before the chunk is copied onto that thread.
+    /// A second call uses the same environment and is refused.
     pub fn eval(&self, chunk: &[u8]) -> Result<i32, ExecError> {
         self.drive(chunk).map(|(value, _)| value)
     }
@@ -195,7 +366,6 @@ impl ScriptThread {
     /// Run one default script on this thread and report the thread that said.
     ///
     /// The length is checked before the source is copied onto that thread.
-    /// The copy waits until the command queue accepts the request.
     /// The host callback runs on the same thread as the native call.
     pub fn run_script(&self, source: &[u8], lsl: bool) -> Result<(HostSay, ThreadId), ExecError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
@@ -210,16 +380,12 @@ impl ScriptThread {
             return Err(ExecError::Chunk);
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        let (body_tx, body_rx) = mpsc::channel();
-        self.enqueue(
-            Job::Script {
-                source: body_rx,
-                lsl,
-                reply: reply_tx,
-            },
-            false,
-        )?;
-        body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
+        self.tx.send(Command::Script {
+            source: source.to_vec(),
+            lsl,
+            reply: reply_tx,
+        })
+        .map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
@@ -235,92 +401,13 @@ impl ScriptThread {
             );
             return Err(ExecError::Chunk);
         }
-        let (body_tx, body_rx) = mpsc::sync_channel(1);
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.enqueue(
-            Job::Eval {
-                body: body_rx,
-                reply: reply_tx,
-            },
-            true,
-        )?;
-        body_tx.send(chunk.to_vec()).map_err(|_| ExecError::Open)?;
+        self.tx.send(Command::Eval {
+            chunk: chunk.to_vec(),
+            reply: reply_tx,
+        })
+        .map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
-    }
-
-    /// Reserve one slot, then send. The caller copies the source only after
-    /// this returns `Ok`. `mailbox` selects the one-deep eval slot; otherwise
-    /// the reservation is a default-script command.
-    fn enqueue(&self, job: Job, mailbox: bool) -> Result<(), ExecError> {
-        {
-            let mut waiting = match self.waiting.lock() {
-                Ok(guard) => guard,
-                Err(poison) => poison.into_inner(),
-            };
-            if mailbox {
-                if waiting.mailbox >= MAILBOX {
-                    refuse(SCRIPT_THREAD_MAILBOX, Kind::Hard, 1, 2, "script.thread");
-                    return Err(ExecError::Mailbox);
-                }
-                waiting.mailbox += 1;
-            } else if waiting.command >= COMMAND_QUEUE {
-                let cap = u64::try_from(COMMAND_QUEUE).unwrap_or(u64::MAX);
-                refuse(
-                    SCRIPT_COMMAND_QUEUE,
-                    Kind::Hard,
-                    cap,
-                    cap.saturating_add(1),
-                    "script.command",
-                );
-                return Err(ExecError::Backlog);
-            } else {
-                waiting.command += 1;
-            }
-        }
-        let Some(jobs) = &self.jobs else {
-            release_slot(&self.waiting, mailbox);
-            return Err(ExecError::Open);
-        };
-        match jobs.try_send(job) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => {
-                release_slot(&self.waiting, mailbox);
-                if mailbox {
-                    refuse(SCRIPT_THREAD_MAILBOX, Kind::Hard, 1, 2, "script.thread");
-                    Err(ExecError::Mailbox)
-                } else {
-                    let cap = u64::try_from(COMMAND_QUEUE).unwrap_or(u64::MAX);
-                    refuse(
-                        SCRIPT_COMMAND_QUEUE,
-                        Kind::Hard,
-                        cap,
-                        cap.saturating_add(1),
-                        "script.command",
-                    );
-                    Err(ExecError::Backlog)
-                }
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                release_slot(&self.waiting, mailbox);
-                Err(ExecError::Open)
-            }
-        }
-    }
-
-    /// Hold the worker inside one command so another caller can fill the mailbox.
-    #[cfg(test)]
-    fn park_until(&self, entered: Sender<()>, release: Receiver<()>) -> Result<(), ExecError> {
-        self.enqueue(Job::Hold { entered, release }, true)
-    }
-
-    /// Park the worker and return the sender that releases it.
-    #[cfg(test)]
-    fn hold(&self) -> Result<Sender<()>, ExecError> {
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        self.park_until(entered_tx, release_rx)?;
-        entered_rx.recv().map_err(|_| ExecError::Open)?;
-        Ok(release_tx)
     }
 
     /// The name the running thread reported.
@@ -330,44 +417,80 @@ impl ScriptThread {
 
     /// The thread has been joined, or it has already finished.
     pub fn finished(&self) -> bool {
-        let guard = match self.thread.lock() {
-            Ok(guard) => guard,
-            Err(poison) => poison.into_inner(),
-        };
-        match &*guard {
+        match &self.thread {
             None => true,
             Some(thread) => thread.is_finished(),
         }
     }
 
-    /// Unblock the thread and join it. A second call does nothing.
+    /// Put `id` on the run queue unless it is already running or asleep.
+    pub fn enqueue(&self, id: u64) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Command::Enqueue { id, reply })
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Take `id` off the run queue and park it until `ready_on`.
     ///
-    /// This waits until the channel accepts `Stop`. A full mailbox and a full
-    /// command queue both occupy that channel.
+    /// A script that is already asleep keeps its place and takes the new wake.
+    /// That replacement does not grow the heap.
+    pub fn sleep(&self, id: u64, ready_on: u64, wake: Wake) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Command::Sleep {
+                id,
+                ready_on,
+                wake,
+                reply,
+            })
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Wake every sleep whose ready time is at or before `now`.
+    ///
+    /// `now` is the injected clock. A due [`Wake::None`] returns to the run
+    /// queue. Any other due wake leaves the heap and stays off the queue.
+    /// A sleep that is not due yet stays, including when an earlier sleep was
+    /// already due.
+    pub fn tick(&self, now: u64) -> Result<Schedule, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Command::Tick { now, reply })
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Run one Luau source for one quanta slice on this thread.
+    pub fn run_quanta(
+        &self,
+        source: &[u8],
+        clock_step: f64,
+        quanta: f64,
+    ) -> Result<QuantaRun, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Command::Quanta {
+                source: source.to_vec(),
+                clock_step,
+                quanta,
+                reply,
+            })
+            .map_err(|_| ScheduleError::Closed)?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Unblock the thread and join it. A second call does nothing.
     pub fn stop(&mut self) -> Result<(), ThreadError> {
-        if let Some(jobs) = self.jobs.take() {
-            let _ = jobs.send(Job::Stop);
+        if self.thread.is_some() {
+            let _ = self.tx.send(Command::Stop);
         }
-        let handle = match self.thread.get_mut() {
-            Ok(slot) => slot.take(),
-            Err(poison) => poison.into_inner().take(),
-        };
-        if let Some(thread) = handle {
+        if let Some(thread) = self.thread.take() {
             thread.join().map_err(|_| ThreadError::Join)?;
         }
         Ok(())
-    }
-}
-
-fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
-    let mut waiting = match waiting.lock() {
-        Ok(guard) => guard,
-        Err(poison) => poison.into_inner(),
-    };
-    if mailbox {
-        waiting.mailbox = waiting.mailbox.saturating_sub(1);
-    } else {
-        waiting.command = waiting.command.saturating_sub(1);
     }
 }
 
@@ -381,6 +504,55 @@ fn eval_chunk(vm: &mut Option<Executor>, chunk: &[u8]) -> Result<i32, ExecError>
     }
 }
 
+fn script_main(ready_tx: Sender<String>, rx: Receiver<Command>) {
+    let name = std::thread::current()
+        .name()
+        .unwrap_or(THREAD_NAME)
+        .to_owned();
+    let _ = ready_tx.send(name);
+    let mut vm = None;
+    let mut host = Host {
+        running: Vec::new(),
+        sleeping: Vec::new(),
+    };
+    while let Ok(command) = rx.recv() {
+        match command {
+            Command::Stop => break,
+            Command::Eval { chunk, reply } => {
+                let id = std::thread::current().id();
+                let _ = reply.send(eval_chunk(&mut vm, &chunk).map(|value| (value, id)));
+            }
+            Command::Script { source, lsl, reply } => {
+                let id = std::thread::current().id();
+                let _ = reply.send(run_script(&source, lsl).map(|say| (say, id)));
+            }
+            Command::Enqueue { id, reply } => {
+                let _ = reply.send(host.enqueue(id));
+            }
+            Command::Sleep {
+                id,
+                ready_on,
+                wake,
+                reply,
+            } => {
+                let _ = reply.send(host.sleep(id, ready_on, wake));
+            }
+            Command::Tick { now, reply } => {
+                let _ = reply.send(host.tick(now));
+            }
+            Command::Quanta {
+                source,
+                clock_step,
+                quanta,
+                reply,
+            } => {
+                let _ = reply
+                    .send(executor::run_quanta(&source, clock_step, quanta).map_err(from_exec));
+            }
+        }
+    }
+}
+
 impl Drop for ScriptThread {
     fn drop(&mut self) {
         let _ = self.stop();
@@ -389,110 +561,271 @@ impl Drop for ScriptThread {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, mpsc};
-    use std::thread;
-    use std::time::Duration;
-
-    use super::{CHUNK_BYTES, COMMAND_QUEUE, ExecError, Job, ScriptThread};
+    use super::*;
 
     #[test]
-    fn a_full_mailbox_refuses_before_the_copy() {
-        let worker = Arc::new(ScriptThread::start().unwrap());
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-        worker.park_until(entered_tx, release_rx).unwrap();
-        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    fn park_and_wake_match_the_pin_fixture() {
+        let header = include_str!("../../../fixtures/park-wake/header.txt");
+        let source = include_bytes!("../../../fixtures/park-wake/source.lua");
+        let replay = include_str!("../../../fixtures/park-wake/replay.txt");
+        let digest = include_str!("../../../fixtures/park-wake/digest.sha256");
+        let mut body = Vec::new();
+        body.extend_from_slice(header.as_bytes());
+        body.extend_from_slice(source);
+        body.extend_from_slice(replay.as_bytes());
+        assert_eq!(sha256(&body), digest.trim());
 
-        let (done_tx, done_rx) = mpsc::channel();
-        let mut joins = Vec::new();
-        for _ in 0..4 {
-            let worker = Arc::clone(&worker);
-            let done_tx = done_tx.clone();
-            joins.push(thread::spawn(move || {
-                let result = worker.eval(b"return 1");
-                let _ = done_tx.send(matches!(result, Err(ExecError::Mailbox)));
-            }));
-        }
-        drop(done_tx);
+        let parsed = parse_header(header);
+        assert_eq!(parsed.heap, SLEEP_HEAP);
+        assert_eq!(parsed.run, RUN_QUEUE);
+        assert_eq!(parsed.resumes, crate::executor::QUANTA_RESUMES);
+        assert_eq!(parsed.due, "ready_on<=now");
+        assert_eq!(
+            parsed.policy,
+            vec![
+                ("none", "returns"),
+                ("timer", "drops"),
+                ("touch", "drops"),
+                ("mindelay", "drops"),
+            ]
+        );
 
-        let mut refused = 0;
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while refused < 3 {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                break;
-            }
-            match done_rx.recv_timeout(left) {
-                Ok(true) => refused += 1,
-                Ok(false) => panic!("a caller finished while the worker was parked"),
-                Err(_) => break,
-            }
-        }
-        assert_eq!(refused, 3);
-        assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
-
-        let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
-        assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
-
-        drop(release_tx);
-        assert!(!done_rx.recv_timeout(Duration::from_secs(5)).unwrap());
-        for join in joins {
-            join.join().unwrap();
-        }
-    }
-
-    #[test]
-    fn a_second_chunk_is_still_the_engine_refusal() {
-        let worker = ScriptThread::start().unwrap();
-        assert_eq!(worker.eval(b"return 40 + 2").unwrap(), 42);
-        match worker.eval(b"return 1") {
-            Err(ExecError::Engine(message)) => {
-                assert!(
-                    message.contains("already ran"),
-                    "unexpected engine text {message}"
-                );
-            }
-            other => panic!("expected the engine refusal, got {other:?}"),
-        }
-    }
-
-    /// Sends the release on drop so a failed assertion cannot leave the worker parked.
-    struct Release(Option<mpsc::Sender<()>>);
-
-    impl Release {
-        fn go(&mut self) {
-            if let Some(sender) = self.0.take() {
-                let _ = sender.send(());
-            }
-        }
-    }
-
-    impl Drop for Release {
-        fn drop(&mut self) {
-            self.go();
-        }
-    }
-
-    #[test]
-    fn a_full_command_queue_is_refused_before_the_source_is_copied() {
         let mut thread = ScriptThread::start().unwrap();
-        let mut release = Release(Some(thread.hold().unwrap()));
-        let mut waiting = Vec::new();
-        for _ in 0..COMMAND_QUEUE {
-            let (done_tx, done_rx) = mpsc::channel();
-            thread
-                .enqueue(Job::Pending { done: done_tx }, false)
-                .unwrap();
-            waiting.push(done_rx);
-        }
-        let rejected = thread.run_script(b"default{state_entry(){}}", true);
-        assert!(matches!(rejected, Err(ExecError::Backlog)));
-        let oversize = vec![b'a'; (CHUNK_BYTES as usize) + 1];
-        assert!(matches!(thread.eval(&oversize), Err(ExecError::Chunk)));
-        release.go();
-        for done in waiting {
-            let _ = done.recv();
-        }
+        play(&thread, replay);
+        let run = thread
+            .run_quanta(source, parsed.clock_step, parsed.quanta)
+            .unwrap();
+        assert_eq!(run.first_status, parsed.first_status);
+        assert_eq!(run.yield_due, parsed.yield_due);
+        assert_eq!(run.handler_active, parsed.handler_active);
+        assert!(run.preemptions >= parsed.min_preemptions);
+        assert_eq!(run.sleep, parsed.sleep);
+        assert_eq!(run.printed, parsed.printed);
         thread.stop().unwrap();
+
+        let mut heap = ScriptThread::start().unwrap();
+        for id in 1..=parsed.heap as u64 {
+            heap.sleep(id, id, Wake::None).unwrap();
+        }
+        assert!(matches!(
+            heap.sleep(parsed.heap as u64 + 1, 1, Wake::None),
+            Err(ScheduleError::Heap)
+        ));
+        heap.stop().unwrap();
+
+        let mut queued = ScriptThread::start().unwrap();
+        for id in 1..=parsed.run as u64 {
+            queued.enqueue(id).unwrap();
+        }
+        assert!(matches!(
+            queued.enqueue(parsed.run as u64 + 1),
+            Err(ScheduleError::Run)
+        ));
+        queued.stop().unwrap();
+
+        let mut clock = ScriptThread::start().unwrap();
+        assert!(matches!(
+            clock.run_quanta(source, f64::NAN, parsed.quanta),
+            Err(ScheduleError::Clock)
+        ));
+        assert!(matches!(
+            clock.run_quanta(source, parsed.clock_step, f64::INFINITY),
+            Err(ScheduleError::Clock)
+        ));
+        clock.stop().unwrap();
+    }
+
+    struct Header {
+        heap: usize,
+        run: usize,
+        resumes: u32,
+        clock_step: f64,
+        quanta: f64,
+        first_status: i32,
+        yield_due: bool,
+        handler_active: bool,
+        min_preemptions: i32,
+        sleep: f32,
+        printed: String,
+        due: String,
+        policy: Vec<(&'static str, &'static str)>,
+    }
+
+    fn parse_header(text: &str) -> Header {
+        let mut heap = None;
+        let mut run = None;
+        let mut resumes = None;
+        let mut clock_step = None;
+        let mut quanta = None;
+        let mut first = None;
+        let mut yield_due = None;
+        let mut handler_active = None;
+        let mut min_preemptions = None;
+        let mut sleep = None;
+        let mut printed = None;
+        let mut due = None;
+        let mut statuses = Vec::new();
+        let mut policy = Vec::new();
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            match parts.next() {
+                Some("heap") => heap = parts.next().and_then(|s| s.parse().ok()),
+                Some("run") => run = parts.next().and_then(|s| s.parse().ok()),
+                Some("resumes") => resumes = parts.next().and_then(|s| s.parse().ok()),
+                Some("clock_step") => clock_step = parts.next().and_then(|s| s.parse().ok()),
+                Some("quanta") => quanta = parts.next().and_then(|s| s.parse().ok()),
+                Some("first") => first = parts.next().map(str::to_owned),
+                Some("yield_due") => yield_due = parts.next().map(|s| s == "1"),
+                Some("handler_active") => handler_active = parts.next().map(|s| s == "1"),
+                Some("min_preemptions") => {
+                    min_preemptions = parts.next().and_then(|s| s.parse().ok())
+                }
+                Some("sleep") => sleep = parts.next().and_then(|s| s.parse().ok()),
+                Some("printed") => printed = parts.next().map(str::to_owned),
+                Some("due") => due = parts.next().map(str::to_owned),
+                Some("status") => {
+                    let name = parts.next().map(str::to_owned);
+                    let code = parts.next().and_then(|s| s.parse().ok());
+                    if let (Some(name), Some(code)) = (name, code) {
+                        statuses.push((name, code));
+                    }
+                }
+                Some("policy") => {
+                    let wake = parts.next().map(str::to_owned);
+                    let action = parts.next().map(str::to_owned);
+                    if let (Some(wake), Some(action)) = (wake, action) {
+                        policy.push((wake, action));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let first = first.expect("first");
+        let first_status = statuses
+            .into_iter()
+            .find_map(|(name, code)| (name == first).then_some(code))
+            .expect("status");
+        let policy_static = policy
+            .iter()
+            .map(|(wake, action)| {
+                let wake = match wake.as_str() {
+                    "none" => "none",
+                    "timer" => "timer",
+                    "touch" => "touch",
+                    "mindelay" => "mindelay",
+                    other => panic!("wake {other}"),
+                };
+                let action = match action.as_str() {
+                    "returns" => "returns",
+                    "drops" => "drops",
+                    other => panic!("action {other}"),
+                };
+                (wake, action)
+            })
+            .collect();
+        Header {
+            heap: heap.expect("heap"),
+            run: run.expect("run"),
+            resumes: resumes.expect("resumes"),
+            clock_step: clock_step.expect("clock_step"),
+            quanta: quanta.expect("quanta"),
+            first_status,
+            yield_due: yield_due.expect("yield_due"),
+            handler_active: handler_active.expect("handler_active"),
+            min_preemptions: min_preemptions.expect("min_preemptions"),
+            sleep: sleep.expect("sleep"),
+            printed: printed.expect("printed"),
+            due: due.expect("due"),
+            policy: policy_static,
+        }
+    }
+
+    fn play(thread: &ScriptThread, replay: &str) {
+        let mut lines = replay.lines();
+        while let Some(line) = lines.next() {
+            let mut parts = line.split_whitespace();
+            let command = parts.next().unwrap_or("").to_owned();
+            match command.as_str() {
+                "enqueue" => {
+                    let id: u64 = parts.next().unwrap().parse().unwrap();
+                    let result = thread.enqueue(id);
+                    assert_eq!(lines.next(), Some(verdict(&result)));
+                }
+                "sleep" => {
+                    let id: u64 = parts.next().unwrap().parse().unwrap();
+                    let ready: u64 = parts.next().unwrap().parse().unwrap();
+                    let wake = wake(parts.next().unwrap());
+                    let result = thread.sleep(id, ready, wake);
+                    assert_eq!(lines.next(), Some(verdict(&result)));
+                }
+                "tick" => {
+                    let now: u64 = parts.next().unwrap().parse().unwrap();
+                    let schedule = thread.tick(now).unwrap();
+                    let running = running_line(&schedule.running);
+                    let sleeping = sleeping_line(&schedule.sleeping);
+                    assert_eq!(lines.next(), Some(running.as_str()));
+                    assert_eq!(lines.next(), Some(sleeping.as_str()));
+                }
+                "" => {}
+                _ => panic!("command {line}"),
+            }
+        }
+    }
+
+    fn verdict(result: &Result<(), ScheduleError>) -> &'static str {
+        match result {
+            Ok(()) => "ok",
+            Err(ScheduleError::Heap | ScheduleError::Run) => "full",
+            Err(other) => panic!("schedule {other}"),
+        }
+    }
+
+    fn wake(name: &str) -> Wake {
+        match name {
+            "none" => Wake::None,
+            "timer" => Wake::Timer,
+            "touch" => Wake::Touch,
+            "mindelay" => Wake::MinDelay,
+            other => panic!("wake {other}"),
+        }
+    }
+
+    fn running_line(ids: &[u64]) -> String {
+        let mut line = String::from("running");
+        for id in ids {
+            line.push(' ');
+            line.push_str(&id.to_string());
+        }
+        line
+    }
+
+    fn sleeping_line(entries: &[Sleeping]) -> String {
+        let mut line = String::from("sleeping");
+        for entry in entries {
+            line.push(' ');
+            line.push_str(&entry.id.to_string());
+            line.push(' ');
+            line.push_str(&entry.ready_on.to_string());
+            line.push(' ');
+            line.push_str(wake_name(entry.wake));
+        }
+        line
+    }
+
+    fn wake_name(wake: Wake) -> &'static str {
+        match wake {
+            Wake::None => "none",
+            Wake::Timer => "timer",
+            Wake::Touch => "touch",
+            Wake::MinDelay => "mindelay",
+        }
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }

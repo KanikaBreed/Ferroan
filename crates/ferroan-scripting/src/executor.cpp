@@ -97,7 +97,7 @@ extern "C" FerroanExecutor *ferroan_executor_open(void) {
     try {
         // Default becomes Threaded when that flag is on, and Threaded starts
         // a library thread. D6 leaves the engine on the script thread, so
-        // this open uses Resident. Park and wake are a later row.
+        // this open uses Resident. Park and wake run on the script thread.
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
         auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
@@ -437,6 +437,239 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         return run_compiled(asset.data(), asset.size(), false, channel, message, message_cap, message_len, err,
                             err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+namespace {
+
+// Last installed clock wins for the duration of one call. The mutex keeps a
+// second call from stepping the same clock. This is not a watchdog thread.
+struct StepClock {
+    double clock = 0.0;
+    double step = 0.0;
+    static StepClock *current;
+
+    static double read() {
+        if (current == nullptr) {
+            return 0.0;
+        }
+        current->clock += current->step;
+        return current->clock;
+    }
+};
+
+StepClock *StepClock::current = nullptr;
+
+struct ClockUse {
+    StepClock *previous = nullptr;
+    StepClock clock;
+
+    explicit ClockUse(double step) : previous(StepClock::current) {
+        clock.step = step;
+        StepClock::current = &clock;
+    }
+
+    ~ClockUse() { StepClock::current = previous; }
+
+    ClockUse(const ClockUse &) = delete;
+    ClockUse &operator=(const ClockUse &) = delete;
+};
+
+struct PrintRecord {
+    std::string text;
+    bool bad = false;
+};
+
+int capture_print(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<PrintRecord *>(script->getHostContext());
+    if (record == nullptr || record->bad) {
+        return 0;
+    }
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        record->bad = true;
+        return 0;
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, 1, &text_len);
+    if (text == nullptr) {
+        record->bad = true;
+        return 0;
+    }
+    size_t extra = record->text.empty() ? 0 : 1;
+    if (text_len > FERROAN_EXECUTOR_CHUNK_BYTES || record->text.size() + extra + text_len > 4096) {
+        record->bad = true;
+        return 0;
+    }
+    if (extra != 0) {
+        record->text.push_back('\n');
+    }
+    record->text.append(text, text_len);
+    return 0;
+}
+
+void populate_print(IEnvironment &, lua_State *L) {
+    lua_pushcfunction(L, capture_print, "capture_print");
+    lua_setglobal(L, "print");
+}
+
+} // namespace
+
+extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_step, double quanta,
+                                           int max_resumes, int *first_status, int *yield_due, int *handler_active,
+                                           int *preemptions, int *resumes, float *sleep_after, uint8_t *printed,
+                                           size_t printed_cap, size_t *printed_len, char *err, size_t err_cap) {
+    if (resumes != nullptr) {
+        *resumes = 0;
+    }
+    if (first_status == nullptr || yield_due == nullptr || handler_active == nullptr || preemptions == nullptr ||
+        resumes == nullptr || sleep_after == nullptr || printed_len == nullptr) {
+        write_cstr(err, err_cap, "missing quanta record");
+        return 1;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (!std::isfinite(clock_step) || !std::isfinite(quanta) || clock_step < 0.0 || quanta <= 0.0) {
+        write_cstr(err, err_cap, "clock is not finite");
+        return 1;
+    }
+    if (max_resumes < 1) {
+        write_cstr(err, err_cap, "quanta resume did not finish");
+        return 2;
+    }
+
+    static std::mutex quanta_mu;
+    std::lock_guard<std::mutex> guard(quanta_mu);
+    ClockUse clock(clock_step);
+
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(asset.data(), asset.size(), header, bytecode_start)) {
+            write_cstr(err, err_cap, "asset header did not parse");
+            return 1;
+        }
+        if (header.isLSL || header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header does not match the environment");
+            return 1;
+        }
+
+        PrintRecord record;
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.quantaClockProvider = StepClock::read;
+        callbacks.populateEnvironment = populate_print;
+        auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = provisioner->createEnvironment(false, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            return 1;
+        }
+
+        ImageConfig image_config;
+        image_config.asset = asset.data();
+        image_config.assetSize = asset.size();
+        image_config.name = "quanta";
+        auto image = provisioner->buildImage(std::move(environment), image_config);
+        if (!image || !image->isValid()) {
+            const char *why = image ? image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            return 1;
+        }
+
+        ScriptConfig script_config;
+        script_config.hostContext = &record;
+        auto script = provisioner->instantiateScript(image, script_config);
+        if (!script || !script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            return 1;
+        }
+
+        // The first resume is the staged main. Later resumes zero the sleep
+        // before the window, which is the pin's resumeToCompletion shape.
+        // Neither call is lua_gc or luaSL_may_interrupt.
+        int taken = 0;
+        auto step = [&](RunResult &result) -> int {
+            if (taken >= max_resumes) {
+                *resumes = taken;
+                write_cstr(err, err_cap, "quanta resume did not finish");
+                return 2;
+            }
+            RunWindow window(*script, quanta);
+            result = script->resumeEventHandler();
+            taken += 1;
+            *resumes = taken;
+            return 0;
+        };
+
+        RunResult first;
+        if (int capped = step(first)) {
+            return capped;
+        }
+        *first_status = static_cast<int>(first.status);
+        *yield_due = script->isYieldDue() ? 1 : 0;
+        *handler_active = script->isHandlerActive() ? 1 : 0;
+
+        int preempts = 0;
+        RunResult result = first;
+        while (result.status == HandlerRunStatus::Preempted) {
+            script->setSleep(0.0f);
+            if (int capped = step(result)) {
+                *preemptions = preempts;
+                return capped;
+            }
+            if (result.status == HandlerRunStatus::Preempted) {
+                preempts += 1;
+            }
+        }
+        *preemptions = preempts;
+        if (result.status == HandlerRunStatus::Fault) {
+            const char *fault = script->getFaultString().c_str();
+            if (fault == nullptr || fault[0] == '\0') {
+                fault = "script faulted";
+            }
+            write_cstr(err, err_cap, fault);
+            return 1;
+        }
+        if (result.status != HandlerRunStatus::Ok) {
+            write_cstr(err, err_cap, "script did not finish");
+            return 1;
+        }
+        if (record.bad) {
+            write_cstr(err, err_cap, "print record is not a string");
+            return 1;
+        }
+        *sleep_after = script->getSleep();
+        *printed_len = record.text.size();
+        if (printed == nullptr || record.text.size() > printed_cap) {
+            write_cstr(err, err_cap, "print record exceeds the buffer");
+            return 1;
+        }
+        if (!record.text.empty()) {
+            std::memcpy(printed, record.text.data(), record.text.size());
+        }
+        return 0;
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
         return 1;

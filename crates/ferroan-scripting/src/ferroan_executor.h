@@ -3,7 +3,8 @@
  *
  * C interface over Linden's Executor (D123). One environment, one chunk,
  * an integer result, then free. A separate entry runs one default script.
- * The quanta interrupt is a later row.
+ * Another entry runs one quanta slice on the calling thread. The Resident
+ * policy checks the injected clock at the engine's safepoint.
  */
 #ifndef FERROAN_EXECUTOR_H
 #define FERROAN_EXECUTOR_H
@@ -47,6 +48,19 @@ int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, size_t len,
 int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,
                                 int32_t *channel, uint8_t *message, size_t message_cap,
                                 size_t *message_len, char *err, size_t err_cap);
+
+/*
+ * Runs one Luau source under the Resident policy. The quanta clock advances
+ * by clock_step on every read and is process-global for this call. The first
+ * resume is reported on its own. Later resumes zero the sleep first, the
+ * same shape as the pin's quanta test, and stop at max_resumes. Returns 2
+ * when that cap stops a script that is still preempted. *resumes is how
+ * many resumes ran. Does not call lua_gc or luaSL_may_interrupt.
+ */
+int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_step, double quanta,
+                                int max_resumes, int *first_status, int *yield_due, int *handler_active,
+                                int *preemptions, int *resumes, float *sleep_after, uint8_t *printed,
+                                size_t printed_cap, size_t *printed_len, char *err, size_t err_cap);
 
 #ifdef __cplusplus
 }
