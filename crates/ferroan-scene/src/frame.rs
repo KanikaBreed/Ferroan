@@ -3187,6 +3187,7 @@ fn run(
         last_count: 0,
         total_steps: 0,
         time_dilation_bits: 1.0f32.to_bits(),
+        stock_box: None,
     };
     let mut next = Instant::now() + frame_wait();
     loop {
@@ -3194,13 +3195,13 @@ fn run(
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
-            // Pose after the reply, then the stand-in. P3.64 reads a box pose.
-            // P3.76 is what removes the stand-in. A refused heartbeat is logged
-            // and leaves the queued ray and body in place. The time is not
-            // dropped without a trace. Physics off skips the worker and keeps
-            // the last dilation word. Objects and presences still run. The
-            // next successful heartbeat answers the queued ray and inserts the
-            // queued body before the step.
+            // Pose after the reply, then the stand-in. The reply carries the
+            // stock drop box. P3.76 is what removes the stand-in. A refused
+            // heartbeat is logged and leaves the queued ray and body in place.
+            // The time is not dropped without a trace. Physics off skips the
+            // worker and keeps the last dilation word. Objects and presences
+            // still run. The next successful heartbeat answers the queued ray
+            // and inserts the queued body before the step.
             if scene.physics_enabled {
                 match take_physics_heartbeat(&physics, &mut scene) {
                     Ok(pose) => {
@@ -5739,6 +5740,7 @@ mod tests {
             last_count: 0,
             total_steps: 0,
             time_dilation_bits: 1.0f32.to_bits(),
+            stock_box: None,
         }
     }
 
