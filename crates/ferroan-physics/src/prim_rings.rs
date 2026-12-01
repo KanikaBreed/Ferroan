@@ -326,10 +326,6 @@ pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
         return None;
     }
     let sides = circular_profile_sides(shape.profile_curve, shape.lod);
-    if sides == 24 {
-        // High detail uses the 24-entry table. Medium circle and sphere use 12.
-        return None;
-    }
     let hollow_sides = hollow_sides_for(shape.profile_curve, sides, shape.lod);
     let (profile_start, profile_end) =
         circular_profile_range(shape.profile_curve, shape.profile_begin, shape.profile_end);
@@ -1507,13 +1503,18 @@ mod tests {
             .join("../../fixtures/jolt-file/circular/extrude.txt");
         let text = std::fs::read_to_string(&path).expect("circular fixture");
         let cases = parse_circular(&text);
-        assert_eq!(cases.len(), 3);
+        assert_eq!(cases.len(), 4);
         let torus = match_circular(&cases[0], PROFILE_CIRCLE, PATH_CURVE1, 100, 150, true);
         let tube = match_circular(&cases[1], PROFILE_SQUARE, PATH_CURVE1, 100, 150, false);
         let sphere = match_circular(&cases[2], PROFILE_HALF_CIRCLE, PATH_CURVE1, 100, 100, true);
+        let high = match_circular(&cases[3], PROFILE_CIRCLE, PATH_CURVE1, 100, 150, true);
         assert_eq!(torus.case_name, "torus");
         assert_eq!(tube.case_name, "tube");
         assert_eq!(sphere.case_name, "sphere");
+        assert_eq!(high.case_name, "torus-high");
+        assert_eq!(cases[0].lod, 16);
+        assert_eq!(cases[3].lod, 32);
+        assert_eq!(high.rings.outer_vertex_count, 25);
         // Twenty-four path steps plus the closing sample. The profile side
         // count is the LOD, not that step count.
         assert_eq!(torus.rings.layer_count, 25);
@@ -1530,7 +1531,8 @@ mod tests {
         assert!(circular_rings(&shape).is_none());
         shape.path_curve = PATH_CURVE1;
         shape.lod = LOD_HIGH as f32;
-        assert!(circular_rings(&shape).is_none());
+        let high = circular_rings(&shape).expect("high detail");
+        assert_eq!(high.outer_vertex_count, 25);
     }
 
     fn closed_circle() -> CircularPrim {
@@ -1583,7 +1585,7 @@ mod tests {
                 f32::from_bits(fixture.size_bits[1]),
                 f32::from_bits(fixture.size_bits[2]),
             ],
-            lod: LOD_MEDIUM as f32,
+            lod: fixture.lod as f32,
         })
         .expect("circular extrusion");
         assert_eq!(got.layer_count, fixture.layer_count);
@@ -1617,6 +1619,7 @@ mod tests {
         path_scale_y: u8,
         hollow: u16,
         size_bits: [u32; 3],
+        lod: i32,
         layer_count: u32,
         layer_vertex_count: u32,
         has_centre: bool,
@@ -1644,11 +1647,17 @@ mod tests {
         assert_eq!(lines.next(), Some("path circular"));
         assert_eq!(lines.next(), Some("winding v1 v2 v3"));
         assert_eq!(lines.next(), Some("bottom_cap none"));
-        assert_eq!(lines.next(), Some("cases 3"));
+        let cases_line = lines.next().expect("cases");
+        let count: usize = cases_line
+            .strip_prefix("cases ")
+            .expect("cases")
+            .parse()
+            .expect("case count");
+        assert_eq!(count, 4);
         let mut cases = Vec::new();
-        for name in ["torus", "tube", "sphere"] {
-            let expected = format!("case {name}");
-            assert_eq!(lines.next(), Some(expected.as_str()));
+        for _ in 0..count {
+            let line = lines.next().expect("case");
+            let name = line.strip_prefix("case ").expect("case name");
             cases.push(read_circular_case(&mut lines, name));
         }
         assert_eq!(lines.next(), None);
@@ -1669,7 +1678,12 @@ mod tests {
         let path_scale_y = keyed_u16(lines.next(), "path_scale_y") as u8;
         let hollow = keyed_u16(lines.next(), "hollow");
         let size_bits = keyed_hex3(lines.next(), "size");
-        assert_eq!(lines.next(), Some("lod 16"));
+        let lod_line = lines.next().expect("lod");
+        let lod: i32 = lod_line
+            .strip_prefix("lod ")
+            .expect("lod")
+            .parse()
+            .expect("lod number");
         let layer_count = keyed_u32(lines.next(), "layer_count");
         let layer_vertex_count = keyed_u32(lines.next(), "layer_vertex_count");
         let has_centre = lines.next() == Some("has_centre true");
@@ -1718,6 +1732,7 @@ mod tests {
             path_scale_y,
             hollow,
             size_bits,
+            lod,
             layer_count,
             layer_vertex_count,
             has_centre,
