@@ -601,15 +601,19 @@ fn wait_service(server: &mut Running, name: &str, port: u16, log: &Path) -> Resu
 
 #[cfg(target_os = "linux")]
 fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
+    post_form_at(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), path, body)
+}
+
+#[cfg(target_os = "linux")]
+fn post_form_at(address: SocketAddr, path: &str, body: &str) -> Result<Reply, String> {
     if body.len() > ferroan_http::MAX_QUERY_BYTES {
         return Err(format!(
             "avatar request exceeds http.query-bytes ({} bytes)",
             ferroan_http::MAX_QUERY_BYTES
         ));
     }
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))
-        .map_err(|error| format!("could not connect to 127.0.0.1:{port}: {error}"))?;
+        .map_err(|error| format!("could not connect to {address}: {error}"))?;
     stream
         .set_nodelay(true)
         .map_err(|error| format!("could not set TCP_NODELAY: {error}"))?;
@@ -620,7 +624,7 @@ fn post_form(port: u16, path: &str, body: &str) -> Result<Reply, String> {
         .set_write_timeout(Some(Duration::from_secs(10)))
         .map_err(|error| format!("could not set the write timeout: {error}"))?;
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\n\
          Content-Type: application/x-www-form-urlencoded\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
@@ -722,13 +726,13 @@ fn tail(path: &Path) -> String {
 
 /// Store the distinctive appearance, then require the service to return it.
 #[cfg(target_os = "linux")]
-pub(crate) fn seed_stored_appearance(port: u16, user: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn seed_stored_appearance(address: SocketAddr, user: &str) -> Result<Vec<u8>, String> {
     let params = stored_visual_params();
     let text = stored_visual_param_text();
     let set = format!(
         "VERSIONMIN=0&VERSIONMAX=0&METHOD=setavatar&UserID={user}&AvatarType=1&VisualParams={text}"
     );
-    let reply = post_form(port, "/avatar", &set)?;
+    let reply = post_form_at(address, "/avatar", &set)?;
     if reply.status != 200 || !reply.body.contains("Success") {
         return Err(format!(
             "setavatar did not succeed: status {} {}",
@@ -737,7 +741,7 @@ pub(crate) fn seed_stored_appearance(port: u16, user: &str) -> Result<Vec<u8>, S
         ));
     }
     let get = format!("VERSIONMIN=0&VERSIONMAX=0&METHOD=getavatar&UserID={user}");
-    let reply = post_form(port, "/avatar", &get)?;
+    let reply = post_form_at(address, "/avatar", &get)?;
     if reply.status != 200 || !reply.body.contains(&text) {
         return Err(format!(
             "getavatar did not return the stored visual parameters: status {} {}",
