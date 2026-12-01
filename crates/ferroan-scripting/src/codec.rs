@@ -25,20 +25,25 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstAbstract.cs
-//     SendArrays, SendObjValue, RecvObjValue and SysType2String
+//     SendArrays, RecvArrays, SendObjValue, RecvObjValue and String2SysType
+//   Source/OpenSim.Region.ScriptEngine.Shared/LSL_Types.cs
+//     list.Size
+//   Source/OpenSim.Region.ScriptEngine.YEngine/XMRHeapTracker.cs
+//     HeapTrackerObject.Size
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The eleven global arrays `SendArrays` writes.
+//! The eleven global arrays `SendArrays` writes and `RecvArrays` reads back.
 //!
-//! `RecvObjValue` is the reader. A length-zero array is null. A `DUPREF`
-//! while a list is still on the placeholder is null. A `DUPREF` to an array
-//! already entered sees that array, including an element that points at the
-//! array being read. The same list or string later in the stream is that
-//! earlier value.
+//! `MigrateOut` sends `ehArgs` before the arrays, and both share one reference
+//! table. [`MigrateReader`] keeps that table open. A length-zero array is null
+//! on the wire; `RecvArrays` then substitutes an empty array of the slot type,
+//! and that substitute is not a reference-table entry. `UpdateArraysHeapUse`
+//! is not applied.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
 
 use ferroan_diag::{
     Kind, YENGINE_MIGRATE_BYTES, YENGINE_MIGRATE_DEPTH, YENGINE_MIGRATE_ITEMS,
@@ -46,18 +51,26 @@ use ferroan_diag::{
 };
 
 use crate::error::Failure;
+use crate::slots::GlobalArray;
 
-/// Most bytes `read_migrate_arrays` will accept. `SendArrays` has no cap.
+/// Most bytes [`MigrateReader::new`] will accept. `SendArrays` has no cap.
 pub const MIGRATE_BYTES: u64 = 8 * 1024 * 1024;
 
-/// Most values, including one array's elements. An `int` length has no cap.
-pub const MIGRATE_ITEMS: u64 = 65_536;
+/// Most values in one migration stream.
+///
+/// A list of shared strings costs 8 heap bytes and two values per entry, so
+/// about 262,144 values fit in the default 1024 KiB heap. The cap stays above
+/// that list.
+pub const MIGRATE_ITEMS: u64 = 1_048_576;
 
 /// Most nested lists and arrays. The outermost container is depth 1.
 pub const MIGRATE_DEPTH: u64 = 64;
 
 /// Most bytes in one migration string. `ReadString` has no cap.
-pub const MIGRATE_STRING: u64 = 1024 * 1024;
+///
+/// The default heap allows 524,288 UTF-16 units, which can be 1,572,864 UTF-8
+/// bytes. This cap is above that string.
+pub const MIGRATE_STRING: u64 = 2 * 1024 * 1024;
 
 const TAG_NULL: u8 = 0;
 const TAG_LSLFLOAT: u8 = 2;
@@ -76,7 +89,7 @@ const TAG_DUPREF: u8 = 15;
 const TAG_SYSBOOL: u8 = 16;
 const TAG_SYSCHAR: u8 = 20;
 
-const SLOTS: [&str; 11] = [
+const SLOT_NAMES: [&str; 11] = [
     "arrays",
     "chars",
     "floats",
@@ -90,17 +103,24 @@ const SLOTS: [&str; 11] = [
     "sdt-interfaces",
 ];
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 enum Slot {
     Null,
     I32(i32),
+    LslInt(i32),
     F64(u64),
+    LslFloat(u64),
     F32(u32),
     Bool(bool),
-    Char(u32),
-    LslStr(Box<Slot>),
+    Char(char),
+    /// An `LSLString`. The inner string is a reference-table entry.
+    /// `None` is a null `m_string`.
+    LslStr(Option<usize>),
     Vec3(u64, u64, u64),
     Rot(u64, u64, u64, u64),
+    /// A null slot after `RecvArrays` substituted `Array.Empty`.
+    /// This object is not entered in the reference table.
+    Empty(GlobalArray),
     Ref(usize),
 }
 
@@ -108,14 +128,151 @@ enum Node {
     /// A list ident is null until its elements have been stored.
     PendingList,
     /// An array ident is the array itself while its elements are read.
-    PendingArray,
+    PendingArray {
+        code: String,
+    },
+    /// A length-zero array is stored as null and still consumes an ident.
     Empty,
     String(String),
-    List(Vec<Slot>),
+    List(ListBody),
     Array {
         code: String,
         items: Vec<Slot>,
     },
+}
+
+enum ListBody {
+    /// `(object[])value ?? []` produced an empty `object[]`.
+    Empty,
+    /// The list's `Data` array. The array keeps its own ident.
+    Array(usize),
+}
+
+/// One decoded value.
+///
+/// Floats are the raw IEEE bits. [`Value::Null`] is a null element.
+/// [`MigrateArrays::get`] returns [`None`] when the index is past the end.
+#[derive(Debug)]
+pub enum Value<'a> {
+    Null,
+    I32(i32),
+    LslInt(i32),
+    F64(u64),
+    LslFloat(u64),
+    F32(u32),
+    Bool(bool),
+    Char(char),
+    Str(&'a str),
+    /// An `LSLString`. `None` is a null `m_string`.
+    LslStr(Option<&'a str>),
+    Vector {
+        x: u64,
+        y: u64,
+        z: u64,
+    },
+    Rotation {
+        x: u64,
+        y: u64,
+        z: u64,
+        s: u64,
+    },
+    List(Values<'a>),
+    /// `code` is the element type code, such as `in` or `de[]`.
+    Array {
+        code: &'a str,
+        items: Values<'a>,
+    },
+}
+
+impl PartialEq for Value<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::I32(left), Self::I32(right)) => left == right,
+            (Self::LslInt(left), Self::LslInt(right)) => left == right,
+            (Self::F64(left), Self::F64(right)) => left == right,
+            (Self::LslFloat(left), Self::LslFloat(right)) => left == right,
+            (Self::F32(left), Self::F32(right)) => left == right,
+            (Self::Bool(left), Self::Bool(right)) => left == right,
+            (Self::Char(left), Self::Char(right)) => left == right,
+            (Self::Str(left), Self::Str(right)) => left == right,
+            (Self::LslStr(left), Self::LslStr(right)) => left == right,
+            (
+                Self::Vector {
+                    x: lx,
+                    y: ly,
+                    z: lz,
+                },
+                Self::Vector {
+                    x: rx,
+                    y: ry,
+                    z: rz,
+                },
+            ) => lx == rx && ly == ry && lz == rz,
+            (
+                Self::Rotation {
+                    x: lx,
+                    y: ly,
+                    z: lz,
+                    s: ls,
+                },
+                Self::Rotation {
+                    x: rx,
+                    y: ry,
+                    z: rz,
+                    s: rs,
+                },
+            ) => lx == rx && ly == ry && lz == rz && ls == rs,
+            (Self::List(left), Self::List(right)) => left.same(right),
+            (
+                Self::Array {
+                    code: left_code,
+                    items: left,
+                },
+                Self::Array {
+                    code: right_code,
+                    items: right,
+                },
+            ) => left_code == right_code && left.same(right),
+            _ => false,
+        }
+    }
+}
+
+/// A list or array body borrowed from a [`MigrateArrays`].
+pub struct Values<'a> {
+    nodes: &'a [Node],
+    items: &'a [Slot],
+}
+
+impl fmt::Debug for Values<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Values")
+            .field("len", &self.items.len())
+            .finish()
+    }
+}
+
+impl Values<'_> {
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<Value<'_>> {
+        self.items.get(index).map(|slot| value_of(slot, self.nodes))
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        std::ptr::eq(self.items, other.items) && std::ptr::eq(self.nodes, other.nodes)
+    }
 }
 
 /// The eleven arrays, in `SendArrays` order.
@@ -124,81 +281,154 @@ pub struct MigrateArrays {
     nodes: Vec<Node>,
 }
 
-struct Reader<'a> {
+impl MigrateArrays {
+    /// The value at `index` of one global array.
+    ///
+    /// [`None`] means the index is past the end, including an empty slot.
+    /// A null element is [`Some`]`(Value::Null)`.
+    #[must_use]
+    pub fn get(&self, array: GlobalArray, index: usize) -> Option<Value<'_>> {
+        let slot = self.slots.get(array.index())?;
+        let Slot::Ref(id) = *slot else {
+            return None;
+        };
+        let Node::Array { items, .. } = self.nodes.get(id)? else {
+            return None;
+        };
+        items.get(index).map(|child| value_of(child, &self.nodes))
+    }
+}
+
+/// A migration stream positioned on the next value.
+///
+/// `read_value` and `read_arrays` share the reference table. The caller
+/// decides whether bytes after [`MigrateReader::position`] are an error.
+pub struct MigrateReader<'a> {
     bytes: &'a [u8],
     at: usize,
-    nodes: Vec<Node>,
     items: u64,
     depth: u64,
+    graph: MigrateArrays,
+    have_arrays: bool,
 }
 
-/// Read one `SendArrays` blob.
-///
-/// # Errors
-///
-/// Returns [`Failure::Limit`] when a Ferroan bound trips, and
-/// [`Failure::Object`] when the bytes are not a value stream this reader
-/// accepts.
-pub fn read_migrate_arrays(bytes: &[u8]) -> Result<MigrateArrays, Failure> {
-    let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
-    if len > MIGRATE_BYTES {
-        refuse(
-            YENGINE_MIGRATE_BYTES,
-            Kind::Hard,
-            MIGRATE_BYTES,
-            len,
-            "yengine.migrate",
-        );
-        return Err(Failure::Limit {
-            id: YENGINE_MIGRATE_BYTES,
-        });
+impl<'a> MigrateReader<'a> {
+    /// Start at the first byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Limit`] when `bytes` is longer than [`MIGRATE_BYTES`].
+    pub fn new(bytes: &'a [u8]) -> Result<Self, Failure> {
+        let len = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if len > MIGRATE_BYTES {
+            refuse(
+                YENGINE_MIGRATE_BYTES,
+                Kind::Hard,
+                MIGRATE_BYTES,
+                len,
+                "yengine.migrate",
+            );
+            return Err(Failure::Limit {
+                id: YENGINE_MIGRATE_BYTES,
+            });
+        }
+        Ok(Self {
+            bytes,
+            at: 0,
+            items: 0,
+            depth: 0,
+            graph: MigrateArrays {
+                slots: std::array::from_fn(|_| Slot::Null),
+                nodes: Vec::new(),
+            },
+            have_arrays: false,
+        })
     }
-    let mut reader = Reader {
-        bytes,
-        at: 0,
-        nodes: Vec::new(),
-        items: 0,
-        depth: 0,
-    };
-    let mut slots: [Slot; 11] = std::array::from_fn(|_| Slot::Null);
-    for slot in &mut slots {
-        *slot = reader.read_value()?;
-    }
-    if reader.at != reader.bytes.len() {
-        return Err(Failure::Object("trailing".to_string()));
-    }
-    Ok(MigrateArrays {
-        slots,
-        nodes: reader.nodes,
-    })
-}
 
-/// The text the value oracle writes for one blob.
-#[must_use]
-pub fn migrate_text(arrays: &MigrateArrays) -> String {
-    let mut seen = HashMap::new();
-    let mut next = 0u32;
-    let mut out = String::new();
-    for (name, slot) in SLOTS.iter().zip(arrays.slots.iter()) {
-        out.push_str(name);
-        out.push(' ');
-        show_slot(&arrays.nodes, slot, &mut seen, &mut next, &mut out);
-        out.push('\n');
+    /// Read one value and keep any reference it defines.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Limit`] when a Ferroan bound trips, and
+    /// [`Failure::Object`] when the bytes are not a value this reader accepts.
+    pub fn read_value(&mut self) -> Result<(), Failure> {
+        let _ = self.read_one()?;
+        Ok(())
     }
-    out
-}
 
-impl Reader<'_> {
-    fn read_value(&mut self) -> Result<Slot, Failure> {
+    /// Read the eleven `RecvArrays` slots on this same reference table.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Limit`] when a Ferroan bound trips, and
+    /// [`Failure::Object`] when a slot, element, list or object is one
+    /// `RecvArrays` rejects. Bytes after the arrays stay unread.
+    pub fn read_arrays(&mut self) -> Result<(), Failure> {
+        if self.have_arrays {
+            return Err(Failure::Object("arrays".to_string()));
+        }
+        for slot in GlobalArray::ALL {
+            self.take_slot(slot)?;
+        }
+        self.check_lists()?;
+        self.check_objects()?;
+        self.have_arrays = true;
+        Ok(())
+    }
+
+    /// The next unread byte.
+    #[must_use]
+    pub fn position(&self) -> usize {
+        self.at
+    }
+
+    /// The arrays from a successful [`MigrateReader::read_arrays`].
+    #[must_use]
+    pub fn arrays(&self) -> Option<&MigrateArrays> {
+        self.have_arrays.then_some(&self.graph)
+    }
+
+    /// Take the arrays from a successful [`MigrateReader::read_arrays`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Failure::Object`] when the arrays have not been read.
+    pub fn into_arrays(self) -> Result<MigrateArrays, Failure> {
+        if self.have_arrays {
+            Ok(self.graph)
+        } else {
+            Err(Failure::Object("arrays".to_string()))
+        }
+    }
+
+    fn take_slot(&mut self, slot: GlobalArray) -> Result<(), Failure> {
+        let value = self.read_one()?;
+        let stored = match value {
+            Slot::Null => Slot::Empty(slot),
+            Slot::Ref(id) => {
+                let code = self.array_code(id)?;
+                if code != element_code(slot) {
+                    return Err(Failure::Object(format!("slot {}", slot.type_name())));
+                }
+                Slot::Ref(id)
+            }
+            _ => return Err(Failure::Object(format!("slot {}", slot.type_name()))),
+        };
+        let index = slot.index();
+        let Some(place) = self.graph.slots.get_mut(index) else {
+            return Err(Failure::Object("slot".to_string()));
+        };
+        *place = stored;
+        Ok(())
+    }
+
+    fn read_one(&mut self) -> Result<Slot, Failure> {
         self.bump_items()?;
         match self.byte()? {
             TAG_NULL => Ok(Slot::Null),
-            TAG_LSLFLOAT => Ok(Slot::F64(self.f64_bits()?)),
-            TAG_LSLINT => Ok(Slot::I32(self.i32()?)),
-            TAG_LSLKEY | TAG_LSLSTR => {
-                let inner = self.read_value()?;
-                Ok(Slot::LslStr(Box::new(inner)))
-            }
+            TAG_LSLFLOAT => Ok(Slot::LslFloat(self.f64_bits()?)),
+            TAG_LSLINT => Ok(Slot::LslInt(self.i32()?)),
+            TAG_LSLKEY | TAG_LSLSTR => self.read_lsl_string(),
             TAG_LSLLIST => self.read_list(),
             TAG_LSLROT => Ok(Slot::Rot(
                 self.f64_bits()?,
@@ -218,8 +448,33 @@ impl Reader<'_> {
             TAG_SYSSTR => self.read_string_node(),
             TAG_DUPREF => self.read_dup(),
             TAG_SYSBOOL => Ok(Slot::Bool(self.byte()? != 0)),
-            TAG_SYSCHAR => Ok(Slot::Char(u32::from(self.utf8_char()?))),
+            TAG_SYSCHAR => Ok(Slot::Char(self.utf8_char()?)),
             tag => Err(Failure::Object(format!("tag {tag}"))),
+        }
+    }
+
+    /// `(string)RecvObjValue()` accepts only null, a string, or a reference
+    /// that resolves to one of those. A nested key tag is not a string.
+    fn read_lsl_string(&mut self) -> Result<Slot, Failure> {
+        self.bump_items()?;
+        match self.byte()? {
+            TAG_NULL => Ok(Slot::LslStr(None)),
+            TAG_SYSSTR => {
+                let text = self.dotnet_string()?;
+                let id = self.graph.nodes.len();
+                self.graph.nodes.push(Node::String(text));
+                Ok(Slot::LslStr(Some(id)))
+            }
+            TAG_DUPREF => {
+                let index = self.ident()?;
+                match self.graph.nodes.get(index) {
+                    Some(Node::PendingList | Node::Empty) => Ok(Slot::LslStr(None)),
+                    Some(Node::String(_)) => Ok(Slot::LslStr(Some(index))),
+                    Some(_) => Err(Failure::Object("lsl string".to_string())),
+                    None => Err(Failure::Object("reference".to_string())),
+                }
+            }
+            _ => Err(Failure::Object("lsl string".to_string())),
         }
     }
 
@@ -231,14 +486,14 @@ impl Reader<'_> {
     }
 
     fn read_list_body(&mut self) -> Result<Slot, Failure> {
-        let id = self.nodes.len();
-        self.nodes.push(Node::PendingList);
-        let inner = self.read_value()?;
-        let items = list_items(&self.nodes, inner)?;
-        match self.nodes.get_mut(id) {
-            Some(node) => *node = Node::List(items),
-            None => return Err(Failure::Object("list".to_string())),
-        }
+        let id = self.graph.nodes.len();
+        self.graph.nodes.push(Node::PendingList);
+        let data = self.read_one()?;
+        let body = list_body(&self.graph.nodes, data)?;
+        let Some(node) = self.graph.nodes.get_mut(id) else {
+            return Err(Failure::Object("list".to_string()));
+        };
+        *node = Node::List(body);
         Ok(Slot::Ref(id))
     }
 
@@ -251,66 +506,68 @@ impl Reader<'_> {
 
     fn read_array_body(&mut self) -> Result<Slot, Failure> {
         let code = self.dotnet_string()?;
+        // String2SysType runs before the length is read.
+        if !known_type(&code) {
+            return Err(Failure::Object(format!("type code {code}")));
+        }
         let length = self.i32()?;
         if length < 0 {
             return Err(Failure::Object("array length".to_string()));
         }
-        let length_u = u64::from(u32::try_from(length).unwrap_or(u32::MAX));
-        if length == 0 {
-            self.nodes.push(Node::Empty);
+        let count = usize::try_from(length).unwrap_or(usize::MAX);
+        // Each element is at least one tag byte. A longer claim cannot be a
+        // value array, so it is not the item cap.
+        if count > self.remaining() {
+            return Err(Failure::Object("array length".to_string()));
+        }
+        if count == 0 {
+            self.graph.nodes.push(Node::Empty);
             return Ok(Slot::Null);
         }
-        let room = MIGRATE_ITEMS.saturating_sub(self.items);
-        if length_u > room {
-            let observed = self.items.saturating_add(length_u);
-            refuse(
-                YENGINE_MIGRATE_ITEMS,
-                Kind::Hard,
-                MIGRATE_ITEMS,
-                observed,
-                "yengine.migrate",
-            );
-            return Err(Failure::Limit {
-                id: YENGINE_MIGRATE_ITEMS,
-            });
-        }
-        let Ok(count) = usize::try_from(length) else {
-            return Err(Failure::Object("array length".to_string()));
-        };
-        let id = self.nodes.len();
-        self.nodes.push(Node::PendingArray);
-        let mut items = Vec::with_capacity(count);
+        let id = self.graph.nodes.len();
+        self.graph
+            .nodes
+            .push(Node::PendingArray { code: code.clone() });
+        let mut items = Vec::new();
         for _ in 0..count {
-            items.push(self.read_value()?);
+            let raw = self.read_one()?;
+            items.push(store_element(&code, raw, &self.graph.nodes)?);
         }
-        match self.nodes.get_mut(id) {
-            Some(node) => {
-                *node = Node::Array { code, items };
-            }
-            None => return Err(Failure::Object("array".to_string())),
-        }
+        let Some(node) = self.graph.nodes.get_mut(id) else {
+            return Err(Failure::Object("array".to_string()));
+        };
+        *node = Node::Array { code, items };
         Ok(Slot::Ref(id))
     }
 
     fn read_string_node(&mut self) -> Result<Slot, Failure> {
         let text = self.dotnet_string()?;
-        let id = self.nodes.len();
-        self.nodes.push(Node::String(text));
+        let id = self.graph.nodes.len();
+        self.graph.nodes.push(Node::String(text));
         Ok(Slot::Ref(id))
     }
 
     fn read_dup(&mut self) -> Result<Slot, Failure> {
-        let ident = self.i32()?;
-        let Ok(index) = usize::try_from(ident) else {
-            return Err(Failure::Object("reference".to_string()));
-        };
-        match self.nodes.get(index) {
+        let index = self.ident()?;
+        match self.graph.nodes.get(index) {
             Some(Node::PendingList | Node::Empty) => Ok(Slot::Null),
-            Some(Node::PendingArray | Node::String(_) | Node::List(_) | Node::Array { .. }) => {
-                Ok(Slot::Ref(index))
-            }
+            Some(
+                Node::PendingArray { .. } | Node::String(_) | Node::List(_) | Node::Array { .. },
+            ) => Ok(Slot::Ref(index)),
             None => Err(Failure::Object("reference".to_string())),
         }
+    }
+
+    fn array_code(&self, id: usize) -> Result<&str, Failure> {
+        match self.graph.nodes.get(id) {
+            Some(Node::Array { code, .. }) => Ok(code),
+            _ => Err(Failure::Object("slot".to_string())),
+        }
+    }
+
+    fn ident(&mut self) -> Result<usize, Failure> {
+        let raw = self.i32()?;
+        usize::try_from(raw).map_err(|_| Failure::Object("reference".to_string()))
     }
 
     fn bump_items(&mut self) -> Result<(), Failure> {
@@ -365,9 +622,7 @@ impl Reader<'_> {
                 id: YENGINE_MIGRATE_STRING,
             });
         }
-        let Ok(count) = usize::try_from(len) else {
-            return Err(Failure::Object("string length".to_string()));
-        };
+        let count = usize::try_from(len).unwrap_or(usize::MAX);
         let raw = self.take(count)?;
         String::from_utf8(raw.to_vec()).map_err(|_| Failure::Object("string".to_string()))
     }
@@ -449,17 +704,457 @@ impl Reader<'_> {
     fn remaining(&self) -> usize {
         self.bytes.len().saturating_sub(self.at)
     }
+
+    fn check_lists(&self) -> Result<(), Failure> {
+        let Some(slot) = self.graph.slots.get(GlobalArray::Lists.index()) else {
+            return Ok(());
+        };
+        let Slot::Ref(id) = *slot else {
+            return Ok(());
+        };
+        let len = array_len(&self.graph.nodes, id)?;
+        let mut visiting = Vec::new();
+        let mut done = HashSet::new();
+        for index in 0..len {
+            let child = array_item(&self.graph.nodes, id, index)?;
+            match child {
+                Slot::Null => {}
+                Slot::Ref(list_id) => self.check_list(list_id, &mut visiting, &mut done)?,
+                _ => return Err(Failure::Object("list".to_string())),
+            }
+        }
+        Ok(())
+    }
+
+    fn check_list(
+        &self,
+        id: usize,
+        visiting: &mut Vec<usize>,
+        done: &mut HashSet<usize>,
+    ) -> Result<(), Failure> {
+        if done.contains(&id) {
+            return Ok(());
+        }
+        if visiting.contains(&id) {
+            return Err(Failure::Object("list".to_string()));
+        }
+        visiting.push(id);
+        let result = self.list_elements(id, visiting, done);
+        visiting.pop();
+        result?;
+        done.insert(id);
+        Ok(())
+    }
+
+    fn list_elements(
+        &self,
+        id: usize,
+        visiting: &mut Vec<usize>,
+        done: &mut HashSet<usize>,
+    ) -> Result<(), Failure> {
+        let items = list_items(&self.graph.nodes, id)?;
+        for index in 0..items {
+            let child = list_item(&self.graph.nodes, id, index)?;
+            self.list_element(child, visiting, done)?;
+        }
+        Ok(())
+    }
+
+    fn list_element(
+        &self,
+        slot: Slot,
+        visiting: &mut Vec<usize>,
+        done: &mut HashSet<usize>,
+    ) -> Result<(), Failure> {
+        match slot {
+            Slot::Null => Err(Failure::Object("null entry in list".to_string())),
+            Slot::LslInt(_)
+            | Slot::LslFloat(_)
+            | Slot::LslStr(_)
+            | Slot::Vec3(_, _, _)
+            | Slot::Rot(_, _, _, _)
+            | Slot::I32(_)
+            | Slot::F64(_)
+            | Slot::F32(_) => Ok(()),
+            Slot::Ref(id) => match self.graph.nodes.get(id) {
+                Some(Node::String(_)) => Ok(()),
+                Some(Node::List(_)) => self.check_list(id, visiting, done),
+                _ => Err(Failure::Object("list element".to_string())),
+            },
+            _ => Err(Failure::Object("list element".to_string())),
+        }
+    }
+
+    fn check_objects(&self) -> Result<(), Failure> {
+        let Some(slot) = self.graph.slots.get(GlobalArray::Objects.index()) else {
+            return Ok(());
+        };
+        let Slot::Ref(id) = *slot else {
+            return Ok(());
+        };
+        let len = array_len(&self.graph.nodes, id)?;
+        let mut visiting = Vec::new();
+        let mut done = HashSet::new();
+        let mut lists = Vec::new();
+        let mut lists_done = HashSet::new();
+        for index in 0..len {
+            let child = array_item(&self.graph.nodes, id, index)?;
+            self.size_object(child, &mut visiting, &mut done, &mut lists, &mut lists_done)?;
+        }
+        Ok(())
+    }
+
+    fn size_object(
+        &self,
+        slot: Slot,
+        visiting: &mut Vec<usize>,
+        done: &mut HashSet<usize>,
+        lists: &mut Vec<usize>,
+        lists_done: &mut HashSet<usize>,
+    ) -> Result<(), Failure> {
+        match slot {
+            Slot::Null
+            | Slot::Char(_)
+            | Slot::F64(_)
+            | Slot::F32(_)
+            | Slot::I32(_)
+            | Slot::LslFloat(_)
+            | Slot::LslInt(_)
+            | Slot::Rot(_, _, _, _)
+            | Slot::Vec3(_, _, _) => Ok(()),
+            Slot::LslStr(None) => Err(Failure::Object("null lsl string".to_string())),
+            Slot::LslStr(Some(_)) => Ok(()),
+            Slot::Ref(id) => match self.graph.nodes.get(id) {
+                Some(Node::String(_)) => Ok(()),
+                Some(Node::List(_)) => self.check_list(id, lists, lists_done),
+                Some(Node::Array { .. }) => self.size_array(id, visiting, done, lists, lists_done),
+                _ => Err(Failure::Object("object".to_string())),
+            },
+            Slot::Bool(_) | Slot::Empty(_) => Err(Failure::Object("object".to_string())),
+        }
+    }
+
+    fn size_array(
+        &self,
+        id: usize,
+        visiting: &mut Vec<usize>,
+        done: &mut HashSet<usize>,
+        lists: &mut Vec<usize>,
+        lists_done: &mut HashSet<usize>,
+    ) -> Result<(), Failure> {
+        if done.contains(&id) {
+            return Ok(());
+        }
+        // HeapTrackerObject.Size walks a reference array with no cycle guard.
+        if visiting.contains(&id) {
+            return Err(Failure::Object("object cycle".to_string()));
+        }
+        visiting.push(id);
+        let result = self.size_array_body(id, visiting, done, lists, lists_done);
+        visiting.pop();
+        result?;
+        done.insert(id);
+        Ok(())
+    }
+
+    fn size_array_body(
+        &self,
+        id: usize,
+        visiting: &mut Vec<usize>,
+        done: &mut HashSet<usize>,
+        lists: &mut Vec<usize>,
+        lists_done: &mut HashSet<usize>,
+    ) -> Result<(), Failure> {
+        let (value_type, len) = match self.graph.nodes.get(id) {
+            Some(Node::Array { code, items }) => (is_value_code(code), items.len()),
+            _ => return Err(Failure::Object("object".to_string())),
+        };
+        if len == 0 {
+            return Ok(());
+        }
+        // A value-type array sizes the first element and multiplies by the length.
+        let last = if value_type { 1 } else { len };
+        for index in 0..last {
+            let child = array_item(&self.graph.nodes, id, index)?;
+            self.size_object(child, visiting, done, lists, lists_done)?;
+        }
+        Ok(())
+    }
 }
 
-fn list_items(nodes: &[Node], inner: Slot) -> Result<Vec<Slot>, Failure> {
-    match inner {
-        Slot::Null => Ok(Vec::new()),
-        Slot::Ref(index) => match nodes.get(index) {
-            Some(Node::Array { items, .. }) => Ok(items.clone()),
+/// Read one `SendArrays` blob and require it to end there.
+///
+/// # Errors
+///
+/// Returns [`Failure::Limit`] when a Ferroan bound trips, and
+/// [`Failure::Object`] when the bytes are not the eleven arrays.
+pub fn read_migrate_arrays(bytes: &[u8]) -> Result<MigrateArrays, Failure> {
+    let mut reader = MigrateReader::new(bytes)?;
+    reader.read_arrays()?;
+    if reader.position() != bytes.len() {
+        return Err(Failure::Object("trailing".to_string()));
+    }
+    reader.into_arrays()
+}
+
+/// The text the value oracle writes for one blob.
+#[must_use]
+pub fn migrate_text(arrays: &MigrateArrays) -> String {
+    let mut seen = HashMap::new();
+    let mut next = 0u32;
+    let mut out = String::new();
+    for (name, slot) in SLOT_NAMES.iter().zip(arrays.slots.iter()) {
+        out.push_str(name);
+        out.push(' ');
+        show_slot(&arrays.nodes, slot, &mut seen, &mut next, &mut out);
+        out.push('\n');
+    }
+    out
+}
+
+fn value_of<'a>(slot: &Slot, nodes: &'a [Node]) -> Value<'a> {
+    match *slot {
+        Slot::Null | Slot::Empty(_) => Value::Null,
+        Slot::I32(value) => Value::I32(value),
+        Slot::LslInt(value) => Value::LslInt(value),
+        Slot::F64(bits) => Value::F64(bits),
+        Slot::LslFloat(bits) => Value::LslFloat(bits),
+        Slot::F32(bits) => Value::F32(bits),
+        Slot::Bool(value) => Value::Bool(value),
+        Slot::Char(value) => Value::Char(value),
+        Slot::LslStr(None) => Value::LslStr(None),
+        Slot::LslStr(Some(id)) => Value::LslStr(string_at(nodes, id)),
+        Slot::Vec3(x, y, z) => Value::Vector { x, y, z },
+        Slot::Rot(x, y, z, s) => Value::Rotation { x, y, z, s },
+        Slot::Ref(id) => match nodes.get(id) {
+            Some(Node::String(text)) => Value::Str(text),
+            Some(Node::List(_)) => Value::List(Values {
+                nodes,
+                items: list_slice(nodes, id),
+            }),
+            Some(Node::Array { code, items }) => Value::Array {
+                code,
+                items: Values { nodes, items },
+            },
+            _ => Value::Null,
+        },
+    }
+}
+
+fn string_at(nodes: &[Node], id: usize) -> Option<&str> {
+    match nodes.get(id) {
+        Some(Node::String(text)) => Some(text),
+        _ => None,
+    }
+}
+
+fn list_slice(nodes: &[Node], id: usize) -> &[Slot] {
+    match nodes.get(id) {
+        Some(Node::List(ListBody::Array(data))) => match nodes.get(*data) {
+            Some(Node::Array { items, .. }) => items,
+            _ => &[],
+        },
+        _ => &[],
+    }
+}
+
+fn list_body(nodes: &[Node], data: Slot) -> Result<ListBody, Failure> {
+    match data {
+        Slot::Null => Ok(ListBody::Empty),
+        Slot::Ref(id) => match nodes.get(id) {
+            // The cast is to object[], not to any reference array.
+            Some(Node::Array { code, .. } | Node::PendingArray { code }) if code == "ob" => {
+                Ok(ListBody::Array(id))
+            }
             _ => Err(Failure::Object("list".to_string())),
         },
         _ => Err(Failure::Object("list".to_string())),
     }
+}
+
+fn list_items(nodes: &[Node], id: usize) -> Result<usize, Failure> {
+    match nodes.get(id) {
+        Some(Node::List(ListBody::Empty)) => Ok(0),
+        Some(Node::List(ListBody::Array(data))) => array_len(nodes, *data),
+        _ => Err(Failure::Object("list".to_string())),
+    }
+}
+
+fn list_item(nodes: &[Node], id: usize, index: usize) -> Result<Slot, Failure> {
+    let Some(slot) = list_slice(nodes, id).get(index).copied() else {
+        return Err(Failure::Object("list".to_string()));
+    };
+    Ok(slot)
+}
+
+fn array_len(nodes: &[Node], id: usize) -> Result<usize, Failure> {
+    match nodes.get(id) {
+        Some(Node::Array { items, .. }) => Ok(items.len()),
+        _ => Err(Failure::Object("array".to_string())),
+    }
+}
+
+fn array_item(nodes: &[Node], id: usize, index: usize) -> Result<Slot, Failure> {
+    match nodes.get(id) {
+        Some(Node::Array { items, .. }) => items
+            .get(index)
+            .copied()
+            .ok_or_else(|| Failure::Object("array".to_string())),
+        _ => Err(Failure::Object("array".to_string())),
+    }
+}
+
+fn element_code(slot: GlobalArray) -> &'static str {
+    match slot {
+        GlobalArray::Arrays => "xa",
+        GlobalArray::Chars => "ch",
+        GlobalArray::Floats => "do",
+        GlobalArray::Integers => "in",
+        GlobalArray::Lists => "li",
+        GlobalArray::Objects => "ob",
+        GlobalArray::Rotations => "ro",
+        GlobalArray::Strings => "st",
+        GlobalArray::Vectors => "ve",
+        GlobalArray::SdtObjects => "sc",
+        GlobalArray::SdtInterfaces => "de[]",
+    }
+}
+
+fn display_code(slot: GlobalArray) -> &'static str {
+    match slot {
+        GlobalArray::Arrays => "xa[]",
+        GlobalArray::Chars => "ch[]",
+        GlobalArray::Floats => "do[]",
+        GlobalArray::Integers => "in[]",
+        GlobalArray::Lists => "li[]",
+        GlobalArray::Objects => "ob[]",
+        GlobalArray::Rotations => "ro[]",
+        GlobalArray::Strings => "st[]",
+        GlobalArray::Vectors => "ve[]",
+        GlobalArray::SdtObjects => "sc[]",
+        GlobalArray::SdtInterfaces => "de[][]",
+    }
+}
+
+fn known_type(code: &str) -> bool {
+    let mut rest = code;
+    while let Some(inner) = rest.strip_suffix("[]") {
+        rest = inner;
+    }
+    matches!(
+        rest,
+        "bo" | "ch" | "de" | "do" | "fl" | "in" | "li" | "ob" | "ro" | "sc" | "st" | "ve" | "xa"
+    )
+}
+
+fn is_value_code(code: &str) -> bool {
+    matches!(code, "bo" | "ch" | "do" | "fl" | "in" | "ro" | "ve")
+}
+
+fn is_reference_code(code: &str) -> bool {
+    if !known_type(code) {
+        return false;
+    }
+    code.ends_with("[]") || matches!(code, "de" | "li" | "ob" | "sc" | "st" | "xa")
+}
+
+/// `Array.SetValue`: null becomes the default, primitives widen, and a
+/// reference must be assignable. The stored slot is the value after the set.
+fn store_element(code: &str, slot: Slot, nodes: &[Node]) -> Result<Slot, Failure> {
+    if matches!(slot, Slot::Null) {
+        return default_for(code);
+    }
+    if code == "ob" {
+        return Ok(slot);
+    }
+    if let Some(converted) = exact_or_widen(code, slot) {
+        return Ok(converted);
+    }
+    if let Slot::Ref(id) = slot
+        && ref_fits(code, id, nodes)?
+    {
+        return Ok(slot);
+    }
+    Err(Failure::Object("element".to_string()))
+}
+
+fn default_for(code: &str) -> Result<Slot, Failure> {
+    Ok(match code {
+        "bo" => Slot::Bool(false),
+        "ch" => Slot::Char('\0'),
+        "do" => Slot::F64(0),
+        "fl" => Slot::F32(0),
+        "in" => Slot::I32(0),
+        // `default(Quaternion)` is zero, not `Quaternion.Identity`.
+        "ro" => Slot::Rot(0, 0, 0, 0),
+        "ve" => Slot::Vec3(0, 0, 0),
+        other if is_reference_code(other) => Slot::Null,
+        _ => return Err(Failure::Object("element".to_string())),
+    })
+}
+
+fn exact_or_widen(code: &str, slot: Slot) -> Option<Slot> {
+    let exact = match (code, slot) {
+        ("bo", Slot::Bool(value)) => Some(Slot::Bool(value)),
+        ("ch", Slot::Char(value)) => Some(Slot::Char(value)),
+        ("do", Slot::F64(bits)) => Some(Slot::F64(bits)),
+        ("fl", Slot::F32(bits)) => Some(Slot::F32(bits)),
+        ("in", Slot::I32(value)) => Some(Slot::I32(value)),
+        ("ro", Slot::Rot(x, y, z, s)) => Some(Slot::Rot(x, y, z, s)),
+        ("ve", Slot::Vec3(x, y, z)) => Some(Slot::Vec3(x, y, z)),
+        _ => None,
+    };
+    if exact.is_some() {
+        return exact;
+    }
+    // RuntimeHelpers.CanPrimitiveWiden for the primitives this stream emits.
+    // char widens to int, float and double. int widens to float and double.
+    // float widens to double. bool, double and the LSL structs do not widen.
+    match (slot, code) {
+        (Slot::Char(ch), "in") => i32::try_from(u32::from(ch)).ok().map(Slot::I32),
+        (Slot::Char(ch), "fl") => Some(Slot::F32((u32::from(ch) as f32).to_bits())),
+        (Slot::Char(ch), "do") => Some(Slot::F64(f64::from(u32::from(ch)).to_bits())),
+        (Slot::I32(value), "fl") => Some(Slot::F32((value as f32).to_bits())),
+        (Slot::I32(value), "do") => Some(Slot::F64(f64::from(value).to_bits())),
+        (Slot::F32(bits), "do") => Some(Slot::F64(f64::from(f32::from_bits(bits)).to_bits())),
+        _ => None,
+    }
+}
+
+fn ref_fits(target: &str, id: usize, nodes: &[Node]) -> Result<bool, Failure> {
+    let fits = match nodes.get(id) {
+        Some(Node::String(_)) => target == "st",
+        Some(Node::List(_) | Node::PendingList) => target == "li",
+        Some(Node::Array { code, .. } | Node::PendingArray { code }) => array_fits(code, target),
+        Some(Node::Empty) => false,
+        None => return Err(Failure::Object("reference".to_string())),
+    };
+    Ok(fits)
+}
+
+/// `element` is the stored element code of the value array. Its runtime type
+/// is that code plus `[]`. Reference arrays are covariant; value arrays are not.
+fn array_fits(element: &str, target: &str) -> bool {
+    if target.strip_suffix("[]") == Some(element) {
+        return true;
+    }
+    let Some(target_element) = target.strip_suffix("[]") else {
+        return false;
+    };
+    type_fits(element, target_element)
+}
+
+fn type_fits(value: &str, target: &str) -> bool {
+    if value == target || target == "ob" {
+        return true;
+    }
+    let Some(element) = value.strip_suffix("[]") else {
+        return false;
+    };
+    if is_value_code(element) {
+        return false;
+    }
+    array_fits(element, target)
 }
 
 fn show_slot(
@@ -471,30 +1166,21 @@ fn show_slot(
 ) {
     match slot {
         Slot::Null => out.push_str("null"),
-        Slot::I32(value) => {
-            out.push_str("(i32 ");
-            out.push_str(&value.to_string());
-            out.push(')');
-        }
-        Slot::F64(bits) => {
-            out.push_str("(f64 ");
-            push_hex(out, *bits, 16);
-            out.push(')');
-        }
-        Slot::F32(bits) => {
-            out.push_str("(f32 ");
-            push_hex(out, u64::from(*bits), 8);
-            out.push(')');
-        }
+        Slot::I32(value) => push_wrapped(out, "i32", &value.to_string()),
+        Slot::LslInt(value) => push_wrapped(out, "lslint", &value.to_string()),
+        Slot::F64(bits) => push_hex_word(out, "f64", *bits, 16),
+        Slot::LslFloat(bits) => push_hex_word(out, "lslfloat", *bits, 16),
+        Slot::F32(bits) => push_hex_word(out, "f32", u64::from(*bits), 8),
         Slot::Bool(value) => out.push_str(if *value { "(bool 1)" } else { "(bool 0)" }),
         Slot::Char(value) => {
             out.push_str("(char ");
-            push_hex(out, u64::from(*value), 1);
+            push_hex(out, u64::from(u32::from(*value)), 1);
             out.push(')');
         }
-        Slot::LslStr(inner) => {
+        Slot::LslStr(None) => out.push_str("(lslstr null)"),
+        Slot::LslStr(Some(id)) => {
             out.push_str("(lslstr ");
-            show_slot(nodes, inner, seen, next, out);
+            show_node(nodes, *id, seen, next, out);
             out.push(')');
         }
         Slot::Vec3(x, y, z) => {
@@ -517,8 +1203,33 @@ fn show_slot(
             push_hex(out, *s, 16);
             out.push(')');
         }
+        Slot::Empty(slot) => {
+            let id = *next;
+            *next = next.saturating_add(1);
+            out.push_str("(arr ");
+            out.push_str(&id.to_string());
+            out.push(' ');
+            out.push_str(display_code(*slot));
+            out.push(')');
+        }
         Slot::Ref(index) => show_node(nodes, *index, seen, next, out),
     }
+}
+
+fn push_wrapped(out: &mut String, kind: &str, value: &str) {
+    out.push('(');
+    out.push_str(kind);
+    out.push(' ');
+    out.push_str(value);
+    out.push(')');
+}
+
+fn push_hex_word(out: &mut String, kind: &str, bits: u64, width: usize) {
+    out.push('(');
+    out.push_str(kind);
+    out.push(' ');
+    push_hex(out, bits, width);
+    out.push(')');
 }
 
 fn show_node(
@@ -537,42 +1248,67 @@ fn show_node(
     let id = *next;
     *next = next.saturating_add(1);
     seen.insert(index, id);
-    let Some(node) = nodes.get(index) else {
-        out.push_str("null");
-        return;
+    let kind = match nodes.get(index) {
+        Some(Node::String(_)) => ShowKind::String,
+        Some(Node::List(_)) => ShowKind::List,
+        Some(Node::Array { .. }) => ShowKind::Array,
+        _ => ShowKind::Null,
     };
-    match node {
-        Node::String(text) => {
+    match kind {
+        ShowKind::String => {
+            let Some(text) = string_at(nodes, index).map(str::to_string) else {
+                out.push_str("null");
+                return;
+            };
             out.push_str("(str ");
             out.push_str(&id.to_string());
             out.push_str(" \"");
-            push_escaped(out, text);
+            push_escaped(out, &text);
             out.push_str("\")");
         }
-        Node::List(items) => {
+        ShowKind::List => {
             out.push_str("(list ");
             out.push_str(&id.to_string());
-            for item in items {
+            let count = list_slice(nodes, index).len();
+            for item_index in 0..count {
+                let item = list_slice(nodes, index)[item_index];
                 out.push(' ');
-                show_slot(nodes, item, seen, next, out);
+                show_slot(nodes, &item, seen, next, out);
             }
             out.push(')');
         }
-        Node::Array { code, items } => {
+        ShowKind::Array => {
+            let (code, count) = match nodes.get(index) {
+                Some(Node::Array { code, items }) => (code.clone(), items.len()),
+                _ => {
+                    out.push_str("null");
+                    return;
+                }
+            };
             out.push_str("(arr ");
             out.push_str(&id.to_string());
             out.push(' ');
-            // The stream stores the element code. `ch` is a `char[]`.
-            out.push_str(code);
+            out.push_str(&code);
             out.push_str("[]");
-            for item in items {
+            for item_index in 0..count {
+                let item = match nodes.get(index) {
+                    Some(Node::Array { items, .. }) => items[item_index],
+                    _ => return,
+                };
                 out.push(' ');
-                show_slot(nodes, item, seen, next, out);
+                show_slot(nodes, &item, seen, next, out);
             }
             out.push(')');
         }
-        Node::PendingList | Node::PendingArray | Node::Empty => out.push_str("null"),
+        ShowKind::Null => out.push_str("null"),
     }
+}
+
+enum ShowKind {
+    String,
+    List,
+    Array,
+    Null,
 }
 
 fn push_hex(out: &mut String, value: u64, width: usize) {
@@ -612,29 +1348,30 @@ fn utf8_char_width(byte: u8) -> usize {
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::{
-        MIGRATE_BYTES, MIGRATE_DEPTH, MIGRATE_ITEMS, MIGRATE_STRING, migrate_text,
-        read_migrate_arrays,
+        MIGRATE_BYTES, MIGRATE_DEPTH, MIGRATE_ITEMS, MIGRATE_STRING, MigrateReader, Value,
+        migrate_text, read_migrate_arrays,
     };
-    use crate::Failure;
+    use crate::slots::GlobalArray;
+    use crate::{Failure, assign_global_slots, tokenize};
 
     #[test]
-    fn eleven_nulls_are_the_empty_slots() {
+    fn eleven_nulls_are_empty_slot_arrays() {
         let arrays = read_migrate_arrays(&[0; 11]).unwrap();
         let text = migrate_text(&arrays);
         assert_eq!(
             text,
             "\
-arrays null
-chars null
-floats null
-integers null
-lists null
-objects null
-rotations null
-strings null
-vectors null
-sdt-objects null
-sdt-interfaces null
+arrays (arr 0 xa[])
+chars (arr 1 ch[])
+floats (arr 2 do[])
+integers (arr 3 in[])
+lists (arr 4 li[])
+objects (arr 5 ob[])
+rotations (arr 6 ro[])
+strings (arr 7 st[])
+vectors (arr 8 ve[])
+sdt-objects (arr 9 sc[])
+sdt-interfaces (arr 10 de[][])
 "
         );
     }
@@ -650,7 +1387,251 @@ sdt-interfaces null
         bytes.extend(42i32.to_le_bytes());
         bytes.extend([0; 7]);
         let arrays = read_migrate_arrays(&bytes).unwrap();
-        assert!(migrate_text(&arrays).contains("integers (arr 0 in[] (i32 42))\n"));
+        assert!(migrate_text(&arrays).contains("integers (arr 3 in[] (i32 42))\n"));
+    }
+
+    #[test]
+    fn nested_lsl_keys_are_not_a_string() {
+        let mut bytes = vec![0x04; 60_000];
+        bytes.extend([0x00; 11]);
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn get_uses_the_p4_24a_slot() {
+        let stream = tokenize("integer count;").unwrap();
+        let globals = assign_global_slots(&stream.tokens);
+        let global = globals.first().unwrap();
+        let array = GlobalArray::from_type_name(&global.type_name).unwrap();
+        let index = usize::try_from(global.index).unwrap();
+        let mut bytes = vec![0, 0, 0];
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"in");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(12);
+        bytes.extend(42i32.to_le_bytes());
+        bytes.extend([0; 7]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        assert_eq!(arrays.get(array, index), Some(Value::I32(42)));
+        assert_eq!(arrays.get(array, index + 1), None);
+    }
+
+    #[test]
+    fn lsl_int_stays_distinct_from_sys_int() {
+        let mut bytes = vec![0, 0, 0, 0, 9, 2];
+        bytes.extend(b"li");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(5);
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"ob");
+        bytes.extend(2i32.to_le_bytes());
+        bytes.push(3);
+        bytes.extend(7i32.to_le_bytes());
+        bytes.push(12);
+        bytes.extend(7i32.to_le_bytes());
+        bytes.extend([0; 6]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let Value::List(items) = arrays.get(GlobalArray::Lists, 0).unwrap() else {
+            panic!("lists[0] is not a list");
+        };
+        assert_eq!(items.get(0), Some(Value::LslInt(7)));
+        assert_eq!(items.get(1), Some(Value::I32(7)));
+    }
+
+    #[test]
+    fn an_int_widens_into_a_double_slot() {
+        let mut bytes = vec![0, 0, 9, 2];
+        bytes.extend(b"do");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(12);
+        bytes.extend(2i32.to_le_bytes());
+        bytes.extend([0; 8]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        assert_eq!(
+            arrays.get(GlobalArray::Floats, 0),
+            Some(Value::F64(f64::from(2).to_bits()))
+        );
+    }
+
+    #[test]
+    fn a_char_widens_into_an_int_slot() {
+        let mut bytes = vec![0, 0, 0, 9, 2];
+        bytes.extend(b"in");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(20);
+        bytes.push(b'A');
+        bytes.extend([0; 7]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(65)));
+    }
+
+    #[test]
+    fn nulls_in_an_int_array_past_the_old_item_precheck_are_zero() {
+        let count = 70_000i32;
+        let mut bytes = vec![0, 0, 0, 9, 2];
+        bytes.extend(b"in");
+        bytes.extend(count.to_le_bytes());
+        bytes.extend(std::iter::repeat_n(0u8, usize::try_from(count).unwrap()));
+        bytes.extend([0; 7]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(0)));
+        assert_eq!(
+            arrays.get(GlobalArray::Integers, 69_999),
+            Some(Value::I32(0))
+        );
+    }
+
+    #[test]
+    fn a_string_between_one_and_two_mib_is_read() {
+        let len = (1024 * 1024) + 1;
+        let mut bytes = vec![0; 7];
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"st");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(13);
+        bytes.extend(seven(u64::try_from(len).unwrap()));
+        bytes.extend(std::iter::repeat_n(b'a', len));
+        bytes.extend([0; 3]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let Value::Str(text) = arrays.get(GlobalArray::Strings, 0).unwrap() else {
+            panic!("strings[0] is not a string");
+        };
+        assert_eq!(text.len(), len);
+    }
+
+    #[test]
+    fn a_self_array_is_refused() {
+        let bytes = [
+            0, 0, 0, 0, 0, 9, 2, b'o', b'b', 1, 0, 0, 0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_null_list_element_is_refused() {
+        let mut bytes = vec![0, 0, 0, 0, 9, 2];
+        bytes.extend(b"li");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(5);
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"ob");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(0);
+        bytes.extend([0; 6]);
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn list_data_must_be_an_object_array() {
+        let mut bytes = vec![0, 0, 0, 0, 9, 2];
+        bytes.extend(b"li");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(5);
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"in");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(0);
+        bytes.extend([0; 6]);
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn an_unknown_type_code_is_refused_before_its_length() {
+        let bytes = [9, 2, b'z', b'z'];
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_lead_empty_array_offsets_later_references() {
+        let mut bytes = vec![9, 2];
+        bytes.extend(b"ob");
+        bytes.extend(0i32.to_le_bytes());
+        bytes.extend([0; 4]);
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"li");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(5);
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"ob");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(13);
+        bytes.push(1);
+        bytes.push(b'a');
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"ob");
+        bytes.extend(2i32.to_le_bytes());
+        bytes.push(15);
+        bytes.extend(2i32.to_le_bytes());
+        bytes.push(15);
+        bytes.extend(4i32.to_le_bytes());
+        bytes.extend([0; 5]);
+        let mut reader = MigrateReader::new(&bytes).unwrap();
+        reader.read_value().unwrap();
+        reader.read_arrays().unwrap();
+        assert_eq!(reader.position(), bytes.len());
+        let text = migrate_text(reader.arrays().unwrap());
+        assert_eq!(
+            text,
+            "\
+arrays (arr 0 xa[])
+chars (arr 1 ch[])
+floats (arr 2 do[])
+integers (arr 3 in[])
+lists (arr 4 li[] (list 5 (str 6 \"a\")))
+objects (arr 7 ob[] (ref 5) (ref 6))
+rotations (arr 8 ro[])
+strings (arr 9 st[])
+vectors (arr 10 ve[])
+sdt-objects (arr 11 sc[])
+sdt-interfaces (arr 12 de[][])
+"
+        );
+        assert!(
+            read_migrate_arrays(&bytes).is_err()
+                || migrate_text(&read_migrate_arrays(&bytes).unwrap()) != text
+        );
+    }
+
+    #[test]
+    fn trailing_bytes_belong_to_the_caller() {
+        let mut bytes = vec![0; 11];
+        bytes.push(0);
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+        let mut reader = MigrateReader::new(&bytes).unwrap();
+        reader.read_arrays().unwrap();
+        assert_eq!(reader.position(), 11);
     }
 
     #[test]
@@ -664,10 +1645,24 @@ sdt-interfaces null
     }
 
     #[test]
-    fn an_array_past_the_item_budget_is_refused() {
+    fn a_length_past_the_unread_bytes_is_not_a_value() {
         let mut bytes = vec![9, 2];
         bytes.extend(b"in");
-        bytes.extend(i32::try_from(MIGRATE_ITEMS + 1).unwrap().to_le_bytes());
+        bytes.extend(50i32.to_le_bytes());
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn the_running_item_cap_still_refuses() {
+        let count = usize::try_from(MIGRATE_ITEMS).unwrap();
+        let mut bytes = vec![9, 2];
+        bytes.extend(b"in");
+        bytes.extend(i32::try_from(count).unwrap().to_le_bytes());
+        bytes.extend(std::iter::repeat_n(0u8, count));
         match read_migrate_arrays(&bytes) {
             Err(Failure::Limit { id }) => assert_eq!(id, ferroan_diag::YENGINE_MIGRATE_ITEMS),
             Ok(_) => panic!("expected a limit"),
@@ -676,7 +1671,7 @@ sdt-interfaces null
     }
 
     #[test]
-    fn a_string_past_one_mib_is_refused() {
+    fn a_string_past_two_mib_is_refused() {
         let mut bytes = vec![13];
         bytes.extend(seven(MIGRATE_STRING + 1));
         match read_migrate_arrays(&bytes) {

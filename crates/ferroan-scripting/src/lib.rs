@@ -30,7 +30,11 @@
 //   Source/OpenSim.Region.ScriptEngine.YEngine/MMRScriptCompValu.cs
 //   Source/OpenSim.Region.ScriptEngine.YEngine/MMRScriptReduce.cs
 //   Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstAbstract.cs
-//     SendArrays, SendObjValue, RecvObjValue and SysType2String
+//     SendArrays, RecvArrays, SendObjValue, RecvObjValue and String2SysType
+//   Source/OpenSim.Region.ScriptEngine.Shared/LSL_Types.cs
+//     list.Size
+//   Source/OpenSim.Region.ScriptEngine.YEngine/XMRHeapTracker.cs
+//     HeapTrackerObject.Size
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -40,7 +44,9 @@
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
 //! records. [`read_migrate_arrays`] reads the eleven arrays `SendArrays`
-//! writes. [`ScriptThread`] starts one script thread and joins it. Linden's
+//! writes, and [`MigrateArrays::get`] returns the value at one of those slots.
+//! [`MigrateReader`] keeps one reference table across an earlier value and the
+//! arrays. [`ScriptThread`] starts one script thread and joins it. Linden's
 //! SLua engine is not linked, and this crate has no unsafe code.
 
 mod codec;
@@ -51,10 +57,10 @@ mod slots;
 mod thread;
 mod tokenize;
 
-pub use codec::{MigrateArrays, migrate_text, read_migrate_arrays};
+pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
-pub use slots::assign_global_slots;
+pub use slots::{GlobalArray, assign_global_slots};
 pub use thread::{ScriptThread, THREAD_NAME, ThreadError};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
