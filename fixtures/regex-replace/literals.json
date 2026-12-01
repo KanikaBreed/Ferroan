@@ -1,0 +1,324 @@
+{
+  "cases": [
+    {
+      "pattern": "a",
+      "subject": "aaa",
+      "replacement": "X",
+      "count": 0,
+      "start": 0,
+      "text": "a\naaa\nX\n0\n0\nOK\t97,97,97,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "aaa",
+      "replacement": "X",
+      "count": -1,
+      "start": 0,
+      "text": "a\naaa\nX\n-1\n0\nOK\t88,88,88,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "aaa",
+      "replacement": "X",
+      "count": 1,
+      "start": 0,
+      "text": "a\naaa\nX\n1\n0\nOK\t88,97,97,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "aaa",
+      "replacement": "X",
+      "count": 2,
+      "start": 0,
+      "text": "a\naaa\nX\n2\n0\nOK\t88,88,97,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "aaa",
+      "replacement": "X",
+      "count": -2,
+      "start": 0,
+      "text": "a\naaa\nX\n-2\n0\nERR\nCount cannot be less than -1. (Parameter \u0027count\u0027)\n"
+    },
+    {
+      "pattern": "(a)(b)",
+      "subject": "ab",
+      "replacement": "$$ $\u0026 $1 $2 $\u0060 $\u0027 $\u002B $_",
+      "count": -1,
+      "start": 0,
+      "text": "(a)(b)\nab\n$$ $\u0026 $1 $2 $\u0060 $\u0027 $\u002B $_\n-1\n0\nOK\t36,32,97,98,32,97,32,98,32,32,32,98,32,97,98,\n"
+    },
+    {
+      "pattern": "(?\u003Cn\u003Ea)",
+      "subject": "zaq",
+      "replacement": "${n}-${0}",
+      "count": -1,
+      "start": 0,
+      "text": "(?\u003Cn\u003Ea)\nzaq\n${n}-${0}\n-1\n0\nOK\t122,97,45,97,113,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "za",
+      "replacement": "$",
+      "count": -1,
+      "start": 0,
+      "text": "a\nza\n$\n-1\n0\nOK\t122,36,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "za",
+      "replacement": "$x",
+      "count": -1,
+      "start": 0,
+      "text": "a\nza\n$x\n-1\n0\nOK\t122,36,120,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "baa",
+      "replacement": "X",
+      "count": -1,
+      "start": 1,
+      "text": "a\nbaa\nX\n-1\n1\nOK\t98,88,88,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "",
+      "replacement": "a",
+      "count": -1,
+      "start": 0,
+      "text": "a\n\na\n-1\n0\nOK\t\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a0",
+      "replacement": "$10",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\na0\n$10\n-1\n0\nOK\t36,49,48,48,\n"
+    },
+    {
+      "pattern": "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)",
+      "subject": "abcdefghijk",
+      "replacement": "$10",
+      "count": -1,
+      "start": 0,
+      "text": "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)\nabcdefghijk\n$10\n-1\n0\nOK\t106,\n"
+    },
+    {
+      "pattern": "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)",
+      "subject": "abcdefghijk",
+      "replacement": "$11",
+      "count": -1,
+      "start": 0,
+      "text": "(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)\nabcdefghijk\n$11\n-1\n0\nOK\t107,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "${",
+      "count": -1,
+      "start": 0,
+      "text": "a\na\n${\n-1\n0\nOK\t36,123,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "ba",
+      "replacement": "X",
+      "count": -1,
+      "start": 5,
+      "text": "a\nba\nX\n-1\n5\nERR\nStart index cannot be less than 0 or greater than input length. (Parameter \u0027startat\u0027)\n"
+    },
+    {
+      "pattern": "a*",
+      "subject": "b",
+      "replacement": "X",
+      "count": -1,
+      "start": 0,
+      "text": "a*\nb\nX\n-1\n0\nOK\t88,98,88,\n"
+    },
+    {
+      "pattern": "a\u002B",
+      "subject": "b",
+      "replacement": "X",
+      "count": -1,
+      "start": 0,
+      "text": "a\u002B\nb\nX\n-1\n0\nOK\t98,\n"
+    },
+    {
+      "pattern": "(?\u003Cn\u003Ea)",
+      "subject": "a",
+      "replacement": "${n}",
+      "count": -1,
+      "start": 0,
+      "text": "(?\u003Cn\u003Ea)\na\n${n}\n-1\n0\nOK\t97,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "$$",
+      "count": -1,
+      "start": 0,
+      "text": "a\na\n$$\n-1\n0\nOK\t36,\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "xa",
+      "replacement": "$1$\u0060",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\nxa\n$1$\u0060\n-1\n0\nOK\t120,97,120,\n"
+    },
+    {
+      "pattern": "(a)(b)",
+      "subject": "zab",
+      "replacement": "$\u002B",
+      "count": -1,
+      "start": 0,
+      "text": "(a)(b)\nzab\n$\u002B\n-1\n0\nOK\t122,98,\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a",
+      "replacement": "$2",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\na\n$2\n-1\n0\nOK\t36,50,\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a",
+      "replacement": "$0",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\na\n$0\n-1\n0\nOK\t97,\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a",
+      "replacement": "$01",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\na\n$01\n-1\n0\nOK\t97,\n"
+    },
+    {
+      "pattern": "(a)|(b)",
+      "subject": "b",
+      "replacement": "$1$2",
+      "count": -1,
+      "start": 0,
+      "text": "(a)|(b)\nb\n$1$2\n-1\n0\nOK\t98,\n"
+    },
+    {
+      "pattern": "(a)(b)?",
+      "subject": "za",
+      "replacement": "$\u002B",
+      "count": -1,
+      "start": 0,
+      "text": "(a)(b)?\nza\n$\u002B\n-1\n0\nOK\t122,\n"
+    },
+    {
+      "pattern": "(?\u003Cn\u003Ea)(?\u003Cn\u003Eb)",
+      "subject": "ab",
+      "replacement": "${n}",
+      "count": -1,
+      "start": 0,
+      "text": "(?\u003Cn\u003Ea)(?\u003Cn\u003Eb)\nab\n${n}\n-1\n0\nOK\t98,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "xa",
+      "replacement": "$\u0060",
+      "count": -1,
+      "start": 0,
+      "text": "a\nxa\n$\u0060\n-1\n0\nOK\t120,120,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "ax",
+      "replacement": "$\u0027",
+      "count": -1,
+      "start": 0,
+      "text": "a\nax\n$\u0027\n-1\n0\nOK\t120,120,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "aaa",
+      "replacement": "X",
+      "count": -1,
+      "start": 2,
+      "text": "a\naaa\nX\n-1\n2\nOK\t97,97,88,\n"
+    },
+    {
+      "pattern": "(?\u003C100\u003Ea)",
+      "subject": "zaq",
+      "replacement": "[$100]",
+      "count": -1,
+      "start": 0,
+      "text": "(?\u003C100\u003Ea)\nzaq\n[$100]\n-1\n0\nOK\t122,91,97,93,113,\n"
+    },
+    {
+      "pattern": "",
+      "subject": "ab",
+      "replacement": "X",
+      "count": -1,
+      "start": 0,
+      "text": "\nab\nX\n-1\n0\nOK\t88,97,88,98,88,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "X",
+      "count": 0,
+      "start": 9,
+      "text": "a\na\nX\n0\n9\nERR\nStart index cannot be less than 0 or greater than input length. (Parameter \u0027startat\u0027)\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a",
+      "replacement": "$$$1",
+      "count": -1,
+      "start": 0,
+      "text": "(a)\na\n$$$1\n-1\n0\nOK\t36,97,\n"
+    },
+    {
+      "pattern": "(?\u003Cn\u003Ea)",
+      "subject": "a",
+      "replacement": "${missing}",
+      "count": -1,
+      "start": 0,
+      "text": "(?\u003Cn\u003Ea)\na\n${missing}\n-1\n0\nOK\t36,123,109,105,115,115,105,110,103,125,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a\uD83D\uDE00",
+      "replacement": "X",
+      "count": -1,
+      "start": 0,
+      "text": "a\na\uD83D\uDE00\nX\n-1\n0\nOK\t88,55357,56832,\n"
+    },
+    {
+      "pattern": "\uD83D\uDE00",
+      "subject": "a\uD83D\uDE00b",
+      "replacement": "Z",
+      "count": -1,
+      "start": 0,
+      "text": "\uD83D\uDE00\na\uD83D\uDE00b\nZ\n-1\n0\nOK\t97,90,98,\n"
+    },
+    {
+      "pattern": "(a)(b)",
+      "subject": "xab y",
+      "replacement": "$\u0027",
+      "count": -1,
+      "start": 0,
+      "text": "(a)(b)\nxab y\n$\u0027\n-1\n0\nOK\t120,32,121,32,121,\n"
+    },
+    {
+      "pattern": "a",
+      "subject": "a",
+      "replacement": "$_",
+      "count": -1,
+      "start": 0,
+      "text": "a\na\n$_\n-1\n0\nOK\t97,\n"
+    }
+  ]
+}
