@@ -128,6 +128,9 @@ pub struct Harness {
     /// Region metrics listener. Set for the Ferroan `roots` scenario.
     /// The C# region leaves this empty.
     pub metrics: Option<String>,
+    /// Visual-parameter bytes the avatar service stored before login.
+    /// `None` only requires a non-empty parameter block.
+    pub stored_visual_params: Option<Vec<u8>>,
 }
 
 /// Region handle from map tiles, as `Util.RegionGridLocToHandle` packs it.
@@ -439,7 +442,13 @@ async fn login_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
         let _ = leave(harness, &mut session, &harness.owner).await;
         return Err(format!("region {region}"));
     }
-    if let Err(error) = require_avatar(&mut session, &harness.owner).await {
+    if let Err(error) = require_avatar(
+        &mut session,
+        &harness.owner,
+        harness.stored_visual_params.as_deref(),
+    )
+    .await
+    {
         let _ = leave(harness, &mut session, &harness.owner).await;
         return Err(error);
     }
@@ -448,9 +457,13 @@ async fn login_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
 }
 
 /// The avatar is not a cloud: one avatar `ObjectUpdate` and one unbaked
-/// `AvatarAppearance` for this agent. Visual-param bytes come from the avatar
-/// service, so this check does not require the constructor defaults.
-async fn require_avatar(session: &mut Session, account: &Account) -> Result<(), String> {
+/// `AvatarAppearance` for this agent, on this login circuit. When `stored`
+/// is set, those visual-parameter bytes have to be the stored appearance.
+async fn require_avatar(
+    session: &mut Session,
+    account: &Account,
+    stored: Option<&[u8]>,
+) -> Result<(), String> {
     let agent = session.agent().agent_id;
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let mut saw_object = false;
@@ -476,8 +489,17 @@ async fn require_avatar(session: &mut Session, account: &Account) -> Result<(), 
             if packet.id == AvatarAppearance::ID
                 && let Ok(message) = packet.decode::<AvatarAppearance>()
             {
+                let params: Vec<u8> = message
+                    .visual_param
+                    .iter()
+                    .map(|param| param.param_value)
+                    .collect();
+                let params_match = match stored {
+                    Some(expected) => params.as_slice() == expected,
+                    None => !params.is_empty(),
+                };
                 saw_appearance |= message.sender.id == agent
-                    && !message.visual_param.is_empty()
+                    && params_match
                     && !message.object_data.texture_entry.is_empty()
                     && message.appearance_data.is_empty()
                     && message.appearance_hover.len() == 1;

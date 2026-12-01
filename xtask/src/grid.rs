@@ -1320,7 +1320,19 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     )?);
     let home_log = require_started(&grid.home, "home region")?.log.clone();
     let meter = watch_grid(&grid, ferroan, docker)?;
-    let appearance_split = std::sync::Mutex::new(None::<usize>);
+    let stored_appearance = if !ferroan && row.compare == ferroan_bot::register::Compare::Login {
+        let port = if rust_avatar {
+            rust_avatar_port(avatar_uri.as_deref())?
+        } else {
+            robust_private
+        };
+        Some(crate::avatar_live::seed_stored_appearance(
+            port,
+            live::ESTATE_OWNER,
+        )?)
+    } else {
+        None
+    };
     if ferroan {
         let extra = docker.then(|| crate::docker::host_log_dir(crate::docker::NAME_HOME));
         ferroan_bot::set_log_redaction_check(true, extra);
@@ -1403,6 +1415,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         (&private_uri, &griduser_probe, &root, ferroan),
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
+        stored_appearance.as_deref(),
     ).and_then(|mut report| {
         if row.login_probe {
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()
@@ -1418,7 +1431,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()))?;
+                let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()), stored_appearance.as_deref())?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
@@ -1426,13 +1439,8 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 login_capture::snapshot_first_login(&root)?;
                 let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
                     .map_err(|_| "estate owner id is not a uuid".to_string())?;
-                let split = avatars_capture::first_login_split(&root.join("capture-udp.cap"), owner)?;
-                if let Ok(mut guard) = appearance_split.lock() {
-                    *guard = Some(split);
-                } else {
-                    return Err("appearance split lock poisoned".to_string());
-                }
-                let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), None, Some(meter.after_login()))?;
+                avatars_capture::wait_for_owner_appearance(&root.join("capture-udp.cap"), owner)?;
+                let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, false, (&private_uri, &griduser_probe, &root, false), None, Some(meter.after_login()), stored_appearance.as_deref())?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nsecond login: pass");
             }
@@ -1736,11 +1744,41 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         let appearance = if compare == ferroan_bot::register::Compare::Login {
             let owner = uuid::Uuid::parse_str(live::ESTATE_OWNER)
                 .map_err(|_| "estate owner id is not a uuid".to_string())?;
-            let split = appearance_split
-                .lock()
-                .map_err(|_| "appearance split lock poisoned".to_string())?
-                .take();
-            avatars_capture::login_appearance_line(&root.join("capture-udp.cap"), owner, split)?
+            let path = root.join("capture-udp.cap");
+            let digest = avatars_capture::login_appearance_line(&path, owner)?;
+            if let Some(stored) = stored_appearance.as_deref() {
+                let circuits = if rust_avatar { 2 } else { 1 };
+                let bodies =
+                    avatars_capture::prove_owner_appearance(&path, owner, stored, circuits)?;
+                let recorded = bodies
+                    .first()
+                    .ok_or_else(|| "the login sent no AvatarAppearance body".to_string())?;
+                let body_path = live::live_root().join("avatar-login-appearance.body");
+                if rust_avatar {
+                    let expected = avatars_capture::read_recorded_body(&body_path)?;
+                    if recorded != &expected {
+                        return Err(
+                            "AvatarAppearance body differs from the C# login recorded by cargo xtask live run login grid"
+                                .to_string(),
+                        );
+                    }
+                    format!(
+                        "{digest}; {circuits} login circuits match the stored appearance and the C# body"
+                    )
+                } else if rust_accounts || rust_auth || rust_assets {
+                    format!("{digest}; stored appearance matches this login")
+                } else {
+                    fs::create_dir_all(live::live_root()).map_err(|error| {
+                        format!("could not create {}: {error}", live::live_root().display())
+                    })?;
+                    fs::write(&body_path, recorded).map_err(|error| {
+                        format!("could not write {}: {error}", body_path.display())
+                    })?;
+                    format!("{digest}; stored appearance recorded for the C# login")
+                }
+            } else {
+                digest
+            }
         } else {
             String::new()
         };
@@ -2019,6 +2057,14 @@ fn scrape_one(name: &str, port: u16, marker: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
+fn rust_avatar_port(uri: Option<&str>) -> Result<u16, String> {
+    let uri = uri.ok_or("the rust avatar service has no URI")?;
+    let port = uri.rsplit_once(':').map(|(_, port)| port).unwrap_or(uri);
+    port.parse::<u16>()
+        .map_err(|_| format!("the rust avatar URI has no port: {uri}"))
+}
+
+#[cfg(target_os = "linux")]
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
     scenario: &str,
@@ -2030,6 +2076,7 @@ fn run_bot(
     online: (&str, &str, &Path, bool),
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
+    stored_visual_params: Option<&[u8]>,
 ) -> Result<BotReport, String> {
     let (private_uri, griduser_uri, directory, ferroan) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
@@ -2044,6 +2091,7 @@ fn run_bot(
     )?;
     harness.require_logout_reply = strict_logout;
     harness.after_login = after_login;
+    harness.stored_visual_params = stored_visual_params.map(|bytes| bytes.to_vec());
     if ferroan_bot::register::get(scenario).is_some_and(|row| row.pass_metrics) {
         harness.metrics = status.map(|(_, metrics)| metrics.to_string());
     }

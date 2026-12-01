@@ -370,6 +370,7 @@ pub(super) fn run(
             (&private, &private, root, ferroan),
             None,
             None,
+            None,
         )?;
         viewer(&proc.log, count)
     };
