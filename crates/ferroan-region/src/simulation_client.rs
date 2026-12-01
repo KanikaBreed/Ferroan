@@ -119,6 +119,52 @@ pub struct WearableItem {
     pub asset: Uuid,
 }
 
+/// `AvatarAppearance.Unpack`: wearables replace the constructor list only when
+/// the packed array is non-empty. `bakedcache` fills `WearableCacheItems` by
+/// texture index. No baked list leaves that cache null.
+pub fn seated_bake(appearance: &Appearance) -> ferroan_client::BakeSnapshot {
+    let slots = if appearance.wearables.is_empty() {
+        ferroan_client::BakeSnapshot::constructor().slots
+    } else {
+        appearance
+            .wearables
+            .iter()
+            .map(|layers| {
+                layers
+                    .iter()
+                    .map(|layer| ferroan_client::WornLayer {
+                        item: layer.item,
+                        asset: layer.asset,
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let cache = if appearance.baked.is_empty() {
+        None
+    } else {
+        let mut items = vec![ferroan_client::CacheItem::default(); ferroan_client::TEXTURE_COUNT];
+        for baked in &appearance.baked {
+            let Ok(index) = usize::try_from(baked.texture_index) else {
+                continue;
+            };
+            if index >= items.len() {
+                continue;
+            }
+            items[index] = ferroan_client::CacheItem {
+                cache_id: baked.cache_id,
+                texture_id: baked.texture_id,
+            };
+        }
+        Some(items)
+    };
+    ferroan_client::BakeSnapshot {
+        serial: appearance.serial,
+        slots,
+        cache,
+    }
+}
+
 /// One baked texture. A nil id is left off the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BakedCache {
@@ -1478,6 +1524,73 @@ mod tests {
             "../../../fixtures/http-status/simulation-transfer.json"
         ))
         .unwrap()
+    }
+
+    fn appearance(
+        serial: i32,
+        wearables: Vec<Vec<WearableItem>>,
+        baked: Vec<BakedCache>,
+    ) -> Appearance {
+        Appearance {
+            serial,
+            height: 1.9,
+            aphz: 0.0,
+            has_texture: false,
+            wearables,
+            te8: Vec::new(),
+            textures: Vec::new(),
+            baked,
+            visual_params: Vec::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn seated_bake_uses_the_login_wearables_and_places_baked_textures() {
+        let item = Uuid::from_u128(0x10);
+        let asset = Uuid::from_u128(0x11);
+        let cache_id = Uuid::from_u128(0xc8);
+        let texture_id = Uuid::from_u128(0xd8);
+        let bake = seated_bake(&appearance(
+            -3,
+            vec![vec![WearableItem { item, asset }]],
+            vec![
+                BakedCache {
+                    texture_index: 8,
+                    cache_id,
+                    texture_id,
+                },
+                BakedCache {
+                    texture_index: 99,
+                    cache_id: Uuid::from_u128(0x99),
+                    texture_id: Uuid::from_u128(0x9a),
+                },
+            ],
+        ));
+        assert_eq!(bake.serial, -3);
+        assert_eq!(bake.slots.len(), 1);
+        assert_eq!(bake.slots[0].len(), 1);
+        assert_eq!(bake.slots[0][0].item, item);
+        assert_eq!(bake.slots[0][0].asset, asset);
+        let cache = bake.cache.expect("baked list fills the cache");
+        assert_eq!(cache.len(), ferroan_client::TEXTURE_COUNT);
+        assert_eq!(cache[8].cache_id, cache_id);
+        assert_eq!(cache[8].texture_id, texture_id);
+        assert!(cache[0].cache_id.is_nil());
+        assert!(
+            cache
+                .iter()
+                .all(|item| item.cache_id != Uuid::from_u128(0x99))
+        );
+    }
+
+    #[test]
+    fn seated_bake_keeps_the_constructor_outfit_when_login_sends_no_wearables() {
+        let bake = seated_bake(&appearance(7, Vec::new(), Vec::new()));
+        let constructor = ferroan_client::BakeSnapshot::constructor();
+        assert_eq!(bake.serial, 7);
+        assert!(bake.cache.is_none());
+        assert_eq!(bake.slots, constructor.slots);
     }
 
     #[test]

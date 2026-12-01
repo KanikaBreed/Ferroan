@@ -297,7 +297,9 @@
     "inventory_item": "00000000-0000-0000-0000-000000000000",
     "state_upload": "upload",
     "state_complete": "complete",
-    "max_bytes": 6000000
+    "max_bytes": 6000000,
+    "empty_status": 400,
+    "empty_process_called": false
   },
   "validate": [
     {

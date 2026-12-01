@@ -4328,3 +4328,76 @@ async fn cached_textures_echo_the_serial_and_stay_quiet_without_a_presence() {
     .await;
     assert_eq!(state.pending_task.len(), before);
 }
+
+/// A viewer-sized `AgentCachedTexture` whose reply does not fit `udp.datagram`
+/// is refused and the circuit stays up. `OutPacket` would split that reply.
+#[tokio::test]
+async fn an_oversized_cached_texture_reply_does_not_close_the_circuit() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    hold_task(&mut state);
+    let count = viewer_query_whose_reply_passes_the_datagram(&expect);
+    let before = limit_hits(UDP_DATAGRAM, "refuse");
+    let queued = state.pending_task.len();
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query_blocks(expect, 6, count),
+    )
+    .await;
+    assert_eq!(state.pending_task.len(), queued);
+    assert!(limit_hits(UDP_DATAGRAM, "refuse") > before);
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &cached_query(expect, 7, 0, Uuid::nil(), 8),
+    )
+    .await;
+    assert_eq!(state.pending_task.len(), queued + 1);
+}
+
+/// The largest request that still fits one datagram, once its reply does not.
+fn viewer_query_whose_reply_passes_the_datagram(expect: &CircuitExpect) -> usize {
+    for count in 1..=255 {
+        let mut queries = Vec::with_capacity(count);
+        for _ in 0..count {
+            queries.push((Uuid::nil(), 0u8));
+        }
+        let reply = crate::viewer_bakes::cached_texture_response(
+            expect.agent_id,
+            expect.session_id,
+            0,
+            None,
+            &queries,
+        );
+        let reply_len = crate::viewer_bakes::message_bytes(&reply).len()
+            + ferroan_protocol::packet::HEADER_SIZE;
+        let request_len = cached_query_blocks(*expect, 1, count).len();
+        if reply_len > ferroan_protocol::packet::MAX_DATAGRAM
+            && request_len <= ferroan_protocol::packet::MAX_DATAGRAM
+        {
+            return count;
+        }
+    }
+    panic!("no viewer-sized AgentCachedTexture overflows udp.datagram");
+}
+
+fn cached_query_blocks(expect: CircuitExpect, sequence: u32, count: usize) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::AgentCachedTexture::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.agent_data.serial_num = 0;
+    for _ in 0..count {
+        message
+            .wearable_data
+            .push(ferroan_protocol::msgs::agent_cached_texture::WearableData {
+                id: Uuid::nil(),
+                texture_index: 0,
+            });
+    }
+    wire(&message, sequence, &[])
+}

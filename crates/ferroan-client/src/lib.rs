@@ -68,4 +68,4 @@ pub use throttle::{
     CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CircuitThrottle, LEGACY_REGION_SIZE, SCENE_MAX_BPS,
     ThrottleShare, child_throttle_factor,
 };
-pub use viewer_bakes::{BakeSnapshot, CacheItem, WornLayer};
+pub use viewer_bakes::{BakeSnapshot, CacheItem, TEXTURE_COUNT, WornLayer};

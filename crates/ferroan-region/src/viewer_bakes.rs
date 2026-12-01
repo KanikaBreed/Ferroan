@@ -166,6 +166,11 @@ impl BakeUploads {
         if exchange.method != "POST" {
             return CapAnswer::miss();
         }
+        // `SimpleBinaryHandler.Handle` answers 400 for an empty body before
+        // `process`, and the uploader stays registered.
+        if exchange.body.is_empty() {
+            return status(StatusCode::BAD_REQUEST, Vec::new());
+        }
         if exchange.body.len() > MAX_UPLOAD_BYTES {
             ferroan_diag::refuse(
                 BAKES_UPLOAD_BYTES,
@@ -563,6 +568,37 @@ mod tests {
                 b"ok".to_vec(),
             ),
             Uuid::from_u128(16),
+        );
+        assert_eq!(done.status, StatusCode::OK);
+        assert_eq!(uploads.local_assets()[0].data, b"ok");
+    }
+
+    #[tokio::test]
+    async fn an_empty_body_is_refused_and_the_uploader_stays() {
+        let (uploads, _registry) = bound();
+        let path_id = Uuid::from_u128(18);
+        let peer = Some(ip("10.0.0.8"));
+        uploads.offer(
+            &exchange("UploadBakedTexture", "/seed", "POST", peer, Vec::new()),
+            Instant::now(),
+            path_id,
+        );
+        let path = format!("/{path_id}-BK");
+        let empty = uploads.finish_upload(
+            &exchange("UploadBakedTextureBody", &path, "POST", peer, Vec::new()),
+            Uuid::from_u128(19),
+        );
+        assert_eq!(empty.status, StatusCode::BAD_REQUEST);
+        assert!(uploads.local_assets().is_empty());
+        let done = uploads.finish_upload(
+            &exchange(
+                "UploadBakedTextureBody",
+                &path,
+                "POST",
+                peer,
+                b"ok".to_vec(),
+            ),
+            Uuid::from_u128(20),
         );
         assert_eq!(done.status, StatusCode::OK);
         assert_eq!(uploads.local_assets()[0].data, b"ok");

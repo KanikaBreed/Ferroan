@@ -1643,6 +1643,9 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 .map_or(1, TerrainFrame::allocate_local_id)
         });
         arrival.avatar = Some(avatar);
+        if let Some(appearance) = &agent.appearance {
+            arrival.bake = Some(ferroan_region::simulation_client::seated_bake(appearance));
+        }
         // TeleportAgentWithinRegion. Godlike needs a cached user level, so it
         // stays off. The frame owns the landing and IsFlying. A handle this
         // grid does not know gets the not-found packet and one offline map

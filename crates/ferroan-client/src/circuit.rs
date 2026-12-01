@@ -1475,7 +1475,12 @@ impl State {
             snapshot.cache.as_deref(),
             &queries,
         );
-        self.enqueue_forced_zerocode(&message)
+        // `OutPacket` splits a variable-block reply that does not fit one
+        // datagram. A reply past `udp.datagram` is refused and the circuit stays up.
+        match self.enqueue_forced_zerocode(&message) {
+            Err(CircuitError::TooLarge) => Ok(()),
+            other => other,
+        }
     }
 
     /// `SendNameReply` queues on the task category. Past

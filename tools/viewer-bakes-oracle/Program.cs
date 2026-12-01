@@ -1,16 +1,20 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+using System.Collections;
+using System.Collections.Specialized;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Nini.Config;
 using OpenMetaverse;
 using OpenMetaverse.Packets;
 using OpenSim.Framework;
 using OpenSim.Framework.Capabilities;
+using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.AvatarFactory;
 using OpenSim.Region.Framework.Interfaces;
@@ -73,21 +77,25 @@ static class Program
 
     static JsonObject Capture()
     {
+        using Wire wire = Wire.Open();
         var wearables = new JsonArray
         {
-            WearableCase("defaults", AvatarWearable.DefaultWearables, 0),
-            WearableCase("two-layer-shirt", TwoLayerShirt(), 0),
-            WearableCase("empty", EmptyWearables(), 0),
-            WearableCase("serial-minus-one", AvatarWearable.DefaultWearables, -1)
+            WearableCase(wire, "defaults", AvatarWearable.DefaultWearables, 0),
+            WearableCase(wire, "two-layer-shirt", TwoLayerShirt(), 0),
+            WearableCase(wire, "empty", EmptyWearables(), 0),
+            WearableCase(wire, "serial-minus-one", AvatarWearable.DefaultWearables, -1)
         };
+        // HandleAgentTextureCached returns before a reply when the agent is not in the scene.
+        JsonObject absent = CachedCase(wire, "absent", null, 0, false, new[] { Query(UUID.Zero, 8) });
+        wire.Seat();
         var cached = new JsonArray
         {
-            CachedCase("null-cache", null, 0, true, new[] { Query(UUID.Zero, 8) }),
-            CachedCase("match", CacheWith(8, Id(0xc8), Id(0xd8)), 0, true, new[] { Query(Id(0xc8), 8) }),
-            CachedCase("mismatch", CacheWith(8, Id(0xc8), Id(0xd8)), 0, true, new[] { Query(Id(0xe8), 8) }),
-            CachedCase("out-of-range", CacheWith(8, Id(0xc8), Id(0xd8)), 0, true, new[] { Query(UUID.Zero, 255) }),
-            CachedCase("absent", null, 0, false, new[] { Query(UUID.Zero, 8) }),
-            CachedCase("serial-minus-four", null, -4, true, new[] { Query(UUID.Zero, 8) })
+            CachedCase(wire, "null-cache", null, 0, true, new[] { Query(UUID.Zero, 8) }),
+            CachedCase(wire, "match", CacheWith(8, Id(0xc8), Id(0xd8)), 0, true, new[] { Query(Id(0xc8), 8) }),
+            CachedCase(wire, "mismatch", CacheWith(8, Id(0xc8), Id(0xd8)), 0, true, new[] { Query(Id(0xe8), 8) }),
+            CachedCase(wire, "out-of-range", CacheWith(8, Id(0xc8), Id(0xd8)), 0, true, new[] { Query(UUID.Zero, 255) }),
+            absent,
+            CachedCase(wire, "serial-minus-four", null, -4, true, new[] { Query(UUID.Zero, 8) })
         };
         return new JsonObject
         {
@@ -135,32 +143,18 @@ static class Program
         return items;
     }
 
-    static JsonObject WearableCase(string name, AvatarWearable[] wearables, int serial)
+    static JsonObject WearableCase(Wire wire, string name, AvatarWearable[] wearables, int serial)
     {
-        var packet = new AgentWearablesUpdatePacket();
+        AgentWearablesUpdatePacket packet = wire.SendWearables(wearables, serial);
         packet.Header.Reliable = true;
         packet.Header.Sequence = 1;
         packet.Header.Zerocoded = true;
-        packet.AgentData.AgentID = Agent;
-        packet.AgentData.SessionID = Session;
-        packet.AgentData.SerialNum = (uint)serial;
-        int count = 0;
-        for (int i = 0; i < wearables.Length; i++)
-            count += wearables[i].Count;
-        packet.WearableData = new AgentWearablesUpdatePacket.WearableDataBlock[count];
         var layers = new JsonArray();
-        int idx = 0;
         for (int i = 0; i < wearables.Length; i++)
         {
             for (int j = 0; j < wearables[i].Count; j++)
             {
                 WearableItem item = wearables[i][j];
-                packet.WearableData[idx++] = new AgentWearablesUpdatePacket.WearableDataBlock
-                {
-                    WearableType = (byte)i,
-                    AssetID = item.AssetID,
-                    ItemID = item.ItemID
-                };
                 layers.Add(new JsonObject
                 {
                     ["type"] = i,
@@ -180,7 +174,7 @@ static class Program
         };
     }
 
-    static JsonObject CachedCase(string name, WearableCacheItem[] cache, int serial, bool present, (UUID id, byte index)[] queries)
+    static JsonObject CachedCase(Wire wire, string name, WearableCacheItem[] cache, int serial, bool present, (UUID id, byte index)[] queries)
     {
         var listed = new JsonArray();
         foreach ((UUID id, byte index) in queries)
@@ -221,32 +215,15 @@ static class Program
             }
             document["cache_items"] = items;
         }
-        if (!present)
+        AgentCachedTextureResponsePacket packet = wire.QueryCached(name, cache, serial, present, queries);
+        if (packet == null)
         {
             document["datagram"] = null;
             return document;
         }
-        var packet = new AgentCachedTextureResponsePacket();
         packet.Header.Reliable = true;
         packet.Header.Sequence = 1;
         packet.Header.Zerocoded = true;
-        packet.AgentData.AgentID = Agent;
-        packet.AgentData.SessionID = Session;
-        packet.AgentData.SerialNum = serial;
-        packet.WearableData = new AgentCachedTextureResponsePacket.WearableDataBlock[queries.Length];
-        for (int i = 0; i < queries.Length; i++)
-        {
-            (UUID id, byte index) = queries[i];
-            UUID texture = UUID.Zero;
-            if (cache != null && index < cache.Length && id.Equals(cache[index].CacheId))
-                texture = cache[index].TextureID;
-            packet.WearableData[i] = new AgentCachedTextureResponsePacket.WearableDataBlock
-            {
-                TextureIndex = index,
-                TextureID = texture,
-                HostName = Array.Empty<byte>()
-            };
-        }
         document["datagram"] = OnWire(packet);
         return document;
     }
@@ -294,7 +271,7 @@ static class Program
         asset.Data = body;
         asset.Temporary = true;
         asset.Local = true;
-        return new JsonObject
+        JsonObject document = new JsonObject
         {
             ["offer_llsd"] = LLSDHelpers.SerialiseLLSDReply(offer),
             ["complete_llsd"] = LLSDHelpers.SerialiseLLSDReply(complete),
@@ -326,6 +303,27 @@ static class Program
             ["state_complete"] = "complete",
             ["max_bytes"] = 6000000
         };
+        int emptyStatus = EmptyUploadStatus(out bool emptyCalled);
+        document["empty_status"] = emptyStatus;
+        document["empty_process_called"] = emptyCalled;
+        return document;
+    }
+
+    /// <summary>
+    /// `SimpleBinaryHandler.Handle` answers 400 for an empty body and returns
+    /// before `process`, so the uploader stays registered.
+    /// </summary>
+    static int EmptyUploadStatus(out bool processCalled)
+    {
+        processCalled = false;
+        bool called = false;
+        var handler = new SimpleBinaryHandler(
+            "POST", "/empty-BK", (IOSHttpRequest request, IOSHttpResponse response, byte[] data) => called = true);
+        handler.MaxDataSize = 6000000;
+        var http = new TestOSHttpResponse();
+        handler.Handle(new PostedBody("POST", new MemoryStream()), http);
+        processCalled = called;
+        return http.StatusCode;
     }
 
     static JsonObject Address(string stored, string request)
@@ -683,5 +681,134 @@ static class Program
         public bool Check(string id) => Inner.Check(id);
         public void Expire(string id) => Inner.Expire(id);
         public void Clear() => Inner.Clear();
+    }
+
+    /// <summary>
+    /// One <see cref="LLClientView"/> on a <see cref="TestLLUDPServer"/> that records
+    /// packets before they are encoded. The UDP server is never started.
+    /// </summary>
+    sealed class Wire : IDisposable
+    {
+        readonly TestLLUDPServer udp;
+        readonly LLClientView client;
+        readonly Scene scene;
+        ScenePresence presence;
+
+        Wire(Scene scene, TestLLUDPServer udp, LLClientView client)
+        {
+            this.scene = scene;
+            this.udp = udp;
+            this.client = client;
+        }
+
+        public static Wire Open()
+        {
+            Scene scene = new SceneHelpers().SetupScene();
+            TestLLUDPServer udp = ClientStackHelpers.AddUdpServer(scene);
+            var remote = new IPEndPoint(IPAddress.Loopback, 999);
+            var udpClient = new LLUDPClient(udp, udp.ThrottleRates, udp.Throttle, 1, Agent, remote, 0, 0);
+            var session = new AuthenticateResponse { Authorised = true, LoginInfo = new Login() };
+            var client = new LLClientView(scene, udp, udpClient, session, Agent, Session, 1);
+            return new Wire(scene, udp, client);
+        }
+
+        public void Seat()
+        {
+            presence = SceneHelpers.AddScenePresence(scene, Agent);
+        }
+
+        public AgentWearablesUpdatePacket SendWearables(AvatarWearable[] wearables, int serial)
+        {
+            udp.PacketsSent.Clear();
+            client.SendWearables(wearables, serial);
+            AgentWearablesUpdatePacket[] sent = udp.PacketsSent.OfType<AgentWearablesUpdatePacket>().ToArray();
+            if (sent.Length != 1)
+                throw new InvalidOperationException("SendWearables produced " + sent.Length + " packets");
+            return sent[0];
+        }
+
+        public AgentCachedTextureResponsePacket QueryCached(
+            string name, WearableCacheItem[] cache, int serial, bool present, (UUID id, byte index)[] queries)
+        {
+            if (present && presence == null)
+                throw new InvalidOperationException(name + " ran before the agent was seated");
+            if (present)
+            {
+                var appearance = new AvatarAppearance();
+                appearance.WearableCacheItems = cache;
+                presence.Appearance = appearance;
+            }
+            var packet = new AgentCachedTexturePacket();
+            packet.AgentData.AgentID = Agent;
+            packet.AgentData.SessionID = Session;
+            packet.AgentData.SerialNum = serial;
+            packet.WearableData = new AgentCachedTexturePacket.WearableDataBlock[queries.Length];
+            for (int i = 0; i < queries.Length; i++)
+            {
+                packet.WearableData[i] = new AgentCachedTexturePacket.WearableDataBlock
+                {
+                    ID = queries[i].id,
+                    TextureIndex = queries[i].index
+                };
+            }
+            udp.PacketsSent.Clear();
+            client.ProcessInPacket(packet);
+            AgentCachedTextureResponsePacket[] sent =
+                udp.PacketsSent.OfType<AgentCachedTextureResponsePacket>().ToArray();
+            if (!present)
+            {
+                if (sent.Length != 0)
+                    throw new InvalidOperationException(name + " sent a reply with no presence");
+                return null;
+            }
+            if (sent.Length != 1)
+                throw new InvalidOperationException(name + " produced " + sent.Length + " cached-texture replies");
+            return sent[0];
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                client.Close(false, true);
+            }
+            catch (Exception)
+            {
+                // The recorded packets are already taken. Closing stops the async packet engine.
+            }
+        }
+    }
+
+    /// <summary>Enough of <see cref="IOSHttpRequest"/> for <see cref="SimpleBinaryHandler.Handle"/>.</summary>
+    sealed class PostedBody : IOSHttpRequest
+    {
+        public PostedBody(string method, Stream body)
+        {
+            HttpMethod = method;
+            InputStream = body;
+        }
+
+        public string[] AcceptTypes { get; } = Array.Empty<string>();
+        public Encoding ContentEncoding { get; } = Encoding.UTF8;
+        public long ContentLength => InputStream == null ? 0 : InputStream.Length;
+        public long ContentLength64 => ContentLength;
+        public string ContentType { get; } = "application/octet-stream";
+        public bool HasEntityBody => ContentLength > 0;
+        public NameValueCollection Headers { get; } = new NameValueCollection();
+        public string HttpMethod { get; }
+        public Stream InputStream { get; }
+        public bool IsSecured => false;
+        public bool KeepAlive => false;
+        public NameValueCollection QueryString { get; } = new NameValueCollection();
+        public Hashtable Query { get; } = new Hashtable();
+        public HashSet<string> QueryFlags { get; } = new HashSet<string>();
+        public Dictionary<string, string> QueryAsDictionary { get; } = new Dictionary<string, string>();
+        public string RawUrl { get; } = "/empty-BK";
+        public IPEndPoint RemoteIPEndPoint { get; } = new IPEndPoint(IPAddress.Loopback, 9);
+        public IPEndPoint LocalIPEndPoint { get; } = new IPEndPoint(IPAddress.Loopback, 80);
+        public Uri Url { get; } = new Uri("http://127.0.0.1/empty-BK");
+        public string UriPath { get; } = "/empty-BK";
+        public string UserAgent { get; } = "viewer-bakes-oracle";
+        public double ArrivalTS => 0;
     }
 }
