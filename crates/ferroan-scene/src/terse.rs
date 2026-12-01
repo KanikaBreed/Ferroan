@@ -959,9 +959,7 @@ impl ViewerFeed {
         loop {
             let queued = {
                 let mut queue = self.queue();
-                let Some(queued) = queue.dequeue() else {
-                    return None;
-                };
+                let queued = queue.dequeue()?;
                 if queued.flags & KILL != 0 {
                     let local_id = queued.local_id;
                     queue.remove(&[local_id]);
