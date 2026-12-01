@@ -5,8 +5,8 @@
 //!
 //! D6 gives the SLua engine its own thread, the same shape as the region frame
 //! thread: a named `std::thread` that starts, parks until it is told to stop,
-//! and is joined by its owner. This thread does not link Linden's engine and
-//! does not run a script. The C interface over `Executor` is a later row.
+//! and is joined by its owner. The C interface over `Executor` is
+//! [`crate::Executor`]. This thread still only parks and does not run a script.
 
 use std::error::Error;
 use std::fmt;

@@ -37,15 +37,24 @@
 //! YEngine token stream, source hash, object-file header and global slots.
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
-//! records. [`ScriptThread`] starts one script thread and joins it. Linden's
-//! SLua engine is not linked, and this crate has no unsafe code.
+//! records. [`ScriptThread`] starts one script thread and joins it. That
+//! thread still only parks. [`Executor`] is the C interface over Linden's
+//! executor: one environment, one chunk, an integer, then free. Unsafe is
+//! allowed only in that module.
+
+#![deny(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod error;
+#[allow(unsafe_code)]
+mod executor;
 mod number;
 mod object;
 mod slots;
 mod thread;
 mod tokenize;
+
+pub use executor::{CHUNK_BYTES, ExecError, Executor};
 
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
