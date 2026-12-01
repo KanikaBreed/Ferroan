@@ -37,6 +37,7 @@
     <Compile Remove="ConsoleOracle.cs" />
     <Compile Remove="PhysicsEnabledOracle.cs" />
     <Compile Remove="CookSelectOracle.cs" />
+    <Compile Remove="CameraOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -82,6 +82,7 @@
 
 mod analytic;
 mod body_flags;
+mod camera_ray;
 mod character;
 mod collision;
 mod console_cmds;
@@ -116,6 +117,10 @@ pub use analytic::{
 pub use body_flags::{
     BodyLayer, BodyMotion, CreatedBody, FlagBody, InsertError, PlacedBody, ResizeReply, StepOwner,
     StepView, TableFull, Wake, activate_pending, create_body,
+};
+pub use camera_ray::{
+    CAMERA_FILTER_BITS, CAMERA_RAY_BACKLOG, CLOCK_FREQUENCY, CameraReply, DEFAULT_BUDGET_MS,
+    PendingRay, ScriptedHit, answer, base_miss, drain, queue_miss, submit, supports_ray, teardown,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,

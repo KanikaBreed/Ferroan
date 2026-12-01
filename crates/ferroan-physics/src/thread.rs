@@ -18,7 +18,10 @@
 //! The depth is [`REQUEST_QUEUE`], the same 256 as `region.scene-inbound`.
 //! A caller past that bound is refused and does not wait. Script rays, the
 //! arrival ray, and body create and remove are requests on this queue. The
-//! frame's heartbeat is not. It has a one-deep path the thread serves first,
+//! viewer camera ray is a separate channel, [`crate::CAMERA_RAY_BACKLOG`].
+//! A request past that bound is a miss and is not queued. The heartbeat
+//! drains that channel before the step. The frame's heartbeat is not on the
+//! request queue. It has a one-deep path the thread serves first,
 //! so rays waiting on the queue cannot refuse it, as Pin8's `Simulate` always
 //! runs. Rays and bodies the frame held for that simulate are drained before
 //! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
@@ -37,7 +40,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
-use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
+use ferroan_diag::{Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_REQUEST_QUEUE, refuse};
+
+use crate::camera_ray::{
+    CAMERA_RAY_BACKLOG, CLOCK_FREQUENCY, CameraReply, DEFAULT_BUDGET_MS, PendingRay, ScriptedHit,
+    queue_miss,
+};
 
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, BasicForces, JoltLoad};
@@ -404,6 +412,8 @@ struct Share {
     requests: SyncSender<Job>,
     /// One heartbeat waiting. The thread takes this before [`REQUEST_QUEUE`].
     heartbeats: SyncSender<Job>,
+    /// Viewer camera rays. Not [`REQUEST_QUEUE`]. Depth [`CAMERA_RAY_BACKLOG`].
+    camera: SyncSender<PendingRay>,
     wake: SyncSender<()>,
     stopping: Arc<AtomicBool>,
     heartbeat_seconds: f32,
@@ -482,11 +492,13 @@ impl Physics {
         let loaded = jolt_config::load(config, heartbeat_seconds);
         let (requests_tx, requests_rx) = mpsc::sync_channel(REQUEST_QUEUE);
         let (heartbeats_tx, heartbeats_rx) = mpsc::sync_channel(1);
+        let (camera_tx, camera_rx) = mpsc::sync_channel(CAMERA_RAY_BACKLOG);
         let (wake_tx, wake_rx) = mpsc::sync_channel(1);
         let stopping = Arc::new(AtomicBool::new(false));
         let share = Share {
             requests: requests_tx,
             heartbeats: heartbeats_tx,
+            camera: camera_tx,
             wake: wake_tx,
             stopping: Arc::clone(&stopping),
             heartbeat_seconds: loaded.heartbeat_seconds,
@@ -500,6 +512,7 @@ impl Physics {
                     Engine::from_load(&loaded, stopping, stock),
                     heartbeats_rx,
                     requests_rx,
+                    camera_rx,
                     wake_rx,
                 )
             })
@@ -551,6 +564,11 @@ impl Physics {
     /// Post one heartbeat and wait for its step count.
     pub fn heartbeat(&self, frame_seconds: f64) -> Result<Step, Refusal> {
         self.share.heartbeat(frame_seconds, None)
+    }
+
+    /// Queue one viewer camera ray. A full channel answers a miss at once.
+    pub fn camera_ray(&self, hits: Vec<ScriptedHit>) -> Receiver<CameraReply> {
+        self.share.camera_ray(hits)
     }
 
     /// Read the post-step pose.
@@ -1017,6 +1035,31 @@ impl Share {
         let _ = self.wake.try_send(());
     }
 
+    /// A full channel answers a miss and does not queue. Sending does not wake
+    /// the thread: the heartbeat drains this channel.
+    fn camera_ray(&self, hits: Vec<ScriptedHit>) -> Receiver<CameraReply> {
+        let (tx, rx) = mpsc::channel();
+        let pending = PendingRay { hits, reply: tx };
+        match self.camera.try_send(pending) {
+            Ok(()) => rx,
+            Err(TrySendError::Full(pending)) => {
+                refuse(
+                    PHYSICS_CAMERA_RAY_BACKLOG,
+                    Kind::Hard,
+                    CAMERA_RAY_BACKLOG as u64,
+                    CAMERA_RAY_BACKLOG as u64 + 1,
+                    "physics",
+                );
+                let _ = pending.reply.send(queue_miss());
+                rx
+            }
+            Err(TrySendError::Disconnected(pending)) => {
+                let _ = pending.reply.send(queue_miss());
+                rx
+            }
+        }
+    }
+
     fn sample(&self) -> Result<Pose, Refusal> {
         self.call(|reply| Job::Sample { reply })
     }
@@ -1114,19 +1157,25 @@ impl Share {
     }
 }
 
-fn run(mut engine: Engine, heartbeats: Receiver<Job>, requests: Receiver<Job>, wake: Receiver<()>) {
+fn run(
+    mut engine: Engine,
+    heartbeats: Receiver<Job>,
+    requests: Receiver<Job>,
+    camera: Receiver<PendingRay>,
+    wake: Receiver<()>,
+) {
     enter_owner();
     loop {
         if engine.stopping.load(Ordering::Acquire) {
-            drain(&mut engine, &heartbeats, &requests);
+            drain(&mut engine, &heartbeats, &requests, &camera);
             break;
         }
         if let Some(job) = next_job(&heartbeats, &requests) {
-            dispatch(&mut engine, job);
+            dispatch(&mut engine, job, &camera);
             continue;
         }
         if wake.recv().is_err() {
-            drain(&mut engine, &heartbeats, &requests);
+            drain(&mut engine, &heartbeats, &requests, &camera);
             break;
         }
     }
@@ -1141,13 +1190,19 @@ fn next_job(heartbeats: &Receiver<Job>, requests: &Receiver<Job>) -> Option<Job>
     requests.try_recv().ok()
 }
 
-fn drain(engine: &mut Engine, heartbeats: &Receiver<Job>, requests: &Receiver<Job>) {
+fn drain(
+    engine: &mut Engine,
+    heartbeats: &Receiver<Job>,
+    requests: &Receiver<Job>,
+    camera: &Receiver<PendingRay>,
+) {
     while let Some(job) = next_job(heartbeats, requests) {
-        dispatch(engine, job);
+        dispatch(engine, job, camera);
     }
+    crate::camera_ray::teardown(|| camera.try_recv().ok());
 }
 
-fn dispatch(engine: &mut Engine, job: Job) {
+fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
     match job {
         Job::Heartbeat {
             frame_seconds,
@@ -1155,6 +1210,15 @@ fn dispatch(engine: &mut Engine, job: Job) {
             mut reply,
         } => {
             let held = reply.take_held();
+            // The step does not cast. Time does not pass here, so a 30 ms
+            // budget answers every ray already queued. The split across two
+            // heartbeats is `drain`'s clock, checked against the pinned callbacks.
+            crate::camera_ray::drain(
+                || camera.try_recv().ok(),
+                DEFAULT_BUDGET_MS,
+                || 0,
+                CLOCK_FREQUENCY,
+            );
             if let Some(hold) = hold {
                 pause(&hold, &engine.stopping);
             }

@@ -27,6 +27,7 @@
 //! `physics_enabled` replays that fixture. `targets` calls
 //! `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover`.
 //! `cook-select` calls `CookMeshShape` and records the backend calls.
+//! `camera` calls `RaycastWorld` and records the queued callbacks.
 
 use std::path::PathBuf;
 
@@ -149,6 +150,14 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "sculpt"));
     assert!(manifest.lines().any(|line| line == "targets"));
     assert!(manifest.lines().any(|line| line == "cook-select"));
+    assert!(manifest.lines().any(|line| line == "camera"));
+    assert!(
+        manifest.contains("compile OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs\n")
+    );
+    let rays = std::fs::read_to_string(root.join("camera/rays.txt")).expect("camera");
+    assert!(rays.contains("method RaycastWorld\n"));
+    assert!(rays.contains("filter_bits 22\n"));
+    assert!(rays.contains("constraint_plane pending ScenePresence.cs 2683-2692 and 2716-2737\n"));
     assert!(
         manifest
             .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n")
