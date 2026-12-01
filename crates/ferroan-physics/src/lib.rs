@@ -176,6 +176,7 @@ pub use targets::{
 pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield};
 pub use thread::{
     BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step,
+    StockBox,
 };
 pub use vehicle_params::{VehicleLimits, VehicleParams};
 

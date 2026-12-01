@@ -22,8 +22,9 @@
 //! so rays waiting on the queue cannot refuse it, as Pin8's `Simulate` always
 //! runs. Rays and bodies the frame held for that simulate are drained before
 //! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
-//! and 3107–3118). The stock stepped frame that reads a box pose is P3.64.
-//! Avatars stay on the stand-in until P3.76.
+//! and 3107–3118). The stock stepped frame reads the drop box from that reply
+//! (P3.64). The box is free flight of the drop parameters, and it is absent
+//! until the first reply. Avatars stay on the stand-in until P3.76.
 
 use std::cell::Cell;
 use std::error::Error;
@@ -37,10 +38,20 @@ use std::time::{Duration, Instant};
 use ferroan_config::Config;
 use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
 
+use crate::analytic::free_flight;
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
+
+/// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
+const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
+/// `Gravity` `C11CE80A`.
+const STOCK_GRAVITY_Z: u32 = 0xC11C_E80A;
+/// `PrimLinearDamping` `3CA3D70A`.
+const STOCK_DAMPING: u32 = 0x3CA3_D70A;
+/// `CollisionSteps` on the stock drop.
+const STOCK_COLLISION_STEPS: u32 = 6;
 
 /// Waiting requests on the physics thread. Same depth as `region.scene-inbound`.
 pub const REQUEST_QUEUE: usize = 256;
@@ -130,9 +141,12 @@ pub struct Step {
     pub heartbeat_seconds: f32,
     /// [`DilationWindow::time_dilation`] after this heartbeat, as bits.
     pub time_dilation_bits: u32,
+    /// The drop box after this heartbeat.
+    pub stock_box: StockBox,
 }
 
-/// The pose after the latest heartbeat reply. Empty of bodies until P3.64.
+/// The pose after the latest heartbeat reply. The stock box is absent until
+/// the first reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pose {
     /// A heartbeat has been answered.
@@ -143,6 +157,22 @@ pub struct Pose {
     pub total_steps: i64,
     /// [`Step::time_dilation_bits`]. Full dilation until the second heartbeat.
     pub time_dilation_bits: u32,
+    /// The stock drop box. Absent until a heartbeat has been answered.
+    pub stock_box: Option<StockBox>,
+}
+
+/// The drop box carried on a heartbeat reply.
+///
+/// Position and velocity are the bits of [`free_flight`] for the heartbeats
+/// answered so far, with the drop's gravity, damping and six collision steps.
+/// The match with the recording holds until `land-start`. The engine contact
+/// is P3.66.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StockBox {
+    /// World position, as `f32` bits.
+    pub position_bits: [u32; 3],
+    /// Linear velocity, as `f32` bits.
+    pub velocity_bits: [u32; 3],
 }
 
 /// A ray answered on the physics thread.
@@ -308,6 +338,8 @@ struct Engine {
     dilation: DilationWindow,
     last_simulate: Option<Instant>,
     owner: crate::body_flags::StepOwner,
+    /// Heartbeats answered. The drop box integrates one of these per reply.
+    replies: u32,
 }
 
 /// One region's physics thread.
@@ -394,6 +426,7 @@ impl Physics {
             last_count: step.count,
             total_steps: step.total_steps,
             time_dilation_bits: step.time_dilation_bits,
+            stock_box: Some(step.stock_box),
         })
     }
 
@@ -669,6 +702,7 @@ impl Engine {
                 u32::try_from(loaded.config.collision_steps).unwrap_or(0),
                 body_budget(loaded.config.max_bodies),
             ),
+            replies: 0,
         }
     }
 
@@ -678,6 +712,23 @@ impl Engine {
             last_count: self.last_count,
             total_steps: self.total_steps,
             time_dilation_bits: self.dilation.time_dilation().to_bits(),
+            stock_box: self.ready.then(|| self.stock_box()),
+        }
+    }
+
+    fn stock_box(&self) -> StockBox {
+        let flight = free_flight(
+            STOCK_START,
+            [0.0; 3],
+            [0.0, 0.0, f32::from_bits(STOCK_GRAVITY_Z)],
+            f32::from_bits(STOCK_DAMPING),
+            self.heartbeat_seconds,
+            STOCK_COLLISION_STEPS,
+            self.replies,
+        );
+        StockBox {
+            position_bits: flight.position.map(f32::to_bits),
+            velocity_bits: flight.velocity.map(f32::to_bits),
         }
     }
 
@@ -706,12 +757,14 @@ impl Engine {
         self.total_steps += i64::from(count);
         self.last_count = count;
         self.ready = true;
+        self.replies = self.replies.saturating_add(1);
         Step {
             count,
             total_steps: self.total_steps,
             effective_rate: self.effective_rate,
             heartbeat_seconds: self.heartbeat_seconds,
             time_dilation_bits: self.dilation.time_dilation().to_bits(),
+            stock_box: self.stock_box(),
         }
     }
 
@@ -1755,5 +1808,97 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let second = physics.frame_tick(0.0).expect("second");
         assert_eq!(second.time_dilation_bits, 0.0f32.to_bits());
+    }
+
+    /// Samples before `land-start` match the reply. The pose is empty before
+    /// the first reply. The contact sample is not free flight.
+    #[test]
+    fn the_stock_frame_reads_the_drop_box_after_the_reply() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/drop");
+        let samples = std::fs::read_to_string(root.join("samples.txt")).expect("samples");
+        let events = std::fs::read_to_string(root.join("events.txt")).expect("events");
+        let config = std::fs::read_to_string(root.join("config.txt")).expect("config");
+        let provenance = std::fs::read_to_string(root.join("provenance.txt")).expect("provenance");
+        assert_eq!(drop_header(&config, "Gravity "), "C11CE80A");
+        assert_eq!(drop_header(&config, "PrimLinearDamping "), "3CA3D70A");
+        assert_eq!(drop_header(&config, "CollisionSteps "), "6");
+        let heartbeat = f32::from_bits(
+            u32::from_str_radix(drop_header(&provenance, "simulate_dt_f32 "), 16).expect("dt"),
+        );
+        assert_eq!(heartbeat.to_bits(), 0x3DBA_2E8C);
+        let contact = events
+            .lines()
+            .find(|line| line.contains("phase=land-start"))
+            .map(|line| drop_token(line, "i").parse::<u32>().expect("index"))
+            .expect("land-start");
+        assert_eq!(contact, 11);
+        let physics = Physics::for_frame(heartbeat).expect("thread");
+        let before = physics.sample().expect("before");
+        assert!(!before.ready);
+        assert!(before.stock_box.is_none());
+        for index in 0..contact {
+            let pose = physics.frame_tick(f64::from(heartbeat)).expect("tick");
+            assert!(pose.ready);
+            let body = pose.stock_box.expect("box");
+            let sampled = physics
+                .sample()
+                .expect("sample")
+                .stock_box
+                .expect("sampled");
+            assert_eq!(sampled, body);
+            let line = samples
+                .lines()
+                .find(|line| line.starts_with(&format!("i={index} ")))
+                .unwrap_or_else(|| panic!("sample {index}"));
+            assert_eq!(
+                body.position_bits,
+                [
+                    drop_bits(line, "px"),
+                    drop_bits(line, "py"),
+                    drop_bits(line, "pz"),
+                ],
+                "sample {index} position"
+            );
+            assert_eq!(
+                body.velocity_bits,
+                [
+                    drop_bits(line, "vx"),
+                    drop_bits(line, "vy"),
+                    drop_bits(line, "vz"),
+                ],
+                "sample {index} velocity"
+            );
+            assert_eq!(drop_token(line, "touching"), "0");
+        }
+        let landed = physics.frame_tick(f64::from(heartbeat)).expect("contact");
+        let landed_box = landed.stock_box.expect("landed box");
+        let contact_line = samples
+            .lines()
+            .find(|line| line.starts_with("i=11 "))
+            .expect("contact sample");
+        assert_ne!(
+            landed_box.velocity_bits[2],
+            drop_bits(contact_line, "vz"),
+            "contact is not free flight"
+        );
+    }
+
+    fn drop_header<'a>(text: &'a str, key: &str) -> &'a str {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .trim()
+    }
+
+    fn drop_token<'a>(line: &'a str, key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    fn drop_bits(line: &str, key: &str) -> u32 {
+        u32::from_str_radix(drop_token(line, key), 16).expect("hex")
     }
 }

@@ -351,7 +351,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q113 | P3.2d: Slope and hill | READY after Q111 and Q183 |
 | Q114 | P3.2e: Runtime terrain and water | READY after Q112 and Q389 |
 | Q115 | P3.3: Physics thread and the request queue | DONE (this PR) |
-| Q184 | P3.64: Stock stepped frame reads the box pose | READY after Q115 and Q183 |
+| Q184 | P3.64: Stock stepped frame reads the box pose | DONE (this PR) |
 | Q116 | P3.3b: Dilation window and stats transform | DONE (this PR) |
 | Q194 | P3.74: Wired terse dilation field | DONE (this PR) |
 | Q117 | P3.4: Analytic box, sphere and cylinder | DONE (this PR) |
