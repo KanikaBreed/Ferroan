@@ -1,0 +1,76 @@
+{
+  "cases": [
+    {
+      "id": "object-wire",
+      "line": "WIRE object-wire from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb session=00000000-0000-0000-0000-000000000000 im=cccccccc-cccc-cccc-cccc-cccccccccccc timestamp=1710000000 estate=9 dialog=Ew== offline=AQ== group=FALSE pos=1,1.5,-0.25 region=dddddddd-dddd-dddd-dddd-dddddddddddd bucket=Bw== key=gate handle=0 name=Object message=hello"
+    },
+    {
+      "id": "bits-wire",
+      "line": "WIRE bits-wire from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb session=00000000-0000-0000-0000-000000000000 im=00000000-0000-0000-0000-000000000000 timestamp=0 estate=0 dialog=AA== offline=AA== group=TRUE pos=2.1474836E\u002B09,2.1474836E\u002B09,1 region=dddddddd-dddd-dddd-dddd-dddddddddddd bucket=- key=- handle=0 name=A message="
+    },
+    {
+      "id": "zero-agent",
+      "line": "ROUTE zero-agent delivery=none scene=- result=none undelivered=no cache=- tried=- no_scene=no"
+    },
+    {
+      "id": "muted",
+      "line": "ROUTE muted delivery=none scene=- result=true undelivered=no cache=- tried=- no_scene=no"
+    },
+    {
+      "id": "root-before-child",
+      "line": "ROUTE root-before-child delivery=root scene=1 result=true undelivered=no cache=- tried=- no_scene=no"
+    },
+    {
+      "id": "grid-ok",
+      "line": "ROUTE grid-ok delivery=grid scene=- result=true undelivered=no cache=11111111-1111-1111-1111-111111111111 tried=11111111-1111-1111-1111-111111111111 no_scene=no"
+    },
+    {
+      "id": "grid-retry",
+      "line": "ROUTE grid-retry delivery=grid scene=- result=true undelivered=no cache=22222222-2222-2222-2222-222222222222 tried=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222 no_scene=no"
+    },
+    {
+      "id": "cache-stays",
+      "line": "ROUTE cache-stays delivery=none scene=- result=false undelivered=no cache=11111111-1111-1111-1111-111111111111 tried=11111111-1111-1111-1111-111111111111 no_scene=no"
+    },
+    {
+      "id": "handler-object",
+      "line": "ROUTE handler-object delivery=none scene=- result=false undelivered=yes cache=- tried=- no_scene=no"
+    },
+    {
+      "id": "no-scene",
+      "line": "ROUTE no-scene delivery=none scene=- result=none undelivered=no cache=- tried=- no_scene=yes"
+    },
+    {
+      "id": "in-local",
+      "line": "IN in-local success=TRUE stop=done delivery=local scenes=0 pos=1,4.2949673E\u002B09,0 dialog=19 offline=1 timestamp=12 estate=4 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=1"
+    },
+    {
+      "id": "in-numbers",
+      "line": "IN in-numbers success=TRUE stop=done delivery=local scenes=0 pos=2.1474836E\u002B09,12,0 dialog=0 offline=0 timestamp=0 estate=4294967295 group=TRUE from=00000000-0000-0000-0000-000000000000 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=0 bucket=0"
+    },
+    {
+      "id": "in-god",
+      "line": "IN in-god success=TRUE stop=done delivery=local scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+    },
+    {
+      "id": "in-script",
+      "line": "IN in-script success=FALSE stop=privilege delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
+    },
+    {
+      "id": "in-unhandled",
+      "line": "IN in-unhandled success=FALSE stop=done delivery=unhandled scenes=0 pos=2,0,0 dialog=19 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+    },
+    {
+      "id": "in-deleted",
+      "line": "IN in-deleted success=TRUE stop=done delivery=local scenes=0 pos=3,0,0 dialog=19 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+    },
+    {
+      "id": "in-bad",
+      "line": "IN in-bad success=FALSE stop=parse delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
+    },
+    {
+      "id": "in-empty-scenes",
+      "line": "IN in-empty-scenes success=FALSE stop=parse delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
+    }
+  ]
+}
