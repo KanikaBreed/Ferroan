@@ -15,9 +15,10 @@
 //! The shape follows `RegexParser.ScanRegex` before `Reduce` and before
 //! `FinalOptimize`. A literal run is one `Text` node, which [`Node::structure`]
 //! still prints as `unit`. A class stores the `ToStringClass` units. An
-//! escape is one character, a backreference stores its slot, and lookaround
-//! and an atomic group keep their child. [`Node::cover`] prints the atoms
-//! `Reduce` leaves in the interpreter: a singleton class is `one` or `not`,
+//! escape is one character, a backreference stores its slot and whether it
+//! ignores case, and lookaround and an atomic group keep their child.
+//! [`Node::cover`] prints the atoms `Reduce` leaves in the interpreter: a
+//! singleton class is `one` or `not`, adjacent characters are one `multi`,
 //! and a quantified character is omitted the way `Oneloop` omits it. Matching
 //! is a later row.
 
@@ -61,8 +62,8 @@ pub enum Node {
     Class(Vec<u16>),
     /// An anchor.
     Anchor(Anchor),
-    /// A backreference. The number is the capture slot.
-    Backref(i32),
+    /// A backreference. `ignore_case` is set when it was parsed under `(?i)`.
+    Backref { slot: i32, ignore_case: bool },
     /// Pieces in order. Two or more, after empty pieces are dropped.
     Concat(Vec<Node>),
     /// Branches in order. Two or more, including an empty branch.
@@ -86,8 +87,13 @@ pub enum Node {
     },
     /// An atomic group. The tag in [`Node::cover`] follows the child.
     Atomic(Box<Node>),
-    /// `(?(slot)yes|no)`. The `cond` tag in [`Node::cover`] precedes the child.
-    Cond { slot: i32, child: Box<Node> },
+    /// `(?(slot)yes|no)`. `no` is absent when the pattern has no else branch.
+    /// [`Node::cover`] still prints `else`, because `Reduce` adds an empty no.
+    Cond {
+        slot: i32,
+        yes: Box<Node>,
+        no: Option<Box<Node>>,
+    },
 }
 
 impl Node {
@@ -105,7 +111,7 @@ impl Node {
             | Node::Not(_)
             | Node::Class(_)
             | Node::Anchor(_)
-            | Node::Backref(_) => 1,
+            | Node::Backref { .. } => 1,
             Node::Concat(children) | Node::Alternate(children) => {
                 let mut deepest = 0;
                 for child in children {
@@ -117,8 +123,14 @@ impl Node {
             | Node::Capture { child, .. }
             | Node::Hold(child)
             | Node::Look { child, .. }
-            | Node::Atomic(child)
-            | Node::Cond { child, .. } => child.depth().saturating_add(1),
+            | Node::Atomic(child) => child.depth().saturating_add(1),
+            Node::Cond { yes, no, .. } => {
+                let mut deepest = yes.depth();
+                if let Some(no) = no {
+                    deepest = deepest.max(no.depth());
+                }
+                deepest.saturating_add(1)
+            }
         }
     }
 
@@ -166,8 +178,8 @@ impl Node {
                 out.push_str(anchor.structure_name());
                 out.push(')');
             }
-            Node::Backref(slot) => {
-                out.push_str("ref(");
+            Node::Backref { slot, ignore_case } => {
+                out.push_str(if *ignore_case { "refi(" } else { "ref(" });
                 out.push_str(&slot.to_string());
                 out.push(')');
             }
@@ -206,11 +218,15 @@ impl Node {
                 write_wrapped(out, name, child);
             }
             Node::Atomic(child) => write_wrapped(out, "atomic", child),
-            Node::Cond { slot, child } => {
+            Node::Cond { slot, yes, no } => {
                 out.push_str("cond(");
                 out.push_str(&slot.to_string());
                 out.push(',');
-                child.write_structure(out);
+                yes.write_structure(out);
+                if let Some(no) = no {
+                    out.push(',');
+                    no.write_structure(out);
+                }
                 out.push(')');
             }
         }
@@ -224,8 +240,12 @@ impl Node {
             Node::Not(ch) => tags.push(format!("not:{ch}")),
             Node::Class(set) => push_class(tags, set),
             Node::Anchor(anchor) => tags.push(anchor.cover_tag().to_owned()),
-            Node::Backref(slot) => tags.push(format!("ref:{slot}")),
-            Node::Concat(children) | Node::Alternate(children) => {
+            Node::Backref { slot, ignore_case } => {
+                let kind = if *ignore_case { "refi" } else { "ref" };
+                tags.push(format!("{kind}:{slot}"));
+            }
+            Node::Concat(children) => collect_concat(tags, children),
+            Node::Alternate(children) => {
                 for child in children {
                     child.collect_cover(tags);
                 }
@@ -244,9 +264,13 @@ impl Node {
                 child.collect_cover(tags);
                 tags.push("atomic".to_owned());
             }
-            Node::Cond { slot, child } => {
+            Node::Cond { slot, yes, no } => {
                 tags.push(format!("cond:{slot}"));
-                child.collect_cover(tags);
+                yes.collect_cover(tags);
+                tags.push("else".to_owned());
+                if let Some(no) = no {
+                    no.collect_cover(tags);
+                }
             }
         }
     }
@@ -317,6 +341,28 @@ fn write_list(out: &mut String, name: &str, children: &[Node]) {
     out.push(')');
 }
 
+/// Adjacent characters are one run. `Reduce` joins them into `Multi`.
+fn collect_concat(tags: &mut Vec<String>, children: &[Node]) {
+    let mut index = 0;
+    while index < children.len() {
+        if let Some(Node::Text(units)) = children.get(index) {
+            let mut run = units.clone();
+            index += 1;
+            while let Some(Node::Text(more)) = children.get(index) {
+                run.extend_from_slice(more);
+                index += 1;
+            }
+            push_text(tags, &run);
+            continue;
+        }
+        let Some(child) = children.get(index) else {
+            break;
+        };
+        child.collect_cover(tags);
+        index += 1;
+    }
+}
+
 fn push_text(tags: &mut Vec<String>, units: &[u16]) {
     if units.len() == 1 {
         tags.push(format!("one:{}", units[0]));
@@ -327,7 +373,35 @@ fn push_text(tags: &mut Vec<String>, units: &[u16]) {
     }
 }
 
+/// `ReduceSet` rewrites `\s\S`, `\d\D` and `\w\W`, in either order, as the any-set.
+fn is_anything(set: &[u16]) -> bool {
+    const SPACE_NOT_SPACE: &[u16] = &[0, 0, 2, 0x0064, 0xFF9C];
+    const NOT_SPACE_SPACE: &[u16] = &[0, 0, 2, 0xFF9C, 0x0064];
+    const DIGIT_NOT_DIGIT: &[u16] = &[0, 0, 2, 0x0009, 0xFFF7];
+    const NOT_DIGIT_DIGIT: &[u16] = &[0, 0, 2, 0xFFF7, 0x0009];
+    const WORD_NOT_WORD: &[u16] = &[
+        0, 0, 0x0014, 0, 2, 4, 5, 3, 1, 6, 9, 0x0013, 0, 0, 0xFFFE, 0xFFFC, 0xFFFB, 0xFFFD, 0xFFFF,
+        0xFFFA, 0xFFF7, 0xFFED, 0,
+    ];
+    const NOT_WORD_WORD: &[u16] = &[
+        0, 0, 0x0014, 0, 0xFFFE, 0xFFFC, 0xFFFB, 0xFFFD, 0xFFFF, 0xFFFA, 0xFFF7, 0xFFED, 0, 0, 2,
+        4, 5, 3, 1, 6, 9, 0x0013, 0,
+    ];
+    set == SPACE_NOT_SPACE
+        || set == NOT_SPACE_SPACE
+        || set == DIGIT_NOT_DIGIT
+        || set == NOT_DIGIT_DIGIT
+        || set == WORD_NOT_WORD
+        || set == NOT_WORD_WORD
+}
+
 fn push_class(tags: &mut Vec<String>, set: &[u16]) {
+    // `ReduceSet` rewrites a class joined with its complement as the any-set.
+    let set = if is_anything(set) {
+        crate::class::ANY
+    } else {
+        set
+    };
     if is_singleton(set) {
         if let Some(ch) = set.get(3) {
             tags.push(format!("one:{ch}"));

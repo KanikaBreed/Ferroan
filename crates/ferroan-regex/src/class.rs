@@ -130,6 +130,9 @@ impl CharClass {
     }
 
     pub(crate) fn add_case_equivalences(&mut self) {
+        // A repeated range is one span. Walking every copy is the same set
+        // and costs a pass per copy. `canonical_units` merges again.
+        merge_ranges(&mut self.ranges);
         let count = self.ranges.len();
         for index in 0..count {
             let Some((first, last)) = self.ranges.get(index).copied() else {

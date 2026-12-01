@@ -780,10 +780,21 @@ impl<'a> Parser<'a> {
         branches.push(self.reduce_concat(parts)?);
         if kind == Kind::BackreferenceConditional {
             let slot = cond_slot.ok_or(ParseError::Internal)?;
-            let joined = self.join_nodes(branches, false)?;
+            let mut taken = branches.into_iter();
+            let Some(yes) = taken.next() else {
+                return Err(ParseError::Internal);
+            };
+            let no = match taken.next() {
+                Some(node) => Some(self.wrap(node)?),
+                None => None,
+            };
+            if taken.next().is_some() {
+                return Err(ParseError::Internal);
+            }
             return Ok(Node::Cond {
                 slot,
-                child: self.wrap(joined)?,
+                yes: self.wrap(yes)?,
+                no,
             });
         }
         if kind == Kind::ExpressionConditional {
@@ -1315,7 +1326,10 @@ impl<'a> Parser<'a> {
                     return Ok(());
                 }
                 if self.is_capture_slot(capnum) {
-                    self.set_node(Node::Backref(capnum));
+                    self.set_node(Node::Backref {
+                        slot: capnum,
+                        ignore_case: self.options & IGNORE_CASE != 0,
+                    });
                     return Ok(());
                 }
                 return Err(self.fail(&format!("Reference to undefined group number {capnum}.")));
@@ -1327,7 +1341,10 @@ impl<'a> Parser<'a> {
                     return Ok(());
                 }
                 if self.is_capture_slot(capnum) {
-                    self.set_node(Node::Backref(capnum));
+                    self.set_node(Node::Backref {
+                        slot: capnum,
+                        ignore_case: self.options & IGNORE_CASE != 0,
+                    });
                     return Ok(());
                 }
                 if capnum <= 9 {
@@ -1348,7 +1365,10 @@ impl<'a> Parser<'a> {
                     .and_then(|map| map.get(&name).copied())
                 {
                     Some(slot) => {
-                        self.set_node(Node::Backref(slot));
+                        self.set_node(Node::Backref {
+                            slot,
+                            ignore_case: self.options & IGNORE_CASE != 0,
+                        });
                         return Ok(());
                     }
                     None => {

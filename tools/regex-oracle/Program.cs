@@ -443,7 +443,7 @@ static List<string> WalkAtoms(int[] codes, string[] strings)
                 tags.Add("multi:" + Hex(StringAt(strings, codes[index])));
                 break;
             case 13:
-                tags.Add("ref:" + codes[index]);
+                tags.Add(((raw & 512) != 0 ? "refi:" : "ref:") + codes[index]);
                 break;
             case 14:
                 tags.Add("bol");
@@ -511,6 +511,7 @@ static List<string> WalkAtoms(int[] codes, string[] strings)
                 }
                 break;
             case 38:
+                tags.Add("else");
                 if (frames.Count > 0)
                 {
                     frames.Peek().Control = true;
