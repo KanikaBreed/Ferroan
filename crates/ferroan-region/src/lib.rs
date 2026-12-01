@@ -20,6 +20,7 @@ pub mod instant_message;
 pub mod inventory;
 pub mod land_properties;
 pub mod library;
+pub mod lsl_http;
 pub mod names;
 pub mod objects;
 pub mod owners;

@@ -1,0 +1,8 @@
+{
+  "runtime": "10.0.14",
+  "pin": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "culture": "en-US",
+  "html": "System.Web.HttpUtility",
+  "cases": 16,
+  "digest": "47c907cfac1a2f58d0a448a61693b4d22d2017b0a608d4910bf9965f03440687"
+}

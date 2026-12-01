@@ -39,3 +39,5 @@ tools/email-oracle/bin/
 tools/email-oracle/obj/
 tools/script-http-oracle/bin/
 tools/script-http-oracle/obj/
+tools/lsl-http-oracle/bin/
+tools/lsl-http-oracle/obj/
