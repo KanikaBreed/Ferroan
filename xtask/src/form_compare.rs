@@ -326,7 +326,7 @@ fn parse_invariant_clock(text: &str) -> Option<bool> {
     }
     let (month, day, year) = slash_date(date)?;
     let (hour, minute, second) = hms(time)?;
-    if month == 0 || month > 12 || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 59 {
+    if !real_date(year, month, day) || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
     Some(year == 1970 && month == 1 && day == 1 && hour == 0 && minute == 0 && second == 0)
@@ -341,15 +341,7 @@ fn parse_en_us_clock(text: &str) -> Option<bool> {
     }
     let (month, day, year) = slash_date(date)?;
     let (hour, minute, second) = hms(time)?;
-    if month == 0
-        || month > 12
-        || day == 0
-        || day > 31
-        || hour == 0
-        || hour > 12
-        || minute > 59
-        || second > 59
-    {
+    if !real_date(year, month, day) || hour == 0 || hour > 12 || minute > 59 || second > 59 {
         return None;
     }
     Some(
@@ -393,6 +385,24 @@ fn digits(text: &str) -> Option<u32> {
         return None;
     }
     text.parse().ok()
+}
+
+/// A date `DateTime` can hold. February has 29 days in a Gregorian leap year.
+#[cfg(any(target_os = "linux", test))]
+fn real_date(year: u32, month: u32, day: u32) -> bool {
+    if !(1..=9999).contains(&year) {
+        return false;
+    }
+    let limit = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => return false,
+    };
+    day >= 1 && day <= limit
 }
 
 #[cfg(target_os = "linux")]
@@ -1656,6 +1666,14 @@ mod tests {
         assert_ne!(time_token("11/22/2026 99:99:99 AM"), "clock");
         assert_ne!(time_token("999999999999999999999"), "epoch");
         assert_ne!(time_token("12"), "clock");
+        assert_ne!(time_token("02/31/2026 12:34:56"), "clock");
+        assert_ne!(time_token("2/31/2026 12:34:56 AM"), "clock");
+        assert_ne!(time_token("02/29/2026 12:34:56"), "clock");
+        assert_ne!(time_token("02/29/1900 00:00:00"), "clock");
+        assert_eq!(time_token("02/29/2024 12:34:56"), "clock");
+        assert_eq!(time_token("02/29/2000 12:34:56"), "clock");
+        assert_eq!(time_token("4/30/2026 1:02:03 PM"), "clock");
+        assert_ne!(time_token("4/31/2026 1:02:03 PM"), "clock");
 
         let mut body = "a".repeat(1999);
         body.push('é');
