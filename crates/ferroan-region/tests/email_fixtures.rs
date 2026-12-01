@@ -7,7 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use ferroan_region::email::{
-    Bound, Email, EmailConfig, EmailModule, QueueState, SendRequest, mailbox_loose, mailbox_strict,
+    Bound, Email, EmailConfig, EmailModule, QueueState, SendRequest, inter_object_id,
+    mailbox_loose, mailbox_strict,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -104,7 +105,7 @@ fn dest_queue(module: &EmailModule, address: &str) -> String {
     let Some(at) = trimmed.find('@') else {
         return "-".to_owned();
     };
-    let Ok(id) = Uuid::parse_str(&trimmed[..at]) else {
+    let Some(id) = inter_object_id(&trimmed[..at]) else {
         return "-".to_owned();
     };
     queue_word(module.queue(id))
@@ -378,6 +379,60 @@ fn refuses_outside_sizes() {
         ..probe
     });
     assert_eq!(overflow, Err(Bound::ThrottleKeys));
+    let expired = capped.send(SendRequest {
+        owner_id: Uuid::from_u128(ferroan_region::email::THROTTLE_KEY_CAP as u128 + 1),
+        address: "a@b.co",
+        now: 1000.0 + 3600.0 + 1.0,
+        ..probe
+    });
+    assert_eq!(expired, Ok("smtp"));
+
+    let braced = "{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}@lsl.opensim.local";
+    assert_eq!(
+        module.send(SendRequest {
+            address: braced,
+            ..queued
+        }),
+        Ok("nouuid")
+    );
+
+    let mut prims = EmailModule::new(EmailConfig {
+        owner_per_hour: 100_000,
+        ..sample_config(50)
+    })
+    .unwrap();
+    for index in 0..ferroan_region::email::THROTTLE_KEY_CAP {
+        let address = format!("k{index}@lsl.opensim.local");
+        let err = prims.send(SendRequest {
+            address: &address,
+            now: 1000.0,
+            local: &empty,
+            ..base
+        });
+        assert_eq!(err, Ok("nouuid"), "{index}");
+    }
+    let extra = format!(
+        "k{}@lsl.opensim.local",
+        ferroan_region::email::THROTTLE_KEY_CAP
+    );
+    assert_eq!(
+        prims.send(SendRequest {
+            address: &extra,
+            now: 1000.0,
+            local: &empty,
+            ..base
+        }),
+        Err(Bound::ThrottleKeys)
+    );
+    assert_eq!(
+        prims.send(SendRequest {
+            address: &extra,
+            now: 1000.0 + 3600.0 + 1.0,
+            local: &empty,
+            ..base
+        }),
+        Ok("nouuid")
+    );
 }
 
 fn sample_config(max_queue: i32) -> EmailConfig {

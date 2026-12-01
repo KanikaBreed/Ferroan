@@ -736,6 +736,24 @@
     ]
   },
   {
+    "id": "braced-uuid",
+    "steps": [
+      {
+        "op": "add",
+        "object": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+      },
+      {
+        "op": "send",
+        "object": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "owner": "11111111-1111-1111-1111-111111111111",
+        "address": "{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}@lsl.opensim.local",
+        "now": 1000,
+        "unix": 1700000000,
+        "local": ["bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"]
+      }
+    ]
+  },
+  {
     "id": "bad-uuid",
     "steps": [
       {

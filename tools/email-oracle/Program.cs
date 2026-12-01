@@ -74,7 +74,7 @@ var digestJson = new Dictionary<string, object>
 };
 var literalIds = new HashSet<string>
 {
-    "mailboxes", "local-queue", "bad-consumes", "owner-cap", "smtp-forward",
+    "mailboxes", "local-queue", "bad-consumes", "owner-cap", "braced-uuid", "smtp-forward",
     "smtp-back", "queue-full", "precedence", "expire", "smtp-from", "rate-bits",
     "emoji-size",
 };

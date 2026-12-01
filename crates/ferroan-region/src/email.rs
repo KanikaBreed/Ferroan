@@ -508,7 +508,9 @@ impl EmailModule {
             return Ok("noat");
         };
         let local = &req.address.trim()[..at];
-        let Ok(to_id) = Uuid::parse_str(local) else {
+        // `UUID.TryParse` (`EmailModule.cs` 545): dashed or compact hex. Braces
+        // and `urn:uuid:` are not ids. The zero UUID is an id.
+        let Some(to_id) = inter_object_id(local) else {
             return Ok("nouuid");
         };
         let email = Email {
@@ -747,7 +749,14 @@ fn take_mapped<K: Ord>(
         return Token::Allowed;
     }
     if map.len() >= THROTTLE_KEY_CAP {
-        return Token::Limited;
+        // `GetNextEmail` drops a row once `lastTime` is an hour behind
+        // (`EmailModule.cs` 581–594). A full map does that before refusing, so
+        // an idle key does not block a new one until something calls `get_next`.
+        let cutoff = now - 3600.0;
+        map.retain(|_, row| row.last >= cutoff);
+        if map.len() >= THROTTLE_KEY_CAP {
+            return Token::Limited;
+        }
     }
     map.insert(
         key,
@@ -757,6 +766,25 @@ fn take_mapped<K: Ord>(
         },
     );
     Token::Allowed
+}
+
+/// Local part of an inter-object address. `omv_uuid` returns nil for a failed
+/// parse and for the zero UUID, so the zero text stays an id.
+pub fn inter_object_id(local: &str) -> Option<Uuid> {
+    let text = local.trim_matches(' ');
+    if !matches!(text.len(), 32 | 36) {
+        return None;
+    }
+    let id = ferroan_scene::omv_uuid(text);
+    if id.is_nil() && !zero_uuid_text(text) {
+        return None;
+    }
+    Some(id)
+}
+
+fn zero_uuid_text(text: &str) -> bool {
+    text.eq_ignore_ascii_case("00000000-0000-0000-0000-000000000000")
+        || text.eq_ignore_ascii_case("00000000000000000000000000000000")
 }
 
 fn expire_mapped<K: Ord + Clone>(map: &mut BTreeMap<K, Throttle>, now: f64, next: &mut f64) {

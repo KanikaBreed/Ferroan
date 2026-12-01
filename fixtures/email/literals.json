@@ -33,6 +33,10 @@
       "line": "queue-full | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | send queued owner=407f400000000000 smtp=4059000000000000 prim=4049000000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=1 | send full owner=407f300000000000 smtp=4059000000000000 prim=4048800000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=1"
     },
     {
+      "id": "braced-uuid",
+      "line": "braced-uuid | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | send nouuid owner=407f400000000000 smtp=4059000000000000 prim=4049000000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=-"
+    },
+    {
       "id": "precedence",
       "line": "precedence | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | ins queue=1 last=yes stored=yes | ins queue=2 last=yes stored=yes | next mail time=11 sender=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@lsl.opensim.local subject=Two num=1 message=second queue=1 last=yes smtp=4059000000000000 | next mail time=10 sender=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@lsl.opensim.local subject=One num=0 message=first queue=null last=no smtp=4059000000000000"
     },
