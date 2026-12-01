@@ -2257,6 +2257,7 @@ mod tests {
                 hover: 0.0,
             }),
             teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
         };
         let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -2266,7 +2267,12 @@ mod tests {
             control_flags: 0,
             draw_distance: 255.0,
         };
-        frame.post_login(agent, pose).unwrap().wait().await.unwrap();
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         frame
             .arrive(agent, pose, [1.0, 0.0, 0.0])
             .unwrap()

@@ -678,7 +678,8 @@ impl StoredScene {
                 root_local_id: root.local_id,
                 owner_id: root.owner_id,
                 is_root: entry.part == 0,
-                attachment: root.shape.pcode == 9 && root.shape.state != 0,
+                // A group restored from the store never calls the IsAttachment setter.
+                attachment: false,
             });
         }
         let runtime = self.runtime();
