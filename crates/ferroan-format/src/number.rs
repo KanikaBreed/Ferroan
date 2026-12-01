@@ -21,10 +21,13 @@
 //! A float is rounded ties-to-even, including the last digit of its shortest
 //! spelling. At a power of two the adjacent floats are not equally spaced, so
 //! the rounded decimal can sit outside the round-trip interval while the next
-//! decimal of the same length still parses back. A 32-bit integer rounds ties
-//! away from zero. A text argument is borrowed: the output budget is applied
-//! before that text is copied. Custom numeric patterns are a later row and
-//! render as the value's default text.
+//! decimal of the same length still parses back. Two binary64 magnitudes keep
+//! Dragon4's equal-margin spelling, because `1U << 52` is a shift of a C#
+//! `uint` and the count is masked to five bits. A 32-bit float uses the same
+//! search with at most nine digits, where that margin test is intact. A
+//! 32-bit integer rounds ties away from zero. A text argument is borrowed:
+//! the output budget is applied before that text is copied. Custom numeric
+//! patterns are a later row and render as the value's default text.
 
 use std::borrow::Cow;
 
@@ -47,6 +50,10 @@ pub(crate) fn format_value<'a>(
             &classify(format.unwrap_or("")),
         )?)),
         Value::Float(value) => Ok(Cow::Owned(format_f64(
+            *value,
+            &classify(format.unwrap_or("")),
+        )?)),
+        Value::Single(value) => Ok(Cow::Owned(format_f32(
             *value,
             &classify(format.unwrap_or("")),
         )?)),
@@ -79,9 +86,15 @@ fn classify(format: &str) -> Spec {
     if !first.is_ascii_alphabetic() {
         return Spec::Custom;
     }
+    // `ParseFormatSpecifier` (`Number.Formatting.Common.cs` 93–114). A single
+    // letter has no precision. A longer specifier whose digit run stops at the
+    // end or at NUL has precision 0, even when no digit was seen. `F\0` of
+    // 1234.5678 is `1235`.
     let mut number = 0u32;
     let mut saw_digit = false;
+    let mut longer = false;
     for ch in chars {
+        longer = true;
         if ch == '\0' {
             break;
         }
@@ -94,7 +107,7 @@ fn classify(format: &str) -> Spec {
         }
         number = number * 10 + u32::from(ch) - u32::from('0');
     }
-    if saw_digit {
+    if saw_digit || longer {
         Spec::Standard {
             letter: first,
             precision: Some(number),
@@ -373,7 +386,51 @@ fn format_f64(value: f64, spec: &Spec) -> Result<String, FormatError> {
     }
 }
 
+fn format_f32(value: f32, spec: &Spec) -> Result<String, FormatError> {
+    if !value.is_finite() {
+        return Ok(non_finite_f32(value));
+    }
+    match spec {
+        Spec::Bad => Err(bad()),
+        Spec::Custom => shortest_single(value, 'E'),
+        Spec::Standard { letter, precision } => {
+            check_precision(*precision)?;
+            let exp_char = if letter.is_ascii_uppercase() {
+                'E'
+            } else {
+                'e'
+            };
+            let wide = f64::from(value);
+            match letter.to_ascii_lowercase() {
+                'c' => format_currency(wide, precision.unwrap_or(CURRENCY_DIGITS)),
+                'e' => format_exp(wide, precision.unwrap_or(6), exp_char),
+                'f' => format_fixed(wide, precision.unwrap_or(NUMBER_DIGITS), false, Sign::Minus),
+                'n' => format_fixed(wide, precision.unwrap_or(NUMBER_DIGITS), true, Sign::Minus),
+                'p' => format_percent(wide, precision.unwrap_or(PERCENT_DIGITS)),
+                'g' | 'r' => {
+                    if *letter == 'R' || *letter == 'r' || precision.unwrap_or(0) == 0 {
+                        shortest_single(value, exp_char)
+                    } else {
+                        format_general(wide, precision.unwrap_or(0), exp_char)
+                    }
+                }
+                _ => Err(bad()),
+            }
+        }
+    }
+}
+
 fn non_finite(value: f64) -> String {
+    if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_sign_negative() {
+        "-∞".to_string()
+    } else {
+        "∞".to_string()
+    }
+}
+
+fn non_finite_f32(value: f32) -> String {
     if value.is_nan() {
         "NaN".to_string()
     } else if value.is_sign_negative() {
@@ -604,6 +661,16 @@ fn strip_zeros(digits: &str) -> String {
 /// Significant digits a finite binary64 value needs in order to round-trip.
 const ROUND_TRIP_DIGITS: u32 = 17;
 
+/// Significant digits a finite binary32 value needs in order to round-trip.
+const ROUND_TRIP_SINGLE: u32 = 9;
+
+/// Which width a candidate decimal must parse back to.
+#[derive(Clone, Copy)]
+enum Trip {
+    Double(f64),
+    Single(f32),
+}
+
 /// Shortest decimal that parses back to `value`.
 ///
 /// A tie between two last digits keeps the even digit. When that rounding
@@ -624,25 +691,102 @@ fn shortest(value: f64, exp_char: char) -> Result<String, FormatError> {
             "0".to_string()
         });
     }
-    let (digits, exp) = shortest_digits(value)?;
-    let body = if exp >= 17 || exp <= -5 {
-        general_sci(false, &digits, exp, exp_char)
+    if let Some(body) = equal_margin_spelling(value) {
+        return Ok(signed(value.is_sign_negative(), &spell_exp(body, exp_char)));
+    }
+    let (digits, exp) = shortest_digits(value, ROUND_TRIP_DIGITS, Trip::Double(value))?;
+    finish_shortest(
+        value.is_sign_negative(),
+        &digits,
+        exp,
+        ROUND_TRIP_DIGITS,
+        exp_char,
+    )
+}
+
+/// Shortest decimal that parses back to a binary32 value.
+///
+/// The digit budget is nine. Scientific form starts at 10⁹ and at 10⁻⁵, the
+/// same edges `G` uses for `System.Single`.
+fn shortest_single(value: f32, exp_char: char) -> Result<String, FormatError> {
+    if value.is_nan() {
+        return Ok("NaN".to_string());
+    }
+    if value.is_infinite() {
+        return Ok(non_finite_f32(value));
+    }
+    if value == 0.0 {
+        return Ok(if value.is_sign_negative() {
+            "-0".to_string()
+        } else {
+            "0".to_string()
+        });
+    }
+    let wide = f64::from(value);
+    let (digits, exp) = shortest_digits(wide, ROUND_TRIP_SINGLE, Trip::Single(value))?;
+    finish_shortest(
+        value.is_sign_negative(),
+        &digits,
+        exp,
+        ROUND_TRIP_SINGLE,
+        exp_char,
+    )
+}
+
+fn finish_shortest(
+    negative: bool,
+    digits: &str,
+    exp: i32,
+    max_digits: u32,
+    exp_char: char,
+) -> Result<String, FormatError> {
+    let limit = i32::try_from(max_digits).unwrap_or(i32::MAX);
+    let body = if exp >= limit || exp <= -5 {
+        general_sci(false, digits, exp, exp_char)
     } else {
-        fixed_from_coeff(&dotted(&digits)?, exp)
+        fixed_from_coeff(&dotted(digits)?, exp)
     };
-    if value.is_sign_negative() {
-        Ok(format!("-{body}"))
+    Ok(signed(negative, &body))
+}
+
+fn signed(negative: bool, body: &str) -> String {
+    if negative {
+        format!("-{body}")
     } else {
-        Ok(body)
+        body.to_string()
     }
 }
 
-fn shortest_digits(value: f64) -> Result<(String, i32), FormatError> {
+/// Dragon4's unequal-margin test never fires for binary64.
+///
+/// `hasUnequalMargins` compares the mantissa with `1U << DenormalMantissaBits`.
+/// For a double that shift is `1U << 52`. The left operand is a C# `uint`, so
+/// the count is masked to five bits and the test is `1U << 20`. Grisu3 fails
+/// for these two magnitudes and the equal-margin spelling is one digit shorter
+/// than the binary64 round trip. Either sign. `Number.Dragon4.cs` at v10.0.14.
+fn equal_margin_spelling(value: f64) -> Option<&'static str> {
+    let bits = value.to_bits() & !0x8000_0000_0000_0000;
+    match bits {
+        0x0410_0000_0000_0000 => Some("4.104536801298376E-289"),
+        0x3E60_0000_0000_0000 => Some("2.980232238769531E-08"),
+        _ => None,
+    }
+}
+
+fn spell_exp(body: &str, exp_char: char) -> String {
+    if exp_char == 'E' {
+        body.to_string()
+    } else {
+        body.replace('E', "e")
+    }
+}
+
+fn shortest_digits(value: f64, max_digits: u32, trip: Trip) -> Result<(String, i32), FormatError> {
     let (sig, exp2) = decompose(value)?;
     let exponent = floor_log10(sig, exp2)?;
-    for sigs in 1..=ROUND_TRIP_DIGITS {
+    for sigs in 1..=max_digits {
         let (digits, exp) = round_digits(sig, exp2, exponent, sigs)?;
-        if candidate_matches(value, &digits, exp)? {
+        if candidate_matches(trip, &digits, exp)? {
             return Ok((digits, exp));
         }
         let mut chosen: Option<(String, i32)> = None;
@@ -650,7 +794,7 @@ fn shortest_digits(value: f64) -> Result<(String, i32), FormatError> {
             let Some((next_digits, next_exp)) = adjacent(&digits, exp, delta)? else {
                 continue;
             };
-            if !candidate_matches(value, &next_digits, next_exp)? {
+            if !candidate_matches(trip, &next_digits, next_exp)? {
                 continue;
             }
             let replace = match &chosen {
@@ -752,9 +896,13 @@ fn dotted(digits: &str) -> Result<String, FormatError> {
     }
 }
 
-fn candidate_matches(value: f64, digits: &str, exp: i32) -> Result<bool, FormatError> {
+fn candidate_matches(trip: Trip, digits: &str, exp: i32) -> Result<bool, FormatError> {
+    let negative = match trip {
+        Trip::Double(value) => value.is_sign_negative(),
+        Trip::Single(value) => value.is_sign_negative(),
+    };
     let mut text = String::new();
-    if value.is_sign_negative() {
+    if negative {
         text.push('-');
     }
     let mut chars = digits.chars();
@@ -769,11 +917,22 @@ fn candidate_matches(value: f64, digits: &str, exp: i32) -> Result<bool, FormatE
     }
     text.push('e');
     text.push_str(&exp.to_string());
-    let parsed = match text.parse::<f64>() {
-        Ok(parsed) => parsed,
-        Err(_) => return Err(FormatError::Internal),
-    };
-    Ok(parsed.to_bits() == value.to_bits())
+    match trip {
+        Trip::Double(value) => {
+            let parsed = match text.parse::<f64>() {
+                Ok(parsed) => parsed,
+                Err(_) => return Err(FormatError::Internal),
+            };
+            Ok(parsed.to_bits() == value.to_bits())
+        }
+        Trip::Single(value) => {
+            let parsed = match text.parse::<f32>() {
+                Ok(parsed) => parsed,
+                Err(_) => return Err(FormatError::Internal),
+            };
+            Ok(parsed.to_bits() == value.to_bits())
+        }
+    }
 }
 
 fn fixed_from_coeff(coeff: &str, exp: i32) -> String {
@@ -1273,5 +1432,60 @@ mod tests {
             float_bits(0x3FF0000000000000, "D"),
             "Format specifier was invalid."
         );
+        assert_eq!(
+            float_bits(0x0410_0000_0000_0000, ""),
+            "4.104536801298376E-289"
+        );
+        assert_eq!(
+            float_bits(0x0410_0000_0000_0000, "g"),
+            "4.104536801298376e-289"
+        );
+        assert_eq!(
+            float_bits(0x8410_0000_0000_0000, "R"),
+            "-4.104536801298376E-289"
+        );
+        assert_eq!(
+            float_bits(0x0410_0000_0000_0000, "G15"),
+            "4.10453680129838E-289"
+        );
+        assert_eq!(
+            float_bits(0x3E60_0000_0000_0000, "G0"),
+            "2.980232238769531E-08"
+        );
+        assert_eq!(
+            float_bits(0xBE60_0000_0000_0000, "r"),
+            "-2.980232238769531e-08"
+        );
+        assert_eq!(float_bits(0x3E60_0000_0000_0000, "E"), "2.980232E-008");
+        assert_eq!(int(1234, "F\0"), "1234");
+        assert_eq!(int(1234, "E\0"), "1E+003");
+        assert_eq!(int(1234, "N\0"), "1,234");
+        assert_eq!(int(1234, "C\0"), "$1,234");
+        assert_eq!(int(1, "P\0"), "100%");
+        assert_eq!(single(0x3DCC_CCCD, ""), "0.1");
+        assert_eq!(single(0x449A_522B, "R"), "1234.5677");
+        assert_eq!(single(0x449A_522B, "G7"), "1234.568");
+        assert_eq!(single(0x3EAA_AAAB, ""), "0.33333334");
+        assert_eq!(single(0x3EAA_AAAB, "G7"), "0.3333333");
+        assert_eq!(single(0x3DCC_CCCD, "G9"), "0.100000001");
+        assert_eq!(single(0xFF7F_FFFF, "g"), "-3.4028235e+38");
+        assert_eq!(single(0x7F7F_FFFF, ""), "3.4028235E+38");
+        assert_eq!(single(0x3F80_0001, "R"), "1.0000001");
+        assert_eq!(single(0x4D00_0000, "R"), "134217730");
+        assert_eq!(single(0x0000_0001, ""), "1E-45");
+        assert_eq!(single(0x8000_0000, "F"), "-0.000");
+        assert_eq!(single(0x3DCC_CCCD, "F"), "0.100");
+        assert_eq!(single(0x3DCC_CCCD, "E"), "1.000000E-001");
+        assert_eq!(single(0x3DCC_CCCD, "C"), "$0.10");
+        assert_eq!(single(0x3DCC_CCCD, "F\0"), "0");
+        assert_eq!(single(0x7FC0_0000, "F"), "NaN");
+        assert_eq!(single(0x7F80_0000, ""), "∞");
+        assert_eq!(single(0xFF80_0000, ""), "-∞");
+    }
+
+    fn single(bits: u32, format: &str) -> String {
+        format_value(&Value::Single(f32::from_bits(bits)), Some(format))
+            .map(|text| text.into_owned())
+            .unwrap_or_else(|error| error.to_string())
     }
 }

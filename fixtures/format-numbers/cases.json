@@ -884,5 +884,428 @@
         "bits": "8060000000000000"
       }
     ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "0410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:g}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "0410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:R}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "0410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "8410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:g}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "8410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:R}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "8410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "3E60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:g}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "3E60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:R}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "3E60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "BE60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:g}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "BE60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:R}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "BE60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:G0}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "0410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:G0}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "3E60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:G15}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "0410000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:E}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "3E60000000000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:F\u0000}",
+    "args": [
+      {
+        "kind": "i32",
+        "value": 1234
+      }
+    ]
+  },
+  {
+    "format": "{0:E\u0000}",
+    "args": [
+      {
+        "kind": "i32",
+        "value": 1234
+      }
+    ]
+  },
+  {
+    "format": "{0:F\u0000}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "40934A456D5CFAAD"
+      }
+    ]
+  },
+  {
+    "format": "{0:E\u0000}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "40934A456D5CFAAD"
+      }
+    ]
+  },
+  {
+    "format": "{0:F\u0000x}",
+    "args": [
+      {
+        "kind": "f64",
+        "bits": "40934A456D5CFAAD"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "449A522B"
+      }
+    ]
+  },
+  {
+    "format": "{0:R}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "449A522B"
+      }
+    ]
+  },
+  {
+    "format": "{0:G7}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "449A522B"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3EAAAAAB"
+      }
+    ]
+  },
+  {
+    "format": "{0:G7}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3EAAAAAB"
+      }
+    ]
+  },
+  {
+    "format": "{0:G9}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "FF7FFFFF"
+      }
+    ]
+  },
+  {
+    "format": "{0:g}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "FF7FFFFF"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "7F7FFFFF"
+      }
+    ]
+  },
+  {
+    "format": "{0:R}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3F800001"
+      }
+    ]
+  },
+  {
+    "format": "{0:R}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "4D000000"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "00000001"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "80000000"
+      }
+    ]
+  },
+  {
+    "format": "{0:F}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "80000000"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "7F800000"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "FF800000"
+      }
+    ]
+  },
+  {
+    "format": "{0}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "7FC00000"
+      }
+    ]
+  },
+  {
+    "format": "{0:F}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
+  },
+  {
+    "format": "{0:E}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
+  },
+  {
+    "format": "{0:N}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
+  },
+  {
+    "format": "{0:C}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
+  },
+  {
+    "format": "{0:P}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
+  },
+  {
+    "format": "{0:F}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "7F7FFFFF"
+      }
+    ]
+  },
+  {
+    "format": "{0:E}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "7F7FFFFF"
+      }
+    ]
+  },
+  {
+    "format": "{0:F\u0000}",
+    "args": [
+      {
+        "kind": "f32",
+        "bits": "3DCCCCCD"
+      }
+    ]
   }
 ]

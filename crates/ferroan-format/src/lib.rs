@@ -19,9 +19,10 @@
 //!
 //! [`parse`] splits a format into literal text and holes. [`accept`] applies
 //! the same argument-count check `string.Format` applies while it walks.
-//! [`render`] applies standard numeric specifiers for a 32-bit integer and a
-//! 64-bit float under en-US, including a float's default `ToString`. A string
-//! ignores its specifier. Custom numeric patterns and dates are later rows.
+//! [`render`] applies standard numeric specifiers for a 32-bit integer, a
+//! 32-bit float and a 64-bit float under en-US, including each float's default
+//! `ToString`. A string ignores its specifier. Custom numeric patterns and
+//! dates are later rows.
 //! Alignment is the signed width `CompositeFormat` keeps: positive pads on
 //! the left, negative on the right, and the pad length is a count of UTF-16
 //! code units.
@@ -194,8 +195,10 @@ pub enum Value {
     Text(String),
     /// A 32-bit integer, the width of an LSL integer.
     Integer(i32),
-    /// A 64-bit float, the width of an LSL float.
+    /// A 64-bit float. An LSL float is [`Value::Single`].
     Float(f64),
+    /// A 32-bit float, the width of an LSL float (`System.Single`).
+    Single(f32),
 }
 
 /// Render `parsed` the way `string.Format` renders these arguments under en-US.
@@ -203,7 +206,8 @@ pub enum Value {
 /// A string is measured in UTF-16 code units and appended. It is not copied
 /// into a temporary before that check. An integer or a float with a standard
 /// numeric specifier is formatted. An empty specifier is the value's default
-/// text. A specifier the type does not support is `Format specifier was invalid.`
+/// text. A 32-bit float's default text is `System.Single`'s shortest round
+/// trip. A specifier the type does not support is `Format specifier was invalid.`
 /// A custom numeric pattern renders that same default text; custom patterns
 /// are a later row. Alignment is applied after the value is formatted.
 ///

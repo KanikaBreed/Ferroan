@@ -8,12 +8,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-if (args.Length < 3)
-{
-    Console.Error.WriteLine("usage: FormatOracle cases.json digest.json literals.json [full.json]");
-    return 1;
-}
-
 var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
 if (!description.Contains("10.0.14", StringComparison.Ordinal))
 {
@@ -31,6 +25,22 @@ if (args.Length > 0 && args[0] == "--numbers")
         return 1;
     }
     return WriteNumbers(args[1], args[2], args[3]);
+}
+
+if (args.Length > 0 && args[0] == "--powers")
+{
+    if (args.Length < 2)
+    {
+        Console.Error.WriteLine("usage: FormatOracle --powers powers-digest.json");
+        return 1;
+    }
+    return WritePowers(args[1]);
+}
+
+if (args.Length < 3)
+{
+    Console.Error.WriteLine("usage: FormatOracle cases.json digest.json literals.json [full.json]");
+    return 1;
 }
 
 JsonDocument document;
@@ -321,6 +331,11 @@ static int WriteNumbers(string casesPath, string digestPath, string literalsPath
                 var bits = Convert.ToUInt64(arg.GetProperty("bits").GetString(), 16);
                 callArgs.Add(BitConverter.UInt64BitsToDouble(bits));
             }
+            else if (kind == "f32")
+            {
+                var bits = Convert.ToUInt32(arg.GetProperty("bits").GetString(), 16);
+                callArgs.Add(BitConverter.Int32BitsToSingle(unchecked((int)bits)));
+            }
             else
             {
                 Console.Error.WriteLine("argument kind " + kind);
@@ -368,13 +383,48 @@ static int WriteNumbers(string casesPath, string digestPath, string literalsPath
     return 0;
 }
 
+static int WritePowers(string digestPath)
+{
+    var canonical = new StringBuilder();
+    var count = 0;
+    for (var exp = -1022; exp <= 1023; exp++)
+    {
+        var bits = ((long)(exp + 1023)) << 52;
+        var value = BitConverter.Int64BitsToDouble(bits);
+        var rendered = string.Format(CultureInfo.CurrentCulture, "{0:R}", value);
+        canonical.Append("OK\nR ");
+        canonical.Append(rendered.Length.ToString(CultureInfo.InvariantCulture));
+        canonical.Append('\n');
+        canonical.Append(rendered);
+        canonical.Append('\n');
+        count++;
+    }
+    if (count != 2046)
+    {
+        Console.Error.WriteLine("power count " + count.ToString(CultureInfo.InvariantCulture));
+        return 1;
+    }
+    var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
+    var options = new JsonSerializerOptions { WriteIndented = true };
+    File.WriteAllText(digestPath, JsonSerializer.Serialize(new
+    {
+        runtime = "10.0.14",
+        pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+        culture = "en-US",
+        count,
+        digest,
+    }, options) + "\n");
+    Console.WriteLine(count.ToString(CultureInfo.InvariantCulture) + " powers " + digest);
+    return 0;
+}
+
 static object[] ArgView(JsonElement args)
 {
     var view = new List<object>();
     foreach (var arg in args.EnumerateArray())
     {
         var kind = arg.GetProperty("kind").GetString();
-        if (kind == "f64")
+        if (kind == "f64" || kind == "f32")
         {
             view.Add(new { kind, bits = arg.GetProperty("bits").GetString() });
         }

@@ -260,6 +260,10 @@ fn load_number_arg(arg: &serde_json::Value) -> Value {
             let bits = u64::from_str_radix(arg["bits"].as_str().unwrap(), 16).unwrap();
             Value::Float(f64::from_bits(bits))
         }
+        "f32" => {
+            let bits = u32::from_str_radix(arg["bits"].as_str().unwrap(), 16).unwrap();
+            Value::Single(f32::from_bits(bits))
+        }
         other => panic!("kind {other}"),
     }
 }
@@ -302,6 +306,44 @@ fn numbers_match_dotnet_digest_and_literals() {
     let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
     let expected = digest_file["digest"].as_str().unwrap();
     assert_eq!(digest, expected, "numeric digest drifted");
+
+    let powers: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(number_fixture("powers-digest.json")).unwrap())
+            .unwrap();
+    assert_eq!(powers["runtime"], "10.0.14");
+    assert_eq!(powers["pin"], "41f18f983bb2bfc82e033fed410d361ba57d5aa4");
+    assert_eq!(powers["culture"], "en-US");
+    assert_eq!(powers["count"], 2046);
+    let parsed = parse(Some("{0:R}")).unwrap();
+    let mut power_text = String::new();
+    for exp in -1022..=1023 {
+        let biased = i64::from(exp) + 1023;
+        let value = f64::from_bits((biased as u64) << 52);
+        let rendered = render(&parsed, &[Value::Float(value)]).unwrap();
+        power_text.push_str(&format!("OK\nR {}\n{rendered}\n", utf16(&rendered)));
+    }
+    let power_digest = format!("{:x}", Sha256::digest(power_text.as_bytes()));
+    assert_eq!(
+        power_digest,
+        powers["digest"].as_str().unwrap(),
+        "power-of-two digest drifted"
+    );
+    assert_eq!(
+        render(
+            &parse(Some("{0:R}")).unwrap(),
+            &[Value::Float(f64::from_bits(0x0410_0000_0000_0000))]
+        )
+        .unwrap(),
+        "4.104536801298376E-289"
+    );
+    assert_eq!(
+        render(
+            &parse(Some("{0}")).unwrap(),
+            &[Value::Float(f64::from_bits(0x3E60_0000_0000_0000))]
+        )
+        .unwrap(),
+        "2.980232238769531E-08"
+    );
 
     let literals: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(number_fixture("literals.json")).unwrap())
