@@ -1361,6 +1361,7 @@ mod tests {
                     range: None,
                     body: to_xml(&request),
                     agent_id: agent,
+                    peer: None,
                 },
                 true,
             )
@@ -1465,6 +1466,7 @@ mod tests {
             range: None,
             body,
             agent_id: agent,
+            peer: None,
         }
     }
 

@@ -82,6 +82,7 @@ jobs:
           cargo xtask asset verify
           cargo xtask pin3 verify
           cargo xtask throttle verify
+          cargo xtask viewer-bakes verify
           cargo xtask jolt substeps-verify
           cargo xtask jolt config-verify
           cargo xtask jolt file-verify

@@ -274,12 +274,17 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     )
     .await;
     let fetch = Arc::new(FetchCaps::new(&config));
+    let bakes = Arc::new(ferroan_region::viewer_bakes::BakeUploads::new());
     let caps = CapsRegistry::with_grants(
         &config.server_uri,
         config.cap_grants.clone(),
-        Some(fetch.service()),
+        Some(ferroan_region::viewer_bakes::compose(
+            bakes.service(),
+            fetch.service(),
+        )),
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
+    bakes.bind_routes(caps.uploader_routes());
     // A full child share must leave room for queued roots as well as running ones.
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =

@@ -32,6 +32,8 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 
 Other tools are not crates: the [live harness guide](tools/live/README.md), the [Tranquillity capture patch](tools/capture/README.md), and the C# oracles under `tools/*-oracle`, each with its own README.
 
+The circuit answers `AgentWearablesRequest` after four seconds with the seated wearables, and `AgentCachedTexture` with `HandleAgentTextureCached`. The cached reply is zerocoded when that form is not larger. `UploadBakedTexture` on the seed is the two-stage local uploader when the cap is `localhost`, an external URL when the setting is any other non-blank string, and absent when the setting is missing or whitespace. The second POST stores the body as a temporary local asset under a random id. That id is not sent to the asset service. `ValidateBakedTextureCache` is compared as a pure function. Arrival does not run it.
+
 ## Planned
 
 ### Programs

@@ -107,6 +107,7 @@ impl CapGrantSet {
 }
 
 /// One request for a local capability, including an uploader path.
+#[derive(Clone)]
 pub struct CapExchange {
     pub name: String,
     pub path: String,
@@ -115,6 +116,8 @@ pub struct CapExchange {
     pub range: Option<String>,
     pub body: Vec<u8>,
     pub agent_id: Uuid,
+    /// TCP peer of this request, when the listener recorded it.
+    pub peer: Option<std::net::IpAddr>,
 }
 
 /// The region's answer. `handled: false` becomes the ordinary 404.
@@ -465,9 +468,9 @@ impl CapsRegistry {
 
 /// Adds and removes one agent's uploader path.
 ///
-/// The path is a granted cap with an empty name. The next POST on it is that
-/// agent's upload completion. A path that is not a bare UUID, or that another
-/// cap already uses, is refused.
+/// An inventory completion is a granted cap with an empty name and a bare
+/// UUID path. A baked-texture body is `UploadBakedTextureBody` on
+/// `/{uuid}-BK`. A path another cap already uses is refused.
 #[derive(Clone, Default)]
 pub struct UploaderRoutes {
     active: Option<Arc<Mutex<Vec<RegisteredCaps>>>>,
@@ -475,13 +478,40 @@ pub struct UploaderRoutes {
 }
 
 impl UploaderRoutes {
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     pub fn grant(&self, agent_id: Uuid, path: &str) -> bool {
-        let Some(active) = &self.active else {
-            return false;
-        };
         if !is_uuid_path(path) {
             return false;
         }
+        self.grant_named(agent_id, path, String::new())
+    }
+
+    /// Second stage of `UploadBakedTexture`. `path` is `/{uuid}-BK`.
+    pub fn grant_baked(&self, agent_id: Uuid, path: &str) -> bool {
+        let Some(bare) = path.strip_suffix("-BK") else {
+            return false;
+        };
+        if !is_uuid_path(bare) {
+            return false;
+        }
+        self.grant_named(agent_id, path, "UploadBakedTextureBody".to_owned())
+    }
+
+    pub fn revoke(&self, agent_id: Uuid, path: &str) {
+        self.revoke_named(agent_id, path, "");
+    }
+
+    pub fn revoke_baked(&self, agent_id: Uuid, path: &str) {
+        self.revoke_named(agent_id, path, "UploadBakedTextureBody");
+    }
+
+    fn grant_named(&self, agent_id: Uuid, path: &str, name: String) -> bool {
+        let Some(active) = &self.active else {
+            return false;
+        };
         let mut registrations = active.lock().unwrap_or_else(|poison| poison.into_inner());
         if registrations
             .iter()
@@ -510,14 +540,14 @@ impl UploaderRoutes {
             return false;
         }
         registered.state.granted.push(GrantedCap {
-            name: String::new(),
+            name,
             url: format!("{}{path}", self.base_url),
             path: Some(path.to_owned()),
         });
         true
     }
 
-    pub fn revoke(&self, agent_id: Uuid, path: &str) {
+    fn revoke_named(&self, agent_id: Uuid, path: &str, name: &str) {
         let Some(active) = &self.active else {
             return;
         };
@@ -531,7 +561,7 @@ impl UploaderRoutes {
         registered
             .state
             .granted
-            .retain(|cap| !(cap.name.is_empty() && cap.path.as_deref() == Some(path)));
+            .retain(|cap| !(cap.name == name && cap.path.as_deref() == Some(path)));
     }
 }
 
@@ -760,6 +790,10 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
         .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
+    let peer = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0.ip());
     let bytes = match read_body(request.into_body(), CAP_BODY_LIMIT).await {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -790,6 +824,7 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
         range,
         body: bytes.to_vec(),
         agent_id,
+        peer,
     })
     .await;
     if !answer.handled {
