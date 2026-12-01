@@ -452,7 +452,12 @@ fn transfers(run: &Path, circuit: &Circuit, seed: &str, start: u64) -> Result<Ve
     Ok(result)
 }
 
-pub(super) fn finish(run: &Path, observed: &Observation, ferroan: bool) -> Result<String, String> {
+pub(super) fn finish(
+    run: &Path,
+    observed: &Observation,
+    ferroan: bool,
+    mirror: bool,
+) -> Result<String, String> {
     let output = run.join("child-view-fixture");
     fs::create_dir_all(&output).map_err(|e| e.to_string())?;
     let home = records(&run.join("capture-udp.cap"))?;
@@ -526,16 +531,133 @@ pub(super) fn finish(run: &Path, observed: &Observation, ferroan: bool) -> Resul
     )
     .map_err(|e| e.to_string())?;
     let report = replay(&output)?;
-    if ferroan {
+    if ferroan || mirror {
         let reference: Value =
             serde_json::from_str(include_str!("../../fixtures/child-view/trace.json"))
                 .map_err(|e| e.to_string())?;
         compare_ferroan_child_view(&trace, &reference)?;
     }
+    if mirror {
+        compare_mirror_blocks(&output)?;
+    }
     Ok(format!(
         "{report}\nchild-view fixture: {}",
         output.display()
     ))
+}
+
+/// The observer-child avatar and prim, with local ids mapped onto the
+/// Pin8 capture. A parent of zero must be zero. A nonzero parent is mapped
+/// through the same live-to-capture id map as the object's own id.
+/// Re-encoding the fixture bytes must reproduce those bytes before the live
+/// block is compared.
+fn compare_mirror_blocks(output: &Path) -> Result<(), String> {
+    let mut owned = Vec::new();
+    for (name, fixture) in [
+        (
+            "avatar",
+            include_bytes!("../../fixtures/child-view/avatar.bin").as_slice(),
+        ),
+        (
+            "prim",
+            include_bytes!("../../fixtures/child-view/prim.bin").as_slice(),
+        ),
+    ] {
+        let live = fs::read(output.join(format!("{name}.bin")))
+            .map_err(|error| format!("missing child {name} block: {error}"))?;
+        owned.push((name, live, fixture));
+    }
+    let pairs: Vec<(&str, &[u8], &[u8])> = owned
+        .iter()
+        .map(|(name, live, fixture)| (*name, live.as_slice(), *fixture))
+        .collect();
+    compare_blocks(&pairs)
+}
+
+#[cfg(test)]
+fn compare_object_block(live: &[u8], fixture: &[u8], name: &str) -> Result<(), String> {
+    compare_blocks(&[(name, live, fixture)])
+}
+
+fn compare_blocks(pairs: &[(&str, &[u8], &[u8])]) -> Result<(), String> {
+    let mut decoded = Vec::new();
+    for (name, live, fixture) in pairs {
+        let reference = decode_object_block(fixture, name)?;
+        let mut encoded = Writer::new();
+        reference.encode(&mut encoded);
+        if encoded.buf != *fixture {
+            return Err(format!(
+                "{name} fixture does not reproduce its captured bytes"
+            ));
+        }
+        decoded.push((*name, decode_object_block(live, name)?, reference));
+    }
+    let id_map: Vec<(u32, u32)> = decoded
+        .iter()
+        .map(|(_, got, reference)| (got.id, reference.id))
+        .collect();
+    for (name, got, reference) in decoded {
+        map_object_block(got, &reference, name, &id_map)?;
+    }
+    Ok(())
+}
+
+/// Replace the live local id with the capture id. A zero parent must be zero
+/// on both sides. A nonzero parent must be some live id in `id_map`, and that
+/// capture id must be the capture parent.
+fn map_object_block(
+    mut got: ObjectData,
+    reference: &ObjectData,
+    name: &str,
+    id_map: &[(u32, u32)],
+) -> Result<(), String> {
+    let live_parent = got.parent_id;
+    got.id = reference.id;
+    if live_parent == 0 {
+        if reference.parent_id != 0 {
+            return Err(format!(
+                "{name} parent id is 0 where the capture has a parent"
+            ));
+        }
+    } else {
+        let mapped = id_map
+            .iter()
+            .find(|(live, _)| *live == live_parent)
+            .map(|(_, capture)| *capture);
+        if mapped != Some(reference.parent_id) {
+            return Err(format!(
+                "{name} parent id {live_parent} does not map onto the capture parent"
+            ));
+        }
+        got.parent_id = reference.parent_id;
+    }
+    let mut left = Writer::new();
+    let mut right = Writer::new();
+    reference.encode(&mut left);
+    got.encode(&mut right);
+    if left.buf != right.buf {
+        let at = left
+            .buf
+            .iter()
+            .zip(&right.buf)
+            .position(|(left_byte, right_byte)| left_byte != right_byte)
+            .unwrap_or(left.buf.len().min(right.buf.len()));
+        return Err(format!(
+            "{name} differs at block byte {at} (capture {} bytes, live {} bytes)",
+            left.buf.len(),
+            right.buf.len()
+        ));
+    }
+    Ok(())
+}
+
+fn decode_object_block(bytes: &[u8], name: &str) -> Result<ObjectData, String> {
+    let mut reader = Reader::new(bytes);
+    let block = ObjectData::decode(&mut reader).map_err(|error| error.to_string())?;
+    if reader.remaining() != 0 {
+        return Err(format!("{name} block has trailing bytes"));
+    }
+    Ok(block)
 }
 
 /// Replay the capture from each circuit separately. A neighbour-wide observer
@@ -1017,5 +1139,89 @@ mod tests {
                 .unwrap_err()
                 .contains("methods")
         );
+    }
+
+    #[test]
+    fn child_mirror_blocks_match_when_only_the_local_ids_differ() {
+        let avatar = include_bytes!("../../fixtures/child-view/avatar.bin");
+        let prim = include_bytes!("../../fixtures/child-view/prim.bin");
+        compare_object_block(avatar, avatar, "avatar").unwrap();
+        compare_object_block(prim, prim, "prim").unwrap();
+        let mut moved = decode_object_block(avatar, "avatar").unwrap();
+        assert_eq!(moved.parent_id, 0);
+        moved.id = moved.id.wrapping_add(1);
+        let mut encoded = Writer::new();
+        moved.encode(&mut encoded);
+        compare_object_block(&encoded.buf, avatar, "avatar").unwrap();
+
+        let mut parented = decode_object_block(avatar, "avatar").unwrap();
+        parented.id = parented.id.wrapping_add(1);
+        parented.parent_id = 1;
+        let mut encoded = Writer::new();
+        parented.encode(&mut encoded);
+        assert!(compare_object_block(&encoded.buf, avatar, "avatar").is_err());
+
+        let mut reference = decode_object_block(avatar, "avatar").unwrap();
+        reference.parent_id = reference.id;
+        let mut fixture = Writer::new();
+        reference.encode(&mut fixture);
+        let mut live = decode_object_block(&fixture.buf, "avatar").unwrap();
+        live.id = live.id.wrapping_add(9);
+        live.parent_id = live.id;
+        let mut encoded = Writer::new();
+        live.encode(&mut encoded);
+        compare_object_block(&encoded.buf, &fixture.buf, "avatar").unwrap();
+        live.parent_id = 0;
+        let mut encoded = Writer::new();
+        live.encode(&mut encoded);
+        assert!(compare_object_block(&encoded.buf, &fixture.buf, "avatar").is_err());
+        live.parent_id = 99;
+        let mut encoded = Writer::new();
+        live.encode(&mut encoded);
+        assert!(compare_object_block(&encoded.buf, &fixture.buf, "avatar").is_err());
+
+        let avatar_ref = decode_object_block(avatar, "avatar").unwrap();
+        let mut prim_ref = decode_object_block(prim, "prim").unwrap();
+        prim_ref.parent_id = avatar_ref.id;
+        let mut prim_fixture = Writer::new();
+        prim_ref.encode(&mut prim_fixture);
+        let mut avatar_live = decode_object_block(avatar, "avatar").unwrap();
+        avatar_live.id = avatar_live.id.wrapping_add(3);
+        let mut avatar_bytes = Writer::new();
+        avatar_live.encode(&mut avatar_bytes);
+        let mut prim_live = decode_object_block(&prim_fixture.buf, "prim").unwrap();
+        prim_live.id = prim_live.id.wrapping_add(5);
+        prim_live.parent_id = avatar_live.id;
+        let mut prim_bytes = Writer::new();
+        prim_live.encode(&mut prim_bytes);
+        compare_blocks(&[
+            ("avatar", avatar_bytes.buf.as_slice(), avatar),
+            (
+                "prim",
+                prim_bytes.buf.as_slice(),
+                prim_fixture.buf.as_slice(),
+            ),
+        ])
+        .unwrap();
+        prim_live.parent_id = 99;
+        let mut prim_bytes = Writer::new();
+        prim_live.encode(&mut prim_bytes);
+        assert!(
+            compare_blocks(&[
+                ("avatar", avatar_bytes.buf.as_slice(), avatar),
+                (
+                    "prim",
+                    prim_bytes.buf.as_slice(),
+                    prim_fixture.buf.as_slice()
+                ),
+            ])
+            .is_err()
+        );
+
+        let mut changed = decode_object_block(prim, "prim").unwrap();
+        changed.p_code = 47;
+        let mut encoded = Writer::new();
+        changed.encode(&mut encoded);
+        assert!(compare_object_block(&encoded.buf, prim, "prim").is_err());
     }
 }

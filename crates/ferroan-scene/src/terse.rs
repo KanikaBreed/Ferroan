@@ -79,14 +79,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::Notify;
 
 use crate::avatars::{AvatarPacket, AvatarPackets};
-use crate::entity_queue::{EntityUpdateQueue, KILL, QueuedUpdate, TERSE_UPDATE};
+use crate::entity_queue::{EntityUpdateQueue, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE};
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PropertyDrain, PropertyQueue, family_payload,
     object_block, physics_of,
 };
 
 use crate::prim_update::{PrimUpdateError, StoredPrimUpdate};
-use crate::prioritizer::{PriorityViewer, best_avatar_responsiveness};
+use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::stored_scene::StoredScene;
 
 /// One entry from the viewer's mixed Task queue, resolved at dequeue.
@@ -594,6 +594,24 @@ impl ViewerFeed {
         if queued {
             self.wake.notify_one();
         }
+    }
+
+    /// `LLClientView.ReprioritizeUpdates` while object culling is off.
+    /// An unknown local id takes the last queue and does not stop the walk.
+    /// `CheckGroupsInView` returns immediately in that configuration.
+    pub(crate) fn reprioritize(&self, viewer: &PriorityViewer, avatars: &HashMap<u32, uuid::Uuid>) {
+        let objects = Arc::clone(&self.objects);
+        let mut queue = self.queue();
+        queue.reprioritize(|local_id| {
+            let entity = if let Some(agent) = avatars.get(&local_id) {
+                PriorityEntity::Avatar { id: *agent }
+            } else if let Some(entity) = objects.priority_entity(local_id) {
+                entity
+            } else {
+                return Some((QUEUE_COUNT - 1) as u8);
+            };
+            Some(best_avatar_responsiveness(viewer, &entity))
+        });
     }
 
     /// Dequeue one full or terse entry in Q42 priority order. A caller can

@@ -532,6 +532,17 @@ fn enforce_flags(
         }
         return Ok(());
     }
+    // Child mirror compares the Ferroan neighbour with the Pin8 capture.
+    // The home region stays C#. This form does not make that capture.
+    if matches!(policy, Policy::ChildMirror) {
+        if !grid || !flags.basic_physics || flags.region_ferroan {
+            return Err(ParseFail::Message(
+                "use live run child-mirror grid --physics basicphysics to compare the Ferroan neighbour with the Pin8 capture"
+                    .to_string(),
+            ));
+        }
+        return Ok(());
+    }
     if matches!(policy, Policy::ParcelTiming) {
         let pin8 = grid && flags.basic_physics && !flags.region_ferroan;
         let ferroan = grid && flags.region_ferroan && !flags.basic_physics;
@@ -815,6 +826,7 @@ mod tests {
             "object-properties",
             "object-cross",
             "child-view",
+            "child-mirror",
             "store-handoff",
             "prim-load",
             "parcel-timing",
@@ -1049,6 +1061,7 @@ mod tests {
             "object-properties",
             "object-cross",
             "child-view",
+            "child-mirror",
             "store-handoff",
             "prim-load",
             "parcel-timing",
@@ -1128,6 +1141,20 @@ mod tests {
                     ),
                     other => {
                         panic!("{label} should require the child-view grid form, got {other:?}")
+                    }
+                }
+                return;
+            }
+        } else if scenario == "child-mirror" {
+            if !grid || !physics || region {
+                match parsed {
+                    Err(ParseFail::Message(text)) => assert_eq!(
+                        text,
+                        "use live run child-mirror grid --physics basicphysics to compare the Ferroan neighbour with the Pin8 capture",
+                        "{label}"
+                    ),
+                    other => {
+                        panic!("{label} should require the child-mirror grid form, got {other:?}")
                     }
                 }
                 return;

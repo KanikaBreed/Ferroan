@@ -519,6 +519,31 @@ impl Body {
         pose.rotation = rotation;
     }
 
+    /// `UpdateChildAgent(AgentPosition)` stores the shifted pose, the shifted
+    /// camera and `Far` (`ScenePresence.cs` 5160–5162). A non-finite position
+    /// is refused. The draw-distance setter clamps. God state and throttles
+    /// are not this call.
+    pub(crate) fn place_child_view(
+        &mut self,
+        position: [f32; 3],
+        camera: [f32; 3],
+        far: f32,
+        pose: &mut Presence,
+    ) -> bool {
+        if !finite3(position) {
+            return false;
+        }
+        pose.position = position;
+        self.last_finite = position;
+        let far = clamp_draw_distance(far);
+        self.motion.draw_distance = far;
+        pose.draw_distance = far;
+        if finite3(camera) {
+            self.motion.camera_center = camera;
+        }
+        true
+    }
+
     /// `ScenePresence.Flying`: true only with a physics actor that flies. A
     /// ground sit, a child, and a pose the arrival has not sampled have no actor.
     pub(crate) fn flying(&self) -> bool {

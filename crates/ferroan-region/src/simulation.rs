@@ -233,6 +233,9 @@ pub struct SimulationState {
     sessions: Arc<Mutex<HashMap<Uuid, ActiveSession>>>,
     region_name: String,
     region_size: [u32; 2],
+    /// Map tiles of this region. The child position shift uses these cells
+    /// and `Constants.RegionSize` (256), not [`Self::region_size`].
+    region_location: [u32; 2],
     presence: PresenceClient,
     control_plane: ControlPlaneAccess,
     dispatch_slots: Arc<Mutex<DispatchSlots>>,
@@ -614,6 +617,7 @@ impl SimulationState {
             sessions: Arc::new(Mutex::new(HashMap::new())),
             region_name: config.name.clone(),
             region_size: config.size,
+            region_location: config.location,
             presence: PresenceClient::new(&config.presence_server_uri),
             control_plane: config.control_plane.clone(),
             dispatch_slots: Default::default(),
@@ -1803,7 +1807,7 @@ async fn update_agent(state: &SimulationState, agent: Uuid, request: Request) ->
     };
     let allowed = match args.get("message_type").and_then(Value::as_str) {
         Some("AgentData") => apply_agent_data(state, agent, &args).await,
-        Some("AgentPosition") => apply_agent_position(state, agent, &args),
+        Some("AgentPosition") => apply_agent_position(state, agent, &args).await,
         _ => false,
     };
     plain_flag(allowed)
@@ -1855,22 +1859,120 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     }
 }
 
-fn apply_agent_position(state: &SimulationState, agent: Uuid, args: &Map<String, Value>) -> bool {
-    if json_uuid(args.get("agent_uuid")) != Some(agent) {
+/// `LocalSimulationConnector.UpdateAgent(AgentPosition)`
+/// (`LocalSimulationConnector.cs` 223–240) returns true whenever this region
+/// is the destination. `IncomingUpdateChildAgent` (`Scene.cs` 4848–4881)
+/// still returns false for a missing presence or a mismatched session and
+/// does not move; the connector ignores that result. An unparseable or
+/// missing position is `Vector3.Zero` (`ChildAgentDataUpdate.cs` 165–166).
+/// `UpdateChildAgent` then runs through the seed map (`ScenePresence.cs`
+/// 5141–5168). The throttle scale at 5170–5187 stays with Q85. God data is
+/// not applied.
+async fn apply_agent_position(
+    state: &SimulationState,
+    _url_agent: Uuid,
+    args: &Map<String, Value>,
+) -> bool {
+    // `DoAgentPut` (`AgentHandlers.cs` 601–676) never reads the URL id.
+    // `IncomingUpdateChildAgent` acts on the body's `AgentID`. A missing
+    // body agent answers true and does not move.
+    let Some(agent) = json_uuid(args.get("agent_uuid")) else {
+        return true;
+    };
+    let gate = match json_uuid(args.get("session_uuid")) {
+        Some(session) => child_gate(state, agent, session),
+        None => ChildGate::Mismatch,
+    };
+    // A missing presence or a mismatched session does not move.
+    if matches!(&gate, ChildGate::Missing | ChildGate::Mismatch) {
+        return true;
+    }
+    // A root does not read the pose. A frame with no seated presence does
+    // not start a slot update either.
+    if let Some(frame) = &state.scene {
+        let seat = match frame.seated(agent) {
+            Ok(pending) => pending.wait().await.ok().flatten(),
+            Err(_) => None,
+        };
+        let Some(seat) = seat else {
+            return true;
+        };
+        if !seat.child {
+            return true;
+        }
+    } else if matches!(&gate, ChildGate::Root) {
+        return true;
+    }
+    let position = json_vec3(args.get("position")).unwrap_or([0.0; 3]);
+    let center = json_vec3(args.get("center")).unwrap_or([0.0; 3]);
+    let far = json_real(args.get("far"));
+    let seeds = agent_position_seeds(args);
+    let offset = child_offset(json_u64(args.get("region_handle")), state.region_location);
+    let shifted = add_offset(position, offset);
+    let camera = add_offset(center, offset);
+    let stored_position = if let Some(frame) = &state.scene {
+        let stored = match frame.place_child_view(
+            agent,
+            ferroan_scene::ChildViewUpdate {
+                position: shifted,
+                camera,
+                far,
+            },
+        ) {
+            Ok(pending) => pending.wait().await.ok().flatten(),
+            Err(_) => None,
+        };
+        let Some(stored) = stored else {
+            return false;
+        };
+        if !stored.applied {
+            return true;
+        }
+        stored.pose.position
+    } else {
+        shifted
+    };
+    if let ChildGate::Child(slot) = gate
+        && !slot.store_position(stored_position)
+    {
         return false;
     }
-    let Some(session) = json_uuid(args.get("session_uuid")) else {
-        return false;
-    };
-    match child_gate(state, agent, session) {
-        ChildGate::Root => true,
-        ChildGate::Child(slot) => {
-            let Some(position) = json_vec3(args.get("position")) else {
-                return false;
-            };
-            slot.store_position(position)
-        }
-        ChildGate::Missing | ChildGate::Mismatch => false,
+    if !seeds.is_empty() {
+        replace_known_seeds(state, agent, seeds);
+    }
+    true
+}
+
+/// `(source cell − this cell) × Constants.RegionSize` on X and Y.
+/// A missing or unparseable handle is cell 0, as `UInt64.TryParse` leaves it.
+fn child_offset(handle: u64, here: [u32; 2]) -> [f32; 3] {
+    let source_x = ((handle >> 40) & 0x00ff_ffff) as u32;
+    let source_y = ((handle >> 8) & 0x00ff_ffff) as u32;
+    let shift_x = (source_x as i32)
+        .wrapping_sub(here[0] as i32)
+        .wrapping_mul(256);
+    let shift_y = (source_y as i32)
+        .wrapping_sub(here[1] as i32)
+        .wrapping_mul(256);
+    [shift_x as f32, shift_y as f32, 0.0]
+}
+
+fn add_offset(position: [f32; 3], offset: [f32; 3]) -> [f32; 3] {
+    [
+        position[0] + offset[0],
+        position[1] + offset[1],
+        position[2] + offset[2],
+    ]
+}
+
+fn replace_known_seeds(state: &SimulationState, agent: Uuid, seeds: Vec<(u64, String)>) {
+    if let Some(row) = state
+        .sessions
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get_mut(&agent)
+    {
+        row.known_seeds = seeds;
     }
 }
 
@@ -1921,6 +2023,15 @@ fn json_vec3(value: Option<&Value>) -> Option<[f32; 3]> {
         return None;
     }
     Some(out)
+}
+
+/// `UInt64.TryParse(osd.AsString())`. Anything else is 0.
+fn json_u64(value: Option<&Value>) -> u64 {
+    match value {
+        Some(Value::String(text)) => text.trim().parse().unwrap_or(0),
+        Some(Value::Number(number)) => number.as_u64().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// `osd.AsReal()`: a number, or text that parses as one. Absent is 0.
@@ -2433,6 +2544,51 @@ fn child_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
             continue;
         };
         seeds.push((handle, seed.to_owned()));
+    }
+    seeds
+}
+
+/// `OSD.AsString()` for a string or a number. A bool, array, object or null
+/// is not text. `UInt64.TryParse` then decides a handle.
+fn osd_string(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// `AgentPosition.Unpack` of `children_seeds` (`ChildAgentDataUpdate.cs`
+/// 198–217). A missing or non-array value is empty. An entry that is not a
+/// map is skipped. An entry without a handle, or whose handle does not
+/// parse, is skipped and is not stored as handle 0. A number is read as
+/// `AsString` before that parse. The first handle wins. A handle with no
+/// seed, or a seed that is not a string or a number, is stored with an empty
+/// seed. An empty result does not clear known regions; the caller replaces
+/// only when this is nonempty.
+fn agent_position_seeds(args: &Map<String, Value>) -> Vec<(u64, String)> {
+    let Some(Value::Array(items)) = args.get("children_seeds") else {
+        return Vec::new();
+    };
+    let mut seeds = Vec::new();
+    for item in items {
+        let Some(pair) = item.as_object() else {
+            continue;
+        };
+        let Some(handle) = pair.get("handle").and_then(osd_string) else {
+            continue;
+        };
+        let Ok(handle) = handle.trim().parse::<u64>() else {
+            continue;
+        };
+        if seeds.iter().any(|(seen, _)| *seen == handle) {
+            continue;
+        }
+        let seed = match pair.get("seed") {
+            Some(value) => osd_string(value).unwrap_or_default(),
+            None => String::new(),
+        };
+        seeds.push((handle, seed));
     }
     seeds
 }
@@ -4204,6 +4360,7 @@ mod tests {
                 "message_type": "AgentPosition",
                 "agent_uuid": agent.to_string(),
                 "session_uuid": session.to_string(),
+                "region_handle": "1099511628032000",
                 "position": "<40, 40, 40>",
             }),
         )
@@ -5095,8 +5252,9 @@ mod tests {
         .unwrap()
     }
 
-    /// The captured neighbour child stays at the posted start, with no actor,
-    /// and a mismatched session changes neither the scene nor the circuit.
+    /// The captured neighbour child stays at the posted start, with no actor.
+    /// A mismatched session answers true and changes neither the scene nor
+    /// the circuit.
     #[tokio::test]
     async fn a_captured_view_child_stays_unclamped_and_unpromoted() {
         let trace: Value =
@@ -5154,7 +5312,7 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(wrong, "False");
+        assert_eq!(wrong, "True");
         let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
         assert_eq!(seat.pose.position, expected);
         assert_eq!(accepted.return_slot.position(), [128.0, 128.0, 30.0]);
@@ -5168,6 +5326,310 @@ mod tests {
         assert_eq!(seat.pose.position, expected);
         assert!(seat.child);
         assert!(!seat.actor);
+        task.abort();
+    }
+
+    /// `DoAgentPut` ignores the URL id. The body's `agent_uuid` is the presence
+    /// that moves. The agent named only by the URL stays where it was seated.
+    #[tokio::test]
+    async fn a_position_put_follows_the_body_agent_not_the_url() {
+        let region = Uuid::from_u128(5);
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut state =
+            SimulationState::new(&test_config("http://127.0.0.1:9", region), caps, sender);
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        state.keep_scene(Arc::clone(&frame));
+        let peer = "127.0.0.1:9".parse().unwrap();
+        let mut stay = synthetic_agent();
+        stay.agent_id = Uuid::from_u128(11);
+        stay.session_id = Uuid::from_u128(12);
+        stay.circuit_code = 11;
+        stay.caps_path = Uuid::from_u128(13).to_string();
+        stay.child = true;
+        stay.via_login = false;
+        stay.teleport_flags = 0;
+        stay.start_pos = [10.0, 20.0, 30.0];
+        state.accept(stay.clone()).unwrap();
+        let _stay_admission = receiver.recv().await.unwrap();
+        state.seat_view_child(stay.agent_id, stay.start_pos).await;
+        let mut moving = synthetic_agent();
+        moving.agent_id = Uuid::from_u128(21);
+        moving.session_id = Uuid::from_u128(22);
+        moving.circuit_code = 21;
+        moving.caps_path = Uuid::from_u128(23).to_string();
+        moving.child = true;
+        moving.via_login = false;
+        moving.teleport_flags = 0;
+        moving.start_pos = [40.0, 50.0, 60.0];
+        state.accept(moving.clone()).unwrap();
+        let _moving_admission = receiver.recv().await.unwrap();
+        state
+            .seat_view_child(moving.agent_id, moving.start_pos)
+            .await;
+
+        let answer = put_raw(
+            &state,
+            peer,
+            stay.agent_id,
+            json!({
+                "message_type": "AgentPosition",
+                "agent_uuid": moving.agent_id.to_string(),
+                "session_uuid": moving.session_id.to_string(),
+                "region_handle": "1099511628032000",
+                "position": "<1, 2, 3>",
+                "center": "<4, 5, 6>",
+                "far": 255.0,
+            }),
+        )
+        .await;
+        assert_eq!(answer, "True");
+        let stayed = frame
+            .seated(stay.agent_id)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stayed.pose.position, stay.start_pos);
+        let moved = frame
+            .seated(moving.agent_id)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.pose.position, [1.0, 2.0, 3.0]);
+        assert_eq!(moved.camera, [4.0, 5.0, 6.0]);
+        assert_eq!(moved.pose.draw_distance, 255.0);
+        assert!(moved.child);
+    }
+
+    #[test]
+    fn child_position_offset_uses_the_source_cell_and_256_metres() {
+        let home = 1_099_511_628_032_000;
+        assert_eq!(child_offset(home, [1000, 1000]), [0.0, 0.0, 0.0]);
+        assert_eq!(child_offset(home, [1001, 1000]), [-256.0, 0.0, 0.0]);
+        assert_eq!(child_offset(0, [1000, 1000]), [-256_000.0, -256_000.0, 0.0]);
+    }
+
+    /// The captured home-cell PUTs land one cell west of that handle.
+    /// Nonempty seeds replace the map. An empty, null or absent map does not.
+    /// A root does not move. A missing presence or a mismatched session
+    /// answers true and does not move. An unparseable position is zero plus
+    /// the cell offset. A hop child with no scene presence is not seated.
+    #[tokio::test]
+    async fn a_captured_child_position_shifts_into_the_neighbour() {
+        let trace: Value =
+            serde_json::from_str(include_str!("../../../fixtures/child-view/trace.json")).unwrap();
+        let fields = trace["requests"][0]["fields"].clone();
+        let puts: Vec<Value> = trace["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|request| request["fields"]["message_type"] == "AgentPosition")
+            .map(|request| request["fields"].clone())
+            .collect();
+        assert_eq!(puts.len(), 2);
+        let agent = Uuid::parse_str(fields["agent_id"].as_str().unwrap()).unwrap();
+        let region = Uuid::parse_str(fields["destination_uuid"].as_str().unwrap()).unwrap();
+        let (base, task) = presence_server(
+            presence_reply(agent),
+            Duration::ZERO,
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        let caps = CapsRegistry::new(&base).unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut state = SimulationState::new(&test_config(&base, region), caps, sender);
+        state.region_location = [1001, 1000];
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        state.keep_scene(Arc::clone(&frame));
+        let peer = "127.0.0.1:9".parse().unwrap();
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/agent/{agent}/"))
+            .body(axum::body::Body::from(fields.to_string()))
+            .unwrap();
+        let response = handle(State(state.clone()), ConnectInfo(peer), request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let accepted = receiver.recv().await.unwrap();
+        assert!(accepted.return_slot.is_view());
+        let handle = puts[0]["region_handle"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+        let offset = child_offset(handle, state.region_location);
+        assert_eq!(offset, [-256.0, 0.0, 0.0]);
+        for put in &puts {
+            let answer = put_raw(&state, peer, agent, put.clone()).await;
+            assert_eq!(answer, "True");
+            let raw = json_vec3(put.get("position")).unwrap();
+            let center = json_vec3(put.get("center")).unwrap();
+            let expected = add_offset(raw, offset);
+            let camera = add_offset(center, offset);
+            let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+            assert_eq!(seat.pose.position, expected);
+            assert_eq!(seat.camera, camera);
+            assert_eq!(seat.pose.draw_distance, 255.0);
+            assert!(seat.child);
+            assert!(!seat.actor);
+            assert_eq!(accepted.return_slot.position(), expected);
+        }
+        assert!(state.known_seeds(agent).is_empty());
+
+        let mut seeded = puts[1].clone();
+        seeded["children_seeds"] = json!([
+            {"handle": "4", "seed": "moved"},
+            {"handle": "4", "seed": "later"},
+            {"handle": "9", "seed": "other"}
+        ]);
+        assert_eq!(put_raw(&state, peer, agent, seeded).await, "True");
+        assert_eq!(
+            state.known_seeds(agent),
+            vec![(4, "moved".to_string()), (9, "other".to_string())]
+        );
+        for clear in [json!([]), Value::Null] {
+            let mut put = puts[1].clone();
+            put["children_seeds"] = clear;
+            assert_eq!(put_raw(&state, peer, agent, put).await, "True");
+            assert_eq!(
+                state.known_seeds(agent),
+                vec![(4, "moved".to_string()), (9, "other".to_string())]
+            );
+        }
+        let mut absent = puts[1].as_object().unwrap().clone();
+        absent.remove("children_seeds");
+        assert_eq!(
+            put_raw(&state, peer, agent, Value::Object(absent)).await,
+            "True"
+        );
+        assert_eq!(
+            state.known_seeds(agent),
+            vec![(4, "moved".to_string()), (9, "other".to_string())]
+        );
+        let mut no_handle = puts[1].clone();
+        no_handle["children_seeds"] = json!([{"seed": "x"}]);
+        assert_eq!(put_raw(&state, peer, agent, no_handle).await, "True");
+        assert_eq!(
+            state.known_seeds(agent),
+            vec![(4, "moved".to_string()), (9, "other".to_string())]
+        );
+        let mut bare_handle = puts[1].clone();
+        bare_handle["children_seeds"] = json!([{"handle": "4"}]);
+        assert_eq!(put_raw(&state, peer, agent, bare_handle).await, "True");
+        assert_eq!(state.known_seeds(agent), vec![(4, String::new())]);
+        // A number is `OSD.AsString()` then `UInt64.TryParse`. Nonempty, so it replaces.
+        let mut numbered = puts[1].clone();
+        numbered["children_seeds"] = json!([{"handle": 7, "seed": 15}]);
+        assert_eq!(put_raw(&state, peer, agent, numbered).await, "True");
+        assert_eq!(state.known_seeds(agent), vec![(7, "15".to_string())]);
+
+        let kept = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        let mut bad_session = puts[1].clone();
+        bad_session["session_uuid"] = json!(Uuid::from_u128(99).to_string());
+        bad_session["position"] = json!("<1, 2, 3>");
+        assert_eq!(put_raw(&state, peer, agent, bad_session).await, "True");
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, kept.pose.position);
+        assert_eq!(seat.camera, kept.camera);
+        assert_eq!(accepted.return_slot.position(), kept.pose.position);
+        let zero = add_offset([0.0; 3], offset);
+        let center = add_offset(json_vec3(puts[1].get("center")).unwrap(), offset);
+        let mut bad_position = puts[1].clone();
+        bad_position["position"] = json!("nope");
+        assert_eq!(put_raw(&state, peer, agent, bad_position).await, "True");
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, zero);
+        assert_eq!(seat.camera, center);
+        assert_eq!(seat.pose.draw_distance, 255.0);
+        assert_eq!(accepted.return_slot.position(), zero);
+        let mut missing_position = puts[1].as_object().unwrap().clone();
+        missing_position.remove("position");
+        assert_eq!(
+            put_raw(&state, peer, agent, Value::Object(missing_position)).await,
+            "True"
+        );
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, zero);
+        assert_eq!(accepted.return_slot.position(), zero);
+
+        let mut root = synthetic_agent();
+        root.agent_id = Uuid::from_u128(70);
+        root.session_id = Uuid::from_u128(71);
+        root.circuit_code = 70;
+        root.caps_path = Uuid::from_u128(72).to_string();
+        state.accept(root.clone()).unwrap();
+        let rooted = receiver.recv().await.unwrap();
+        rooted.mark_root();
+        let root_pos = [16.0, 128.0, 25.0];
+        frame
+            .arrive(root.agent_id, pose_at(root_pos), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(
+            put_raw(
+                &state,
+                peer,
+                root.agent_id,
+                json!({
+                    "message_type": "AgentPosition",
+                    "agent_uuid": root.agent_id.to_string(),
+                    "session_uuid": root.session_id.to_string(),
+                    "position": "nope",
+                }),
+            )
+            .await,
+            "True"
+        );
+        let root_seat = frame
+            .seated(root.agent_id)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(root_seat.pose.position, root_pos);
+        assert!(!root_seat.child);
+
+        let mut hop = synthetic_agent();
+        hop.agent_id = Uuid::from_u128(80);
+        hop.session_id = Uuid::from_u128(81);
+        hop.circuit_code = 80;
+        hop.caps_path = Uuid::from_u128(82).to_string();
+        hop.child = true;
+        hop.via_login = false;
+        hop.teleport_flags = 16;
+        state.accept(hop.clone()).unwrap();
+        let hopped = receiver.recv().await.unwrap();
+        assert_eq!(
+            put_raw(
+                &state,
+                peer,
+                hop.agent_id,
+                json!({
+                    "message_type": "AgentPosition",
+                    "agent_uuid": hop.agent_id.to_string(),
+                    "session_uuid": hop.session_id.to_string(),
+                    "region_handle": "1099511628032000",
+                    "position": "<40, 40, 40>",
+                }),
+            )
+            .await,
+            "True"
+        );
+        assert_eq!(hopped.return_slot.position(), [128.0, 128.0, 30.0]);
+        assert!(
+            frame
+                .seated(hop.agent_id)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+                .is_none()
+        );
         task.abort();
     }
 
