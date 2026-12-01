@@ -14,15 +14,18 @@
 
 //! Custom numeric patterns for en-US.
 //!
-//! A float is first spelled with 15 significant digits, the custom-format
-//! precision, and then rounded again with the pattern's digit `>= 5` rule.
-//! An integer uses its exact decimal digits. Zero, percent, permille and
-//! trailing commas select the section and the scale the way `NumberToStringFormat`
-//! does. The symbols are en-US: `.` `,` `%` `‰` `-` `+`.
+//! A 64-bit float is first spelled with 15 significant digits and a 32-bit
+//! float with 7, the custom-format precision for that width, and then rounded
+//! again with the pattern's digit `>= 5` rule. An integer uses its exact
+//! decimal digits. Zero, percent, permille and trailing commas select the
+//! section and the scale the way `NumberToStringFormat` does. The symbols are
+//! en-US: `.` `,` `%` `‰` `-` `+`. A pattern character outside the BMP is
+//! copied as UTF-16 units, the way `AppendUnknownChar` does.
 
 use crate::{FORMAT_OUTPUT_LIMIT, FormatError};
 
 const CUSTOM_DIGITS: u32 = 15;
+const CUSTOM_SINGLE_DIGITS: u32 = 7;
 const GROUP_SIZE: i32 = 3;
 
 struct Buffer {
@@ -64,6 +67,14 @@ pub(super) fn format_integer(value: i32, format: &str) -> Result<String, FormatE
 }
 
 pub(super) fn format_float(value: f64, format: &str) -> Result<String, FormatError> {
+    format_wide(value, format, CUSTOM_DIGITS)
+}
+
+pub(super) fn format_single(value: f32, format: &str) -> Result<String, FormatError> {
+    format_wide(f64::from(value), format, CUSTOM_SINGLE_DIGITS)
+}
+
+fn format_wide(value: f64, format: &str, precision: u32) -> Result<String, FormatError> {
     if value == 0.0 {
         return format_buffer(
             Buffer {
@@ -77,7 +88,7 @@ pub(super) fn format_float(value: f64, format: &str) -> Result<String, FormatErr
     }
     let (sig, exp2) = super::decompose(value)?;
     let exponent = super::floor_log10(sig, exp2)?;
-    let (digits, exp) = super::round_digits(sig, exp2, exponent, CUSTOM_DIGITS)?;
+    let (digits, exp) = super::round_digits(sig, exp2, exponent, precision)?;
     let mut bytes = digits.into_bytes();
     while bytes.last() == Some(&b'0') {
         bytes.pop();
@@ -396,7 +407,7 @@ fn emit(
     mut adjust: i32,
     groups: &[i32],
 ) -> Result<String, FormatError> {
-    let mut out = String::new();
+    let mut out = Vec::new();
     let mut units = 0u64;
     if number.negative && section == 0 && number.scale != 0 {
         push_char(&mut out, &mut units, '-')?;
@@ -502,9 +513,12 @@ fn emit(
         if next > u64::from(FORMAT_OUTPUT_LIMIT) {
             return Err(output_limit(next));
         }
-        out.insert(0, '-');
+        out.insert(0, u16::from(b'-'));
     }
-    Ok(out)
+    match String::from_utf16(&out) {
+        Ok(text) => Ok(text),
+        Err(_) => Err(FormatError::Internal),
+    }
 }
 
 fn matches_digit_or_dot(ch: u16) -> bool {
@@ -522,7 +536,7 @@ fn take_digit(number: &Buffer, cur: &mut usize) -> char {
 }
 
 fn push_group(
-    out: &mut String,
+    out: &mut Vec<u16>,
     units: &mut u64,
     pattern: &Pattern,
     groups: &[i32],
@@ -541,7 +555,7 @@ fn push_group(
 
 #[allow(clippy::too_many_arguments)]
 fn emit_exponent(
-    out: &mut String,
+    out: &mut Vec<u16>,
     units: &mut u64,
     format: &[u16],
     src: &mut usize,
@@ -601,7 +615,7 @@ fn emit_exponent(
 }
 
 fn push_exponent(
-    out: &mut String,
+    out: &mut Vec<u16>,
     units: &mut u64,
     letter: char,
     mut exp: i32,
@@ -628,17 +642,25 @@ fn push_exponent(
     Ok(())
 }
 
-fn push_unit(out: &mut String, units: &mut u64, unit: u16) -> Result<(), FormatError> {
-    push_char(out, units, unit_char(unit)?)
+fn push_unit(out: &mut Vec<u16>, units: &mut u64, unit: u16) -> Result<(), FormatError> {
+    let next = units.saturating_add(1);
+    if next > u64::from(FORMAT_OUTPUT_LIMIT) {
+        return Err(output_limit(next));
+    }
+    out.push(unit);
+    *units = next;
+    Ok(())
 }
 
-fn push_char(out: &mut String, units: &mut u64, ch: char) -> Result<(), FormatError> {
-    let extra = u64::try_from(ch.len_utf16()).unwrap_or(2);
+fn push_char(out: &mut Vec<u16>, units: &mut u64, ch: char) -> Result<(), FormatError> {
+    let mut encoded = [0u16; 2];
+    let piece = ch.encode_utf16(&mut encoded);
+    let extra = u64::try_from(piece.len()).unwrap_or(2);
     let next = units.saturating_add(extra);
     if next > u64::from(FORMAT_OUTPUT_LIMIT) {
         return Err(output_limit(next));
     }
-    out.push(ch);
+    out.extend_from_slice(piece);
     *units = next;
     Ok(())
 }

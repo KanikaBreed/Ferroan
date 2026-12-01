@@ -60,7 +60,7 @@ pub(crate) fn format_value<'a>(
         }
         Value::Single(value) => {
             let format = format.unwrap_or("");
-            Ok(Cow::Owned(format_f32(*value, &classify(format))?))
+            Ok(Cow::Owned(format_f32(*value, format, &classify(format))?))
         }
     }
 }
@@ -391,13 +391,13 @@ fn format_f64(value: f64, format: &str, spec: &Spec) -> Result<String, FormatErr
     }
 }
 
-fn format_f32(value: f32, spec: &Spec) -> Result<String, FormatError> {
+fn format_f32(value: f32, format: &str, spec: &Spec) -> Result<String, FormatError> {
     if !value.is_finite() {
         return Ok(non_finite_f32(value));
     }
     match spec {
         Spec::Bad => Err(bad()),
-        Spec::Custom => shortest_single(value, 'E'),
+        Spec::Custom => custom::format_single(value, format),
         Spec::Standard { letter, precision } => {
             check_precision(*precision)?;
             let exp_char = if letter.is_ascii_uppercase() {

@@ -51,5 +51,11 @@
   {"format": "{0:0.00} {1:0}", "args": [{"kind": "f64", "bits": "3FF0000000000000"}, {"kind": "i32", "value": -7}]},
   {"format": "{0:0.00}", "args": [{"kind": "f64", "bits": "BFB999999999999A"}]},
   {"format": "{0:#.#}", "args": [{"kind": "i32", "value": 1000}]},
-  {"format": "{0:0.00E+00}", "args": [{"kind": "i32", "value": 0}]}
+  {"format": "{0:0.00E+00}", "args": [{"kind": "i32", "value": 0}]},
+  {"format": "{0:0😀}", "args": [{"kind": "i32", "value": 1}]},
+  {"format": "{0:\"😀\"0}", "args": [{"kind": "i32", "value": 1}]},
+  {"format": "{0:\\😀0}", "args": [{"kind": "i32", "value": 1}]},
+  {"format": "{0:0.000000000}", "args": [{"kind": "f32", "bits": "3DCCCCCD"}]},
+  {"format": "{0:0.000000000}", "args": [{"kind": "f32", "bits": "3EAAAAAB"}]},
+  {"format": "{0:0.00}", "args": [{"kind": "f32", "bits": "3DCCCCCD"}]}
 ]

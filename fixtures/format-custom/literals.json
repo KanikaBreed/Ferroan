@@ -586,6 +586,72 @@
       ],
       "ok": true,
       "rendered": "0.00E\u002B00"
+    },
+    {
+      "format": "{0:0\uD83D\uDE00}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 1
+        }
+      ],
+      "ok": true,
+      "rendered": "1\uD83D\uDE00"
+    },
+    {
+      "format": "{0:\u0022\uD83D\uDE00\u00220}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 1
+        }
+      ],
+      "ok": true,
+      "rendered": "\uD83D\uDE001"
+    },
+    {
+      "format": "{0:\\\uD83D\uDE000}",
+      "args": [
+        {
+          "kind": "i32",
+          "value": 1
+        }
+      ],
+      "ok": true,
+      "rendered": "\uD83D\uDE001"
+    },
+    {
+      "format": "{0:0.000000000}",
+      "args": [
+        {
+          "kind": "f32",
+          "bits": "3DCCCCCD"
+        }
+      ],
+      "ok": true,
+      "rendered": "0.100000000"
+    },
+    {
+      "format": "{0:0.000000000}",
+      "args": [
+        {
+          "kind": "f32",
+          "bits": "3EAAAAAB"
+        }
+      ],
+      "ok": true,
+      "rendered": "0.333333300"
+    },
+    {
+      "format": "{0:0.00}",
+      "args": [
+        {
+          "kind": "f32",
+          "bits": "3DCCCCCD"
+        }
+      ],
+      "ok": true,
+      "rendered": "0.10"
     }
   ]
 }
