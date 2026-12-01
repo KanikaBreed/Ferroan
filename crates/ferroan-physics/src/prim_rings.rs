@@ -1690,7 +1690,7 @@ mod tests {
             .join("../../fixtures/jolt-file/hollow/extrude.txt");
         let text = std::fs::read_to_string(&path).expect("hollow fixture");
         let cases = parse_hollow(&text);
-        assert_eq!(cases.len(), 4);
+        assert_eq!(cases.len(), 5);
         let box_hollow = match_hollow(&cases[0], PATH_STRAIGHT, 1, 100, 100, 0, "flip v1 with v3");
         let cut_hollow = match_hollow(
             &cases[1],
@@ -1703,11 +1703,14 @@ mod tests {
         );
         let square_hole =
             match_hollow(&cases[2], PATH_STRAIGHT, 32, 100, 100, 0, "flip v1 with v3");
-        let torus_hollow = match_hollow(&cases[3], PATH_CURVE1, 0, 100, 150, 0, "none");
+        let round_hole = match_hollow(&cases[3], PATH_STRAIGHT, 17, 100, 100, 0, "flip v1 with v3");
+        let torus_hollow = match_hollow(&cases[4], PATH_CURVE1, 0, 100, 150, 0, "none");
         assert_eq!(box_hollow.case_name, "box-hollow");
         assert_eq!(cut_hollow.case_name, "box-cut-hollow");
         assert_eq!(square_hole.case_name, "circle-square-hollow");
+        assert_eq!(round_hole.case_name, "square-circle-hollow");
         assert_eq!(torus_hollow.case_name, "torus-hollow");
+        assert!(round_hole.rings.outer_vertex_count < round_hole.rings.hollow_vertex_count);
         assert_eq!(box_hollow.rings.layer_count, 2);
         assert_eq!(cut_hollow.rings.layer_count, 2);
         assert_eq!(square_hole.rings.layer_count, 2);
@@ -1842,12 +1845,13 @@ mod tests {
         assert_eq!(lines.next(), Some("path mixed"));
         assert_eq!(lines.next(), Some("winding v1 v2 v3"));
         assert_eq!(lines.next(), Some("bottom_cap per-case"));
-        assert_eq!(lines.next(), Some("cases 4"));
+        assert_eq!(lines.next(), Some("cases 5"));
         let mut cases = Vec::new();
         for name in [
             "box-hollow",
             "box-cut-hollow",
             "circle-square-hollow",
+            "square-circle-hollow",
             "torus-hollow",
         ] {
             let expected = format!("case {name}");

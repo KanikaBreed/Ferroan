@@ -15,7 +15,7 @@
 //! profile-ring compile; `rings` replays that fixture. `straight` is the
 //! uncut box, prism and cylinder. `circular` is the torus, the tube and the
 //! sphere. `hollow` is the hollow box, the cut hollow box, the circle with a
-//! square hole, and the hollow torus. It names the crossing
+//! square hole, the square with a circular hole, and the hollow torus. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
 //! `vehicle_params` replays that fixture. It names the console compile;
 //! `console_cmds` replays that fixture. It names the physics-enabled
@@ -168,6 +168,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(hollow.contains("case box-hollow\n"));
     assert!(hollow.contains("case box-cut-hollow\n"));
     assert!(hollow.contains("case circle-square-hollow\n"));
+    assert!(hollow.contains("case square-circle-hollow\n"));
     assert!(hollow.contains("case torus-hollow\n"));
     assert!(hollow.contains("path mixed\n"));
     assert!(hollow.contains("bottom_cap per-case\n"));

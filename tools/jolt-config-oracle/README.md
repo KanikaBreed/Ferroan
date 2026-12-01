@@ -19,7 +19,7 @@ circle on a straight path, including that circle at high detail, and writes `fix
 It calls the same method for a torus, a square tube on that hole and
 `CreateSphere`, including that torus at high detail, and writes `fixtures/jolt-file/circular`.
 It calls the same method for a hollow box, that box with `ProfileBegin` 9375,
-a circle with a square hole, and that torus with `ProfileHollow` 27500, and
+a circle with a square hole, a square with a circular hole, and that torus with `ProfileHollow` 27500, and
 writes `fixtures/jolt-file/hollow`.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and

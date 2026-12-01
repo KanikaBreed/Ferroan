@@ -436,10 +436,11 @@ static class RingsOracle
         text.Append("path mixed\n");
         text.Append("winding v1 v2 v3\n");
         text.Append("bottom_cap per-case\n");
-        text.Append("cases 4\n");
+        text.Append("cases 5\n");
         AppendHollow(text, "box-hollow", HollowBox(), false, 100, 100);
         AppendHollow(text, "box-cut-hollow", HollowCutBox(), false, 100, 100);
         AppendHollow(text, "circle-square-hollow", HollowCircleSquare(), false, 100, 100);
+        AppendHollow(text, "square-circle-hollow", HollowSquareCircle(), false, 100, 100);
         AppendHollow(text, "torus-hollow", HollowTorus(), true, 100, 150);
         return text.ToString();
     }
@@ -469,6 +470,16 @@ static class RingsOracle
         PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
         shape.ProfileShape = ProfileShape.Circle;
         shape.HollowShape = HollowShape.Square;
+        shape.ProfileHollow = HollowAmount;
+        return shape;
+    }
+
+    /// <summary>A square with a circular hole. The inner ring has more vertices.</summary>
+    static PrimitiveBaseShape HollowSquareCircle()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileShape = ProfileShape.Square;
+        shape.HollowShape = HollowShape.Circle;
         shape.ProfileHollow = HollowAmount;
         return shape;
     }
