@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+using System.Security.Cryptography;
+using System.Text;
+using OpenSim.Region.CoreModules.World.Terrain.FileLoaders;
+
+const string Pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+const int Bytes = 75_759_615;
+
+if (args.Length != 4 || (args[0] != "generate" && args[0] != "verify") || args[2] != "--revision")
+{
+    Console.Error.WriteLine("usage: TerrainMemberOracle generate|verify <directory> --revision <sha>");
+    return 2;
+}
+
+string action = args[0];
+string directory = args[1];
+string revision = args[3];
+if (revision != Pin)
+{
+    Console.Error.WriteLine($"revision {revision} is not {Pin}");
+    return 2;
+}
+
+var buffer = new byte[Bytes];
+var raw = new RAW32();
+int edge;
+using (var input = new MemoryStream(buffer, writable: false))
+{
+    var channel = raw.LoadStream(input);
+    edge = channel.Width;
+    if (channel.Height != edge)
+    {
+        Console.Error.WriteLine($"LoadStream edge {edge} by {channel.Height}");
+        return 1;
+    }
+}
+
+string cases = $"pin {revision}\nbytes {Bytes}\nedge {edge}\n";
+byte[] encoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(cases);
+string digest = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
+Directory.CreateDirectory(directory);
+string casesPath = Path.Combine(directory, "cases.txt");
+string digestPath = Path.Combine(directory, "digest.txt");
+
+if (action == "verify")
+{
+    if (!File.Exists(casesPath) || !File.Exists(digestPath))
+    {
+        Console.Error.WriteLine("terrain member fixture is missing");
+        return 1;
+    }
+    byte[] stored = File.ReadAllBytes(casesPath);
+    string storedDigest = File.ReadAllText(digestPath).Trim();
+    if (!stored.AsSpan().SequenceEqual(encoded) || storedDigest != digest)
+    {
+        Console.Error.WriteLine($"terrain member fixture differs: edge {edge} {digest}");
+        return 1;
+    }
+}
+else
+{
+    File.WriteAllBytes(casesPath, encoded);
+    File.WriteAllText(digestPath, digest + "\n", new UTF8Encoding(false));
+}
+
+Console.WriteLine($"terrain member: edge {edge} {digest}");
+return 0;

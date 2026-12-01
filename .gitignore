@@ -33,3 +33,5 @@ tools/format-oracle/bin/
 tools/format-oracle/obj/
 tools/load-oar-options-oracle/bin/
 tools/load-oar-options-oracle/obj/
+tools/terrain-member-oracle/bin/
+tools/terrain-member-oracle/obj/

@@ -50,6 +50,7 @@ pub const OAR_PATH_BYTES: &str = "oar.path-bytes";
 pub const OAR_CONTROL_BYTES: &str = "oar.control-bytes";
 pub const OAR_OBJECT_BYTES: &str = "oar.object-bytes";
 pub const OAR_TERRAIN_BYTES: &str = "oar.terrain-bytes";
+pub const OAR_TERRAIN_MEMBER: &str = "oar.terrain-member";
 pub const OAR_SETTINGS_BYTES: &str = "oar.settings-bytes";
 pub const OAR_LANDDATA_BYTES: &str = "oar.landdata-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";

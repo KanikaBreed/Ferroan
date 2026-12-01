@@ -95,6 +95,7 @@ jobs:
           cargo xtask oar-parcels verify
           cargo xtask raw32 verify
           cargo xtask load-oar-options verify
+          cargo xtask terrain-member verify
       - name: Run the live harness
         run: |
           set -euo pipefail
