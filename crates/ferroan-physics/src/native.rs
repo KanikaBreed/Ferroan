@@ -19,9 +19,9 @@
 //! `PhysicsSystem` from three layer tables (`JoltPhysicsBackend.cs`). Precision
 //! here is the same single-precision native: the `double-precision` feature is
 //! not enabled. [`PhysicsSystem`] is the smallest system joltc can create.
-//! [`RegionScene`] is the harness drop: the region layer matrix, one padded
-//! heightfield, one dynamic box, and `Update2` in the `Simulate` /
-//! `SimulateSubsteps` order.
+//! [`RegionScene`] is the harness drop and the harness rays: the region layer
+//! matrix, one padded heightfield, the analytic prims, `Update2`, `RayCast`
+//! and `RayCastAll`.
 
 // The region helpers are `unsafe fn` because every statement in them is a
 // native call. Each call site that enters them is one `unsafe` block whose
@@ -34,42 +34,49 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 
 use oxijolt_sys::{
-    JPH_Activation_DontActivate, JPH_Body, JPH_Body_GetFriction, JPH_Body_GetMotionProperties,
-    JPH_Body_GetPointVelocity, JPH_Body_GetRestitution, JPH_Body_IsDynamic,
-    JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
-    JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
+    JPH_Activation_DontActivate, JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction,
+    JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity, JPH_Body_GetRestitution,
+    JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic, JPH_BodyCreationSettings_Create3,
+    JPH_BodyCreationSettings_Destroy, JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
     JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetFriction,
     JPH_BodyCreationSettings_SetGravityFactor, JPH_BodyCreationSettings_SetLinearDamping,
     JPH_BodyCreationSettings_SetMassPropertiesOverride,
     JPH_BodyCreationSettings_SetMaxAngularVelocity, JPH_BodyCreationSettings_SetMaxLinearVelocity,
     JPH_BodyCreationSettings_SetOverrideMassProperties, JPH_BodyCreationSettings_SetRestitution,
-    JPH_BodyID, JPH_BodyInterface, JPH_BodyInterface_ActivateBody,
-    JPH_BodyInterface_CreateAndAddBody, JPH_BodyInterface_GetAngularVelocity,
-    JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetPosition,
-    JPH_BodyInterface_GetRotation, JPH_BodyInterface_IsActive,
-    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetMotionQuality,
-    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
-    JPH_BroadPhaseLayerInterfaceTable_Create,
-    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_ContactListener,
-    JPH_ContactListener_Create, JPH_ContactListener_Destroy, JPH_ContactListener_Procs,
-    JPH_ContactListener_SetProcs, JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
+    JPH_BodyCreationSettings_SetUserData, JPH_BodyID, JPH_BodyInterface,
+    JPH_BodyInterface_ActivateBody, JPH_BodyInterface_CreateAndAddBody,
+    JPH_BodyInterface_GetAngularVelocity, JPH_BodyInterface_GetLinearVelocity,
+    JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetUserData,
+    JPH_BodyInterface_IsActive, JPH_BodyInterface_RemoveAndDestroyBody,
+    JPH_BodyInterface_SetMotionQuality, JPH_BodyLockInterface_LockRead,
+    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
+    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
+    JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
+    JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
+    JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
-    JPH_ContactSettings, JPH_HeightFieldShapeSettings_Create,
-    JPH_HeightFieldShapeSettings_CreateShape, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
-    JPH_JobSystemThreadPool_Create, JPH_MassProperties, JPH_Mat4,
-    JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic,
-    JPH_MotionType_Static, JPH_ObjectLayer, JPH_ObjectLayerPairFilter_Destroy,
-    JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
-    JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
-    JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsSystem,
-    JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy, JPH_PhysicsSystem_GetBodyInterface,
-    JPH_PhysicsSystem_GetPhysicsSettings, JPH_PhysicsSystem_SetContactListener,
-    JPH_PhysicsSystem_SetGravity, JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2,
-    JPH_PhysicsSystemSettings, JPH_Quat, JPH_RotatedTranslatedShapeSettings_Create2,
+    JPH_ContactSettings, JPH_CylinderShapeSettings_Create, JPH_CylinderShapeSettings_CreateShape,
+    JPH_HeightFieldShapeSettings_Create, JPH_HeightFieldShapeSettings_CreateShape, JPH_Init,
+    JPH_JobSystem, JPH_JobSystem_Destroy, JPH_JobSystemThreadPool_Create, JPH_MassProperties,
+    JPH_Mat4, JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete,
+    JPH_MotionType_Dynamic, JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay,
+    JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer, JPH_ObjectLayerFilter_Create,
+    JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs,
+    JPH_ObjectLayerPairFilter_Destroy, JPH_ObjectLayerPairFilterTable_Create,
+    JPH_ObjectLayerPairFilterTable_EnableCollision, JPH_ObjectVsBroadPhaseLayerFilter_Destroy,
+    JPH_ObjectVsBroadPhaseLayerFilterTable_Create, JPH_OverrideMassProperties_CalculateInertia,
+    JPH_PhysicsSettings, JPH_PhysicsSystem, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
+    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_GetBodyLockInterface,
+    JPH_PhysicsSystem_GetNarrowPhaseQuery, JPH_PhysicsSystem_GetPhysicsSettings,
+    JPH_PhysicsSystem_SetContactListener, JPH_PhysicsSystem_SetGravity,
+    JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2, JPH_PhysicsSystemSettings,
+    JPH_Quat, JPH_RayCastResult, JPH_RayCastSettings, JPH_RotatedTranslatedShapeSettings_Create2,
     JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
-    JPH_Shape_GetVolume, JPH_ShapeSettings_Destroy, JPH_TempAllocator, JPH_TempAllocator_Create,
-    JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
+    JPH_Shape_GetVolume, JPH_ShapeSettings_Destroy, JPH_SphereShape_Create, JPH_TempAllocator,
+    JPH_TempAllocator_Create, JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4,
+    JobSystemThreadPoolConfig,
 };
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
@@ -336,6 +343,20 @@ const DENSITY_SCALE: f32 = 0.01;
 const SIM_DENSITY: f32 = 1000.0;
 const MIN_DYNAMIC_MASS: f32 = 1.0e-3;
 const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
+/// `QueryFilter` (`IPhysicsBackend.cs`). `Default` is the analytic cast's mask.
+const QUERY_TERRAIN: u32 = 1 << 0;
+const QUERY_STATIC: u32 = 1 << 1;
+const QUERY_DYNAMIC: u32 = 1 << 2;
+const QUERY_AVATAR: u32 = 1 << 3;
+const QUERY_SENSOR: u32 = 1 << 4;
+const QUERY_DEFAULT: u32 = QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR;
+/// `CoincidentEpsilonSq`. Same body and this distance squared collapse to one hit.
+const COINCIDENT_EPSILON_SQ: f32 = 1.0e-6;
+/// A shorter direction, or a non-positive distance, is no hit.
+const MIN_RAY_DIRECTION: f32 = 1.0e-12;
+/// The all-hit collector stops here. The caller's slice is the output bound.
+/// `RayCastMaxHits` is a later row; this stack is not a catalog limit.
+const RAY_COLLECT_CAP: usize = 256;
 const MIN_VELOCITY_FOR_RESTITUTION: f32 = 1.0;
 #[cfg(test)]
 const HEARTBEAT_HZ: f64 = 11.0;
@@ -346,6 +367,24 @@ struct HeldBody {
     id: JPH_BodyID,
     dynamic: bool,
     activated: bool,
+}
+
+/// One narrow-phase hit. `user_data` is the body user data. These shapes are
+/// not compounds, so that is the consumer id.
+#[derive(Clone, Copy, Debug)]
+struct SceneRayHit {
+    user_data: u64,
+    point: [f32; 3],
+    normal: [f32; 3],
+    distance: f32,
+}
+
+/// Box, sphere, or cylinder, the three analytic prims `CookPrimShape` builds
+/// before a hull or a mesh.
+enum AnalyticKind {
+    Box,
+    Sphere,
+    Cylinder,
 }
 
 /// One pose the body interface returns after a heartbeat.
@@ -696,6 +735,162 @@ impl RegionScene {
         }
         Ok(out)
     }
+
+    /// `RayCast`. A non-finite input, a tiny direction, or a non-positive
+    /// distance is no hit. The direction stored for Jolt has length
+    /// `max_distance`.
+    fn ray_cast(
+        &mut self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        filter: u32,
+    ) -> Result<Option<SceneRayHit>, NativeError> {
+        let Some(ray_dir) = ray_direction(origin, direction, max_distance) else {
+            self.note(format!(
+                "RayCast rejected origin={} dir={} max={:08X} filter={filter:08X}",
+                fmt3(origin),
+                fmt3(direction),
+                max_distance.to_bits()
+            ));
+            return Ok(None);
+        };
+        self.note(format!(
+            "RayCast origin={} dir={} ray_dir={} max={:08X} filter={filter:08X}",
+            fmt3(origin),
+            fmt3(direction),
+            fmt_vec(ray_dir),
+            max_distance.to_bits(),
+        ));
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the filter object is created for this call and destroyed
+        // before the function returns. The query pointer belongs to `system`.
+        // Lifetime: `ShouldCollide` runs only inside `CastRay`, and the filter
+        // bits stay on this stack until the filter is destroyed.
+        // Threading: the physics thread holds `system_lock` across the cast
+        // and the normal read. The callback does not take that lock.
+        // Bounds: one result struct. The normal read locks that one body.
+        let hit = unsafe {
+            cast_closest(
+                self.system,
+                self.bodies,
+                origin,
+                ray_dir,
+                max_distance,
+                filter,
+            )?
+        };
+        match &hit {
+            Some(hit) => self.note(format!("RayCast hit {}", fmt_hit(hit))),
+            None => self.note("RayCast miss"),
+        }
+        Ok(hit)
+    }
+
+    /// `RayCastAll`. Settings are `new RayCastSettings()`: ignore back faces,
+    /// and a convex shape is solid. Coincident hits on one body collapse.
+    fn ray_cast_all(
+        &mut self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        filter: u32,
+        hits: &mut [SceneRayHit],
+    ) -> Result<usize, NativeError> {
+        let Some(ray_dir) = ray_direction(origin, direction, max_distance) else {
+            self.note(format!(
+                "RayCastAll rejected origin={} dir={} max={:08X} filter={filter:08X}",
+                fmt3(origin),
+                fmt3(direction),
+                max_distance.to_bits()
+            ));
+            return Ok(0);
+        };
+        self.note(format!(
+            "RayCastAll origin={} dir={} ray_dir={} max={:08X} filter={filter:08X} cap={}",
+            fmt3(origin),
+            fmt3(direction),
+            fmt_vec(ray_dir),
+            max_distance.to_bits(),
+            hits.len()
+        ));
+        let _guard = system_lock();
+        // SAFETY: same ownership, lifetime, threading and bounds as `ray_cast`.
+        // The collector writes at most [`RAY_COLLECT_CAP`] results into a
+        // stack array, then this call copies the kept hits into `hits`.
+        let n = unsafe {
+            cast_all(
+                self.system,
+                self.bodies,
+                origin,
+                ray_dir,
+                max_distance,
+                filter,
+                hits,
+            )?
+        };
+        self.note(format!("RayCastAll hits={n}"));
+        Ok(n)
+    }
+
+    /// One static analytic prim. The cylinder's body rotation is the quarter
+    /// turn about X that sends Jolt's Y axis to Z. User data is the local id.
+    fn add_analytic_static(
+        &mut self,
+        kind: AnalyticKind,
+        size: [f32; 3],
+        position: [f32; 3],
+        user_data: u64,
+    ) -> Result<(), NativeError> {
+        if self.more_bodies.len() >= 8 {
+            return Err(NativeError::Bounds);
+        }
+        if !size.iter().all(|v| v.is_finite()) || !position.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the cooked shape is stored in `more_shapes` and destroyed
+        // in `Drop`. The body id is stored in `more_bodies` and removed first.
+        // Lifetime: both live until `Drop`. The cylinder settings object is
+        // destroyed in `cook_cylinder` before this returns.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: at most eight extra bodies. Half extents are half the finite
+        // size. The convex radius is the clamped `CreateBoxShape` /
+        // `CreateCylinderShape` value.
+        let id = unsafe {
+            let (shape, rotation) = cook_analytic(kind, size)?;
+            self.more_shapes.push(shape);
+            add_posed_static(
+                self.bodies,
+                shape,
+                &PosedStatic {
+                    position: JPH_Vec3 {
+                        x: position[0],
+                        y: position[1],
+                        z: position[2],
+                    },
+                    rotation,
+                    friction: BOX_FRICTION,
+                    restitution: BOX_RESTITUTION,
+                    layer: LAYER_STATIC,
+                    user_data,
+                },
+            )?
+        };
+        self.more_bodies.push(HeldBody {
+            id,
+            dynamic: false,
+            activated: false,
+        });
+        self.note(format!(
+            "CreateBody static user={user_data:X} pos={} size={}",
+            fmt3(position),
+            fmt3(size)
+        ));
+        Ok(())
+    }
 }
 
 impl Drop for RegionScene {
@@ -970,6 +1165,15 @@ unsafe fn cook_heightfield(
     Ok((wrapper.cast(), inner.cast()))
 }
 
+struct PosedStatic {
+    position: JPH_Vec3,
+    rotation: JPH_Quat,
+    friction: f32,
+    restitution: f32,
+    layer: JPH_ObjectLayer,
+    user_data: u64,
+}
+
 unsafe fn add_static_body(
     bodies: *mut JPH_BodyInterface,
     shape: *mut JPH_Shape,
@@ -978,14 +1182,38 @@ unsafe fn add_static_body(
     restitution: f32,
     layer: JPH_ObjectLayer,
 ) -> Result<JPH_BodyID, NativeError> {
-    let rotation = identity_quat();
-    let settings =
-        JPH_BodyCreationSettings_Create3(shape, &position, &rotation, JPH_MotionType_Static, layer);
+    add_posed_static(
+        bodies,
+        shape,
+        &PosedStatic {
+            position,
+            rotation: identity_quat(),
+            friction,
+            restitution,
+            layer,
+            user_data: 0,
+        },
+    )
+}
+
+unsafe fn add_posed_static(
+    bodies: *mut JPH_BodyInterface,
+    shape: *mut JPH_Shape,
+    pose: &PosedStatic,
+) -> Result<JPH_BodyID, NativeError> {
+    let settings = JPH_BodyCreationSettings_Create3(
+        shape,
+        &pose.position,
+        &pose.rotation,
+        JPH_MotionType_Static,
+        pose.layer,
+    );
     if settings.is_null() {
         return Err(NativeError::Body);
     }
-    JPH_BodyCreationSettings_SetFriction(settings, friction);
-    JPH_BodyCreationSettings_SetRestitution(settings, restitution);
+    JPH_BodyCreationSettings_SetFriction(settings, pose.friction);
+    JPH_BodyCreationSettings_SetRestitution(settings, pose.restitution);
+    JPH_BodyCreationSettings_SetUserData(settings, pose.user_data);
     let id = JPH_BodyInterface_CreateAndAddBody(bodies, settings, JPH_Activation_DontActivate);
     JPH_BodyCreationSettings_Destroy(settings);
     if id == BODY_ID_INVALID {
@@ -993,6 +1221,380 @@ unsafe fn add_static_body(
     } else {
         Ok(id)
     }
+}
+
+/// `CreateSphereShape` and `CreateCylinderShape`, plus the box already used
+/// by the drop. The cylinder keeps its convex radius.
+unsafe fn cook_analytic(
+    kind: AnalyticKind,
+    size: [f32; 3],
+) -> Result<(*mut JPH_Shape, JPH_Quat), NativeError> {
+    let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
+    match kind {
+        AnalyticKind::Box => {
+            let half_v = JPH_Vec3 {
+                x: half[0],
+                y: half[1],
+                z: half[2],
+            };
+            let shape = JPH_BoxShape_Create(&half_v, convex_radius(half_v));
+            if shape.is_null() {
+                return Err(NativeError::Cook);
+            }
+            Ok((shape.cast(), identity_quat()))
+        }
+        AnalyticKind::Sphere => {
+            let shape = JPH_SphereShape_Create(half[0].max(0.001));
+            if shape.is_null() {
+                return Err(NativeError::Cook);
+            }
+            Ok((shape.cast(), identity_quat()))
+        }
+        AnalyticKind::Cylinder => {
+            let shape = cook_cylinder(half[2].max(0.001), half[0].max(0.001))?;
+            Ok((shape, quarter_turn_x()))
+        }
+    }
+}
+
+unsafe fn cook_cylinder(half_height: f32, radius: f32) -> Result<*mut JPH_Shape, NativeError> {
+    let convex = 0.0_f32.max(DEFAULT_CONVEX_RADIUS.min(radius.min(half_height) * 0.1));
+    let settings = JPH_CylinderShapeSettings_Create(half_height, radius, convex);
+    if settings.is_null() {
+        return Err(NativeError::Cook);
+    }
+    let shape = JPH_CylinderShapeSettings_CreateShape(settings);
+    JPH_ShapeSettings_Destroy(settings.cast());
+    if shape.is_null() {
+        return Err(NativeError::Cook);
+    }
+    Ok(shape.cast())
+}
+
+fn ray_direction(origin: [f32; 3], direction: [f32; 3], max_distance: f32) -> Option<JPH_Vec3> {
+    if !origin.iter().all(|v| v.is_finite())
+        || !direction.iter().all(|v| v.is_finite())
+        || !max_distance.is_finite()
+    {
+        return None;
+    }
+    let len =
+        (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2])
+            .sqrt();
+    if len < MIN_RAY_DIRECTION || max_distance <= 0.0 {
+        return None;
+    }
+    let scale = max_distance / len;
+    Some(JPH_Vec3 {
+        x: direction[0] * scale,
+        y: direction[1] * scale,
+        z: direction[2] * scale,
+    })
+}
+
+/// Debris and parked are excluded for every mask, including one that names
+/// every `QueryFilter` bit. A missing bit excludes that layer.
+fn query_filter_allows(filter: u32, layer: u32) -> bool {
+    match layer {
+        LAYER_TERRAIN => filter & QUERY_TERRAIN != 0,
+        LAYER_STATIC | LAYER_MOVING_STATIC => filter & QUERY_STATIC != 0,
+        LAYER_DYNAMIC => filter & QUERY_DYNAMIC != 0,
+        LAYER_AVATAR | LAYER_AVATAR_QUERY => filter & QUERY_AVATAR != 0,
+        LAYER_SENSOR | LAYER_PHANTOM => filter & QUERY_SENSOR != 0,
+        _ => false,
+    }
+}
+
+fn install_query_procs() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        // SAFETY:
+        // Ownership: `QUERY_PROCS` is a process static. `SetProcs` copies the
+        // function pointer into joltc.
+        // Lifetime: the static outlives every filter.
+        // Threading: `Once` runs this once, before a filter is created.
+        // Bounds: the table has one slot.
+        unsafe {
+            JPH_ObjectLayerFilter_SetProcs(&QUERY_PROCS);
+        }
+    });
+}
+
+static QUERY_PROCS: JPH_ObjectLayerFilter_Procs = JPH_ObjectLayerFilter_Procs {
+    ShouldCollide: Some(query_should_collide),
+};
+
+unsafe extern "C" fn query_should_collide(user_data: *mut c_void, layer: u32) -> bool {
+    if user_data.is_null() {
+        return false;
+    }
+    // SAFETY:
+    // Ownership: `user_data` is the caller's stack `u32` of filter bits.
+    // Lifetime: `CastRay` calls this before that frame returns, and the
+    // filter is destroyed before the bits go out of scope.
+    // Threading: the callback runs on the physics thread inside the cast.
+    // It does not take `system_lock`.
+    // Bounds: one `u32` read. An unknown layer is refused.
+    unsafe { query_filter_allows(*user_data.cast::<u32>(), layer) }
+}
+
+struct RayBucket {
+    hits: [JPH_RayCastResult; RAY_COLLECT_CAP],
+    count: usize,
+}
+
+unsafe extern "C" fn on_ray_all(context: *mut c_void, result: *const JPH_RayCastResult) {
+    if context.is_null() || result.is_null() {
+        return;
+    }
+    // SAFETY:
+    // Ownership: `context` is the `RayBucket` on the caller's stack.
+    // Lifetime: `CastRay3` calls this before that frame returns.
+    // Threading: the callback runs on the physics thread inside the cast.
+    // It does not take `system_lock` and it does not allocate.
+    // Bounds: the write stops at the array length.
+    unsafe {
+        let bucket = &mut *context.cast::<RayBucket>();
+        if bucket.count >= bucket.hits.len() {
+            return;
+        }
+        bucket.hits[bucket.count] = *result;
+        bucket.count += 1;
+    }
+}
+
+unsafe fn cast_closest(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    origin: [f32; 3],
+    ray_dir: JPH_Vec3,
+    max_distance: f32,
+    filter: u32,
+) -> Result<Option<SceneRayHit>, NativeError> {
+    let mut bits = filter;
+    let object_filter = open_query_filter(&mut bits)?;
+    let query = JPH_PhysicsSystem_GetNarrowPhaseQuery(system);
+    if query.is_null() {
+        JPH_ObjectLayerFilter_Destroy(object_filter);
+        return Err(NativeError::System);
+    }
+    let origin_v = JPH_Vec3 {
+        x: origin[0],
+        y: origin[1],
+        z: origin[2],
+    };
+    let mut result = JPH_RayCastResult {
+        bodyID: BODY_ID_INVALID,
+        fraction: 0.0,
+        subShapeID2: 0,
+    };
+    let found = JPH_NarrowPhaseQuery_CastRay(
+        query,
+        &origin_v,
+        &ray_dir,
+        &mut result,
+        std::ptr::null(),
+        object_filter,
+        std::ptr::null(),
+    );
+    let hit = if found {
+        Some(fill_hit(
+            system,
+            bodies,
+            origin_v,
+            ray_dir,
+            max_distance,
+            &result,
+        ))
+    } else {
+        None
+    };
+    JPH_ObjectLayerFilter_Destroy(object_filter);
+    Ok(hit)
+}
+
+unsafe fn cast_all(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    origin: [f32; 3],
+    ray_dir: JPH_Vec3,
+    max_distance: f32,
+    filter: u32,
+    out: &mut [SceneRayHit],
+) -> Result<usize, NativeError> {
+    let mut bits = filter;
+    let object_filter = open_query_filter(&mut bits)?;
+    let query = JPH_PhysicsSystem_GetNarrowPhaseQuery(system);
+    if query.is_null() {
+        JPH_ObjectLayerFilter_Destroy(object_filter);
+        return Err(NativeError::System);
+    }
+    let origin_v = JPH_Vec3 {
+        x: origin[0],
+        y: origin[1],
+        z: origin[2],
+    };
+    let settings = JPH_RayCastSettings {
+        backFaceModeTriangles: JPH_BackFaceMode_IgnoreBackFaces,
+        backFaceModeConvex: JPH_BackFaceMode_IgnoreBackFaces,
+        treatConvexAsSolid: true,
+    };
+    let mut bucket = RayBucket {
+        hits: [JPH_RayCastResult {
+            bodyID: BODY_ID_INVALID,
+            fraction: 0.0,
+            subShapeID2: 0,
+        }; RAY_COLLECT_CAP],
+        count: 0,
+    };
+    JPH_NarrowPhaseQuery_CastRay3(
+        query,
+        &origin_v,
+        &ray_dir,
+        &settings,
+        JPH_CollisionCollectorType_AllHitSorted,
+        Some(on_ray_all),
+        (&mut bucket as *mut RayBucket).cast(),
+        std::ptr::null(),
+        object_filter,
+        std::ptr::null(),
+        std::ptr::null(),
+    );
+    JPH_ObjectLayerFilter_Destroy(object_filter);
+    Ok(collapse_hits(
+        system,
+        bodies,
+        origin_v,
+        ray_dir,
+        max_distance,
+        &bucket.hits[..bucket.count],
+        out,
+    ))
+}
+
+unsafe fn open_query_filter(
+    bits: *mut u32,
+) -> Result<*mut oxijolt_sys::JPH_ObjectLayerFilter, NativeError> {
+    install_query_procs();
+    let filter = JPH_ObjectLayerFilter_Create(bits.cast());
+    if filter.is_null() {
+        Err(NativeError::System)
+    } else {
+        Ok(filter)
+    }
+}
+
+unsafe fn collapse_hits(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    origin: JPH_Vec3,
+    ray_dir: JPH_Vec3,
+    max_distance: f32,
+    raw: &[JPH_RayCastResult],
+    out: &mut [SceneRayHit],
+) -> usize {
+    let mut n = 0;
+    let mut prev_body = 0_u32;
+    let mut prev_point = [0.0_f32; 3];
+    let mut have_prev = false;
+    for result in raw {
+        if n >= out.len() {
+            break;
+        }
+        let point = [
+            origin.x + ray_dir.x * result.fraction,
+            origin.y + ray_dir.y * result.fraction,
+            origin.z + ray_dir.z * result.fraction,
+        ];
+        if have_prev && result.bodyID == prev_body {
+            let dx = point[0] - prev_point[0];
+            let dy = point[1] - prev_point[1];
+            let dz = point[2] - prev_point[2];
+            if dx * dx + dy * dy + dz * dz < COINCIDENT_EPSILON_SQ {
+                continue;
+            }
+        }
+        out[n] = fill_hit(system, bodies, origin, ray_dir, max_distance, result);
+        prev_body = result.bodyID;
+        prev_point = point;
+        have_prev = true;
+        n += 1;
+    }
+    n
+}
+
+unsafe fn fill_hit(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    origin: JPH_Vec3,
+    ray_dir: JPH_Vec3,
+    max_distance: f32,
+    result: &JPH_RayCastResult,
+) -> SceneRayHit {
+    let point = JPH_Vec3 {
+        x: origin.x + ray_dir.x * result.fraction,
+        y: origin.y + ray_dir.y * result.fraction,
+        z: origin.z + ray_dir.z * result.fraction,
+    };
+    let normal = surface_normal(system, result.bodyID, result.subShapeID2, point);
+    SceneRayHit {
+        user_data: JPH_BodyInterface_GetUserData(bodies, result.bodyID),
+        point: [point.x, point.y, point.z],
+        normal: [normal.x, normal.y, normal.z],
+        distance: max_distance * result.fraction,
+    }
+}
+
+unsafe fn surface_normal(
+    system: *mut JPH_PhysicsSystem,
+    body_id: JPH_BodyID,
+    sub_shape: u32,
+    point: JPH_Vec3,
+) -> JPH_Vec3 {
+    let mut normal = zero_vec();
+    let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(system);
+    if lock_iface.is_null() {
+        return normal;
+    }
+    let mut held = JPH_BodyLockRead {
+        lockInterface: std::ptr::null(),
+        mutex: std::ptr::null_mut(),
+        body: std::ptr::null(),
+    };
+    JPH_BodyLockInterface_LockRead(lock_iface, body_id, &mut held);
+    if !held.body.is_null() {
+        JPH_Body_GetWorldSpaceSurfaceNormal(held.body, sub_shape, &point, &mut normal);
+    }
+    JPH_BodyLockInterface_UnlockRead(lock_iface, &mut held);
+    normal
+}
+
+fn fmt3(v: [f32; 3]) -> String {
+    format!(
+        "{:08X},{:08X},{:08X}",
+        v[0].to_bits(),
+        v[1].to_bits(),
+        v[2].to_bits()
+    )
+}
+
+fn fmt_vec(v: JPH_Vec3) -> String {
+    format!(
+        "{:08X},{:08X},{:08X}",
+        v.x.to_bits(),
+        v.y.to_bits(),
+        v.z.to_bits()
+    )
+}
+
+fn fmt_hit(hit: &SceneRayHit) -> String {
+    format!(
+        "user={:X} point={} normal={} dist={:08X}",
+        hit.user_data,
+        fmt3(hit.point),
+        fmt3(hit.normal),
+        hit.distance.to_bits()
+    )
 }
 
 unsafe fn add_dynamic_box(
@@ -1716,5 +2318,177 @@ mod tests {
                 fixture_bits(recording, "sleep_vel")
             )
         );
+    }
+
+    fn hex_f32(text: &str) -> f32 {
+        f32::from_bits(u32::from_str_radix(text, 16).expect("hex float"))
+    }
+
+    fn assert_hit(hit: &SceneRayHit, point: [u32; 3], normal: [u32; 3], distance: u32, user: u64) {
+        let got = (
+            hit.point[0].to_bits(),
+            hit.point[1].to_bits(),
+            hit.point[2].to_bits(),
+            hit.normal[0].to_bits(),
+            hit.normal[1].to_bits(),
+            hit.normal[2].to_bits(),
+            hit.distance.to_bits(),
+            hit.user_data,
+        );
+        let want = (
+            point[0], point[1], point[2], normal[0], normal[1], normal[2], distance, user,
+        );
+        assert_eq!(got, want, "ray {}", fmt_hit(hit));
+    }
+
+    #[test]
+    fn recorded_rays_match() {
+        let _hold = hold_jolt();
+
+        let offgrid = run_scene(|scene| {
+            let mut map = vec![LEVEL_GROUND_M; 256 * 256];
+            map[10 * 256 + 10] = 0.0;
+            map[10 * 256 + 11] = 0.0;
+            map[11 * 256 + 10] = 0.0;
+            map[11 * 256 + 11] = 4.0;
+            scene.set_height_map(&map)?;
+            let origin = [10.5, 10.5, 5000.0];
+            let direction = [0.0, 0.0, -1.0];
+            let closest = scene.ray_cast(origin, direction, 10000.0, QUERY_TERRAIN)?;
+            let mut all = [SceneRayHit {
+                user_data: 0,
+                point: [0.0; 3],
+                normal: [0.0; 3],
+                distance: 0.0,
+            }; 4];
+            let n = scene.ray_cast_all(origin, direction, 10000.0, QUERY_TERRAIN, &mut all)?;
+            let mut nan = origin;
+            nan[0] = f32::NAN;
+            let rejected = scene.ray_cast(nan, direction, 10000.0, QUERY_TERRAIN)?;
+            Ok((closest, n, all[0], rejected, scene.calls.clone()))
+        });
+        let (closest, n, first, rejected, calls) = offgrid;
+        assert!(
+            rejected.is_none(),
+            "NaN origin reported a hit\n{}",
+            calls.join("\n")
+        );
+        let Some(closest) = closest else {
+            panic!("off-grid RayCast missed\n{}", calls.join("\n"));
+        };
+        assert!(n >= 1, "off-grid RayCastAll missed\n{}", calls.join("\n"));
+        assert_eq!(
+            closest.point[2].to_bits(),
+            0x3D48_0000,
+            "off-grid RayCast point Z\n{}",
+            calls.join("\n")
+        );
+        assert_eq!(
+            closest.point[0].to_bits(),
+            0x4128_0000,
+            "off-grid RayCast point X"
+        );
+        assert_eq!(
+            closest.point[1].to_bits(),
+            0x4128_0000,
+            "off-grid RayCast point Y"
+        );
+        assert_eq!(
+            (
+                first.point[0].to_bits(),
+                first.point[1].to_bits(),
+                first.point[2].to_bits(),
+                first.distance.to_bits(),
+            ),
+            (
+                closest.point[0].to_bits(),
+                closest.point[1].to_bits(),
+                closest.point[2].to_bits(),
+                closest.distance.to_bits(),
+            ),
+            "off-grid RayCastAll first kept hit\n{}",
+            calls.join("\n")
+        );
+
+        let text = std::fs::read_to_string(fixture("jolt-record/analytic-envelope.txt"))
+            .expect("analytic envelope");
+        let mut shapes = Vec::new();
+        let mut rays = Vec::new();
+        for line in text.lines() {
+            let t: Vec<&str> = line.split_whitespace().collect();
+            if t.first() == Some(&"shape") && t.get(3) == Some(&"0") {
+                shapes.push((
+                    t[1].to_string(),
+                    t[5].parse::<u64>().expect("local id"),
+                    [hex_f32(t[7]), hex_f32(t[8]), hex_f32(t[9])],
+                    [hex_f32(t[11]), hex_f32(t[12]), hex_f32(t[13])],
+                ));
+            }
+            if t.first() == Some(&"ray") && t.get(2) == Some(&"heartbeats") && t.len() > 27 {
+                rays.push((
+                    t[1].to_string(),
+                    [hex_f32(t[5]), hex_f32(t[6]), hex_f32(t[7])],
+                    [hex_f32(t[9]), hex_f32(t[10]), hex_f32(t[11])],
+                    hex_f32(t[13]),
+                    t[17].parse::<u64>().expect("consumer"),
+                    [hex_f32(t[19]), hex_f32(t[20]), hex_f32(t[21])],
+                    [hex_f32(t[23]), hex_f32(t[24]), hex_f32(t[25])],
+                    hex_f32(t[27]),
+                ));
+            }
+        }
+        assert_eq!(shapes.len(), 3, "static analytic shapes");
+        assert_eq!(rays.len(), 3, "analytic rays");
+
+        let analytic = run_scene(move |scene| {
+            for (name, local, pos, size) in &shapes {
+                let kind = if name.starts_with("box") {
+                    AnalyticKind::Box
+                } else if name.starts_with("sphere") {
+                    AnalyticKind::Sphere
+                } else if name.starts_with("cylinder") {
+                    AnalyticKind::Cylinder
+                } else {
+                    return Err(NativeError::Bounds);
+                };
+                scene.add_analytic_static(kind, *size, *pos, *local)?;
+            }
+            let mut out = Vec::new();
+            for (name, start, dir, length, consumer, pos, normal, depth) in rays {
+                let closest = scene.ray_cast(start, dir, length, QUERY_DEFAULT)?;
+                let mut all = [SceneRayHit {
+                    user_data: 0,
+                    point: [0.0; 3],
+                    normal: [0.0; 3],
+                    distance: 0.0,
+                }; 4];
+                let n = scene.ray_cast_all(start, dir, length, QUERY_DEFAULT, &mut all)?;
+                let terrain = scene.ray_cast(start, dir, length, QUERY_TERRAIN)?;
+                out.push((
+                    name, closest, n, all[0], terrain, consumer, pos, normal, depth,
+                ));
+            }
+            Ok((out, scene.calls.clone()))
+        });
+        let (rows, calls) = analytic;
+        for (name, closest, n, first, terrain, consumer, pos, normal, depth) in rows {
+            assert!(
+                terrain.is_none(),
+                "{name} terrain filter hit a static\n{}",
+                calls.join("\n")
+            );
+            let Some(closest) = closest else {
+                panic!("{name} RayCast missed\n{}", calls.join("\n"));
+            };
+            assert!(n >= 1, "{name} RayCastAll missed\n{}", calls.join("\n"));
+            let point = [pos[0].to_bits(), pos[1].to_bits(), pos[2].to_bits()];
+            let face = [
+                normal[0].to_bits(),
+                normal[1].to_bits(),
+                normal[2].to_bits(),
+            ];
+            assert_hit(&closest, point, face, depth.to_bits(), consumer);
+            assert_hit(&first, point, face, depth.to_bits(), consumer);
+        }
     }
 }
