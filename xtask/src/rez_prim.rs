@@ -24,6 +24,14 @@ use super::login_capture::{Message, bounded, object_cross::decode_original, reco
 const LIMIT: u64 = 64 * 1024 * 1024;
 const YOU_OWNER: u32 = 0x20;
 const CREATE_SELECTED: u32 = 0x2;
+/// Two owner blocks, then the observer's rez copies plus the select update.
+const OWNER_BLOCKS: usize = 2;
+const OWNER_PACKETS: usize = 2;
+const OBSERVER_BLOCKS: usize = 3;
+const OBSERVER_PACKETS: usize = 3;
+/// Owner select, observer select, owner select after the rename.
+const OBJECT_REPLIES: usize = 3;
+const PHYSICS_EVENTS: usize = 1;
 const PLACE: [f32; 3] = [128.0, 130.0, 22.25];
 const BOX_NAME: &str = "Ferroan Box";
 const BOX_DESCRIPTION: &str = "rez prim";
@@ -41,7 +49,7 @@ struct WireCounts {
 /// Owner and observer full blocks, counted before identical copies are dropped.
 struct OwnerWire {
     updates: Vec<Vec<u8>>,
-    observer: Vec<u8>,
+    observer: Vec<Vec<u8>>,
     owner_blocks: usize,
     owner_packets: usize,
     observer_blocks: usize,
@@ -50,8 +58,8 @@ struct OwnerWire {
 
 struct Captured {
     updates: Vec<Vec<u8>>,
-    /// The observer's aliased full block. Both of Pin8's copies match it.
-    observer: Vec<u8>,
+    /// Distinct observer full blocks, in order. Repeated copies stay one file.
+    observer: Vec<Vec<u8>>,
     objects: Vec<Vec<u8>>,
     physics: Vec<Vec<u8>>,
     create_selected: bool,
@@ -100,6 +108,7 @@ fn select(udp: &[Record], http: &[Record]) -> Result<Captured, String> {
     let wire = owner_blocks(udp, add_at, prim)?;
     let (objects, object_replies) = property_bodies(udp, owner, prim)?;
     expect_edits(udp, owner, local_id)?;
+    observer_select_before_properties(udp, local_id, prim)?;
     let (physics, physics_events) = physics_bodies(http, local_id)?;
     let create_selected = wire
         .updates
@@ -124,35 +133,110 @@ fn select(udp: &[Record], http: &[Record]) -> Result<Captured, String> {
     Ok(captured)
 }
 
-/// Pin8 sends two owner blocks in two packets, two observer blocks in two
-/// packets, two property replies and one physics event. Deduped files hide that.
+/// The owner still gets two blocks in two packets. The observer gets those
+/// two rez copies plus the full update `SelectPrim` sends before properties.
+/// Property replies are the owner's first select, the observer's select and
+/// the owner's select after the rename. Deduped files hide repeated bodies.
 fn expect_pin8_counts(captured: &Captured) -> Result<(), String> {
     let counts = &captured.counts;
-    if counts.owner_blocks != 2 || counts.owner_packets != 2 {
+    if counts.owner_blocks != OWNER_BLOCKS || counts.owner_packets != OWNER_PACKETS {
         return Err(format!(
-            "owner full updates: {} blocks in {} packets; Pin8 sends 2 blocks in 2 packets",
+            "owner full updates: {} blocks in {} packets; expected {OWNER_BLOCKS} blocks in {OWNER_PACKETS} packets",
             counts.owner_blocks, counts.owner_packets
         ));
     }
-    if counts.observer_blocks != 2 || counts.observer_packets != 2 {
+    if counts.observer_blocks != OBSERVER_BLOCKS || counts.observer_packets != OBSERVER_PACKETS {
         return Err(format!(
-            "observer full updates: {} blocks in {} packets; Pin8 sends 2 blocks in 2 packets",
+            "observer full updates: {} blocks in {} packets; expected {OBSERVER_BLOCKS} blocks in {OBSERVER_PACKETS} packets",
             counts.observer_blocks, counts.observer_packets
         ));
     }
-    if counts.object_replies != 2 {
+    if counts.object_replies != OBJECT_REPLIES {
         return Err(format!(
-            "property replies: {}; Pin8 sends 2",
+            "property replies: {}; expected {OBJECT_REPLIES}",
             counts.object_replies
         ));
     }
-    if counts.physics_events != 1 {
+    if counts.physics_events != PHYSICS_EVENTS {
         return Err(format!(
-            "physics events: {}; Pin8 sends 1",
+            "physics events: {}; expected {PHYSICS_EVENTS}",
             counts.physics_events
         ));
     }
     Ok(())
+}
+
+/// `SelectPrim` sends the non-owner's full update, then `SendPropertiesToClient`.
+/// The observer selects once, after the rez follow-up has already been sent.
+fn observer_select_before_properties(
+    udp: &[Record],
+    local_id: u32,
+    prim: Uuid,
+) -> Result<(), String> {
+    let observer: Uuid = crate::live::CHAT_USER
+        .parse()
+        .map_err(|_| "invalid harness observer")?;
+    let mut selects = 0;
+    let mut select_at = None;
+    for (index, record) in udp.iter().enumerate() {
+        if record.kind != Kind::UdpIn {
+            continue;
+        }
+        let packet = parse_packet(&record.bytes).map_err(|error| error.to_string())?;
+        if packet.id != ObjectSelect::ID || packet.resent() {
+            continue;
+        }
+        let message = decode_original::<ObjectSelect>(&packet, &record.bytes)?;
+        if message.agent_data.agent_id != observer {
+            continue;
+        }
+        let block = only_block(&message.object_data, "ObjectSelect")?;
+        if block.object_local_id != local_id {
+            return Err("observer ObjectSelect is not the new prim".into());
+        }
+        selects += 1;
+        select_at = Some(index);
+    }
+    if selects != 1 {
+        return Err(format!(
+            "expected one observer select of the new prim, found {selects}"
+        ));
+    }
+    let select_at = select_at.ok_or("observer select was not recorded")?;
+    let mut saw_update = false;
+    for record in &udp[select_at + 1..] {
+        if record.kind != Kind::UdpOut {
+            continue;
+        }
+        let packet = parse_packet(&record.bytes).map_err(|error| error.to_string())?;
+        if packet.resent() {
+            continue;
+        }
+        if packet.id == ObjectUpdate::ID {
+            let blocks = update_blocks(&packet, &record.bytes)?;
+            if blocks
+                .iter()
+                .any(|block| block.full_id == prim && block.update_flags & YOU_OWNER == 0)
+            {
+                saw_update = true;
+            }
+        } else if packet.id == ObjectProperties::ID {
+            let message = decode_original::<ObjectProperties>(&packet, &record.bytes)?;
+            if message
+                .object_data
+                .iter()
+                .any(|block| block.object_id == prim)
+            {
+                if !saw_update {
+                    return Err(
+                        "observer ObjectProperties arrived before the selecting full update".into(),
+                    );
+                }
+                return Ok(());
+            }
+        }
+    }
+    Err("observer select produced no ObjectProperties".into())
 }
 
 fn object_add_at(udp: &[Record], owner: Uuid) -> Result<usize, String> {
@@ -273,7 +357,7 @@ fn owner_blocks(udp: &[Record], add_at: usize, prim: Uuid) -> Result<OwnerWire, 
         .parse()
         .map_err(|_| "invalid harness owner")?;
     let mut updates = Vec::new();
-    let mut observer_body: Option<Vec<u8>> = None;
+    let mut observer = Vec::new();
     let mut owner_blocks = 0;
     let mut owner_packets = 0;
     let mut observer_blocks = 0;
@@ -302,12 +386,8 @@ fn owner_blocks(udp: &[Record], add_at: usize, prim: Uuid) -> Result<OwnerWire, 
                 }
             } else {
                 observer_here += 1;
-                match &observer_body {
-                    Some(existing) if existing != &bytes => {
-                        return Err("observer full updates for the new prim differ".into());
-                    }
-                    Some(_) => {}
-                    None => observer_body = Some(bytes),
+                if observer.last() != Some(&bytes) {
+                    observer.push(bytes);
                 }
             }
         }
@@ -323,9 +403,9 @@ fn owner_blocks(udp: &[Record], add_at: usize, prim: Uuid) -> Result<OwnerWire, 
     if updates.is_empty() {
         return Err("the owner received no full update for the new prim".into());
     }
-    let Some(observer) = observer_body else {
+    if observer.is_empty() {
         return Err("the observer received no full update for the new prim".into());
-    };
+    }
     Ok(OwnerWire {
         updates,
         observer,
@@ -369,6 +449,12 @@ fn property_bodies(
         }
         let bytes = alias_properties(message, owner, prim)?;
         replies += 1;
+        // The observer selects while the name is still `Object`. That body
+        // matches the owner's first reply, so it is not a second file. A
+        // body that differs is published.
+        if objects.first() == Some(&bytes) {
+            continue;
+        }
         if objects.last() != Some(&bytes) {
             objects.push(bytes);
         }
@@ -739,7 +825,9 @@ fn write_all(dir: &Path, captured: &Captured) -> Result<(), String> {
     for (index, bytes) in captured.updates.iter().enumerate() {
         write(dir, &format!("update-{}.bin", index + 1), bytes)?;
     }
-    write(dir, "observer-1.bin", &captured.observer)?;
+    for (index, bytes) in captured.observer.iter().enumerate() {
+        write(dir, &format!("observer-{}.bin", index + 1), bytes)?;
+    }
     for (index, bytes) in captured.objects.iter().enumerate() {
         write(dir, &format!("object-{}.bin", index + 1), bytes)?;
     }
@@ -785,7 +873,9 @@ fn listed(captured: &Captured) -> Vec<(String, &Vec<u8>)> {
     for (index, bytes) in captured.updates.iter().enumerate() {
         pairs.push((format!("update-{}.bin", index + 1), bytes));
     }
-    pairs.push(("observer-1.bin".to_owned(), &captured.observer));
+    for (index, bytes) in captured.observer.iter().enumerate() {
+        pairs.push((format!("observer-{}.bin", index + 1), bytes));
+    }
     for (index, bytes) in captured.objects.iter().enumerate() {
         pairs.push((format!("object-{}.bin", index + 1), bytes));
     }

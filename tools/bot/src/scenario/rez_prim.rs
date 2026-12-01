@@ -50,6 +50,11 @@ async fn capture(
     let seen = wait_box(owner, other, &known).await?;
     select(owner, seen.local_id).await?;
     wait_text(owner, other, seen.full_id, "Object", "").await?;
+    // The rez follow-up has to land before the observer selects, so the next
+    // non-owner full update is the one `SelectPrim` sends ahead of properties.
+    drain(owner, other, Duration::from_millis(500)).await?;
+    select(other, seen.local_id).await?;
+    wait_text(other, owner, seen.full_id, "Object", "").await?;
     wait_physics(http, owner, other).await?;
     let name = world::rename(owner.agent(), seen.local_id, BOX_NAME);
     owner

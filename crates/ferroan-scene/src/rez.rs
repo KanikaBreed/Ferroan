@@ -31,7 +31,8 @@
 // GetClosestIntersectingPrim), SceneObjectPart.cs (TestIntersectionOBB),
 // SceneObjectGroup.cs (TestIntersection, GetWorldPosition, GetWorldRotation),
 // LLClientView.cs (HandleObjectAdd, GetShapeFromAddPacket, CreatePrimUpdateBlock,
-// SendAlertMessage), UserManagementModule.cs (GetUserUUI) and Util.cs (CleanString)
+// SendAlertMessage), VegetationModule.cs (CreateEntity, AdaptTree),
+// UserManagementModule.cs (GetUserUUI) and Util.cs (CleanString)
 // at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 
 //! A new prim from `ObjectAdd`. The geometric ray is ported. The physics ray stays with P3.16b.
@@ -47,6 +48,16 @@ use crate::xml::blank_part;
 
 /// `PrimFlags.CreateSelected`.
 pub(crate) const CREATE_SELECTED: u32 = 2;
+/// `PrimFlags.Phantom`. `VegetationModule.CreateEntity` sets it on grass and trees.
+const PHANTOM: u32 = 0x400;
+/// `PCode.Grass`, `PCode.NewTree` and `PCode.Tree`. The default region registers
+/// `VegetationModule` for these three.
+const PCODE_GRASS: u8 = 95;
+const PCODE_NEW_TREE: u8 = 111;
+const PCODE_TREE: u8 = 255;
+/// `Tree.Cypress1` and `Tree.Cypress2` (`EnumsPrimitive.cs`).
+const CYPRESS_1: u8 = 7;
+const CYPRESS_2: u8 = 8;
 
 /// A default box request for frame tests. `scale` is applied on every axis.
 #[cfg(test)]
@@ -233,15 +244,37 @@ fn higher(pos: [f32; 3], water: [f32; 3]) -> [f32; 3] {
     if water[2] > pos[2] { water } else { pos }
 }
 
+/// Grass, a new tree, or a tree. `Scene.AddNewPrim` sends these to
+/// `VegetationModule.CreateEntity` because that module is registered by default.
+pub(crate) fn is_vegetation(pcode: u8) -> bool {
+    matches!(pcode, PCODE_GRASS | PCODE_NEW_TREE | PCODE_TREE)
+}
+
+/// `AdaptTree`. Cypress species use height 20. Every other tree uses 8.
+/// Grass is not scaled. The shape is the same object the group stores.
+fn adapt_tree(scale: &mut [f32; 3], state: u8) {
+    let height = if state == CYPRESS_1 || state == CYPRESS_2 {
+        20.0
+    } else {
+        8.0
+    };
+    scale[0] *= 8.0;
+    scale[1] *= 8.0;
+    scale[2] *= height;
+}
+
 /// `AddNewPrim` after the rez check. Material stays wood. The texture is plywood.
 /// `position` is the point `GetNewRezLocation` already returned.
+///
+/// Grass and trees take the vegetation path: phantom, the adapted scale written
+/// straight onto the shape, and no `CreateSelected`. Creator identification and
+/// the full update still run for both paths. Agent preferences stay unset.
 pub(crate) fn build(
     request: &RezRequest,
     owner: Uuid,
     local_id: u32,
     position: [f32; 3],
 ) -> BuiltPrim {
-    let selected = request.add_flags & CREATE_SELECTED != 0;
     let mut part = blank_part();
     part.uuid = Uuid::new_v4();
     part.local_id = local_id;
@@ -282,6 +315,15 @@ pub(crate) fn build(
     shape.profile_begin = request.profile_begin;
     shape.profile_end = request.profile_end;
     shape.profile_hollow = request.profile_hollow;
+    let vegetation = is_vegetation(request.pcode);
+    if vegetation {
+        part.flags |= PHANTOM;
+        if request.pcode != PCODE_GRASS {
+            adapt_tree(&mut part.shape.scale, request.state);
+        }
+    }
+    // The default path honours CreateSelected. CreateEntity does not.
+    let selected = !vegetation && request.add_flags & CREATE_SELECTED != 0;
     let linkset = LinksetUpdateFlags::from_parts(&part, &[]);
     let update = StoredPrimUpdate::from_rez(&part, &linkset, local_id, selected);
     BuiltPrim {
@@ -561,5 +603,49 @@ mod tests {
         let mut body = vec![1];
         body.extend(block);
         body
+    }
+
+    fn vegetation(pcode: u8, state: u8) -> BuiltPrim {
+        let mut request = tests_request(0.5, CREATE_SELECTED);
+        request.pcode = pcode;
+        request.state = state;
+        build(&request, Uuid::from_u128(1), 7, [128.0, 130.0, 22.25])
+    }
+
+    #[test]
+    fn a_tree_is_phantom_unselected_and_scaled_by_eight() {
+        let built = vegetation(PCODE_TREE, 0);
+        assert!(!built.selected);
+        assert_eq!(built.part.flags & PHANTOM, PHANTOM);
+        assert_eq!(built.part.shape.scale, [4.0, 4.0, 4.0]);
+        assert!(built.update.is_ok());
+        assert_eq!(built.part.creator_id, Uuid::from_u128(1).to_string());
+    }
+
+    #[test]
+    fn a_cypress_scales_its_height_by_twenty() {
+        let built = vegetation(PCODE_TREE, CYPRESS_1);
+        assert_eq!(built.part.shape.scale, [4.0, 4.0, 10.0]);
+        assert_eq!(built.part.flags & PHANTOM, PHANTOM);
+        assert!(!built.selected);
+        let second = vegetation(PCODE_TREE, CYPRESS_2);
+        assert_eq!(second.part.shape.scale, [4.0, 4.0, 10.0]);
+    }
+
+    #[test]
+    fn grass_keeps_the_requested_scale_and_is_phantom() {
+        let built = vegetation(PCODE_GRASS, 1);
+        assert_eq!(built.part.shape.scale, [0.5, 0.5, 0.5]);
+        assert_eq!(built.part.flags & PHANTOM, PHANTOM);
+        assert!(!built.selected);
+        assert!(built.update.is_ok());
+    }
+
+    #[test]
+    fn a_new_tree_uses_the_same_adaptation() {
+        let built = vegetation(PCODE_NEW_TREE, 0);
+        assert_eq!(built.part.shape.scale, [4.0, 4.0, 4.0]);
+        assert_eq!(built.part.flags & PHANTOM, PHANTOM);
+        assert!(!built.selected);
     }
 }

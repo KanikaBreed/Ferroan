@@ -342,6 +342,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: parcel region values were not installed: {error}");
             }
         }
+        if let Some(settings) = region_settings.as_deref() {
+            let narrow = settings.water_height as f32;
+            let height = if narrow.is_finite() { narrow } else { 0.0 };
+            match frame.set_water_height(height) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!("ferroan-region: water height was not installed: {error}");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: water height was not installed: {error}");
+                }
+            }
+        }
     }
     let status = StatusState::new(
         config.id,
