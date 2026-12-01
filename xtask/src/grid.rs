@@ -163,6 +163,10 @@ pub fn object_cross_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_capture::object_cross::extract(directory))
 }
 
+pub fn seated_cross_fixtures(directory: &Path) -> std::process::ExitCode {
+    live::finish(login_capture::seated_cross::extract(directory))
+}
+
 pub fn login_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_capture::generate(directory))
 }
@@ -1338,6 +1342,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{properties}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectCross {
         let capture = login_capture::object_cross::extract(&root)?;
+        Ok(format!("{}\n{capture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::SeatedCross {
+        let capture = login_capture::seated_cross::extract(&root)?;
         Ok(format!("{}\n{capture}", report.lines))
     } else if let Some(observation) = report.child {
         let line = child_capture::finish(&root, &observation, ferroan, row.name == "child-mirror")?;

@@ -1,0 +1,8 @@
+{
+  "method": "QUERYACCESS",
+  "path": "/agent/00000000-0000-0000-0000-000000000064/6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01/",
+  "viaTeleport": null,
+  "position": "<248, 128, 27.94>",
+  "status": 200,
+  "success": true
+}
