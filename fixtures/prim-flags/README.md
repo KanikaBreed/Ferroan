@@ -1,0 +1,5 @@
+# Prim flags
+
+`cases.json` is the output of [the prim-flags oracle](../../tools/prim-flags-oracle/README.md) at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. `digest.txt` is the SHA-256 of that file. The cases cover physics, temporary and phantom flags, volume detect kept or cleared, extra physics columns and out-of-range values, a shape type of 255 taking the flag path, a root physics shape of none becoming the default, a mesh root becoming convex, a child-only extra-physics write, a linkset flag write, next-owner edits, everyone export, a denied edit, a base-mask edit with and without the no-handler god default, a child base that rewrites the root owner mask, and an inventory fold that skips a landmark.
+
+`cargo test -p ferroan-scene --lib the_prim_flags_fixture_matches_pin9` checks the digest and recomputes each case. Regenerate with `cargo xtask prim-flags generate` and check with `cargo xtask prim-flags verify`. The build uses `.scratch/oracle-sources` and `.scratch/prim-flags-oracle/artifacts`.

@@ -424,7 +424,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectDescription(_)
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
-            | SceneCall::PrimAppearance(_) => Ok(SceneReply::Applied),
+            | SceneCall::PrimAppearance(_)
+            | SceneCall::PrimFlags(_)
+            | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),

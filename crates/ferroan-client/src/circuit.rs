@@ -89,11 +89,11 @@ use ferroan_protocol::msgs::{
     AgentAnimation, AgentPause, AgentResume, AgentThrottle, AgentUpdate, ChatFromViewer,
     CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator, KickUser, LayerData,
     LogoutReply, LogoutRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction,
-    ObjectDescription, ObjectDeselect, ObjectExtraParams, ObjectImage, ObjectMaterial, ObjectName,
-    ObjectSelect, ObjectShape, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
-    RegionHandshakeReply, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    ObjectDescription, ObjectDeselect, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
+    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestObjectPropertiesFamily,
+    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
+    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -379,6 +379,10 @@ pub enum SceneCall {
     MultipleObjectUpdate(Vec<ObjectEdit>),
     /// Texture, shape, extra parameters, click action or material. One post, no answer.
     PrimAppearance(Vec<AppearanceUpdate>),
+    /// `ObjectFlagUpdate`. One object. An empty extra-physics block is the flag path.
+    PrimFlags(FlagUpdate),
+    /// `ObjectPermissions`. One post carries every block. A mismatched agent or session is dropped.
+    PrimPermissions(Vec<PermissionUpdate>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -472,6 +476,36 @@ pub enum AppearanceUpdate {
         local_id: u32,
         material: u8,
     },
+}
+
+/// One `ObjectFlagUpdate`. `casts_shadows` is not used.
+#[derive(Clone, Debug)]
+pub struct FlagUpdate {
+    pub local_id: u32,
+    pub use_physics: bool,
+    pub temporary: bool,
+    pub phantom: bool,
+    /// Absent when the packet has no extra-physics block. That is `PhysShapeType.invalid`.
+    pub extra: Option<ExtraPhysicsUpdate>,
+}
+
+/// The first `ExtraPhysics` block.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtraPhysicsUpdate {
+    pub shape_type: u8,
+    pub density: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub gravity_multiplier: f32,
+}
+
+/// One `ObjectPermissions` block. The frame decides god and whether the edit is allowed.
+#[derive(Clone, Copy, Debug)]
+pub struct PermissionUpdate {
+    pub local_id: u32,
+    pub field: u8,
+    pub set: u8,
+    pub mask: u32,
 }
 
 /// Bounds from `ParcelPropertiesRequest`. `MathF.Round` happens on the frame.
@@ -1843,6 +1877,53 @@ impl State {
                     })
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::PrimAppearance(edits));
+            }
+        } else if packet.id == ObjectFlagUpdate::ID {
+            // HandleObjectFlagUpdate does not check the session again. casts_shadows is unused.
+            if let Ok(request) = packet.decode::<ObjectFlagUpdate>() {
+                let extra = request
+                    .extra_physics
+                    .first()
+                    .map(|block| ExtraPhysicsUpdate {
+                        shape_type: block.physics_shape_type,
+                        density: block.density,
+                        friction: block.friction,
+                        restitution: block.restitution,
+                        gravity_multiplier: block.gravity_multiplier,
+                    });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::PrimFlags(FlagUpdate {
+                        local_id: request.agent_data.object_local_id,
+                        use_physics: request.agent_data.use_physics,
+                        temporary: request.agent_data.is_temporary,
+                        phantom: request.agent_data.is_phantom,
+                        extra,
+                    }),
+                );
+            }
+        } else if packet.id == ObjectPermissions::ID {
+            // HandleObjectPermissionsUpdate drops a mismatched agent or session.
+            // HeaderData.Override is unused. An empty object list posts nothing.
+            if let Ok(request) = packet.decode::<ObjectPermissions>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+                && !request.object_data.is_empty()
+            {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| PermissionUpdate {
+                        local_id: block.object_local_id,
+                        field: block.field,
+                        set: block.set,
+                        mask: block.mask,
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::PrimPermissions(edits));
             }
         } else if packet.id == LogoutRequest::ID {
             let mut reply = LogoutReply::default();
@@ -4089,7 +4170,9 @@ mod tests {
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
-                | SceneCall::PrimAppearance(_) => Ok(SceneReply::Applied),
+                | SceneCall::PrimAppearance(_)
+                | SceneCall::PrimFlags(_)
+                | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

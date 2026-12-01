@@ -693,6 +693,16 @@ enum Inbound {
         agent: Uuid,
         edits: Vec<crate::AppearanceEdit>,
     },
+    /// `ObjectFlagUpdate`. One object. Dynamics stay on the later physics row.
+    PrimFlags {
+        agent: Uuid,
+        edit: crate::PrimFlagEdit,
+    },
+    /// `ObjectPermissions`. One post carries every block. A spoofed agent was dropped.
+    PrimPermissions {
+        agent: Uuid,
+        edits: Vec<crate::PrimFlagEdit>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -1150,6 +1160,20 @@ impl TerrainFrame {
         self.push(Inbound::PrimAppearance { agent, edits })
     }
 
+    /// `ObjectFlagUpdate`. One inbound slot, no answer. A refused post is lost.
+    pub fn prim_flags(&self, agent: Uuid, edit: crate::PrimFlagEdit) -> Result<(), TerrainError> {
+        self.push(Inbound::PrimFlags { agent, edit })
+    }
+
+    /// `ObjectPermissions`. One inbound slot, no answer. A refused post is lost.
+    pub fn prim_permissions(
+        &self,
+        agent: Uuid,
+        edits: Vec<crate::PrimFlagEdit>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::PrimPermissions { agent, edits })
+    }
+
     pub fn has_map(&self) -> bool {
         self.has_map
     }
@@ -1531,6 +1555,8 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
+        Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
+        Inbound::PrimPermissions { agent, edits } => scene.apply_permission_packet(agent, &edits),
     }
 }
 
@@ -3385,6 +3411,75 @@ impl Scene {
                 self.offer_physics(agent, local_id);
             }
         }
+    }
+
+    /// `CanEditObject`, then the flag or extra-physics update. A missing part
+    /// is left alone. Physics actors and the complexity alert are not run.
+    fn apply_flag_packet(&self, agent: Uuid, edit: &crate::PrimFlagEdit) {
+        let local_id = edit.local_id();
+        if local_id == 0 || !self.allows_edit(agent, local_id) {
+            return;
+        }
+        let effect = self.objects.apply_flag_edit(edit);
+        if effect.full {
+            self.offer_edit(&[crate::object_change::Offer::Full(local_id)]);
+        }
+    }
+
+    /// `HandleObjectPermissionsUpdate` on each block. God is the administrator
+    /// rule. A refused edit leaves the masks unchanged when child adjust is idle.
+    fn apply_permission_packet(&self, agent: Uuid, edits: &[crate::PrimFlagEdit]) {
+        for edit in edits {
+            let crate::PrimFlagEdit::Permissions {
+                local_id,
+                field,
+                set,
+                mask,
+                ..
+            } = *edit
+            else {
+                continue;
+            };
+            if local_id == 0 || !self.objects.contains(local_id) {
+                continue;
+            }
+            let god = self.is_administrator(agent);
+            let can_change = god || self.allows_permission_change(agent, local_id);
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::PrimFlagEdit::Permissions {
+                    local_id,
+                    field,
+                    set,
+                    mask,
+                    god,
+                    can_change,
+                });
+            if effect.full {
+                self.offer_edit(&[crate::object_change::Offer::Full(local_id)]);
+            }
+        }
+    }
+
+    /// `CanEditObjectPermissions`: the owner, an administrator, or a deeded
+    /// group member with modify and `ObjectManipulate`.
+    fn allows_permission_change(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        self.with_target(local_id, |target| {
+            if target.root.owner_id == agent {
+                return true;
+            }
+            if target.root.group_id.is_nil() || target.root.group_id != target.root.owner_id {
+                return false;
+            }
+            if target.masks.effective_owner & ferroan_types::PERM_MODIFY == 0 {
+                return false;
+            }
+            groups
+                .get(&target.root.group_id)
+                .is_some_and(|powers| powers & crate::client_flags::OBJECT_MANIPULATE != 0)
+        })
+        .unwrap_or(false)
     }
 
     /// `SendPartPhysicsProprieties` to the client that sent the edit.

@@ -54,8 +54,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_client::{
-    AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, LandLayer, ObjectEdit,
-    SceneAnswer, SceneCall, SceneRefused, SceneReply, ShapeUpdate,
+    AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
+    FlagUpdate, LandLayer, ObjectEdit, PermissionUpdate, SceneAnswer, SceneCall, SceneRefused,
+    SceneReply, ShapeUpdate,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
@@ -1029,7 +1030,46 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::PrimAppearance(edits) => {
             queued(frame.prim_appearance(agent, appearances_of(edits)))
         }
+        SceneCall::PrimFlags(update) => queued(frame.prim_flags(agent, flag_of(update))),
+        SceneCall::PrimPermissions(edits) => {
+            queued(frame.prim_permissions(agent, permissions_of(edits)))
+        }
     }
+}
+
+fn flag_of(update: FlagUpdate) -> ferroan_scene::PrimFlagEdit {
+    ferroan_scene::PrimFlagEdit::Flags {
+        local_id: update.local_id,
+        use_physics: update.use_physics,
+        temporary: update.temporary,
+        phantom: update.phantom,
+        extra: update.extra.map(extra_of),
+    }
+}
+
+fn extra_of(extra: ExtraPhysicsUpdate) -> ferroan_scene::ExtraPhysics {
+    ferroan_scene::ExtraPhysics {
+        shape_type: extra.shape_type,
+        density: extra.density,
+        friction: extra.friction,
+        restitution: extra.restitution,
+        gravity_multiplier: extra.gravity_multiplier,
+    }
+}
+
+/// God and the permission gate are decided on the frame. These two fields are placeholders.
+fn permissions_of(edits: Vec<PermissionUpdate>) -> Vec<ferroan_scene::PrimFlagEdit> {
+    edits
+        .into_iter()
+        .map(|edit| ferroan_scene::PrimFlagEdit::Permissions {
+            local_id: edit.local_id,
+            field: edit.field,
+            set: edit.set,
+            mask: edit.mask,
+            god: false,
+            can_change: false,
+        })
+        .collect()
 }
 
 fn appearances_of(edits: Vec<AppearanceUpdate>) -> Vec<ferroan_scene::AppearanceEdit> {
