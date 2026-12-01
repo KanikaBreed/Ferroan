@@ -48,7 +48,8 @@ pub use analytic::{
     free_flight,
 };
 pub use body_flags::{
-    BodyLayer, BodyMotion, CreatedBody, FlagBody, Wake, activate_pending, create_body,
+    BodyLayer, BodyMotion, CreatedBody, FlagBody, PlacedBody, StepOwner, StepView, Wake,
+    activate_pending, create_body,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,

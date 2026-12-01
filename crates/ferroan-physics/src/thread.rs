@@ -125,8 +125,8 @@ pub struct RayReply {
 
 /// A body create or remove answered on the physics thread.
 ///
-/// No backend exists on this row, so nothing is created or removed. P3.5 owns
-/// the body.
+/// A create with no descriptor changes nothing. A placed body is stored on
+/// the step owner and `changed` is true.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyReply {
     pub changed: bool,
@@ -148,7 +148,11 @@ enum Job {
         reply: Sender<Result<RayReply, Refusal>>,
     },
     CreateBody {
+        placed: Option<crate::body_flags::PlacedBody>,
         reply: Sender<Result<BodyReply, Refusal>>,
+    },
+    ReadPlaced {
+        reply: Sender<Result<Vec<crate::body_flags::StepView>, Refusal>>,
     },
     RemoveBody {
         reply: Sender<Result<BodyReply, Refusal>>,
@@ -216,6 +220,7 @@ struct Engine {
     effective_rate: f32,
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
+    owner: crate::body_flags::StepOwner,
 }
 
 /// One region's physics thread.
@@ -307,9 +312,22 @@ impl Physics {
         self.share.ray(false)
     }
 
-    /// Body create. Nothing is created on this row.
+    /// Body create with no descriptor. Nothing is stored.
     pub fn create_body(&self) -> Result<BodyReply, Refusal> {
         self.share.body(true)
+    }
+
+    /// Store one placed body on the step owner. The next heartbeat steps it.
+    pub fn create_placed(
+        &self,
+        placed: crate::body_flags::PlacedBody,
+    ) -> Result<BodyReply, Refusal> {
+        self.share.create_placed(placed)
+    }
+
+    /// Views of the bodies [`Self::create_placed`] stored, in insert order.
+    pub fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
+        self.share.placed_views()
     }
 
     /// Body remove. Nothing is removed on this row.
@@ -342,6 +360,12 @@ impl Engine {
             effective_rate: loaded.effective_step_rate,
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
+            owner: crate::body_flags::StepOwner::new(
+                [0.0, 0.0, loaded.config.gravity],
+                loaded.config.prim_linear_damping,
+                loaded.heartbeat_seconds,
+                u32::try_from(loaded.config.collision_steps).unwrap_or(0),
+            ),
         }
     }
 
@@ -416,10 +440,24 @@ impl Share {
 
     fn body(&self, create: bool) -> Result<BodyReply, Refusal> {
         if create {
-            self.call(|reply| Job::CreateBody { reply })
+            self.call(|reply| Job::CreateBody {
+                placed: None,
+                reply,
+            })
         } else {
             self.call(|reply| Job::RemoveBody { reply })
         }
+    }
+
+    fn create_placed(&self, placed: crate::body_flags::PlacedBody) -> Result<BodyReply, Refusal> {
+        self.call(|reply| Job::CreateBody {
+            placed: Some(placed),
+            reply,
+        })
+    }
+
+    fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
+        self.call(|reply| Job::ReadPlaced { reply })
     }
 
     fn create_and_drop_system(&self) -> Result<(), NativeError> {
@@ -517,6 +555,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
                 pause(&hold, &engine.stopping);
             }
             let step = engine.take_steps(frame_seconds);
+            engine.owner.heartbeat();
             let _ = reply.send(Ok(step));
         }
         Job::Sample { reply } => {
@@ -528,9 +567,23 @@ fn dispatch(engine: &mut Engine, job: Job) {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(RayReply { hit: false }));
         }
-        Job::CreateBody { reply } | Job::RemoveBody { reply } => {
+        Job::CreateBody { placed, reply } => {
+            debug_assert!(on_physics_thread());
+            let changed = if let Some(placed) = placed {
+                engine.owner.insert(placed);
+                true
+            } else {
+                false
+            };
+            let _ = reply.send(Ok(BodyReply { changed }));
+        }
+        Job::RemoveBody { reply } => {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(BodyReply { changed: false }));
+        }
+        Job::ReadPlaced { reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.views()));
         }
         Job::Native { reply } => {
             let result = PhysicsSystem::new().map(drop);
@@ -849,5 +902,28 @@ mod tests {
         assert_eq!(physics.arrival_ray(), Ok(RayReply { hit: false }));
         assert_eq!(physics.create_body(), Ok(BodyReply { changed: false }));
         assert_eq!(physics.remove_body(), Ok(BodyReply { changed: false }));
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert_eq!(
+            physics.create_placed(placed),
+            Ok(BodyReply { changed: true })
+        );
+        physics.heartbeat(f64::from(0.0909f32)).expect("step");
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert!(views[0].awake);
+        assert!(!views[0].pending);
+        assert!(views[0].position[2] < 30.5);
+        assert_eq!(views[0].events, 0);
+        assert!(!views[0].subscribed);
     }
 }
