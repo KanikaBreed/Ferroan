@@ -7635,6 +7635,63 @@ mod tests {
         assert_eq!(part.flags & 0x400, 0x400);
     }
 
+    /// `UpdatePriorityHandler` recomputes every queued entity. A rezzed prim
+    /// is not in the stored map, so the walk has to read the runtime part.
+    /// An absent id would move its full update onto the last queue.
+    #[test]
+    fn a_rezzed_prim_is_reprioritized_from_its_runtime_part() {
+        use crate::entity_queue::QUEUE_COUNT;
+        use crate::terse::ViewerUpdate;
+
+        let owner = Uuid::from_u128(83);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let viewed = frame.objects.view(local_id).unwrap();
+        let looker = PriorityViewer {
+            agent_id: owner,
+            position: Some([128.0, 128.0, 25.0]),
+            sitting_on: None,
+        };
+        let expected = best_avatar_responsiveness(
+            &looker,
+            &PriorityEntity::Prim {
+                id: viewed.part.uuid,
+                linkset: viewed.part.uuid,
+                position: viewed.part.group_position,
+                attachment: false,
+                physical: false,
+            },
+        );
+        assert!(expected < (QUEUE_COUNT - 1) as u8);
+        feed.reprioritize(&looker, &std::collections::HashMap::new());
+        let mut found = None;
+        for _ in 0..8 {
+            let Some(update) = feed.take_update() else {
+                break;
+            };
+            if let ViewerUpdate::Full { queued, .. } = update
+                && queued.local_id == local_id
+            {
+                found = Some(queued.priority);
+                break;
+            }
+        }
+        assert_eq!(found, Some(expected));
+    }
+
     fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()

@@ -606,19 +606,32 @@ impl StoredScene {
         out.into_iter()
     }
 
-    /// The priority entity for one queued local id. Attachments are not in
-    /// this store. An unknown id is absent so the queue walk can continue.
+    /// The priority entity for one queued local id. A stored part uses its
+    /// root. A rezzed runtime prim uses its own id and group position, the
+    /// same fields `initial_parts` queues. Attachments are not in this store.
+    /// An unknown id is absent so the queue walk can continue.
     pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
-        let prepared = &self.parts[*self.by_local_id.get(&local_id)?];
-        let group = &self.groups[prepared.group];
-        let root = &group.parts[0];
-        let part = &group.parts[prepared.part];
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let prepared = &self.parts[index];
+            let group = &self.groups[prepared.group];
+            let root = &group.parts[0];
+            let part = &group.parts[prepared.part];
+            return Some(PriorityEntity::Prim {
+                id: part.uuid,
+                linkset: root.uuid,
+                position: root.group_position,
+                attachment: false,
+                physical: prepared.physical_root,
+            });
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
         Some(PriorityEntity::Prim {
-            id: part.uuid,
-            linkset: root.uuid,
-            position: root.group_position,
+            id: prim.part.uuid,
+            linkset: prim.part.uuid,
+            position: prim.part.group_position,
             attachment: false,
-            physical: prepared.physical_root,
+            physical: false,
         })
     }
 
