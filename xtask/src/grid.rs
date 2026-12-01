@@ -80,6 +80,8 @@ mod animations_capture;
 mod avatars_capture;
 #[path = "child_capture.rs"]
 mod child_capture;
+#[path = "edit_linkset.rs"]
+mod edit_linkset;
 #[path = "edit_transform.rs"]
 mod edit_transform;
 #[path = "grid_capture.rs"]
@@ -1539,6 +1541,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::EditTransform {
         let fixture = edit_transform::extract(&root, ferroan)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::EditLinkset {
+        let fixture = edit_linkset::extract(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::PrimArrival {
         let fixture =

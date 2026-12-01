@@ -3296,8 +3296,24 @@ impl Scene {
     }
 
     fn allows_move(&self, agent: Uuid, local_id: u32) -> bool {
-        let actor = self.actor(agent);
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let administrator = self.is_administrator(agent);
         self.with_target(local_id, |target| {
+            let membership = groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers));
+            let actor = ActionPermissions {
+                agent,
+                is_god: false,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator,
+                bypass_value: true,
+                service_group_powers: &|group| groups.get(&group).copied(),
+                friend_grant: &no_friend_grant,
+            };
             actor.allows(ObjectAction::Move, Some(target))
         })
         .unwrap_or(false)
@@ -3424,7 +3440,7 @@ impl Scene {
     }
 
     /// Login membership map. `CanRezObject` answers `IsGroupMember` from it,
-    /// and edit and select use the object's group the way `CanDeleteObject` does.
+    /// and edit, move and select use the object's group the way `CanDeleteObject` does.
     fn login_groups(&self, agent: Uuid) -> HashMap<Uuid, u64> {
         self.viewers
             .get(&agent)

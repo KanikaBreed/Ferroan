@@ -7,6 +7,7 @@
 mod animations;
 pub use animations::steps as animation_steps;
 pub mod child_view;
+mod edit_linkset;
 mod edit_transform;
 mod material_override;
 #[path = "object_cross.rs"]
@@ -189,6 +190,7 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::RezPrim) => rez_prim::run(&http, harness).await,
         Some(Bot::RezRay) => rez_ray::run(&http, harness).await,
         Some(Bot::EditTransform) => edit_transform::run(&http, harness).await,
+        Some(Bot::EditLinkset) => edit_linkset::run(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {
                 crate::register::Stored::Load => (

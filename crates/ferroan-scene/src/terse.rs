@@ -388,26 +388,26 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
 
 /// `CreatePartImprovedTerseBlock` (`LLClientView.cs` 7170), without the size
 /// byte and the empty texture entry. The root writes `AbsolutePosition`. A
-/// child writes `OffsetPosition`. An attached root writes `AttachedPos`.
-/// `attachment_point` is `ParentGroup.AttachmentPoint`, the root's shape
-/// state, written for every part of the linkset. The position follows
-/// `IsAttachment` (`SceneObjectPart.RelativePosition`, 973–989): `AttachedPos`
-/// only when this root is a primitive whose state is not zero
-/// (`IsAttachmentCheckFull`). A tree keeps its species in `Shape.State` and
-/// still writes `AbsolutePosition`.
+/// child writes `OffsetPosition`. `attachment_point` is
+/// `ParentGroup.AttachmentPoint`, the root's shape state, written for every
+/// part of the linkset. The position follows `IsAttachment`
+/// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331;
+/// `SceneObjectPart.RelativePosition`, 973–989). A rezzed or restored group
+/// never sets that flag, so every root writes its group position until a
+/// live attachment exists. `IsAttachmentCheckFull` is the physics test and
+/// does not choose this position. A tree keeps its species in `Shape.State`
+/// and still writes `AbsolutePosition`.
 pub fn prim_block(part: &crate::ObjectPart, attachment_point: u8) -> [u8; PRIM_TERSE_LEN] {
     let mut out = [0u8; PRIM_TERSE_LEN];
     out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
     if attachment_point != 0 {
         out[4] = attachment_point.rotate_right(4);
     }
-    // Byte 4 is the root state. `AttachedPos` is only a real attachment:
-    // pcode 9 and a non-zero state. A tree's species is also a non-zero state.
-    let attached = part.shape.pcode == 9 && part.shape.state != 0;
+    // Byte 4 is the root state, including a tree's species. It is not the
+    // position selector: `IsAttachment` is false for every group this scene
+    // builds, so a root writes `AbsolutePosition`.
     let position = if part.parent_id != 0 {
         part.offset
-    } else if attached {
-        part.attached_pos
     } else {
         part.group_position
     };
@@ -1233,6 +1233,7 @@ mod tests {
     }
 
     /// `ParentGroup.AttachmentPoint` is the root's shape state on every part.
+    /// The root position is the group position: this group is not attached.
     #[test]
     fn a_child_of_an_attachment_writes_the_root_attachment_byte() {
         use uuid::Uuid;
@@ -1242,6 +1243,7 @@ mod tests {
         root.shape.pcode = 9;
         root.shape.state = 0x12;
         root.attached_pos = [1.0, 2.0, 3.0];
+        root.group_position = [7.0, 8.0, 9.0];
         let mut child = crate::xml::blank_part();
         child.uuid = Uuid::from_u128(2);
         child.shape.pcode = 9;
@@ -1290,7 +1292,7 @@ mod tests {
                 f32::from_le_bytes(block[10..14].try_into().unwrap()),
                 f32::from_le_bytes(block[14..18].try_into().unwrap()),
             ],
-            [1.0, 2.0, 3.0]
+            [7.0, 8.0, 9.0]
         );
     }
 
