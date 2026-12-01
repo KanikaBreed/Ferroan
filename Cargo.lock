@@ -2853,6 +2853,7 @@ dependencies = [
  "ferroan-region",
  "ferroan-scene",
  "ferroan-services",
+ "ferroan-types",
  "flate2",
  "reqwest",
  "serde",

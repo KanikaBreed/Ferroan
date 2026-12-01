@@ -13,11 +13,13 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 use std::fs;
+#[cfg(any(target_os = "linux", test))]
+use std::io::Read;
 #[cfg(target_os = "linux")]
-use std::io::{Read, Write};
+use std::io::Write;
 #[cfg(target_os = "linux")]
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::process::{Command, Stdio};
@@ -111,11 +113,12 @@ struct Reply {
 
 #[cfg(any(target_os = "linux", test))]
 fn parse_response(bytes: &[u8]) -> Result<Reply, String> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "avatar response is not utf-8".to_string())?;
-    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+    let Some(split) = bytes.windows(4).position(|window| window == b"\r\n\r\n") else {
         return Err("avatar response has no header end".to_string());
     };
+    let head = std::str::from_utf8(&bytes[..split])
+        .map_err(|_| "avatar response headers are not utf-8".to_string())?;
+    let rest = &bytes[split + 4..];
     let mut lines = head.split("\r\n");
     let status_line = lines.next().unwrap_or("");
     let mut parts = status_line.split_whitespace();
@@ -157,21 +160,47 @@ fn parse_response(bytes: &[u8]) -> Result<Reply, String> {
             ferroan_http::MAX_QUERY_BYTES
         ));
     }
-    let body = match content_length {
-        Some(length) if body.len() < length => {
+    let body_bytes = match content_length {
+        Some(length) if rest.len() < length => {
             return Err(format!(
                 "avatar response body is short: {length} bytes expected, {} present",
-                body.len()
+                rest.len()
             ));
         }
-        Some(length) => body[..length].to_string(),
-        None => body.to_string(),
+        Some(length) => &rest[..length],
+        None => rest,
     };
+    let body = std::str::from_utf8(body_bytes)
+        .map_err(|_| "avatar response body is not utf-8".to_string())?
+        .to_string();
     Ok(Reply {
         status,
         content_type,
         body,
     })
+}
+
+/// Pin9's constructor default, with the first byte set to a value the empty
+/// store cannot produce. The avatar service stores these bytes before login.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn stored_visual_params() -> Vec<u8> {
+    let mut params = ferroan_types::DEFAULT_VISUAL_PARAMS.to_vec();
+    if let Some(first) = params.first_mut() {
+        *first = 200;
+    }
+    params
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn stored_visual_param_text() -> String {
+    let mut text = String::new();
+    for byte in stored_visual_params() {
+        if !text.is_empty() {
+            text.push(',');
+        }
+        text.push_str(&byte.to_string());
+    }
+    text
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -218,13 +247,17 @@ fn compare_linux() -> Result<String, String> {
     ))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 fn clip(text: &str) -> String {
-    if text.len() <= 2000 {
-        text.to_string()
-    } else {
-        format!("{}…", &text[..2000])
+    const KEEP: usize = 2000;
+    if text.len() <= KEEP {
+        return text.to_string();
     }
+    let mut end = KEEP;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
 }
 
 #[cfg(target_os = "linux")]
@@ -522,8 +555,14 @@ fn wait_for_log(server: &mut Running, log: &Path, needle: &str) -> Result<(), St
         {
             return Err(format!("the avatar service exited\n{}", tail(log)));
         }
-        if fs::read_to_string(log).unwrap_or_default().contains(needle) {
-            return Ok(());
+        match read_log(log) {
+            Ok(bytes) => {
+                if String::from_utf8_lossy(&bytes).contains(needle) {
+                    return Ok(());
+                }
+            }
+            Err(error) if error.starts_with("missing ") => {}
+            Err(error) => return Err(error),
         }
         if started.elapsed() > Duration::from_secs(60) {
             return Err(format!(
@@ -637,19 +676,83 @@ fn stop_running(owned: &mut Running) {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
+fn read_log_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("missing {}", path.display()));
+        }
+        Err(error) => {
+            return Err(format!("could not read {}: {error}", path.display()));
+        }
+    };
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!(
+            "{} exceeds {} ({limit} bytes)",
+            path.display(),
+            ferroan_diag::LIVE_LOG_BYTES
+        ));
+    }
+    Ok(bytes)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_log(path: &Path) -> Result<Vec<u8>, String> {
+    read_log_limited(path, 64 * 1024 * 1024)
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn tail(path: &Path) -> String {
-    let Ok(bytes) = fs::read(path) else {
-        return format!("missing {}", path.display());
+    let bytes = match read_log(path) {
+        Ok(bytes) => bytes,
+        Err(error) => return error,
     };
     let text = String::from_utf8_lossy(&bytes);
-    let start = text.len().saturating_sub(2000);
+    let mut start = text.len().saturating_sub(2000);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
     text[start..].to_string()
+}
+
+/// Store the distinctive appearance, then require the service to return it.
+#[cfg(target_os = "linux")]
+pub(crate) fn seed_stored_appearance(port: u16, user: &str) -> Result<Vec<u8>, String> {
+    let params = stored_visual_params();
+    let text = stored_visual_param_text();
+    let set = format!(
+        "VERSIONMIN=0&VERSIONMAX=0&METHOD=setavatar&UserID={user}&AvatarType=1&VisualParams={text}"
+    );
+    let reply = post_form(port, "/avatar", &set)?;
+    if reply.status != 200 || !reply.body.contains("Success") {
+        return Err(format!(
+            "setavatar did not succeed: status {} {}",
+            reply.status,
+            clip(&reply.body)
+        ));
+    }
+    let get = format!("VERSIONMIN=0&VERSIONMAX=0&METHOD=getavatar&UserID={user}");
+    let reply = post_form(port, "/avatar", &get)?;
+    if reply.status != 200 || !reply.body.contains(&text) {
+        return Err(format!(
+            "getavatar did not return the stored visual parameters: status {} {}",
+            reply.status,
+            clip(&reply.body)
+        ));
+    }
+    Ok(params)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{canonical, forms, parse_response};
+    use super::{
+        canonical, clip, forms, parse_response, read_log_limited, stored_visual_params, tail,
+    };
 
     #[test]
     fn the_avatar_script_has_fifteen_forms() {
@@ -692,5 +795,52 @@ mod tests {
                 .unwrap_err()
                 .contains("http.query-bytes")
         );
+    }
+
+    #[test]
+    fn a_content_length_cut_inside_a_character_is_refused() {
+        let split = b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n\xc3\xa9";
+        assert!(parse_response(split).unwrap_err().contains("not utf-8"));
+        let whole = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n\xc3\xa9EXTRA";
+        let reply = parse_response(whole).unwrap();
+        assert_eq!(reply.body, "é");
+    }
+
+    #[test]
+    fn stored_visual_params_change_only_the_first_default_byte() {
+        let default = ferroan_types::DEFAULT_VISUAL_PARAMS;
+        let stored = stored_visual_params();
+        assert_eq!(default.first().copied(), Some(33));
+        assert_eq!(stored.first().copied(), Some(200));
+        assert_eq!(stored.len(), default.len());
+        assert_eq!(&stored[1..], &default[1..]);
+    }
+
+    #[test]
+    fn clip_and_tail_stay_on_character_boundaries() {
+        let mut long = "a".repeat(1999);
+        long.push('é');
+        long.push('b');
+        let clipped = clip(&long);
+        assert!(clipped.ends_with('…'));
+        assert!(!clipped.contains('é'));
+        assert!(clipped.chars().count() > 0);
+
+        let mut text = "a".repeat(1999);
+        text.push('é');
+        text.push_str(&"b".repeat(1999));
+        let path = std::env::temp_dir().join(format!("ferroan-avatar-log-{}", std::process::id()));
+        std::fs::write(&path, text.as_bytes()).unwrap();
+        let tailed = tail(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(tailed.starts_with('é') || tailed.starts_with('b'));
+        assert!(!tailed.contains('\u{FFFD}'));
+
+        let over =
+            std::env::temp_dir().join(format!("ferroan-avatar-log-cap-{}", std::process::id()));
+        std::fs::write(&over, b"12345").unwrap();
+        let error = read_log_limited(&over, 4).unwrap_err();
+        let _ = std::fs::remove_file(&over);
+        assert!(error.contains(ferroan_diag::LIVE_LOG_BYTES));
     }
 }
