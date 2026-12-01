@@ -18,9 +18,19 @@
 
 #include "lua.h"
 #include "lualib.h"
+// LSLCompiler.cpp defines luau_lsl_compile_asset with C++ linkage. That file
+// does not include luacode.h, so the library's LUACODE_API does not apply.
+// Hide the header's extern "C" declaration and declare the C++ symbol.
+#define luau_lsl_compile_asset luau_lsl_compile_asset_c_decl
 #include "luacode.h"
+#undef luau_lsl_compile_asset
+extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t api_version, size_t *outsize,
+                                    bool *is_error);
 
+#include "Luau/BytecodeHeader.h"
+#include "Luau/Compiler.h"
 #include "Luau/Executor.h"
+#include "Luau/LSLBuiltins.h"
 #include "Luau/Script.h"
 
 #include <cmath>
@@ -29,13 +39,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 
+using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
 using Luau::Executor::IEnvironment;
+using Luau::Executor::ImageConfig;
 using Luau::Executor::InterruptInstallPolicy;
 using Luau::Executor::Provisioner;
+using Luau::Executor::RunResult;
+using Luau::Executor::RunWindow;
 using Luau::Executor::Script;
+using Luau::Executor::ScriptConfig;
 
 namespace {
 
@@ -199,6 +215,222 @@ extern "C" int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, 
         return 1;
     } catch (...) {
         write_cstr(err, err_cap, "executor failed");
+        return 1;
+    }
+}
+
+namespace {
+
+struct SayRecord {
+    bool have = false;
+    bool bad = false;
+    int32_t channel = 0;
+    std::string message;
+};
+
+int ll_say(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<SayRecord *>(script->getHostContext());
+    if (record == nullptr || record->have || record->bad) {
+        return 0;
+    }
+    int is_integer = 0;
+    int channel = lua_tointegerx(L, 1, &is_integer);
+    if (is_integer == 0) {
+        record->bad = true;
+        return 0;
+    }
+    if (lua_type(L, 2) != LUA_TSTRING) {
+        record->bad = true;
+        return 0;
+    }
+    size_t text_len = 0;
+    const char *text = lua_tolstring(L, 2, &text_len);
+    if (text == nullptr || text_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        record->bad = true;
+        return 0;
+    }
+    record->channel = static_cast<int32_t>(channel);
+    record->message.assign(text, text_len);
+    record->have = true;
+    return 0;
+}
+
+void register_say(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_say, "Say");
+        lua_rawsetfield(L, -2, "Say");
+    }
+    lua_pop(L, 1);
+}
+
+void populate_say(IEnvironment &, lua_State *L) {
+    register_say(L, "ll");
+    register_say(L, "llcompat");
+}
+
+void init_builtins() {
+    static std::once_flag once;
+    std::call_once(once, [] { luauSL_init_global_builtins(nullptr); });
+}
+
+int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *channel, uint8_t *message,
+                 size_t message_cap, size_t *message_len, char *err, size_t err_cap) {
+    Luau::BytecodeHeader header;
+    size_t bytecode_start = 0;
+    if (!Luau::readBytecodeHeader(asset, asset_len, header, bytecode_start)) {
+        write_cstr(err, err_cap, "asset header did not parse");
+        return 1;
+    }
+    if (header.isLSL != is_lsl || header.apiVersion != 0) {
+        write_cstr(err, err_cap, "asset header does not match the environment");
+        return 1;
+    }
+
+    SayRecord record;
+    HostCallbacks callbacks;
+    callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+    callbacks.populateEnvironment = populate_say;
+    auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+    auto environment = provisioner->createEnvironment(is_lsl, 0);
+    if (!environment || environment->getBaseState() == nullptr) {
+        write_cstr(err, err_cap, "script environment did not open");
+        return 1;
+    }
+
+    ImageConfig image_config;
+    image_config.asset = asset;
+    image_config.assetSize = asset_len;
+    image_config.name = "default";
+    auto image = provisioner->buildImage(std::move(environment), image_config);
+    if (!image || !image->isValid()) {
+        const char *why = image ? image->getError().c_str() : "script image did not build";
+        if (why == nullptr || why[0] == '\0') {
+            why = "script image did not build";
+        }
+        write_cstr(err, err_cap, why);
+        return 1;
+    }
+
+    ScriptConfig script_config;
+    script_config.hostContext = &record;
+    auto script = provisioner->instantiateScript(image, script_config);
+    if (!script || !script->loadDefaultState()) {
+        write_cstr(err, err_cap, "default state did not load");
+        return 1;
+    }
+
+    // The staged main is resumed first. LSL's main only registers handlers, so
+    // an Ok return still leaves state_entry pending. The harness in
+    // CLI/src/Harness.cpp drives that the same way: finish the handler in
+    // flight, then call state_entry.
+    RunResult result;
+    for (int slice = 0; slice < 8; slice += 1) {
+        int event = Luau::LSLEvent::None;
+        if (!script->isHandlerActive()) {
+            const bool entry_pending =
+                (script->getCurrentEvents() & Luau::LSLEventBit::StateEntry) != 0;
+            const bool entry_handled =
+                (script->getEventHandlers() & Luau::LSLEventBit::StateEntry) != 0;
+            if (entry_pending && entry_handled) {
+                event = Luau::LSLEvent::StateEntry;
+            } else {
+                break;
+            }
+        }
+        RunWindow window(*script, 1.0);
+        if (event != Luau::LSLEvent::None) {
+            result = script->callEventHandler(event, nullptr);
+        } else {
+            result = script->resumeEventHandler();
+        }
+        if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok) {
+            break;
+        }
+        if (result.status == HandlerRunStatus::Ok && event == Luau::LSLEvent::StateEntry) {
+            break;
+        }
+    }
+
+    if (result.status == HandlerRunStatus::Fault) {
+        const char *fault = script->getFaultString().c_str();
+        if (fault == nullptr || fault[0] == '\0') {
+            fault = "script faulted";
+        }
+        write_cstr(err, err_cap, fault);
+        return 1;
+    }
+    if (result.status != HandlerRunStatus::Ok) {
+        write_cstr(err, err_cap, "state_entry did not finish");
+        return 1;
+    }
+    if (record.bad || !record.have) {
+        write_cstr(err, err_cap, "state_entry did not say");
+        return 1;
+    }
+    if (message_len == nullptr || channel == nullptr) {
+        write_cstr(err, err_cap, "missing say record");
+        return 1;
+    }
+    *channel = record.channel;
+    *message_len = record.message.size();
+    if (message == nullptr || record.message.size() > message_cap) {
+        write_cstr(err, err_cap, "say record exceeds the buffer");
+        return 2;
+    }
+    if (!record.message.empty()) {
+        std::memcpy(message, record.message.data(), record.message.size());
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl, int32_t *channel,
+                                           uint8_t *message, size_t message_cap, size_t *message_len, char *err,
+                                           size_t err_cap) {
+    if (channel == nullptr || message_len == nullptr) {
+        write_cstr(err, err_cap, "missing say record");
+        return 1;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (is_lsl != 0 && is_lsl != 1) {
+        write_cstr(err, err_cap, "unknown script kind");
+        return 1;
+    }
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        if (is_lsl == 1) {
+            size_t out_len = 0;
+            bool is_error = false;
+            FreeBuf asset;
+            asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+            if (asset.bytes == nullptr || is_error) {
+                write_err(err, err_cap, asset.bytes, out_len);
+                return 1;
+            }
+            return run_compiled(asset.bytes, out_len, true, channel, message, message_cap, message_len, err, err_cap);
+        }
+        std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        return run_compiled(asset.data(), asset.size(), false, channel, message, message_cap, message_len, err,
+                            err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
         return 1;
     }
 }
