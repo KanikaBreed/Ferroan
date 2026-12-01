@@ -21,6 +21,12 @@
       "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[] (str 8 \u0022a\\\u0022b\\\\c\\u000A\u0022))\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
     },
     {
+      "name": "bad-utf8",
+      "lead": 0,
+      "bytes": "0000000000000009027374010000000d0661ff6280c3a9000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[] (str 8 \u0022a\uFFFDb\uFFFD\u00E9\u0022))\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
       "name": "after-empty",
       "lead": 1,
       "bytes": "09026f62000000000000000009026c69010000000509026f620200000003010000000d017309026f62020000000f020000000f040000000000000000",
@@ -47,19 +53,19 @@
     {
       "name": "wrong-slot",
       "lead": 0,
-      "bytes": "00000009026368010000001441",
+      "bytes": "0000000902636801000000144100000000000000",
       "text": "refused InvalidCastException\n"
     },
     {
       "name": "lslkey-int",
       "lead": 0,
-      "bytes": "040c00000000",
+      "bytes": "000000000009026f6201000000040c000000000000000000",
       "text": "refused InvalidCastException\n"
     },
     {
       "name": "unknown-code",
       "lead": 0,
-      "bytes": "09027a7a",
+      "bytes": "09027a7a0000000000000000000000000000",
       "text": "refused Exception\n"
     }
   ]

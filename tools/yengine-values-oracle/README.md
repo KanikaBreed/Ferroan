@@ -1,6 +1,6 @@
 # YEngine value oracle
 
-This program calls the pinned `SendArrays` and `RecvArrays` and writes `fixtures/yengine-values`. It is not part of `cargo xtask check`.
+This program calls the pinned `SendArrays` and `RecvArrays` and writes `fixtures/yengine-values`. `cargo xtask yengine-values generate` builds it and writes that fixture. `cargo xtask yengine-values verify` builds it again and diffs the fixture. Neither command is part of `cargo xtask check`.
 
 YEngine calls `Microsoft.Extensions.Logging` without a package reference of its own. `Logging.props` adds that package for the YEngine project only. Copy it to `$(MSBuildUserExtensionsPath)/<MSBuildToolsVersion>/Imports/Microsoft.Common.props/ImportBefore/Logging.props` and pass `ImportUserLocationsByWildcardBeforeMicrosoftCommonProps=true`. Point `MSBuildUserExtensionsPath` and `ArtifactsPath` at a scratch directory. `UseArtifactsOutput=true` keeps the pin free of `bin` and `obj`.
 

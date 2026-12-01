@@ -40,7 +40,8 @@
 //! table. [`MigrateReader`] keeps that table open. A length-zero array is null
 //! on the wire; `RecvArrays` then substitutes an empty array of the slot type,
 //! and that substitute is not a reference-table entry. `UpdateArraysHeapUse`
-//! is not applied.
+//! is not applied. `ReadString` replaces an ill-formed UTF-8 subsequence with
+//! U+FFFD.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -63,7 +64,9 @@ pub const MIGRATE_BYTES: u64 = 8 * 1024 * 1024;
 /// that list.
 pub const MIGRATE_ITEMS: u64 = 1_048_576;
 
-/// Most nested lists and arrays. The outermost container is depth 1.
+/// Most nested lists and arrays, and the deepest `DUPREF` chain the list and
+/// object walks follow after the read. The outermost container is depth 1.
+/// LSL cannot nest lists, so this cap refuses nothing YEngine writes.
 pub const MIGRATE_DEPTH: u64 = 64;
 
 /// Most bytes in one migration string. `ReadString` has no cap.
@@ -370,8 +373,9 @@ impl<'a> MigrateReader<'a> {
         for slot in GlobalArray::ALL {
             self.take_slot(slot)?;
         }
-        self.check_lists()?;
-        self.check_objects()?;
+        let mut lists_done = HashSet::new();
+        self.check_lists(&mut lists_done)?;
+        self.check_objects(&mut lists_done)?;
         self.have_arrays = true;
         Ok(())
     }
@@ -624,7 +628,9 @@ impl<'a> MigrateReader<'a> {
         }
         let count = usize::try_from(len).unwrap_or(usize::MAX);
         let raw = self.take(count)?;
-        String::from_utf8(raw.to_vec()).map_err(|_| Failure::Object("string".to_string()))
+        // BinaryReader.ReadString decodes with Encoding.UTF8, which replaces
+        // each ill-formed subsequence with U+FFFD.
+        Ok(String::from_utf8_lossy(raw).into_owned())
     }
 
     fn seven_bit(&mut self) -> Result<u64, Failure> {
@@ -705,7 +711,7 @@ impl<'a> MigrateReader<'a> {
         self.bytes.len().saturating_sub(self.at)
     }
 
-    fn check_lists(&self) -> Result<(), Failure> {
+    fn check_lists(&self, done: &mut HashSet<usize>) -> Result<(), Failure> {
         let Some(slot) = self.graph.slots.get(GlobalArray::Lists.index()) else {
             return Ok(());
         };
@@ -714,12 +720,11 @@ impl<'a> MigrateReader<'a> {
         };
         let len = array_len(&self.graph.nodes, id)?;
         let mut visiting = Vec::new();
-        let mut done = HashSet::new();
         for index in 0..len {
             let child = array_item(&self.graph.nodes, id, index)?;
             match child {
                 Slot::Null => {}
-                Slot::Ref(list_id) => self.check_list(list_id, &mut visiting, &mut done)?,
+                Slot::Ref(list_id) => self.check_list(list_id, &mut visiting, done)?,
                 _ => return Err(Failure::Object("list".to_string())),
             }
         }
@@ -738,6 +743,9 @@ impl<'a> MigrateReader<'a> {
         if visiting.contains(&id) {
             return Err(Failure::Object("list".to_string()));
         }
+        // A DUPREF chain is not nested on the wire, so the read depth stays
+        // at one. The walk still follows one link per list.
+        graph_depth(visiting)?;
         visiting.push(id);
         let result = self.list_elements(id, visiting, done);
         visiting.pop();
@@ -785,7 +793,7 @@ impl<'a> MigrateReader<'a> {
         }
     }
 
-    fn check_objects(&self) -> Result<(), Failure> {
+    fn check_objects(&self, lists_done: &mut HashSet<usize>) -> Result<(), Failure> {
         let Some(slot) = self.graph.slots.get(GlobalArray::Objects.index()) else {
             return Ok(());
         };
@@ -796,10 +804,9 @@ impl<'a> MigrateReader<'a> {
         let mut visiting = Vec::new();
         let mut done = HashSet::new();
         let mut lists = Vec::new();
-        let mut lists_done = HashSet::new();
         for index in 0..len {
             let child = array_item(&self.graph.nodes, id, index)?;
-            self.size_object(child, &mut visiting, &mut done, &mut lists, &mut lists_done)?;
+            self.size_object(child, &mut visiting, &mut done, &mut lists, lists_done)?;
         }
         Ok(())
     }
@@ -849,6 +856,7 @@ impl<'a> MigrateReader<'a> {
         if visiting.contains(&id) {
             return Err(Failure::Object("object cycle".to_string()));
         }
+        graph_depth(visiting)?;
         visiting.push(id);
         let result = self.size_array_body(id, visiting, done, lists, lists_done);
         visiting.pop();
@@ -882,6 +890,26 @@ impl<'a> MigrateReader<'a> {
     }
 }
 
+/// The next link would make this walk deeper than [`MIGRATE_DEPTH`].
+fn graph_depth(visiting: &[usize]) -> Result<(), Failure> {
+    let depth = u64::try_from(visiting.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    if depth > MIGRATE_DEPTH {
+        refuse(
+            YENGINE_MIGRATE_DEPTH,
+            Kind::Hard,
+            MIGRATE_DEPTH,
+            depth,
+            "yengine.migrate",
+        );
+        return Err(Failure::Limit {
+            id: YENGINE_MIGRATE_DEPTH,
+        });
+    }
+    Ok(())
+}
+
 /// Read one `SendArrays` blob and require it to end there.
 ///
 /// # Errors
@@ -906,7 +934,7 @@ pub fn migrate_text(arrays: &MigrateArrays) -> String {
     for (name, slot) in SLOT_NAMES.iter().zip(arrays.slots.iter()) {
         out.push_str(name);
         out.push(' ');
-        show_slot(&arrays.nodes, slot, &mut seen, &mut next, &mut out);
+        show_slot(&arrays.nodes, slot, &mut seen, &mut next, &mut out, 0);
         out.push('\n');
     }
     out
@@ -1163,6 +1191,7 @@ fn show_slot(
     seen: &mut HashMap<usize, u32>,
     next: &mut u32,
     out: &mut String,
+    depth: u64,
 ) {
     match slot {
         Slot::Null => out.push_str("null"),
@@ -1180,7 +1209,7 @@ fn show_slot(
         Slot::LslStr(None) => out.push_str("(lslstr null)"),
         Slot::LslStr(Some(id)) => {
             out.push_str("(lslstr ");
-            show_node(nodes, *id, seen, next, out);
+            show_node(nodes, *id, seen, next, out, depth.saturating_add(1));
             out.push(')');
         }
         Slot::Vec3(x, y, z) => {
@@ -1212,7 +1241,7 @@ fn show_slot(
             out.push_str(display_code(*slot));
             out.push(')');
         }
-        Slot::Ref(index) => show_node(nodes, *index, seen, next, out),
+        Slot::Ref(index) => show_node(nodes, *index, seen, next, out, depth.saturating_add(1)),
     }
 }
 
@@ -1238,7 +1267,14 @@ fn show_node(
     seen: &mut HashMap<usize, u32>,
     next: &mut u32,
     out: &mut String,
+    depth: u64,
 ) {
+    // The slot array sits outside a `DUPREF` chain. A chain of
+    // [`MIGRATE_DEPTH`] lists is one frame deeper than the cap.
+    if depth > MIGRATE_DEPTH.saturating_add(1) {
+        out.push_str("null");
+        return;
+    }
     if let Some(id) = seen.get(&index) {
         out.push_str("(ref ");
         out.push_str(&id.to_string());
@@ -1273,7 +1309,7 @@ fn show_node(
             for item_index in 0..count {
                 let item = list_slice(nodes, index)[item_index];
                 out.push(' ');
-                show_slot(nodes, &item, seen, next, out);
+                show_slot(nodes, &item, seen, next, out, depth);
             }
             out.push(')');
         }
@@ -1296,7 +1332,7 @@ fn show_node(
                     _ => return,
                 };
                 out.push(' ');
-                show_slot(nodes, &item, seen, next, out);
+                show_slot(nodes, &item, seen, next, out, depth);
             }
             out.push(')');
         }
@@ -1558,12 +1594,136 @@ sdt-interfaces (arr 10 de[][])
 
     #[test]
     fn an_unknown_type_code_is_refused_before_its_length() {
-        let bytes = [9, 2, b'z', b'z'];
+        // The length and the other ten slots are present. Dropping the type
+        // check would read a zero-length array and accept the blob.
+        let mut bytes = vec![9, 2, b'z', b'z'];
+        bytes.extend(0i32.to_le_bytes());
+        bytes.extend([0; 10]);
         match read_migrate_arrays(&bytes) {
             Err(Failure::Object(_)) => {}
             Ok(_) => panic!("expected an object failure"),
             Err(other) => panic!("expected an object failure, got {other}"),
         }
+    }
+
+    #[test]
+    fn invalid_utf8_in_a_string_is_replaced() {
+        let mut bytes = vec![0; 7];
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"st");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(13);
+        bytes.push(6);
+        bytes.extend([0x61, 0xFF, 0x62, 0x80, 0xC3, 0xA9]);
+        bytes.extend([0; 3]);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let Value::Str(text) = arrays.get(GlobalArray::Strings, 0).unwrap() else {
+            panic!("strings[0] is not a string");
+        };
+        assert_eq!(text, "a\u{FFFD}b\u{FFFD}é");
+    }
+
+    #[test]
+    fn a_long_dupref_list_chain_does_not_overflow() {
+        let count = 20_000usize;
+        let bytes = dupref_lists_then_objects(count);
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let text = migrate_text(&arrays);
+        assert!(text.contains("(lslint 0)"), "{text}");
+        assert!(text.contains("(ref "), "{text}");
+    }
+
+    #[test]
+    fn a_dupref_chain_of_sixty_four_is_read() {
+        let bytes = lead_list_chain(usize::try_from(MIGRATE_DEPTH).unwrap());
+        let mut reader = MigrateReader::new(&bytes).unwrap();
+        for _ in 0..MIGRATE_DEPTH {
+            reader.read_value().unwrap();
+        }
+        reader.read_arrays().unwrap();
+        assert_eq!(reader.position(), bytes.len());
+        let text = migrate_text(reader.arrays().unwrap());
+        assert!(text.contains("(lslint 0)"), "{text}");
+    }
+
+    #[test]
+    fn a_dupref_chain_past_the_depth_budget_is_refused() {
+        let count = usize::try_from(MIGRATE_DEPTH).unwrap() + 1;
+        let bytes = lead_list_chain(count);
+        let mut reader = MigrateReader::new(&bytes).unwrap();
+        for _ in 0..count {
+            reader.read_value().unwrap();
+        }
+        match reader.read_arrays() {
+            Err(Failure::Limit { id }) => assert_eq!(id, ferroan_diag::YENGINE_MIGRATE_DEPTH),
+            Ok(()) => panic!("expected a limit"),
+            Err(other) => panic!("expected a limit, got {other}"),
+        }
+    }
+
+    /// `iarLists` holds `L1=[0], L2=[L1], …` in definition order, then
+    /// `iarObjects` holds one `DUPREF` of the last list.
+    fn dupref_lists_then_objects(count: usize) -> Vec<u8> {
+        let mut bytes = vec![0, 0, 0, 0];
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"li");
+        bytes.extend(i32::try_from(count).unwrap().to_le_bytes());
+        bytes.extend(list_of_lsl_int_zero());
+        let mut prev_list = 1i32;
+        for k in 1..count {
+            let list_index = 1 + i32::try_from(k).unwrap() * 2;
+            bytes.extend(list_of_dup(prev_list));
+            prev_list = list_index;
+        }
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"ob");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(15);
+        bytes.extend(prev_list.to_le_bytes());
+        bytes.extend([0; 5]);
+        bytes
+    }
+
+    /// `count` lists defined before the arrays. The lists slot holds only the
+    /// last one, so the walk starts at the deep end.
+    fn lead_list_chain(count: usize) -> Vec<u8> {
+        let mut bytes = list_of_lsl_int_zero();
+        let mut prev_list = 0i32;
+        for k in 1..count {
+            let list_index = i32::try_from(k).unwrap() * 2;
+            bytes.extend(list_of_dup(prev_list));
+            prev_list = list_index;
+        }
+        bytes.extend([0, 0, 0, 0]);
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"li");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(15);
+        bytes.extend(prev_list.to_le_bytes());
+        bytes.extend([0; 6]);
+        bytes
+    }
+
+    fn list_of_lsl_int_zero() -> Vec<u8> {
+        let mut bytes = vec![5, 9, 2];
+        bytes.extend(b"ob");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(3);
+        bytes.extend(0i32.to_le_bytes());
+        bytes
+    }
+
+    fn list_of_dup(index: i32) -> Vec<u8> {
+        let mut bytes = vec![5, 9, 2];
+        bytes.extend(b"ob");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(15);
+        bytes.extend(index.to_le_bytes());
+        bytes
     }
 
     #[test]
