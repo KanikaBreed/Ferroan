@@ -46,23 +46,24 @@
 //! MySQL and PostgreSQL apply that fill in memory and do not write it.
 //! Elevations clamp to −100..4000, water to 0..8000, the raise limit to 0..200
 //! and the lower limit to −200..0. Spawn points stay in insertion order, as
-//! pitch, yaw and distance relative to the telehub. More than 255 rows is
-//! `region.spawn-points`: each backend fetches `LIMIT 256` and refuses the
-//! load when the extra row is present. A null or unreadable cell
-//! keeps the fresh default and the region still loads (TB70, D53). A terrain
-//! save persists a missing cache id. Otherwise a null cache id leaves the
-//! handshake on its existing id. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
+//! pitch, yaw and distance relative to the telehub. More than 256 rows is
+//! `region.spawn-points`: each backend fetches `LIMIT 257`, keeps the first
+//! 256 in that order, reports the hit, and the region still loads. A null or
+//! unreadable cell keeps the fresh default and the region still loads (TB70,
+//! D53). A terrain save persists a missing cache id. Otherwise a null cache id
+//! leaves the handshake on its existing id. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 use ferroan_db::{Backend, Pool};
-use ferroan_diag::{Kind, REGION_SPAWN_POINTS};
+use ferroan_diag::{Action, Hit, Kind, REGION_SPAWN_POINTS};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::ObjectError;
 use crate::objects::ObjectStoreKind;
 
-/// `TelehubInfo.SpawnPointBlock` is counted with one byte.
-pub const MAX_SPAWN_POINTS: i64 = 255;
+/// Rows kept from a store. Pin9 reads every row. A one-byte telehub block can
+/// name 255 of them; the load keeps one more and reports anything past that.
+pub const MAX_SPAWN_POINTS: i64 = 256;
 const SPAWN_FETCH: i64 = MAX_SPAWN_POINTS + 1;
 
 const MIN_TERRAIN: f64 = -100.0;
@@ -193,7 +194,7 @@ async fn read_region_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
         .fetch_all(sqlite)
         .await
         .map_err(|error| ObjectError::Store(error.to_string()))?;
-    let spawns = bound_spawns(spawns)?;
+    let spawns = bound_spawns(spawns);
     let mut spawn_points = Vec::with_capacity(spawns.len());
     for spawn in &spawns {
         spawn_points.push(read_spawn(spawn)?);
@@ -260,7 +261,7 @@ async fn read_remote_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
             .fetch_all(mysql)
             .await
             .map_err(failed)?;
-        for spawn in &bound_spawns(spawns)? {
+        for spawn in &bound_spawns(spawns) {
             settings.spawn_points.push(read_any_spawn(spawn)?);
         }
         return Ok(SettingsSource::Row(Some(Box::new(settings))));
@@ -281,7 +282,7 @@ async fn read_remote_settings(pool: &Pool, region: Uuid) -> Result<SettingsSourc
             .fetch_all(postgres)
             .await
             .map_err(failed)?;
-        for spawn in &bound_spawns(spawns)? {
+        for spawn in &bound_spawns(spawns) {
             settings.spawn_points.push(read_any_spawn(spawn)?);
         }
         return Ok(SettingsSource::Row(Some(Box::new(settings))));
@@ -640,22 +641,22 @@ const SPAWN_SQL: &str = "\
 SELECT Yaw AS yaw, Pitch AS pitch, Distance AS distance \
 FROM spawn_points WHERE RegionID = ?1 ORDER BY rowid LIMIT ?2";
 
-fn bound_spawns<T>(rows: Vec<T>) -> Result<Vec<T>, ObjectError> {
+fn bound_spawns<T>(mut rows: Vec<T>) -> Vec<T> {
     let observed = rows.len() as u64;
-    if observed > MAX_SPAWN_POINTS as u64 {
-        ferroan_diag::refuse(
-            REGION_SPAWN_POINTS,
-            Kind::Hard,
-            MAX_SPAWN_POINTS as u64,
+    let configured = MAX_SPAWN_POINTS as u64;
+    if observed > configured {
+        ferroan_diag::hit(&Hit {
+            id: REGION_SPAWN_POINTS,
+            kind: Kind::Hard,
+            configured,
             observed,
-            "region",
-        );
-        return Err(ObjectError::SpawnPoints {
-            configured: MAX_SPAWN_POINTS as u64,
-            observed,
+            action: Action::Truncate,
+            route: "region",
+            agent_id: None,
         });
+        rows.truncate(configured as usize);
     }
-    Ok(rows)
+    rows
 }
 
 fn read_settings_row(
@@ -1188,7 +1189,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regionstore_spawn_points_stop_at_the_telehub_block_count() {
+    async fn regionstore_spawn_points_keep_the_first_rows_and_report_the_rest() {
         let store = CopiedStore::new("regionstore/settings.db");
         let connection = store.connection();
         let region = Uuid::parse_str(REGION).unwrap();
@@ -1203,31 +1204,37 @@ mod tests {
             .await
             .unwrap();
         }
+        let before = crate::parcels::limit_hits(REGION_SPAWN_POINTS, "truncate");
         let full = loaded(
             open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
                 .await
                 .unwrap(),
         );
         assert_eq!(full.spawn_points.len(), MAX_SPAWN_POINTS as usize);
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_SPAWN_POINTS, "truncate"),
+            before
+        );
         sqlx::query(
-            "INSERT INTO spawn_points (RegionID, Yaw, Pitch, Distance) VALUES (?, 9, 0, 1)",
+            "INSERT INTO spawn_points (RegionID, Yaw, Pitch, Distance) VALUES (?, 1000, 0, 1)",
         )
         .bind(REGION)
         .execute(&pool)
         .await
         .unwrap();
-        let refused = open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
-            .await
-            .unwrap_err();
+        let kept = loaded(
+            open_region_settings(&connection, region, ObjectStoreKind::Sqlite)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(kept.spawn_points.len(), MAX_SPAWN_POINTS as usize);
         assert!(
-            matches!(
-                refused,
-                ObjectError::SpawnPoints {
-                    configured: 255,
-                    observed: 256
-                }
-            ),
-            "{refused}"
+            kept.spawn_points.iter().all(|point| point.yaw != 1000.0),
+            "the 257th row was kept"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_SPAWN_POINTS, "truncate"),
+            before + 1
         );
         pool.close().await;
     }
