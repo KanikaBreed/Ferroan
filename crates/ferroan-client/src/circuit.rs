@@ -1415,10 +1415,9 @@ impl State {
                 self.viewer_agent,
                 self.viewer_session,
                 &snapshot,
-            )) {
-                if !matches!(error, CircuitError::TooLarge) {
-                    return Err(error);
-                }
+            )) && !matches!(error, CircuitError::TooLarge)
+            {
+                return Err(error);
             }
         }
         Ok(())
