@@ -120,8 +120,11 @@ pub struct WearableItem {
 }
 
 /// `AvatarAppearance.Unpack`: wearables replace the constructor list only when
-/// the packed array is non-empty. `bakedcache` fills `WearableCacheItems` by
-/// texture index. No baked list leaves that cache null.
+/// the packed array is non-empty. Each slot then follows `AvatarWearable.Add`
+/// (`AvatarWearable.cs` 151–165): a zero item id is dropped, a repeated item
+/// keeps its first place and takes the last asset, and a slot keeps at most
+/// five items. `bakedcache` fills `WearableCacheItems` by texture index. No
+/// baked list leaves that cache null.
 pub fn seated_bake(appearance: &Appearance) -> ferroan_client::BakeSnapshot {
     let slots = if appearance.wearables.is_empty() {
         ferroan_client::BakeSnapshot::constructor().slots
@@ -129,15 +132,7 @@ pub fn seated_bake(appearance: &Appearance) -> ferroan_client::BakeSnapshot {
         appearance
             .wearables
             .iter()
-            .map(|layers| {
-                layers
-                    .iter()
-                    .map(|layer| ferroan_client::WornLayer {
-                        item: layer.item,
-                        asset: layer.asset,
-                    })
-                    .collect()
-            })
+            .map(|layers| worn_slot(layers))
             .collect()
     };
     let cache = if appearance.baked.is_empty() {
@@ -163,6 +158,28 @@ pub fn seated_bake(appearance: &Appearance) -> ferroan_client::BakeSnapshot {
         slots,
         cache,
     }
+}
+
+/// `AvatarWearable.Add`. Five is the per-slot cap in that method.
+fn worn_slot(layers: &[WearableItem]) -> Vec<ferroan_client::WornLayer> {
+    let mut out: Vec<ferroan_client::WornLayer> = Vec::new();
+    for layer in layers {
+        if layer.item.is_nil() {
+            continue;
+        }
+        if let Some(found) = out.iter_mut().find(|worn| worn.item == layer.item) {
+            found.asset = layer.asset;
+            continue;
+        }
+        if out.len() >= 5 {
+            continue;
+        }
+        out.push(ferroan_client::WornLayer {
+            item: layer.item,
+            asset: layer.asset,
+        });
+    }
+    out
 }
 
 /// One baked texture. A nil id is left off the wire.
@@ -1582,6 +1599,52 @@ mod tests {
                 .iter()
                 .all(|item| item.cache_id != Uuid::from_u128(0x99))
         );
+    }
+
+    #[test]
+    fn seated_bake_applies_avatar_wearable_add() {
+        let document: Value =
+            serde_json::from_str(include_str!("../../../fixtures/viewer-bakes/cases.json"))
+                .unwrap();
+        for name in ["nil-item", "duplicate-item", "sixth-layer"] {
+            let case = document["wearables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["name"] == name)
+                .unwrap_or_else(|| panic!("{name} missing"));
+            let mut slots = vec![Vec::new(); 15];
+            for layer in case["offered"].as_array().unwrap() {
+                let slot = layer["type"].as_u64().unwrap() as usize;
+                slots[slot].push(WearableItem {
+                    item: Uuid::parse_str(layer["item"].as_str().unwrap()).unwrap(),
+                    asset: Uuid::parse_str(layer["asset"].as_str().unwrap()).unwrap(),
+                });
+            }
+            let bake = seated_bake(&appearance(0, slots, Vec::new()));
+            let got: Vec<(usize, Uuid, Uuid)> = bake
+                .slots
+                .iter()
+                .enumerate()
+                .flat_map(|(slot, worn)| {
+                    worn.iter()
+                        .map(move |layer| (slot, layer.item, layer.asset))
+                })
+                .collect();
+            let expected: Vec<(usize, Uuid, Uuid)> = case["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|layer| {
+                    (
+                        layer["type"].as_u64().unwrap() as usize,
+                        Uuid::parse_str(layer["item"].as_str().unwrap()).unwrap(),
+                        Uuid::parse_str(layer["asset"].as_str().unwrap()).unwrap(),
+                    )
+                })
+                .collect();
+            assert_eq!(got, expected, "{name}");
+        }
     }
 
     #[test]

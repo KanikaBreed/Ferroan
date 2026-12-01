@@ -1409,11 +1409,17 @@ impl State {
             let Some(snapshot) = self.bake.clone() else {
                 continue;
             };
-            self.enqueue_task(&wearables_update(
+            // The login list is still unbounded across slots. A reply past
+            // `udp.datagram` is refused and the circuit stays up.
+            if let Err(error) = self.enqueue_task(&wearables_update(
                 self.viewer_agent,
                 self.viewer_session,
                 &snapshot,
-            ))?;
+            )) {
+                if !matches!(error, CircuitError::TooLarge) {
+                    return Err(error);
+                }
+            }
         }
         Ok(())
     }

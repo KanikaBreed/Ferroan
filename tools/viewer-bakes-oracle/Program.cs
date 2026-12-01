@@ -83,7 +83,14 @@ static class Program
             WearableCase(wire, "defaults", AvatarWearable.DefaultWearables, 0),
             WearableCase(wire, "two-layer-shirt", TwoLayerShirt(), 0),
             WearableCase(wire, "empty", EmptyWearables(), 0),
-            WearableCase(wire, "serial-minus-one", AvatarWearable.DefaultWearables, -1)
+            WearableCase(wire, "serial-minus-one", AvatarWearable.DefaultWearables, -1),
+            AddCase(wire, "nil-item", new[] { (UUID.Zero, Id(1)) }),
+            AddCase(wire, "duplicate-item", new[] { (Id(1), Id(2)), (Id(1), Id(3)) }),
+            AddCase(wire, "sixth-layer", new[]
+            {
+                (Id(1), Id(0x11)), (Id(2), Id(0x12)), (Id(3), Id(0x13)),
+                (Id(4), Id(0x14)), (Id(5), Id(0x15)), (Id(6), Id(0x16))
+            })
         };
         // HandleAgentTextureCached returns before a reply when the agent is not in the scene.
         JsonObject absent = CachedCase(wire, "absent", null, 0, false, new[] { Query(UUID.Zero, 8) });
@@ -141,6 +148,25 @@ static class Program
         items[index].CacheId = cacheId;
         items[index].TextureID = textureId;
         return items;
+    }
+
+    static JsonObject AddCase(Wire wire, string name, (UUID item, UUID asset)[] adds)
+    {
+        AvatarWearable[] wearables = EmptyWearables();
+        var offered = new JsonArray();
+        foreach ((UUID item, UUID asset) in adds)
+        {
+            wearables[AvatarWearable.SHIRT].Add(item, asset);
+            offered.Add(new JsonObject
+            {
+                ["type"] = AvatarWearable.SHIRT,
+                ["item"] = item.ToString(),
+                ["asset"] = asset.ToString()
+            });
+        }
+        JsonObject document = WearableCase(wire, name, wearables, 0);
+        document["offered"] = offered;
+        return document;
     }
 
     static JsonObject WearableCase(Wire wire, string name, AvatarWearable[] wearables, int serial)

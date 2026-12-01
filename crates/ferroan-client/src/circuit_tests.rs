@@ -4180,6 +4180,36 @@ async fn a_second_shirt_layer_and_a_negative_serial_are_sent() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_oversized_wearables_reply_is_refused_and_the_circuit_stays_up() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut snapshot = crate::viewer_bakes::BakeSnapshot::constructor();
+    snapshot.slots[4] = (0..130)
+        .map(|index| crate::viewer_bakes::WornLayer {
+            item: Uuid::from_u128(0x1000 + index),
+            asset: Uuid::from_u128(0x2000 + index),
+        })
+        .collect();
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            bake: Some(snapshot),
+            ..ArrivalConfig::default()
+        },
+    );
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
+    tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
+    hold_task(&mut state);
+    state.maintain(&io).await.unwrap();
+    assert!(
+        task_ids(&state)
+            .iter()
+            .all(|id| *id != ferroan_protocol::msgs::AgentWearablesUpdate::ID)
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_far_hop_drops_the_wearables_reply_and_settle_does_not_restore_it() {
     let expect = identity(Uuid::from_u128(1));
     let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
