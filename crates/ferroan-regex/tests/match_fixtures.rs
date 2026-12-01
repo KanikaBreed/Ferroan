@@ -97,3 +97,27 @@ fn captures_match_dotnet_digest_and_literals() {
     let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
     assert_eq!(digest, digest_file["digest"].as_str().unwrap());
 }
+
+/// Patterns that used to overflow a 2 MiB native stack. The backtrack state is
+/// on the heap, so the same calls finish on a small thread. Each pattern is a
+/// greedy match of its whole subject.
+#[test]
+fn long_match_stays_on_the_heap() {
+    let owned = [
+        ("(a|b)*".to_owned(), "a".repeat(3_000)),
+        ("(?:\\w+\\s?)*".to_owned(), "ab ".repeat(5_000)),
+        ("(\\d)".repeat(4_000), "1".repeat(4_000)),
+        ("\\d".repeat(8_000), "1".repeat(8_000)),
+    ];
+    for (pattern, subject) in owned {
+        let width = subject.encode_utf16().count();
+        let handle = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || captures(&pattern, &subject, 0))
+            .expect("thread");
+        let groups = handle.join().expect("join").expect("match");
+        let whole = groups.first().expect("group 0");
+        assert_eq!(whole.index, 0);
+        assert_eq!(whole.units.len(), width);
+    }
+}

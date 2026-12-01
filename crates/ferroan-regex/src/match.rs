@@ -17,6 +17,12 @@
 //! That is the sequence `osMatchString` pushes. A hole in the group walk is
 //! never successful. A balancing group is refused. The match timeout is a
 //! later row.
+//!
+//! The backtrack stack and the list of nodes still to match live on the heap.
+//! A long subject or a wide pattern does not grow the native stack. Lookbehind
+//! runs right to left from the current position. Capture slots are one per
+//! declared group, in `group_numbers` order, so a sparse number does not size
+//! the vector.
 
 use crate::class::{self, contains};
 use crate::parse;
@@ -92,9 +98,11 @@ pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Captur
     loop {
         let mut run = Run {
             input: &units,
+            numbers: parsed.group_numbers(),
             caps: vec![None; slots],
             origin: anchor,
             fault: None,
+            rtl: false,
         };
         match run.search(&parsed.tree, pos)? {
             None => break,
@@ -147,58 +155,17 @@ fn match_parse(error: ParseError) -> MatchError {
 }
 
 fn slot_len(parsed: &Parsed) -> Result<usize, MatchError> {
-    let mut max = parsed.enumerated_groups().len().saturating_sub(1);
-    max_slot(parsed.tree(), &mut max);
-    let len = max.saturating_add(1);
-    if len > 8_192 {
-        return Err(MatchError::Unsupported);
-    }
-    Ok(len)
+    // One slot per declared group. `regex.pattern-chars` already bounds how
+    // many groups a pattern can declare, so the old ceiling on the highest
+    // group number is not a second cap.
+    Ok(parsed.group_numbers().len())
 }
 
-fn max_slot(node: &Node, max: &mut usize) {
-    let note = |slot: i32, max: &mut usize| {
-        let Ok(slot) = usize::try_from(slot) else {
-            return;
-        };
-        if slot > *max {
-            *max = slot;
-        }
-    };
-    match node {
-        Node::Empty
-        | Node::Text(_)
-        | Node::Char(_)
-        | Node::Not(_)
-        | Node::Class(_)
-        | Node::Anchor(_) => {}
-        Node::Backref { slot, .. } => note(*slot, max),
-        Node::Concat(children) | Node::Alternate(children) => {
-            for child in children {
-                max_slot(child, max);
-            }
-        }
-        Node::Quant { child, .. }
-        | Node::Hold(child)
-        | Node::Balance(child)
-        | Node::Atomic(child)
-        | Node::Look { child, .. } => max_slot(child, max),
-        Node::Capture { number, child } => {
-            note(*number, max);
-            max_slot(child, max);
-        }
-        Node::Cond { slot, yes, no } => {
-            note(*slot, max);
-            max_slot(yes, max);
-            if let Some(no) = no {
-                max_slot(no, max);
-            }
-        }
-    }
+fn slot_index(numbers: &[i32], number: i32) -> Option<usize> {
+    numbers.iter().position(|&slot| slot == number)
 }
 
 type Slots = Vec<Option<(usize, usize)>>;
-type Mark = (usize, Slots);
 
 struct Hit {
     start: usize,
@@ -211,7 +178,7 @@ fn push_groups(out: &mut Vec<Capture>, parsed: &Parsed, hit: &Hit, units: &[u16]
         let EnumeratedGroup::Slot { number, .. } = group else {
             continue;
         };
-        let Ok(slot) = usize::try_from(*number) else {
+        let Some(slot) = slot_index(parsed.group_numbers(), *number) else {
             continue;
         };
         let Some(Some((start, end))) = hit.caps.get(slot).copied() else {
@@ -232,9 +199,12 @@ fn push_groups(out: &mut Vec<Capture>, parsed: &Parsed, hit: &Hit, units: &[u16]
 
 struct Run<'a> {
     input: &'a [u16],
+    numbers: &'a [i32],
     caps: Slots,
     origin: usize,
     fault: Option<MatchError>,
+    /// Lookbehind consumes toward the start of the subject.
+    rtl: bool,
 }
 
 impl<'a> Run<'a> {
@@ -243,20 +213,9 @@ impl<'a> Run<'a> {
         loop {
             self.caps.fill(None);
             self.fault = None;
-            let mut end = None;
-            let matched = self.exec(root, pos, &mut |me, at| {
-                end = Some((pos, at, me.caps.clone()));
-                true
-            });
-            if let Some(error) = self.fault.take() {
-                return Err(error);
-            }
-            if matched && let Some((start, at, caps)) = end {
-                return Ok(Some(Hit {
-                    start,
-                    end: at,
-                    caps,
-                }));
+            self.rtl = false;
+            if let Some(hit) = drive(self, root, pos)? {
+                return Ok(Some(hit));
             }
             if pos >= self.input.len() {
                 return Ok(None);
@@ -265,105 +224,9 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn exec(
-        &mut self,
-        node: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let saved = self.caps.clone();
-        let ok = self.dispatch(node, pos, then);
-        if !ok {
-            self.caps = saved;
-        }
-        ok
-    }
-
-    fn dispatch(
-        &mut self,
-        node: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        match node {
-            Node::Empty => then(self, pos),
-            Node::Text(units) => self.consume(pos, units, false, then),
-            Node::Char(ch) => self.consume(pos, &[*ch], false, then),
-            Node::Not(ch) => self.consume_one(pos, |unit| unit != *ch, then),
-            Node::Class(set) => self.consume_one(pos, |unit| contains(set, unit), then),
-            Node::Anchor(anchor) => {
-                if self.anchor(*anchor, pos) {
-                    then(self, pos)
-                } else {
-                    false
-                }
-            }
-            Node::Backref { slot, ignore_case } => self.backref(*slot, *ignore_case, pos, then),
-            Node::Concat(children) => self.sequence(children, 0, pos, then),
-            Node::Alternate(children) => {
-                for child in children {
-                    if self.exec(child, pos, then) {
-                        return true;
-                    }
-                }
-                false
-            }
-            Node::Quant {
-                min,
-                max,
-                lazy,
-                child,
-            } => self.quantify(child, *min, *max, *lazy, pos, then),
-            Node::Capture { number, child } => self.capture(*number, child, pos, then),
-            Node::Hold(child) => self.condition(child, pos, then),
-            Node::Balance(_) => {
-                self.fault = Some(MatchError::Unsupported);
-                false
-            }
-            Node::Look {
-                behind,
-                negative,
-                child,
-            } => self.look(*behind, *negative, child, pos, then),
-            Node::Atomic(child) => self.atomic(child, pos, then),
-            Node::Cond { slot, yes, no } => self.cond(*slot, yes, no.as_deref(), pos, then),
-        }
-    }
-
-    fn consume(
-        &mut self,
-        pos: usize,
-        units: &[u16],
-        fold: bool,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let end = pos.saturating_add(units.len());
-        let Some(have) = self.input.get(pos..end) else {
-            return false;
-        };
-        if fold {
-            if !folded_eq(have, units) {
-                return false;
-            }
-        } else if have != units {
-            return false;
-        }
-        then(self, end)
-    }
-
-    fn consume_one(
-        &mut self,
-        pos: usize,
-        pred: impl Fn(u16) -> bool,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let Some(&unit) = self.input.get(pos) else {
-            return false;
-        };
-        if !pred(unit) {
-            return false;
-        }
-        then(self, pos + 1)
+    /// The timeout row checks the deadline here. This row has no clock.
+    fn note_time(&mut self) -> bool {
+        true
     }
 
     fn anchor(&self, anchor: crate::tree::Anchor, pos: usize) -> bool {
@@ -393,388 +256,6 @@ impl<'a> Run<'a> {
         let right = self.input.get(pos).copied().is_some_and(class::is_word);
         left != right
     }
-
-    fn backref(
-        &mut self,
-        slot: i32,
-        fold: bool,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let Ok(slot) = usize::try_from(slot) else {
-            return false;
-        };
-        let Some(Some((start, end))) = self.caps.get(slot).copied() else {
-            return false;
-        };
-        let Some(text) = self.input.get(start..end) else {
-            return false;
-        };
-        let text = text.to_vec();
-        self.consume(pos, &text, fold, then)
-    }
-
-    fn sequence(
-        &mut self,
-        nodes: &[Node],
-        index: usize,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let Some(node) = nodes.get(index) else {
-            return then(self, pos);
-        };
-        self.exec(node, pos, &mut |me, end| {
-            me.sequence(nodes, index + 1, end, then)
-        })
-    }
-
-    fn capture(
-        &mut self,
-        number: i32,
-        child: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let Ok(slot) = usize::try_from(number) else {
-            return false;
-        };
-        let old = self.caps.get(slot).copied().flatten();
-        let ok = self.exec(child, pos, &mut |me, end| {
-            if let Some(cell) = me.caps.get_mut(slot) {
-                *cell = Some((pos, end));
-            }
-            if then(me, end) {
-                return true;
-            }
-            if let Some(cell) = me.caps.get_mut(slot) {
-                *cell = old;
-            }
-            false
-        });
-        if !ok && let Some(cell) = self.caps.get_mut(slot) {
-            *cell = old;
-        }
-        ok
-    }
-
-    fn atomic(
-        &mut self,
-        child: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let mut chosen = None;
-        self.exec(child, pos, &mut |me, end| {
-            chosen = Some((end, me.caps.clone()));
-            true
-        });
-        let Some((end, caps)) = chosen else {
-            return false;
-        };
-        self.caps = caps;
-        then(self, end)
-    }
-
-    fn look(
-        &mut self,
-        behind: bool,
-        negative: bool,
-        child: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        if behind {
-            self.look_behind(negative, child, pos, then)
-        } else if negative {
-            self.look_negative(child, pos, then)
-        } else {
-            self.look_ahead(child, pos, then)
-        }
-    }
-
-    fn look_ahead(
-        &mut self,
-        child: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        self.exec(child, pos, &mut |me, _end| then(me, pos))
-    }
-
-    fn look_negative(
-        &mut self,
-        child: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let saved = self.caps.clone();
-        let mut any = false;
-        self.exec(child, pos, &mut |_me, _end| {
-            any = true;
-            true
-        });
-        self.caps = saved;
-        if any { false } else { then(self, pos) }
-    }
-
-    fn look_behind(
-        &mut self,
-        negative: bool,
-        child: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let mut start = 0;
-        while start <= pos {
-            let saved = self.caps.clone();
-            let mut hit = false;
-            let ok = self.exec(child, start, &mut |me, end| {
-                if end != pos {
-                    return false;
-                }
-                hit = true;
-                if negative { true } else { then(me, pos) }
-            });
-            if negative && hit {
-                self.caps = saved;
-                return false;
-            }
-            if !negative && ok {
-                return true;
-            }
-            self.caps = saved;
-            if start == pos {
-                break;
-            }
-            start += 1;
-        }
-        if negative { then(self, pos) } else { false }
-    }
-
-    fn cond(
-        &mut self,
-        slot: i32,
-        yes: &Node,
-        no: Option<&Node>,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let defined = usize::try_from(slot)
-            .ok()
-            .and_then(|index| self.caps.get(index).copied())
-            .flatten()
-            .is_some();
-        if defined {
-            self.exec(yes, pos, then)
-        } else if let Some(no) = no {
-            self.exec(no, pos, then)
-        } else {
-            false
-        }
-    }
-
-    fn condition(
-        &mut self,
-        child: &Node,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let Node::Alternate(parts) = child else {
-            self.fault = Some(MatchError::Unsupported);
-            return false;
-        };
-        let Some(test) = parts.first() else {
-            self.fault = Some(MatchError::Unsupported);
-            return false;
-        };
-        let yes = parts.get(1);
-        let no = parts.get(2);
-        let saved = self.caps.clone();
-        let mut saw = false;
-        let passed = self.exec(test, pos, &mut |me, _end| {
-            saw = true;
-            let kept = me.caps.clone();
-            let yes_ok = if let Some(yes) = yes {
-                me.exec(yes, pos, then)
-            } else {
-                then(me, pos)
-            };
-            if yes_ok {
-                return true;
-            }
-            me.caps = kept;
-            false
-        });
-        if passed {
-            return true;
-        }
-        self.caps = saved;
-        // A condition that matched owns the yes branch. The no branch runs
-        // only when the condition never matched.
-        if saw {
-            return false;
-        }
-        if let Some(no) = no {
-            self.exec(no, pos, then)
-        } else {
-            false
-        }
-    }
-
-    fn quantify(
-        &mut self,
-        child: &Node,
-        min: i32,
-        max: i32,
-        lazy: bool,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let min = usize::try_from(min).unwrap_or(0);
-        let max = usize::try_from(max).unwrap_or(0);
-        if deterministic(child) {
-            self.quant_one(child, min, max, lazy, pos, then)
-        } else {
-            self.quant_back(child, Bound { min, max, lazy }, 0, pos, then)
-        }
-    }
-
-    fn quant_one(
-        &mut self,
-        child: &Node,
-        min: usize,
-        max: usize,
-        lazy: bool,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let room = max.min(self.input.len().saturating_add(1));
-        let mut marks = Vec::new();
-        marks.push((pos, self.caps.clone()));
-        while marks.len() - 1 < room {
-            let Some(&(start, _)) = marks.last() else {
-                break;
-            };
-            if let Some((_, caps)) = marks.last() {
-                self.caps = caps.clone();
-            }
-            let Some(end) = self.first(child, start) else {
-                break;
-            };
-            marks.push((end, self.caps.clone()));
-            if end == start {
-                break;
-            }
-        }
-        let taken = marks.len() - 1;
-        if taken < min {
-            return false;
-        }
-        if lazy {
-            self.try_counts(&marks, min, taken, then)
-        } else {
-            self.try_counts_down(&marks, min, taken, then)
-        }
-    }
-
-    fn try_counts(
-        &mut self,
-        marks: &[Mark],
-        min: usize,
-        taken: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let mut count = min;
-        while count <= taken {
-            if self.at_count(marks, count, then) {
-                return true;
-            }
-            count += 1;
-        }
-        false
-    }
-
-    fn try_counts_down(
-        &mut self,
-        marks: &[Mark],
-        min: usize,
-        taken: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let mut count = taken;
-        loop {
-            if self.at_count(marks, count, then) {
-                return true;
-            }
-            if count == min {
-                return false;
-            }
-            count -= 1;
-        }
-    }
-
-    fn at_count(
-        &mut self,
-        marks: &[Mark],
-        count: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        let Some((end, caps)) = marks.get(count) else {
-            return false;
-        };
-        self.caps = caps.clone();
-        then(self, *end)
-    }
-
-    fn first(&mut self, node: &Node, pos: usize) -> Option<usize> {
-        let mut found = None;
-        let ok = self.exec(node, pos, &mut |me, end| {
-            if found.is_none() {
-                found = Some((end, me.caps.clone()));
-            }
-            true
-        });
-        if !ok {
-            return None;
-        }
-        let (end, caps) = found?;
-        self.caps = caps;
-        Some(end)
-    }
-
-    fn quant_back(
-        &mut self,
-        child: &Node,
-        bound: Bound,
-        count: usize,
-        pos: usize,
-        then: &mut dyn FnMut(&mut Self, usize) -> bool,
-    ) -> bool {
-        if bound.lazy && count >= bound.min && then(self, pos) {
-            return true;
-        }
-        if count < bound.max {
-            let saved = self.caps.clone();
-            let ok = self.exec(child, pos, &mut |me, end| {
-                if end == pos {
-                    if count + 1 >= bound.min {
-                        return then(me, end);
-                    }
-                    return false;
-                }
-                me.quant_back(child, bound, count + 1, end, then)
-            });
-            if ok {
-                return true;
-            }
-            self.caps = saved;
-        }
-        if !bound.lazy && count >= bound.min {
-            return then(self, pos);
-        }
-        false
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -784,23 +265,483 @@ struct Bound {
     lazy: bool,
 }
 
-fn deterministic(node: &Node) -> bool {
-    match node {
-        Node::Empty
-        | Node::Text(_)
-        | Node::Char(_)
-        | Node::Not(_)
-        | Node::Class(_)
-        | Node::Anchor(_)
-        | Node::Backref { .. } => true,
-        Node::Concat(children) => children.iter().all(deterministic),
-        Node::Capture { child, .. } | Node::Atomic(child) => deterministic(child),
-        Node::Quant { .. }
-        | Node::Alternate(_)
-        | Node::Hold(_)
-        | Node::Balance(_)
-        | Node::Look { .. }
-        | Node::Cond { .. } => false,
+#[derive(Clone, Copy)]
+enum Todo<'n> {
+    Node(&'n Node),
+    CaptureEnd {
+        slot: usize,
+        start: usize,
+    },
+    /// `count` iterations are done. `start` is where the latest one began.
+    Quant {
+        child: &'n Node,
+        bound: Bound,
+        count: usize,
+        start: usize,
+    },
+}
+
+enum ChoiceKind<'n> {
+    Alt {
+        children: &'n [Node],
+        index: usize,
+    },
+    /// Greedy quantifier: the longer attempt failed, so stop and run the rest.
+    Stop,
+    /// Lazy quantifier: the rest failed, so take one more iteration.
+    More {
+        child: &'n Node,
+        bound: Bound,
+        count: usize,
+    },
+}
+
+struct Choice<'n> {
+    pos: usize,
+    caps: Slots,
+    /// Work still queued when this choice was armed. A later choice may pop
+    /// those frames before this one is undone, so the length alone cannot
+    /// rebuild them.
+    todos: Vec<Todo<'n>>,
+    rtl: bool,
+    kind: ChoiceKind<'n>,
+}
+
+struct Vm<'n, 'r, 'a> {
+    run: &'r mut Run<'a>,
+    pos: usize,
+    todos: Vec<Todo<'n>>,
+    bt: Vec<Choice<'n>>,
+}
+
+fn drive(run: &mut Run<'_>, root: &Node, from: usize) -> Result<Option<Hit>, MatchError> {
+    let mut vm = Vm {
+        run,
+        pos: from,
+        todos: vec![Todo::Node(root)],
+        bt: Vec::new(),
+    };
+    if !vm.loop_todos()? {
+        return Ok(None);
+    }
+    let end = vm.pos;
+    let caps = vm.run.caps.clone();
+    Ok(Some(Hit {
+        start: from,
+        end,
+        caps,
+    }))
+}
+
+impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
+    fn loop_todos(&mut self) -> Result<bool, MatchError> {
+        loop {
+            if self.run.fault.is_some() || !self.run.note_time() {
+                let Some(error) = self.run.fault.clone() else {
+                    return Err(MatchError::Unsupported);
+                };
+                return Err(error);
+            }
+            let Some(todo) = self.todos.pop() else {
+                return Ok(true);
+            };
+            let ok = match todo {
+                Todo::Node(node) => self.step(node)?,
+                Todo::CaptureEnd { slot, start } => {
+                    self.close_capture(slot, start);
+                    true
+                }
+                Todo::Quant {
+                    child,
+                    bound,
+                    count,
+                    start,
+                } => self.step_quant(child, bound, count, start),
+            };
+            if !ok && !self.undo()? {
+                return Ok(false);
+            }
+        }
+    }
+
+    fn undo(&mut self) -> Result<bool, MatchError> {
+        let Some(choice) = self.bt.pop() else {
+            return Ok(false);
+        };
+        self.pos = choice.pos;
+        self.run.caps = choice.caps;
+        self.run.rtl = choice.rtl;
+        self.todos = choice.todos;
+        self.apply(choice.kind);
+        Ok(true)
+    }
+
+    fn apply(&mut self, kind: ChoiceKind<'n>) {
+        match kind {
+            ChoiceKind::Stop => {}
+            ChoiceKind::Alt { children, index } => {
+                self.arm_alt(children, index);
+            }
+            ChoiceKind::More {
+                child,
+                bound,
+                count,
+            } => {
+                self.schedule(child, bound, count.saturating_add(1), self.pos);
+            }
+        }
+    }
+
+    fn push_choice(&mut self, kind: ChoiceKind<'n>) {
+        self.bt.push(Choice {
+            pos: self.pos,
+            caps: self.run.caps.clone(),
+            todos: self.todos.clone(),
+            rtl: self.run.rtl,
+            kind,
+        });
+    }
+
+    fn arm_alt(&mut self, children: &'n [Node], index: usize) {
+        let Some(node) = children.get(index) else {
+            return;
+        };
+        if index.saturating_add(1) < children.len() {
+            self.push_choice(ChoiceKind::Alt {
+                children,
+                index: index.saturating_add(1),
+            });
+        }
+        self.todos.push(Todo::Node(node));
+    }
+
+    fn schedule(&mut self, child: &'n Node, bound: Bound, count: usize, start: usize) {
+        self.todos.push(Todo::Quant {
+            child,
+            bound,
+            count,
+            start,
+        });
+        self.todos.push(Todo::Node(child));
+    }
+
+    fn close_capture(&mut self, slot: usize, start: usize) {
+        let end = self.pos;
+        let (lo, hi) = if end >= start {
+            (start, end)
+        } else {
+            (end, start)
+        };
+        if let Some(cell) = self.run.caps.get_mut(slot) {
+            *cell = Some((lo, hi));
+        }
+    }
+
+    fn fault(&mut self) -> Result<bool, MatchError> {
+        self.run.fault = Some(MatchError::Unsupported);
+        Err(MatchError::Unsupported)
+    }
+
+    fn step(&mut self, node: &'n Node) -> Result<bool, MatchError> {
+        match node {
+            Node::Empty => Ok(true),
+            Node::Text(units) => Ok(self.eat(units, false)),
+            Node::Char(ch) => Ok(self.eat_one(|unit| unit == *ch)),
+            Node::Not(ch) => Ok(self.eat_one(|unit| unit != *ch)),
+            Node::Class(set) => Ok(self.eat_one(|unit| contains(set, unit))),
+            Node::Anchor(anchor) => Ok(self.run.anchor(*anchor, self.pos)),
+            Node::Backref { slot, ignore_case } => self.backref(*slot, *ignore_case),
+            Node::Concat(children) => {
+                for child in children.iter().rev() {
+                    self.todos.push(Todo::Node(child));
+                }
+                Ok(true)
+            }
+            Node::Alternate(children) => {
+                if children.is_empty() {
+                    return Ok(false);
+                }
+                self.arm_alt(children, 0);
+                Ok(true)
+            }
+            Node::Quant {
+                min,
+                max,
+                lazy,
+                child,
+            } => {
+                let bound = Bound {
+                    min: usize::try_from(*min).unwrap_or(0),
+                    max: usize::try_from(*max).unwrap_or(0),
+                    lazy: *lazy,
+                };
+                Ok(self.open_quant(child, bound, 0, self.pos))
+            }
+            Node::Capture { number, child } => {
+                let Some(slot) = slot_index(self.run.numbers, *number) else {
+                    return Ok(false);
+                };
+                self.todos.push(Todo::CaptureEnd {
+                    slot,
+                    start: self.pos,
+                });
+                self.todos.push(Todo::Node(child));
+                Ok(true)
+            }
+            Node::Hold(child) => self.condition(child),
+            Node::Balance(_) => self.fault(),
+            Node::Look {
+                behind,
+                negative,
+                child,
+            } => {
+                if *behind {
+                    self.look_behind(*negative, child)
+                } else {
+                    self.look_ahead(*negative, child)
+                }
+            }
+            Node::Atomic(child) => self.atomic(child),
+            Node::Cond { slot, yes, no } => {
+                let defined = slot_index(self.run.numbers, *slot)
+                    .and_then(|index| self.run.caps.get(index).copied())
+                    .flatten()
+                    .is_some();
+                if defined {
+                    self.todos.push(Todo::Node(yes));
+                    Ok(true)
+                } else if let Some(no) = no {
+                    self.todos.push(Todo::Node(no));
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        }
+    }
+
+    /// An empty iteration below `min` repeats. Once `min` is met, further
+    /// empty iterations stop, which is what `Branchcount` does.
+    fn open_quant(&mut self, child: &'n Node, bound: Bound, count: usize, start: usize) -> bool {
+        let empty = count > 0 && self.pos == start;
+        if empty {
+            if count < bound.min && count < bound.max {
+                self.schedule(child, bound, count.saturating_add(1), self.pos);
+                return true;
+            }
+            return count >= bound.min;
+        }
+        if bound.lazy && count >= bound.min {
+            if count < bound.max {
+                self.push_choice(ChoiceKind::More {
+                    child,
+                    bound,
+                    count,
+                });
+            }
+            return true;
+        }
+        if count < bound.max {
+            if !bound.lazy && count >= bound.min {
+                self.push_choice(ChoiceKind::Stop);
+            }
+            self.schedule(child, bound, count.saturating_add(1), self.pos);
+            return true;
+        }
+        !bound.lazy && count >= bound.min
+    }
+
+    fn step_quant(&mut self, child: &'n Node, bound: Bound, count: usize, start: usize) -> bool {
+        self.open_quant(child, bound, count, start)
+    }
+
+    fn backref(&mut self, slot: i32, fold: bool) -> Result<bool, MatchError> {
+        let Some(index) = slot_index(self.run.numbers, slot) else {
+            return Ok(false);
+        };
+        let Some(Some((start, end))) = self.run.caps.get(index).copied() else {
+            return Ok(false);
+        };
+        let Some(text) = self.run.input.get(start..end) else {
+            return Ok(false);
+        };
+        let text = text.to_vec();
+        Ok(self.eat(&text, fold))
+    }
+
+    fn eat(&mut self, units: &[u16], fold: bool) -> bool {
+        if self.run.rtl {
+            if self.pos < units.len() {
+                return false;
+            }
+            let start = self.pos - units.len();
+            let Some(have) = self.run.input.get(start..self.pos) else {
+                return false;
+            };
+            if !same(have, units, fold) {
+                return false;
+            }
+            self.pos = start;
+            return true;
+        }
+        let Some(end) = self.pos.checked_add(units.len()) else {
+            return false;
+        };
+        let Some(have) = self.run.input.get(self.pos..end) else {
+            return false;
+        };
+        if !same(have, units, fold) {
+            return false;
+        }
+        self.pos = end;
+        true
+    }
+
+    fn eat_one(&mut self, pred: impl Fn(u16) -> bool) -> bool {
+        if self.run.rtl {
+            let Some(&unit) = self
+                .pos
+                .checked_sub(1)
+                .and_then(|index| self.run.input.get(index))
+            else {
+                return false;
+            };
+            if !pred(unit) {
+                return false;
+            }
+            self.pos -= 1;
+            return true;
+        }
+        let Some(&unit) = self.run.input.get(self.pos) else {
+            return false;
+        };
+        if !pred(unit) {
+            return false;
+        }
+        self.pos += 1;
+        true
+    }
+
+    /// First success of `child`, then the child is not tried again.
+    fn first_match(&mut self, child: &'n Node) -> Result<Option<(usize, Slots)>, MatchError> {
+        let saved_todos = std::mem::take(&mut self.todos);
+        let saved_bt = std::mem::take(&mut self.bt);
+        let saved_pos = self.pos;
+        let saved_caps = self.run.caps.clone();
+        let saved_rtl = self.run.rtl;
+        self.todos.push(Todo::Node(child));
+        let found = self.loop_todos();
+        let end = self.pos;
+        let caps = self.run.caps.clone();
+        self.todos = saved_todos;
+        self.bt = saved_bt;
+        self.pos = saved_pos;
+        self.run.rtl = saved_rtl;
+        match found {
+            Ok(true) => Ok(Some((end, caps))),
+            Ok(false) => {
+                self.run.caps = saved_caps;
+                Ok(None)
+            }
+            Err(error) => {
+                self.run.caps = saved_caps;
+                Err(error)
+            }
+        }
+    }
+
+    fn look_ahead(&mut self, negative: bool, child: &'n Node) -> Result<bool, MatchError> {
+        let outer = self.run.rtl;
+        let saved = self.run.caps.clone();
+        self.run.rtl = false;
+        let hit = self.first_match(child);
+        self.run.rtl = outer;
+        let hit = hit?;
+        if negative {
+            self.run.caps = saved;
+            return Ok(hit.is_none());
+        }
+        match hit {
+            Some((_, caps)) => {
+                self.run.caps = caps;
+                Ok(true)
+            }
+            None => {
+                self.run.caps = saved;
+                Ok(false)
+            }
+        }
+    }
+
+    fn look_behind(&mut self, negative: bool, child: &'n Node) -> Result<bool, MatchError> {
+        let outer = self.run.rtl;
+        let saved = self.run.caps.clone();
+        self.run.rtl = true;
+        let hit = self.first_match(child);
+        self.run.rtl = outer;
+        let hit = hit?;
+        if negative {
+            self.run.caps = saved;
+            return Ok(hit.is_none());
+        }
+        match hit {
+            Some((_, caps)) => {
+                self.run.caps = caps;
+                Ok(true)
+            }
+            None => {
+                self.run.caps = saved;
+                Ok(false)
+            }
+        }
+    }
+
+    fn atomic(&mut self, child: &'n Node) -> Result<bool, MatchError> {
+        let saved = self.run.caps.clone();
+        match self.first_match(child)? {
+            Some((end, caps)) => {
+                self.run.caps = caps;
+                self.pos = end;
+                Ok(true)
+            }
+            None => {
+                self.run.caps = saved;
+                Ok(false)
+            }
+        }
+    }
+
+    fn condition(&mut self, child: &'n Node) -> Result<bool, MatchError> {
+        let Node::Alternate(parts) = child else {
+            return self.fault();
+        };
+        let Some(test) = parts.first() else {
+            return self.fault();
+        };
+        let saved = self.run.caps.clone();
+        let hit = self.first_match(test)?;
+        if let Some((_, caps)) = hit {
+            self.run.caps = caps;
+            if let Some(yes) = parts.get(1) {
+                self.todos.push(Todo::Node(yes));
+            }
+            return Ok(true);
+        }
+        self.run.caps = saved;
+        if let Some(no) = parts.get(2) {
+            self.todos.push(Todo::Node(no));
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+fn same(have: &[u16], need: &[u16], fold: bool) -> bool {
+    if fold {
+        folded_eq(have, need)
+    } else {
+        have == need
     }
 }
 
