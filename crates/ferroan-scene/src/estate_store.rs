@@ -61,7 +61,8 @@ use crate::estate::EstateError;
 const LIST_ROWS: usize = 4096;
 /// One past [`LIST_ROWS`]. A longer result is refused, not truncated.
 const LIST_FETCH: i64 = 4097;
-/// SQLite TEXT cells, and the same size refused on write. MySQL's
+/// SQLite cells read as text, including an integer or real column that holds
+/// text, and `estateban.banTime`. The same size is refused on write. MySQL's
 /// `EstateName` is `varchar(64)`, so a name between 65 and 255 bytes is
 /// refused by that column and not by this bound.
 const TEXT_BYTES: i64 = 255;
@@ -866,21 +867,49 @@ async fn load_sqlite(
     .map(Some)
 }
 
+const SQLITE_TEXT_LENGTHS: &str = "SELECT coalesce(max(\
+    ifnull(length(CAST(s.EstateID AS BLOB)), 0), \
+    ifnull(length(CAST(s.EstateName AS BLOB)), 0), \
+    ifnull(length(CAST(s.AllowLandmark AS BLOB)), 0), \
+    ifnull(length(CAST(s.AllowParcelChanges AS BLOB)), 0), \
+    ifnull(length(CAST(s.AllowSetHome AS BLOB)), 0), \
+    ifnull(length(CAST(s.ParentEstateID AS BLOB)), 0), \
+    ifnull(length(CAST(s.BillableFactor AS BLOB)), 0), \
+    ifnull(length(CAST(s.PricePerMeter AS BLOB)), 0), \
+    ifnull(length(CAST(s.RedirectGridX AS BLOB)), 0), \
+    ifnull(length(CAST(s.RedirectGridY AS BLOB)), 0), \
+    ifnull(length(CAST(s.UseGlobalTime AS BLOB)), 0), \
+    ifnull(length(CAST(s.FixedSun AS BLOB)), 0), \
+    ifnull(length(CAST(s.SunPosition AS BLOB)), 0), \
+    ifnull(length(CAST(s.AllowVoice AS BLOB)), 0), \
+    ifnull(length(CAST(s.AllowDirectTeleport AS BLOB)), 0), \
+    ifnull(length(CAST(s.DenyAnonymous AS BLOB)), 0), \
+    ifnull(length(CAST(s.DenyIdentified AS BLOB)), 0), \
+    ifnull(length(CAST(s.DenyTransacted AS BLOB)), 0), \
+    ifnull(length(CAST(s.AbuseEmailToEstateOwner AS BLOB)), 0), \
+    ifnull(length(CAST(s.BlockDwell AS BLOB)), 0), \
+    ifnull(length(CAST(s.EstateSkipScripts AS BLOB)), 0), \
+    ifnull(length(CAST(s.ResetHomeOnTeleport AS BLOB)), 0), \
+    ifnull(length(CAST(s.TaxFree AS BLOB)), 0), \
+    ifnull(length(CAST(s.PublicAccess AS BLOB)), 0), \
+    ifnull(length(CAST(s.AbuseEmail AS BLOB)), 0), \
+    ifnull(length(CAST(s.EstateOwner AS BLOB)), 0), \
+    ifnull(length(CAST(s.DenyMinors AS BLOB)), 0), \
+    ifnull(length(CAST(s.AllowEnviromentOverride AS BLOB)), 0)), 0), \
+    coalesce((SELECT max(length(CAST(banTime AS BLOB))) FROM estateban AS b \
+              WHERE b.EstateID = s.EstateID), 0) \
+    FROM estate_map AS m \
+    LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID \
+    WHERE s.EstateID IS NOT NULL AND m.RegionID = ?1";
+
 async fn sqlite_settings_text(pool: &sqlx::SqlitePool, region: Uuid) -> Result<(), EstateError> {
-    let row: Option<(i64, i64, i64)> = sqlx::query_as(
-        "SELECT coalesce(length(CAST(s.EstateName AS BLOB)),0), \
-         coalesce(length(CAST(s.AbuseEmail AS BLOB)),0), \
-         coalesce(length(CAST(s.EstateOwner AS BLOB)),0) \
-         FROM estate_map AS m \
-         LEFT JOIN estate_settings AS s ON m.EstateID = s.EstateID \
-         WHERE s.EstateID IS NOT NULL AND m.RegionID = ?1",
-    )
-    .bind(uuid_text(region))
-    .fetch_optional(pool)
-    .await
-    .map_err(db)?;
-    if let Some((name, email, owner)) = row {
-        let longest = name.max(email).max(owner);
+    let row: Option<(i64, i64)> = sqlx::query_as(SQLITE_TEXT_LENGTHS)
+        .bind(uuid_text(region))
+        .fetch_optional(pool)
+        .await
+        .map_err(db)?;
+    if let Some((settings, ban_time)) = row {
+        let longest = settings.max(ban_time);
         if longest > TEXT_BYTES {
             return Err(text_limit(longest as u64));
         }
@@ -1589,6 +1618,10 @@ mod tests {
         estate.estate_id = (i32::MAX as u32) + 1;
         let error = write_estate(&pool, &estate).await.unwrap_err();
         assert!(matches!(error, EstateError::Refused));
+        estate.estate_id = 120;
+        estate.parent_estate_id = (i32::MAX as u32) + 1;
+        let error = write_estate(&pool, &estate).await.unwrap_err();
+        assert!(matches!(error, EstateError::Refused));
         drop(pool);
         let _ = std::fs::remove_file(&path);
     }
@@ -1668,6 +1701,43 @@ mod tests {
             .unwrap();
         let estate = sample(region);
         write_estate(&pool, &estate).await.unwrap();
+        // A digit string becomes a short REAL under INTEGER affinity. Letters stay TEXT.
+        let long = "b".repeat(TEXT_BYTES as usize + 1);
+        sqlx::query("UPDATE estate_settings SET PricePerMeter = ?1 WHERE EstateID = 120")
+            .bind(&long)
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_TEXT_BYTES)
+        ));
+        assert!(!error.to_string().contains(&long));
+        sqlx::query("UPDATE estate_settings SET PricePerMeter = 3 WHERE EstateID = 120")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO estateban (EstateID, bannedUUID, bannedIp, bannedIpHostMask, \
+             bannedNameMask, banningUUID, banTime) \
+             VALUES (120, '00000000-0000-0000-0000-000000000001', '', '', '', \
+             '00000000-0000-0000-0000-000000000002', ?1)",
+        )
+        .bind(&long)
+        .execute(sqlite)
+        .await
+        .unwrap();
+        let error = load_estate(&pool, region).await.unwrap_err();
+        assert!(matches!(
+            error,
+            EstateError::Limit(ferroan_diag::ESTATE_TEXT_BYTES)
+        ));
+        assert!(!error.to_string().contains(&long));
+        sqlx::query("DELETE FROM estateban")
+            .execute(sqlite)
+            .await
+            .unwrap();
         let bad_cell = "not-a-number";
         sqlx::query("UPDATE estate_settings SET PricePerMeter = ?1 WHERE EstateID = 120")
             .bind(bad_cell)

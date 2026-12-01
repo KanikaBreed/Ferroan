@@ -61,6 +61,13 @@
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
 //!
+//! `estate cross` has Pin8 store one estate on SQLite and on throwaway MySQL
+//! and PostgreSQL containers, Ferroan read it, Ferroan write a decoy, Pin8
+//! read that decoy, Ferroan write the settings and lists and link the region,
+//! and Pin8 read that store. The MySQL and PostgreSQL phases are the evidence
+//! for those two backends. The command removes the containers. It does not
+//! start a server or the live harness.
+//!
 //! `raw32 verify` rebuilds the RAW32 oracle at the pin and diffs
 //! `fixtures/oar-raw32`. It starts the in-process scene that oracle uses and
 //! does not start the live harness.
@@ -69,12 +76,6 @@
 //! and diffs `fixtures/yengine-tokens` and `fixtures/yengine-slots`. The slot
 //! digest is the global name, type and index. It does not start the live
 //! harness and it is not part of `cargo xtask check`.
-//!
-//! `estate cross` has Pin8 store one estate on SQLite and on throwaway MySQL
-//! and PostgreSQL containers, Ferroan read it, Ferroan write the settings and
-//! lists and link the region, and Pin8 read that store. The MySQL and
-//! PostgreSQL phases are the evidence for those two backends. The command
-//! removes the containers. It does not start a server or the live harness.
 //!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux

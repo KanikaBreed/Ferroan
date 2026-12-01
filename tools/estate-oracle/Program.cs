@@ -40,6 +40,9 @@ static class EstateProgram
                 case "sqlite-load" when args.Length == 4:
                     Load(OpenSqlite(args[1]), args[2], args[3]);
                     return 0;
+                case "sqlite-dump" when args.Length == 4:
+                    Dump(OpenSqlite(args[1]), args[2], args[3]);
+                    return 0;
                 case "mysql-migrate" when args.Length == 2:
                     OpenMysql(args[1]);
                     return 0;
@@ -49,6 +52,9 @@ static class EstateProgram
                 case "mysql-load" when args.Length == 4:
                     Load(OpenMysql(args[1]), args[2], args[3]);
                     return 0;
+                case "mysql-dump" when args.Length == 4:
+                    Dump(OpenMysql(args[1]), args[2], args[3]);
+                    return 0;
                 case "postgres-migrate" when args.Length == 2:
                     OpenPostgres(args[1]);
                     return 0;
@@ -57,6 +63,9 @@ static class EstateProgram
                     return 0;
                 case "postgres-load" when args.Length == 4:
                     Load(OpenPostgres(args[1]), args[2], args[3]);
+                    return 0;
+                case "postgres-dump" when args.Length == 4:
+                    Dump(OpenPostgres(args[1]), args[2], args[3]);
                     return 0;
                 default:
                     Usage();
@@ -72,7 +81,7 @@ static class EstateProgram
 
     static void Usage()
     {
-        Console.Error.WriteLine("usage: estate-oracle sqlite-migrate <db> | sqlite-store <db> | sqlite-load <db> <region-uuid> <pin> | mysql-migrate <ado> | mysql-store <ado> | mysql-load <ado> <region-uuid> <pin> | postgres-migrate <ado> | postgres-store <ado> | postgres-load <ado> <region-uuid> <pin>");
+        Console.Error.WriteLine("usage: estate-oracle sqlite-migrate <db> | sqlite-store <db> | sqlite-load <db> <region-uuid> <pin> | sqlite-dump <db> <region-uuid> <pin> | mysql-migrate <ado> | mysql-store <ado> | mysql-load <ado> <region-uuid> <pin> | mysql-dump <ado> <region-uuid> <pin> | postgres-migrate <ado> | postgres-store <ado> | postgres-load <ado> <region-uuid> <pin> | postgres-dump <ado> <region-uuid> <pin>");
     }
 
     static IEstateDataStore OpenSqlite(string path)
@@ -188,12 +197,7 @@ static class EstateProgram
 
     static void Load(IEstateDataStore store, string region, string pin)
     {
-        UUID id = new UUID(region);
-        if (id != Region)
-            throw new InvalidOperationException("unexpected region");
-        EstateSettings settings = store.LoadEstateSettings(id, false);
-        if (settings == null || settings.EstateID == 0)
-            throw new InvalidOperationException("no estate for the region");
+        EstateSettings settings = Read(store, region, out string[] regions);
         if (settings.EstateID != EstateId
             || settings.EstateName != " North Estate "
             || settings.AbuseEmail != " abuse@example.com "
@@ -221,9 +225,31 @@ static class EstateProgram
         {
             throw new InvalidOperationException("loaded estate is not the canonical row");
         }
-        string[] regions = Ids(store.GetRegions((int)settings.EstateID));
         if (regions.Length != 1 || regions[0] != Region.ToString())
             throw new InvalidOperationException("region map is not the canonical region");
+        Write(settings, regions, pin);
+    }
+
+    static void Dump(IEstateDataStore store, string region, string pin)
+    {
+        EstateSettings settings = Read(store, region, out string[] regions);
+        Write(settings, regions, pin);
+    }
+
+    static EstateSettings Read(IEstateDataStore store, string region, out string[] regions)
+    {
+        UUID id = new UUID(region);
+        if (id != Region)
+            throw new InvalidOperationException("unexpected region");
+        EstateSettings settings = store.LoadEstateSettings(id, false);
+        if (settings == null || settings.EstateID == 0)
+            throw new InvalidOperationException("no estate for the region");
+        regions = Ids(store.GetRegions((int)settings.EstateID));
+        return settings;
+    }
+
+    static void Write(EstateSettings settings, string[] regions, string pin)
+    {
         var dump = new EstateDump
         {
             pin = pin,

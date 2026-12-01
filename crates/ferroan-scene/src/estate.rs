@@ -67,7 +67,7 @@ pub struct EstateAccess {
 }
 
 /// A refused estate request, a missing settings row, or a store read that
-/// cannot be used. `Database`'s display does not include the driver text.
+/// cannot be used. `Database` keeps the driver message.
 #[derive(Debug, thiserror::Error)]
 pub enum EstateError {
     /// Estate id 0, an id past `i32::MAX`, a backend this call does not open,
@@ -78,7 +78,7 @@ pub enum EstateError {
     /// The lists for that id were still replaced.
     #[error("no row")]
     Missing,
-    #[error("estate store database error")]
+    #[error("estate store database error: {0}")]
     Database(#[source] sqlx::Error),
     #[error("estate store cell {table}.{column} is not usable")]
     BadCell {
@@ -90,7 +90,9 @@ pub enum EstateError {
 }
 
 /// `None` when the file is absent or this region has no `estate_map` row.
-/// A missing `EstateStore`, a non-SQLite string, or a version mismatch is an error.
+/// A string that is not a SQLite file is [`EstateError::Refused`].
+/// A pool that will not open, including a missing `EstateStore` or a version
+/// mismatch, is [`EstateError::Database`] and keeps the driver message.
 pub async fn open_estate(
     connection: &str,
     region: Uuid,
@@ -99,9 +101,10 @@ pub async fn open_estate(
     if !path.exists() {
         return Ok(None);
     }
+    // `InvalidArgument` prints its string as itself, so the driver text stays.
     let pool = Pool::open(Backend::Sqlite, connection, &["EstateStore"])
         .await
-        .map_err(|_| EstateError::Refused)?;
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
     let result = read_estate(&pool, region).await;
     pool.close().await;
     result
@@ -337,6 +340,18 @@ mod tests {
         let connection = format!("Data Source={};Version=3", path.display());
         let access = open_estate(&connection, Uuid::from_u128(1)).await.unwrap();
         assert!(access.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_pool_that_will_not_open_keeps_the_driver_message() {
+        let connection = format!("Data Source={};Version=3", std::env::temp_dir().display());
+        let error = open_estate(&connection, Uuid::from_u128(1))
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(matches!(error, EstateError::Database(_)));
+        assert!(text.starts_with("estate store database error: "));
+        assert!(text.len() > "estate store database error: ".len());
     }
 
     #[tokio::test]

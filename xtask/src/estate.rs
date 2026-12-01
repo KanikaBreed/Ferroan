@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Build `tools/estate-oracle` against a task-owned clone of the pin. Pin8
-//! stores one estate. Ferroan reads it. Ferroan writes a decoy and then that
-//! estate, settings and lists only, and links the region itself. Pin8 reads
-//! the store again. The MySQL and PostgreSQL phases are the evidence for
-//! those backends. SQLite is a scratch file. MySQL and PostgreSQL are
-//! throwaway containers this command removes.
+//! stores one estate. Ferroan reads it. Ferroan writes a decoy, and Pin8 reads
+//! that decoy without the canonical check. The decoy's ban is on the estate
+//! owner, which is the one ban `LoadBanList` keeps when `DenyAnonymous` is set
+//! (TB213). Ferroan then writes that estate,
+//! settings and lists only, and links the region itself. Pin8 reads the store
+//! again. The MySQL and PostgreSQL phases are the evidence for those backends.
+//! SQLite is a scratch file. MySQL and PostgreSQL are throwaway containers
+//! this command removes.
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -130,6 +133,15 @@ fn sqlite_cross(root: &Path, dll: &Path, pin: &str) -> Result<(), String> {
     let connection = format!("Data Source={path};Version=3");
     exchange(Backend::Sqlite, &connection, &expected)?;
     println!("{LABEL}: SQLite Pin8 load matches the Rust read");
+    prove_decoy(
+        dll,
+        "sqlite-dump",
+        &["sqlite-dump", &path, REGION, pin],
+        pin,
+        &expected,
+        "SQLite",
+    )?;
+    restore(Backend::Sqlite, &connection, &expected)?;
     let again = load_pin(
         dll,
         "sqlite-load",
@@ -169,6 +181,15 @@ fn mysql_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String> {
     )?;
     exchange(Backend::Mysql, &rust_url, &expected)?;
     println!("{LABEL}: MySQL Pin8 load matches the Rust read");
+    prove_decoy(
+        dll,
+        "mysql-dump",
+        &["mysql-dump", &csharp, REGION, pin],
+        pin,
+        &expected,
+        "MySQL",
+    )?;
+    restore(Backend::Mysql, &rust_url, &expected)?;
     let again = load_pin(
         dll,
         "mysql-load",
@@ -216,6 +237,15 @@ fn postgres_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String
     )?;
     exchange(Backend::Postgres, &rust_url, &expected)?;
     println!("{LABEL}: PostgreSQL Pin8 load matches the Rust read");
+    prove_decoy(
+        dll,
+        "postgres-dump",
+        &["postgres-dump", &csharp, REGION, pin],
+        pin,
+        &expected,
+        "PostgreSQL",
+    )?;
+    restore(Backend::Postgres, &rust_url, &expected)?;
     let again = load_pin(
         dll,
         "postgres-load",
@@ -244,15 +274,38 @@ fn postgres_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String
 }
 
 fn load_pin(dll: &Path, label: &str, args: &[&str], pin: &str) -> Result<StoredEstate, String> {
+    let estate = load_dump(dll, label, args, pin)?;
+    anchor(&estate)?;
+    Ok(estate)
+}
+
+fn load_dump(dll: &Path, label: &str, args: &[&str], pin: &str) -> Result<StoredEstate, String> {
     let stdout = run_oracle(dll, label, args)?;
     let text = json_line(&stdout)?;
     let dump: PinEstate = serde_json::from_str(text).map_err(|error| error.to_string())?;
     if dump.pin != pin {
         return Err(format!("oracle pin {} is not {pin}", dump.pin));
     }
-    let estate = dump.into_estate()?;
-    anchor(&estate)?;
-    Ok(estate)
+    dump.into_estate()
+}
+
+fn prove_decoy(
+    dll: &Path,
+    label: &str,
+    args: &[&str],
+    pin: &str,
+    expected: &StoredEstate,
+    backend: &str,
+) -> Result<(), String> {
+    let dumped = load_dump(dll, label, args, pin)?;
+    let decoy = flipped(expected);
+    if !same_estate(&dumped, &decoy) {
+        return Err(format!(
+            "Pin8 read of the {backend} decoy differs\n{dumped:?}\n{decoy:?}"
+        ));
+    }
+    println!("{LABEL}: Pin8 read the {backend} decoy Ferroan wrote");
+    Ok(())
 }
 
 fn exchange(backend: Backend, connection: &str, expected: &StoredEstate) -> Result<(), String> {
@@ -294,6 +347,27 @@ async fn exchange_async(
         pool.close().await;
         return Err(error.to_string());
     }
+    pool.close().await;
+    Ok(())
+}
+
+fn restore(backend: Backend, connection: &str, expected: &StoredEstate) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(restore_async(backend, connection, expected))
+}
+
+async fn restore_async(
+    backend: Backend,
+    connection: &str,
+    expected: &StoredEstate,
+) -> Result<(), String> {
+    let region = region_id()?;
+    let pool = Pool::open(backend, connection, &["EstateStore"])
+        .await
+        .map_err(|error| error.to_string())?;
     if let Err(error) = write_estate(&pool, expected).await {
         pool.close().await;
         return Err(error.to_string());
@@ -343,8 +417,12 @@ fn flipped(expected: &StoredEstate) -> StoredEstate {
         allowed_experiences: vec![Uuid::from_u128(0xa4)],
         key_experiences: vec![Uuid::from_u128(0xa5)],
         blocked_experiences: vec![Uuid::from_u128(0xa6)],
+        // Pin8 `LoadBanList` calls `AddBan` before the manager and access lists
+        // load. With `DenyAnonymous` set, that keeps only a ban on the estate
+        // owner (TB213). The decoy bans that owner so this Pin8 read returns
+        // the stored row. The unit test still bans a different agent.
         bans: vec![EstateBan {
-            banned: Uuid::from_u128(0xa7),
+            banned: Uuid::from_u128(2),
             banner: Uuid::from_u128(0xa8),
             time: 42,
         }],
