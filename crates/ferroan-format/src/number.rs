@@ -19,8 +19,14 @@
 //! percent `#%` and `-#%`, number `-#`, two currency fraction digits, and
 //! three fraction digits for fixed, number and percent. Infinity is `∞`.
 //! A float is rounded ties-to-even, including the last digit of its shortest
-//! spelling. A 32-bit integer rounds ties away from zero. Custom numeric
-//! patterns are a later row and render as the value's default text.
+//! spelling. At a power of two the adjacent floats are not equally spaced, so
+//! the rounded decimal can sit outside the round-trip interval while the next
+//! decimal of the same length still parses back. A 32-bit integer rounds ties
+//! away from zero. A text argument is borrowed: the output budget is applied
+//! before that text is copied. Custom numeric patterns are a later row and
+//! render as the value's default text.
+
+use std::borrow::Cow;
 
 use crate::{FORMAT_PRECISION_LIMIT, FormatError, Value};
 
@@ -30,11 +36,20 @@ const NUMBER_DIGITS: u32 = 3;
 const PERCENT_DIGITS: u32 = 3;
 const SHIFT_CAP: u32 = 16_384;
 
-pub(crate) fn format_value(value: &Value, format: Option<&str>) -> Result<String, FormatError> {
+pub(crate) fn format_value<'a>(
+    value: &'a Value,
+    format: Option<&str>,
+) -> Result<Cow<'a, str>, FormatError> {
     match value {
-        Value::Text(text) => Ok(text.clone()),
-        Value::Integer(value) => format_i32(*value, &classify(format.unwrap_or(""))),
-        Value::Float(value) => format_f64(*value, &classify(format.unwrap_or(""))),
+        Value::Text(text) => Ok(Cow::Borrowed(text)),
+        Value::Integer(value) => Ok(Cow::Owned(format_i32(
+            *value,
+            &classify(format.unwrap_or("")),
+        )?)),
+        Value::Float(value) => Ok(Cow::Owned(format_f64(
+            *value,
+            &classify(format.unwrap_or("")),
+        )?)),
     }
 }
 
@@ -591,8 +606,10 @@ const ROUND_TRIP_DIGITS: u32 = 17;
 
 /// Shortest decimal that parses back to `value`.
 ///
-/// A tie between two last digits keeps the even digit. `G`, `g`, `R`, `r`
-/// and the default spelling share this path. `R` and `r` ignore precision.
+/// A tie between two last digits keeps the even digit. When that rounding
+/// does not itself round-trip, the next decimal on either side is tried at
+/// the same length. `G`, `g`, `R`, `r` and the default spelling share this
+/// path. `R` and `r` ignore precision.
 fn shortest(value: f64, exp_char: char) -> Result<String, FormatError> {
     if value.is_nan() {
         return Ok("NaN".to_string());
@@ -624,31 +641,102 @@ fn shortest_digits(value: f64) -> Result<(String, i32), FormatError> {
     let (sig, exp2) = decompose(value)?;
     let exponent = floor_log10(sig, exp2)?;
     for sigs in 1..=ROUND_TRIP_DIGITS {
-        let Ok(width) = i32::try_from(sigs) else {
-            return Err(FormatError::Internal);
-        };
-        let Some(ten_pow) = width
-            .checked_sub(1)
-            .and_then(|place| place.checked_sub(exponent))
-        else {
-            return Err(FormatError::Internal);
-        };
-        let scaled = scale_round(sig, exp2, ten_pow)?;
-        let mut digits = scaled.to_dec();
-        let mut exp = exponent;
-        let places = usize::try_from(sigs).unwrap_or(usize::MAX);
-        if digits.len() > places {
-            exp = match exp.checked_add(1) {
-                Some(next) => next,
-                None => return Err(FormatError::Internal),
-            };
-            digits = "1".to_string();
-        }
+        let (digits, exp) = round_digits(sig, exp2, exponent, sigs)?;
         if candidate_matches(value, &digits, exp)? {
             return Ok((digits, exp));
         }
+        let mut chosen: Option<(String, i32)> = None;
+        for delta in [-1, 1] {
+            let Some((next_digits, next_exp)) = adjacent(&digits, exp, delta)? else {
+                continue;
+            };
+            if !candidate_matches(value, &next_digits, next_exp)? {
+                continue;
+            }
+            let replace = match &chosen {
+                None => true,
+                Some((kept, _)) => last_digit_even(&next_digits) && !last_digit_even(kept),
+            };
+            if replace {
+                chosen = Some((next_digits, next_exp));
+            }
+        }
+        if let Some(pair) = chosen {
+            return Ok(pair);
+        }
     }
     Err(FormatError::Internal)
+}
+
+fn round_digits(
+    sig: u64,
+    exp2: i32,
+    exponent: i32,
+    sigs: u32,
+) -> Result<(String, i32), FormatError> {
+    let Ok(width) = i32::try_from(sigs) else {
+        return Err(FormatError::Internal);
+    };
+    let Some(ten_pow) = width
+        .checked_sub(1)
+        .and_then(|place| place.checked_sub(exponent))
+    else {
+        return Err(FormatError::Internal);
+    };
+    let scaled = scale_round(sig, exp2, ten_pow)?;
+    let mut digits = scaled.to_dec();
+    let mut exp = exponent;
+    let places = usize::try_from(sigs).unwrap_or(usize::MAX);
+    if digits.len() > places {
+        exp = match exp.checked_add(1) {
+            Some(next) => next,
+            None => return Err(FormatError::Internal),
+        };
+        digits = "1".to_string();
+    }
+    Ok((digits, exp))
+}
+
+/// The decimal one unit above or below `digits` at the same length.
+///
+/// `exp` is the power of ten of the first digit. Stepping off either end
+/// changes that power: `999` plus one is `1` at the next exponent, and `100`
+/// minus one is `99` at the previous exponent.
+fn adjacent(digits: &str, exp: i32, delta: i32) -> Result<Option<(String, i32)>, FormatError> {
+    if delta == 0 || digits.is_empty() {
+        return Err(FormatError::Internal);
+    }
+    let mut coeff = Big::from_dec(digits)?;
+    if delta < 0 {
+        if coeff.cmp(&Big::from_u32(1)) != std::cmp::Ordering::Greater {
+            return Ok(None);
+        }
+        coeff.sub_u32(1);
+    } else {
+        coeff.add_u32(1);
+    }
+    let mut text = coeff.to_dec();
+    let width = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+    let length = i32::try_from(text.len()).unwrap_or(i32::MAX);
+    let Some(shift) = length.checked_sub(width) else {
+        return Err(FormatError::Internal);
+    };
+    let Some(exp) = exp.checked_add(shift) else {
+        return Err(FormatError::Internal);
+    };
+    if text.len() > digits.len() {
+        while text.len() > 1 && text.ends_with('0') {
+            text.pop();
+        }
+    }
+    Ok(Some((text, exp)))
+}
+
+fn last_digit_even(digits: &str) -> bool {
+    digits
+        .as_bytes()
+        .last()
+        .is_some_and(|byte| byte.is_ascii_digit() && byte % 2 == 0)
 }
 
 fn dotted(digits: &str) -> Result<String, FormatError> {
@@ -905,6 +993,28 @@ impl Big {
         }
     }
 
+    fn from_dec(text: &str) -> Result<Self, FormatError> {
+        if text.is_empty() {
+            return Err(FormatError::Internal);
+        }
+        let mut value = Self::zero();
+        for byte in text.bytes() {
+            if !byte.is_ascii_digit() {
+                return Err(FormatError::Internal);
+            }
+            value.mul_u32(10);
+            value.add_u32(u32::from(byte - b'0'));
+            if value.limbs.len() > 8 {
+                return Err(FormatError::Internal);
+            }
+        }
+        Ok(value)
+    }
+
+    fn sub_u32(&mut self, amount: u32) {
+        self.sub_assign(&Self::from_u32(amount));
+    }
+
     fn add_u32(&mut self, value: u32) {
         let mut carry = u64::from(value);
         for limb in &mut self.limbs {
@@ -1082,11 +1192,14 @@ mod tests {
 
     fn float_bits(bits: u64, format: &str) -> String {
         format_value(&Value::Float(f64::from_bits(bits)), Some(format))
+            .map(|text| text.into_owned())
             .unwrap_or_else(|error| error.to_string())
     }
 
     fn int(value: i32, format: &str) -> String {
-        format_value(&Value::Integer(value), Some(format)).unwrap_or_else(|error| error.to_string())
+        format_value(&Value::Integer(value), Some(format))
+            .map(|text| text.into_owned())
+            .unwrap_or_else(|error| error.to_string())
     }
 
     #[test]
@@ -1116,6 +1229,19 @@ mod tests {
         assert_eq!(float_bits(0x42DB4A193EF19228, "R17"), "120020260341320.62");
         assert_eq!(float_bits(0x42DB4A193EF19228, ""), "120020260341320.62");
         assert_eq!(float_bits(0xC2DB4A193EF19228, "G"), "-120020260341320.62");
+        assert_eq!(
+            float_bits(0x0060000000000000, "G"),
+            "7.120236347223045E-307"
+        );
+        assert_eq!(float_bits(0x0060000000000000, ""), "7.120236347223045E-307");
+        assert_eq!(
+            float_bits(0x0060000000000000, "R"),
+            "7.120236347223045E-307"
+        );
+        assert_eq!(
+            float_bits(0x8060000000000000, "G"),
+            "-7.120236347223045E-307"
+        );
         assert_eq!(float_bits(0x3FB999999999999A, ""), "0.1");
         assert_eq!(float_bits(0x3FB999999999999A, "G17"), "0.10000000000000001");
         assert_eq!(float_bits(0x3FB999999999999A, "F"), "0.100");

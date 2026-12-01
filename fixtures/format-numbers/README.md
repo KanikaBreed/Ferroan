@@ -4,7 +4,7 @@
 
 A success is `OK`, then `R` and the UTF-16 length of `string.Format`'s result, then that result. An error is `ERR`, the exception type name, and the message. This corpus does not record item segments. Those stay in [format-items](../format-items/README.md).
 
-The letters exercised here are the standard numeric specifiers. Bits `42db4a193ef19228` sit halfway between two shortest spellings; the default, `G`/`g` and `R`/`r` rows keep the even digit, and `R`/`r` ignore a precision. A custom pattern such as `0.00` on a finite number is a later row and is not in this digest. A non-finite float prints `NaN`, `∞` or `-∞` before the specifier is classified, including for a custom pattern. A precision above 999 digits is the Ferroan limit `format.precision` and is not in this digest. A precision of 999 still formats.
+The letters exercised here are the standard numeric specifiers. Bits `42db4a193ef19228` sit halfway between two shortest spellings; the default, `G`/`g` and `R`/`r` rows keep the even digit, and `R`/`r` ignore a precision. Bits `0060000000000000` are 2⁻¹⁰¹⁷. The neighbouring floats are not equally spaced, and the default, `G` and `R` rows are `7.120236347223045E-307`. A custom pattern such as `0.00` on a finite number is a later row and is not in this digest. A non-finite float prints `NaN`, `∞` or `-∞` before the specifier is classified, including for a custom pattern. A precision above 999 digits is the Ferroan limit `format.precision` and is not in this digest. A precision of 999 still formats.
 
 Regenerate from this repository:
 

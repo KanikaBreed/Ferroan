@@ -354,6 +354,18 @@ fn rendered_output_stops_at_the_char_budget() {
         Err(FormatError::Limit { id }) => assert_eq!(id, ferroan_diag::FORMAT_OUTPUT_CHARS),
         other => panic!("{other:?}"),
     }
+    let marks = "😀".repeat(cap / 2);
+    assert_eq!(
+        render(&parsed, &[Value::Text(marks)])
+            .unwrap()
+            .encode_utf16()
+            .count(),
+        cap
+    );
+    match render(&parsed, &[Value::Text("😀".repeat(cap / 2 + 1))]) {
+        Err(FormatError::Limit { id }) => assert_eq!(id, ferroan_diag::FORMAT_OUTPUT_CHARS),
+        other => panic!("{other:?}"),
+    }
 
     let at = format!("{{0,{cap}}}");
     let parsed = parse(Some(&at)).unwrap();

@@ -200,11 +200,12 @@ pub enum Value {
 
 /// Render `parsed` the way `string.Format` renders these arguments under en-US.
 ///
-/// A string is copied. An integer or a float with a standard numeric specifier
-/// is formatted. An empty specifier is the value's default text. A specifier
-/// the type does not support is `Format specifier was invalid.` A custom
-/// numeric pattern renders that same default text; custom patterns are a later
-/// row. Alignment is applied after the value is formatted.
+/// A string is measured in UTF-16 code units and appended. It is not copied
+/// into a temporary before that check. An integer or a float with a standard
+/// numeric specifier is formatted. An empty specifier is the value's default
+/// text. A specifier the type does not support is `Format specifier was invalid.`
+/// A custom numeric pattern renders that same default text; custom patterns
+/// are a later row. Alignment is applied after the value is formatted.
 ///
 /// # Errors
 ///
@@ -231,7 +232,7 @@ pub fn render(parsed: &Parsed, args: &[Value]) -> Result<String, FormatError> {
                     return Err(FormatError::ArgIndex { parsed: None });
                 };
                 let text = number::format_value(&args[slot], format.as_deref())?;
-                append_padded(&mut out, &mut units, &text, *alignment)?;
+                append_padded(&mut out, &mut units, text.as_ref(), *alignment)?;
             }
         }
     }
@@ -261,7 +262,8 @@ fn reserve(units: u64, extra: u64) -> Result<u64, FormatError> {
 }
 
 fn append_text(out: &mut String, units: &mut u64, text: &str) -> Result<(), FormatError> {
-    let next = reserve(*units, utf16_len(text))?;
+    let extra = utf16_len_capped(text, room(*units));
+    let next = reserve(*units, extra)?;
     out.push_str(text);
     *units = next;
     Ok(())
@@ -274,7 +276,7 @@ fn append_padded(
     alignment: i32,
 ) -> Result<(), FormatError> {
     let width = u64::from(alignment.unsigned_abs());
-    let text_units = utf16_len(text);
+    let text_units = utf16_len_capped(text, room(*units));
     let added = width.max(text_units);
     let next = reserve(*units, added)?;
     if width <= text_units {
@@ -296,10 +298,30 @@ fn append_padded(
     Ok(())
 }
 
+fn room(units: u64) -> u64 {
+    u64::from(FORMAT_OUTPUT_LIMIT).saturating_sub(units)
+}
+
 fn utf16_len(text: &str) -> u64 {
     let mut count = 0u64;
     for _ in text.encode_utf16() {
         count = count.saturating_add(1);
+    }
+    count
+}
+
+/// UTF-16 code units in `text`, stopping once the count passes `cap`.
+///
+/// A text argument can be far larger than the output budget. Counting stops
+/// at the first unit that would pass the budget, and the caller refuses
+/// before copying the text into the result.
+fn utf16_len_capped(text: &str, cap: u64) -> u64 {
+    let mut count = 0u64;
+    for _ in text.encode_utf16() {
+        count = count.saturating_add(1);
+        if count > cap {
+            return count;
+        }
     }
     count
 }
