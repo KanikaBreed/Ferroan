@@ -439,23 +439,155 @@ const ANGLES4: [Angle; 5] = [
     },
 ];
 
+/// High-detail circle. `AngleList.angles24`, 25 samples including the close.
+#[allow(clippy::excessive_precision)]
+const ANGLES24: [Angle; 25] = [
+    Angle {
+        angle: 0.0,
+        x: 1.0,
+        y: 0.0,
+    },
+    Angle {
+        angle: 0.041666666666666664,
+        x: 0.96592582628906831,
+        y: 0.25881904510252074,
+    },
+    Angle {
+        angle: 0.083333333333333329,
+        x: 0.86602540378443871,
+        y: 0.5,
+    },
+    Angle {
+        angle: 0.125,
+        x: 0.70710678118654757,
+        y: 0.70710678118654746,
+    },
+    Angle {
+        angle: 0.16666666666666667,
+        x: 0.5,
+        y: 0.8660254037844386,
+    },
+    Angle {
+        angle: 0.20833333333333331,
+        x: 0.25881904510252096,
+        y: 0.9659258262890682,
+    },
+    Angle {
+        angle: 0.25,
+        x: 0.0,
+        y: 1.0,
+    },
+    Angle {
+        angle: 0.29166666666666663,
+        x: -0.25881904510252063,
+        y: 0.96592582628906831,
+    },
+    Angle {
+        angle: 0.33333333333333333,
+        x: -0.5,
+        y: 0.86602540378443871,
+    },
+    Angle {
+        angle: 0.375,
+        x: -0.70710678118654746,
+        y: 0.70710678118654757,
+    },
+    Angle {
+        angle: 0.41666666666666663,
+        x: -0.86602540378443849,
+        y: 0.5,
+    },
+    Angle {
+        angle: 0.45833333333333331,
+        x: -0.9659258262890682,
+        y: 0.25881904510252102,
+    },
+    Angle {
+        angle: 0.5,
+        x: -1.0,
+        y: 0.0,
+    },
+    Angle {
+        angle: 0.54166666666666663,
+        x: -0.96592582628906842,
+        y: -0.25881904510252035,
+    },
+    Angle {
+        angle: 0.58333333333333326,
+        x: -0.86602540378443882,
+        y: -0.5,
+    },
+    Angle {
+        angle: 0.62499999999999989,
+        x: -0.70710678118654791,
+        y: -0.70710678118654713,
+    },
+    Angle {
+        angle: 0.66666666666666667,
+        x: -0.5,
+        y: -0.86602540378443837,
+    },
+    Angle {
+        angle: 0.70833333333333326,
+        x: -0.25881904510252152,
+        y: -0.96592582628906809,
+    },
+    Angle {
+        angle: 0.75,
+        x: 0.0,
+        y: -1.0,
+    },
+    Angle {
+        angle: 0.79166666666666663,
+        x: 0.2588190451025203,
+        y: -0.96592582628906842,
+    },
+    Angle {
+        angle: 0.83333333333333326,
+        x: 0.5,
+        y: -0.86602540378443904,
+    },
+    Angle {
+        angle: 0.875,
+        x: 0.70710678118654735,
+        y: -0.70710678118654768,
+    },
+    Angle {
+        angle: 0.91666666666666663,
+        x: 0.86602540378443837,
+        y: -0.5,
+    },
+    Angle {
+        angle: 0.95833333333333326,
+        x: 0.96592582628906809,
+        y: -0.25881904510252157,
+    },
+    Angle {
+        angle: 1.0,
+        x: 1.0,
+        y: 0.0,
+    },
+];
+
 fn make_angles(sides: i32, start_angle: f32, stop_angle: f32) -> Option<Vec<Angle>> {
     if sides < 1 || stop_angle <= start_angle {
         return None;
     }
-    if sides == 3 || sides == 4 {
+    if sides == 3 || sides == 4 || sides == 24 {
         make_table_angles(sides, start_angle, stop_angle)
-    } else if sides == 24 {
-        // The 24-entry table is the high-detail circle. Medium detail is 12
-        // and uses the cosine path. This row does not bake that table.
-        None
     } else {
         make_trig_angles(sides, start_angle, stop_angle)
     }
 }
 
 fn make_table_angles(sides: i32, mut start_angle: f32, mut stop_angle: f32) -> Option<Vec<Angle>> {
-    let table: &[Angle] = if sides == 3 { &ANGLES3 } else { &ANGLES4 };
+    let table: &[Angle] = if sides == 3 {
+        &ANGLES3
+    } else if sides == 24 {
+        &ANGLES24
+    } else {
+        &ANGLES4
+    };
     let two_pi = std::f64::consts::PI * 2.0;
     let two_pi_inv = 1.0_f32 / (two_pi as f32);
     start_angle *= two_pi_inv;
@@ -1057,13 +1189,19 @@ mod tests {
             .join("../../fixtures/jolt-file/straight/extrude.txt");
         let text = std::fs::read_to_string(&path).expect("straight fixture");
         let cases = parse_straight(&text);
-        assert_eq!(cases.len(), 3);
+        assert_eq!(cases.len(), 4);
         let box_mesh = match_case(&cases[0], PROFILE_SQUARE, false);
         let prism = match_case(&cases[1], PROFILE_EQUILATERAL, false);
         let cylinder = match_case(&cases[2], PROFILE_CIRCLE, true);
+        let high = match_case(&cases[3], PROFILE_CIRCLE, true);
         assert_eq!(box_mesh.case_name, "box");
         assert_eq!(prism.case_name, "prism");
         assert_eq!(cylinder.case_name, "cylinder");
+        assert_eq!(high.case_name, "cylinder-high");
+        assert_eq!(cases[0].lod, 16);
+        assert_eq!(cases[2].lod, 16);
+        assert_eq!(cases[3].lod, 32);
+        assert_eq!(high.rings.outer_vertex_count, 25);
         // A square and a triangle are simple faces. The medium circle is a
         // centre plus a fan, and the side stitch skips that centre.
         assert!(box_mesh.rings.layer_vertex_count < cylinder.rings.layer_vertex_count);
@@ -1126,7 +1264,7 @@ mod tests {
                 f32::from_bits(fixture.size_bits[1]),
                 f32::from_bits(fixture.size_bits[2]),
             ],
-            lod: LOD_MEDIUM as f32,
+            lod: fixture.lod as f32,
         })
         .expect("straight extrusion");
         assert_eq!(got.layer_count, fixture.layer_count);
@@ -1163,6 +1301,7 @@ mod tests {
         path_curve: u8,
         hollow: u16,
         size_bits: [u32; 3],
+        lod: i32,
         layer_count: u32,
         layer_vertex_count: u32,
         has_centre: bool,
@@ -1190,11 +1329,17 @@ mod tests {
         assert_eq!(lines.next(), Some("path linear"));
         assert_eq!(lines.next(), Some("winding v1 v2 v3"));
         assert_eq!(lines.next(), Some("bottom_cap flip v1 with v3"));
-        assert_eq!(lines.next(), Some("cases 3"));
+        let cases_line = lines.next().expect("cases");
+        let count: usize = cases_line
+            .strip_prefix("cases ")
+            .expect("cases")
+            .parse()
+            .expect("case count");
+        assert_eq!(count, 4);
         let mut cases = Vec::new();
-        for name in ["box", "prism", "cylinder"] {
-            let expected = format!("case {name}");
-            assert_eq!(lines.next(), Some(expected.as_str()));
+        for _ in 0..count {
+            let line = lines.next().expect("case");
+            let name = line.strip_prefix("case ").expect("case name");
             cases.push(read_straight_case(&mut lines, name));
         }
         assert_eq!(lines.next(), None);
@@ -1213,7 +1358,12 @@ mod tests {
         let path_curve = keyed_u16(lines.next(), "path_curve") as u8;
         let hollow = keyed_u16(lines.next(), "hollow");
         let size_bits = keyed_hex3(lines.next(), "size");
-        assert_eq!(lines.next(), Some("lod 16"));
+        let lod_line = lines.next().expect("lod");
+        let lod: i32 = lod_line
+            .strip_prefix("lod ")
+            .expect("lod")
+            .parse()
+            .expect("lod number");
         let layer_count = keyed_u32(lines.next(), "layer_count");
         let layer_vertex_count = keyed_u32(lines.next(), "layer_vertex_count");
         let has_centre = lines.next() == Some("has_centre true");
@@ -1260,6 +1410,7 @@ mod tests {
             path_curve,
             hollow,
             size_bits,
+            lod,
             layer_count,
             layer_vertex_count,
             has_centre,

@@ -15,7 +15,7 @@ private dilation fields back. It does not call `Initialise`. It also compiles
 `CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls
 `TryGetPrimProfileRings` for one cut box and writes `fixtures/jolt-file/rings`.
 It calls the same method for an uncut straight box, an equilateral prism and a
-circle on a straight path, and writes `fixtures/jolt-file/straight`.
+circle on a straight path, including that circle at high detail, and writes `fixtures/jolt-file/straight`.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.

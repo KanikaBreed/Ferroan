@@ -156,10 +156,13 @@ static class RingsOracle
         text.Append("path linear\n");
         text.Append("winding v1 v2 v3\n");
         text.Append("bottom_cap flip v1 with v3\n");
-        text.Append("cases 3\n");
-        AppendStraight(text, "box", StraightBox(), (byte)ProfileShape.Square);
-        AppendStraight(text, "prism", StraightPrism(), (byte)ProfileShape.EquilateralTriangle);
-        AppendStraight(text, "cylinder", StraightCylinder(), (byte)ProfileShape.Circle);
+        text.Append("cases 4\n");
+        const float medium = (float)LevelOfDetail.Medium;
+        const float high = (float)LevelOfDetail.High;
+        AppendStraight(text, "box", StraightBox(), (byte)ProfileShape.Square, medium);
+        AppendStraight(text, "prism", StraightPrism(), (byte)ProfileShape.EquilateralTriangle, medium);
+        AppendStraight(text, "cylinder", StraightCylinder(), (byte)ProfileShape.Circle, medium);
+        AppendStraight(text, "cylinder-high", StraightCylinder(), (byte)ProfileShape.Circle, high);
         return text.ToString();
     }
 
@@ -182,7 +185,7 @@ static class RingsOracle
         return shape;
     }
 
-    static void AppendStraight(StringBuilder text, string name, PrimitiveBaseShape shape, byte profileCurve)
+    static void AppendStraight(StringBuilder text, string name, PrimitiveBaseShape shape, byte profileCurve, float lod)
     {
         if (shape.ProfileCurve != profileCurve)
             throw new InvalidOperationException(name + " profile curve");
@@ -196,7 +199,6 @@ static class RingsOracle
             throw new InvalidOperationException(name + " cut");
 
         Vector3 size = new Vector3(2f, 3f, 4f);
-        const float lod = (float)LevelOfDetail.Medium;
         var mesher = new Meshmerizer();
         if (!mesher.TryGetPrimProfileRings(name, shape, size, lod, out PrimProfileRings rings))
             throw new InvalidOperationException(name + " rings failed");
@@ -221,7 +223,7 @@ static class RingsOracle
         Line(text, "path_curve", shape.PathCurve.ToString(CultureInfo.InvariantCulture));
         Line(text, "hollow", shape.ProfileHollow.ToString(CultureInfo.InvariantCulture));
         text.Append("size ").Append(Hex(size.X)).Append(' ').Append(Hex(size.Y)).Append(' ').Append(Hex(size.Z)).Append('\n');
-        text.Append("lod 16\n");
+        text.Append("lod ").Append(((int)lod).ToString(CultureInfo.InvariantCulture)).Append('\n');
         Line(text, "layer_count", rings.LayerCount.ToString(CultureInfo.InvariantCulture));
         Line(text, "layer_vertex_count", rings.LayerVertexCount.ToString(CultureInfo.InvariantCulture));
         text.Append("has_centre ").Append(rings.HasCentreVertex ? "true" : "false").Append('\n');
