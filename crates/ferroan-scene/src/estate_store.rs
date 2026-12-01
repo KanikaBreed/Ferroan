@@ -335,7 +335,7 @@ fn push_sqlite_assignments(
         .push(", ParentEstateID = ")
         .push_bind(parent)
         .push(", BillableFactor = ")
-        .push_bind(f64::from(estate.billable_factor))
+        .push_bind(sqlite_billable(estate.billable_factor))
         .push(", PricePerMeter = ")
         .push_bind(i64::from(estate.price_per_meter))
         .push(", RedirectGridX = ")
@@ -378,6 +378,17 @@ fn push_sqlite_assignments(
         .push_bind(i64::from(estate.deny_minors))
         .push(", AllowEnviromentOverride = ")
         .push_bind(i64::from(estate.allow_environment_override));
+}
+
+// Pin9 binds every non-bool field with `ToString()` (`SQLiteEstateData.cs`
+// 222 and 256). For a float that text is the shortest round-trip, and the
+// REAL column stores the double nearest to it. `f32` Display is that text.
+// A parse failure keeps the f32 bits.
+fn sqlite_billable(factor: f32) -> f64 {
+    match factor.to_string().parse::<f64>() {
+        Ok(value) => value,
+        Err(_) => f64::from(factor),
+    }
 }
 
 async fn save_sqlite_ids(
@@ -1518,6 +1529,13 @@ mod tests {
         )
         .await
         .unwrap()
+    }
+
+    #[test]
+    fn sqlite_billable_is_the_double_nearest_to_the_shortest_text() {
+        let stored = sqlite_billable(1.1f32);
+        assert_eq!(stored.to_bits(), 0x3ff1_9999_9999_999a);
+        assert_ne!(stored.to_bits(), f64::from(1.1f32).to_bits());
     }
 
     #[tokio::test]
