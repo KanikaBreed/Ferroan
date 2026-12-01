@@ -124,8 +124,10 @@ fn has_balance(node: &Node) -> bool {
         | Node::Capture { child, .. }
         | Node::Hold(child)
         | Node::Atomic(child)
-        | Node::Look { child, .. }
-        | Node::Cond { child, .. } => has_balance(child),
+        | Node::Look { child, .. } => has_balance(child),
+        Node::Cond { yes, no, .. } => {
+            has_balance(yes) || no.as_ref().is_some_and(|no| has_balance(no))
+        }
         Node::Empty
         | Node::Text(_)
         | Node::Char(_)
@@ -185,9 +187,12 @@ fn max_slot(node: &Node, max: &mut usize) {
             note(*number, max);
             max_slot(child, max);
         }
-        Node::Cond { slot, child } => {
+        Node::Cond { slot, yes, no } => {
             note(*slot, max);
-            max_slot(child, max);
+            max_slot(yes, max);
+            if let Some(no) = no {
+                max_slot(no, max);
+            }
         }
     }
 }
@@ -293,7 +298,7 @@ impl<'a> Run<'a> {
                     false
                 }
             }
-            Node::Backref { slot, case_fold } => self.backref(*slot, *case_fold, pos, then),
+            Node::Backref { slot, ignore_case } => self.backref(*slot, *ignore_case, pos, then),
             Node::Concat(children) => self.sequence(children, 0, pos, then),
             Node::Alternate(children) => {
                 for child in children {
@@ -321,7 +326,7 @@ impl<'a> Run<'a> {
                 child,
             } => self.look(*behind, *negative, child, pos, then),
             Node::Atomic(child) => self.atomic(child, pos, then),
-            Node::Cond { slot, child } => self.cond(*slot, child, pos, then),
+            Node::Cond { slot, yes, no } => self.cond(*slot, yes, no.as_deref(), pos, then),
         }
     }
 
@@ -550,7 +555,8 @@ impl<'a> Run<'a> {
     fn cond(
         &mut self,
         slot: i32,
-        child: &Node,
+        yes: &Node,
+        no: Option<&Node>,
         pos: usize,
         then: &mut dyn FnMut(&mut Self, usize) -> bool,
     ) -> bool {
@@ -559,11 +565,7 @@ impl<'a> Run<'a> {
             .and_then(|index| self.caps.get(index).copied())
             .flatten()
             .is_some();
-        let (yes, no) = branches(child);
         if defined {
-            let Some(yes) = yes else {
-                return false;
-            };
             self.exec(yes, pos, then)
         } else if let Some(no) = no {
             self.exec(no, pos, then)
@@ -780,13 +782,6 @@ struct Bound {
     min: usize,
     max: usize,
     lazy: bool,
-}
-
-fn branches(node: &Node) -> (Option<&Node>, Option<&Node>) {
-    match node {
-        Node::Alternate(parts) => (parts.first(), parts.get(1)),
-        other => (Some(other), None),
-    }
 }
 
 fn deterministic(node: &Node) -> bool {
