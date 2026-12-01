@@ -397,8 +397,9 @@ pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
         shear_y: shear_fraction(shape.path_shear_y),
         twist_begin: twist_radians(circular_twist_degrees(shape.path_twist_begin)),
         twist_end: twist_radians(circular_twist_degrees(shape.path_twist)),
-        taper_x: f32::from(shape.path_taper_x) * 0.01,
-        taper_y: f32::from(shape.path_taper_y) * 0.01,
+        // `Path.Create` clamps both tapers before the linear or circular arm.
+        taper_x: (f32::from(shape.path_taper_x) * 0.01).clamp(-0.999, 0.999),
+        taper_y: (f32::from(shape.path_taper_y) * 0.01).clamp(-0.999, 0.999),
         skew: 0.01 * f32::from(shape.path_skew),
         radius: 0.01 * f32::from(shape.path_radius_offset),
         revolutions: 1.0 + 0.015 * f32::from(shape.path_revolutions),
@@ -1837,7 +1838,7 @@ mod tests {
             .join("../../fixtures/jolt-file/sweep/extrude.txt");
         let text = std::fs::read_to_string(&path).expect("sweep fixture");
         let cases = parse_sweep(&text);
-        assert_eq!(cases.len(), 9);
+        assert_eq!(cases.len(), 10);
         let matched: Vec<Matched> = cases.iter().map(match_sweep).collect();
         assert_eq!(matched[0].case_name, "taper-box");
         assert_eq!(matched[1].case_name, "twist-box");
@@ -1848,6 +1849,8 @@ mod tests {
         assert_eq!(matched[6].case_name, "turn-torus");
         assert_eq!(matched[7].case_name, "twist-torus");
         assert_eq!(matched[8].case_name, "shear-torus");
+        assert_eq!(matched[9].case_name, "taper-skew-torus");
+        assert_eq!(matched[9].rings.layer_count, 25);
         assert_eq!(matched[0].rings.layer_count, 2);
         assert!(matched[1].rings.layer_count > 2);
         assert!(matched[6].rings.layer_count > 25);
@@ -1937,6 +1940,18 @@ mod tests {
                 assert_eq!(fixture.path_twist, 0);
                 assert_eq!(fixture.path_revolutions, 0);
                 assert_eq!(fixture.bottom_cap, "none");
+            }
+            "taper-skew-torus" => {
+                assert_eq!(fixture.path_curve, PATH_CURVE1);
+                assert_eq!(fixture.profile_curve, PROFILE_CIRCLE);
+                assert_eq!(fixture.path_scale_x, 100);
+                assert_eq!(fixture.path_scale_y, 150);
+                assert_eq!(fixture.path_skew, 40);
+                assert_eq!(fixture.path_taper_x, 100);
+                assert_eq!(fixture.path_taper_y, -100);
+                assert_eq!(fixture.path_twist, 0);
+                assert_eq!(fixture.path_revolutions, 0);
+                assert_eq!(fixture.bottom_cap, "flip v1 with v3");
             }
             other => panic!("unexpected sweep case {other}"),
         }
@@ -2056,7 +2071,7 @@ mod tests {
         assert_eq!(lines.next(), Some("path mixed"));
         assert_eq!(lines.next(), Some("winding v1 v2 v3"));
         assert_eq!(lines.next(), Some("bottom_cap per-case"));
-        assert_eq!(lines.next(), Some("cases 9"));
+        assert_eq!(lines.next(), Some("cases 10"));
         let mut cases = Vec::new();
         for name in [
             "taper-box",
@@ -2068,6 +2083,7 @@ mod tests {
             "turn-torus",
             "twist-torus",
             "shear-torus",
+            "taper-skew-torus",
         ] {
             let expected = format!("case {name}");
             assert_eq!(lines.next(), Some(expected.as_str()));

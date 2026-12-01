@@ -189,6 +189,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(sweep.contains("case turn-torus\n"));
     assert!(sweep.contains("case twist-torus\n"));
     assert!(sweep.contains("case shear-torus\n"));
+    assert!(sweep.contains("case taper-skew-torus\n"));
     assert!(sweep.contains("path mixed\n"));
     assert!(sweep.contains("bottom_cap per-case\n"));
     assert!(sweep.contains("source_create PrimMesher.cs 1263\n"));

@@ -612,7 +612,7 @@ static class RingsOracle
         text.Append("path mixed\n");
         text.Append("winding v1 v2 v3\n");
         text.Append("bottom_cap per-case\n");
-        text.Append("cases 9\n");
+        text.Append("cases 10\n");
         AppendSweep(text, "taper-box", SweepTaperBox());
         AppendSweep(text, "twist-box", SweepTwistBox());
         AppendSweep(text, "shear-box", SweepShearBox());
@@ -622,6 +622,7 @@ static class RingsOracle
         AppendSweep(text, "turn-torus", SweepTurnTorus());
         AppendSweep(text, "twist-torus", SweepTwistTorus());
         AppendSweep(text, "shear-torus", SweepShearTorus());
+        AppendSweep(text, "taper-skew-torus", SweepTaperSkewTorus());
         return text.ToString();
     }
 
@@ -660,6 +661,18 @@ static class RingsOracle
     {
         PrimitiveBaseShape shape = CircularTorus();
         shape.PathSkew = 40;
+        return shape;
+    }
+
+    /// <summary>
+    /// The skewed torus with both circular tapers at the sbyte boundary.
+    /// <c>Path.Create</c> clamps ±1 to ±0.999 before the circular arm.
+    /// </summary>
+    static PrimitiveBaseShape SweepTaperSkewTorus()
+    {
+        PrimitiveBaseShape shape = SweepSkewTorus();
+        shape.PathTaperX = 100;
+        shape.PathTaperY = -100;
         return shape;
     }
 
@@ -836,6 +849,15 @@ static class RingsOracle
                 if (shape.PathTwist != 0 || shape.PathRadiusOffset != 0 || shape.PathRevolutions != 0 || shape.PathShearY != 0)
                     throw new InvalidOperationException(name + " other path field");
                 break;
+            case "taper-skew-torus":
+                RequireTorusShape(name, shape);
+                if (shape.PathTaperX != 100 || shape.PathTaperY != -100)
+                    throw new InvalidOperationException(name + " taper");
+                if (shape.PathSkew != 40)
+                    throw new InvalidOperationException(name + " skew");
+                if (shape.PathTwist != 0 || shape.PathRadiusOffset != 0 || shape.PathRevolutions != 0 || shape.PathShearY != 0)
+                    throw new InvalidOperationException(name + " other path field");
+                break;
             case "radius-torus":
                 RequireTorus(name, shape);
                 if (shape.PathRadiusOffset != 40)
@@ -881,14 +903,19 @@ static class RingsOracle
 
     static void RequireTorus(string name, PrimitiveBaseShape shape)
     {
+        RequireTorusShape(name, shape);
+        if (shape.PathTaperX != 0 || shape.PathTaperY != 0)
+            throw new InvalidOperationException(name + " taper");
+    }
+
+    static void RequireTorusShape(string name, PrimitiveBaseShape shape)
+    {
         if (shape.PathCurve != (byte)Extrusion.Curve1 || shape.ProfileCurve != (byte)ProfileShape.Circle)
             throw new InvalidOperationException(name + " profile");
         if (shape.PathScaleX != 100 || shape.PathScaleY != 150)
             throw new InvalidOperationException(name + " path scale");
         if (shape.PathBegin != 0 || shape.PathEnd != 0)
             throw new InvalidOperationException(name + " path cut");
-        if (shape.PathTaperX != 0 || shape.PathTaperY != 0)
-            throw new InvalidOperationException(name + " taper");
     }
 
     static void RequireTwistShearSkew(string name, PrimitiveBaseShape shape, bool scalesDiffer)
