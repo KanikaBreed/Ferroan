@@ -19,6 +19,10 @@ fn number_fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/format-numbers/{name}"))
 }
 
+fn custom_fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/format-custom/{name}"))
+}
+
 #[derive(Clone)]
 struct Case {
     format: Option<String>,
@@ -438,6 +442,70 @@ fn rendered_output_stops_at_the_char_budget() {
     let over = format!("{{0,{half}}}{{1,{}}}", half + 1);
     let parsed = parse(Some(&over)).unwrap();
     match render(&parsed, &[Value::Integer(1), Value::Integer(2)]) {
+        Err(FormatError::Limit { id }) => assert_eq!(id, ferroan_diag::FORMAT_OUTPUT_CHARS),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn custom_numbers_match_dotnet_digest_and_literals() {
+    let rows: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(custom_fixture("cases.json")).unwrap()).unwrap();
+    let cases: Vec<NumberCase> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(load_number_case)
+        .collect();
+    let digest_file: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(custom_fixture("digest.json")).unwrap()).unwrap();
+    assert_eq!(digest_file["runtime"], "10.0.14");
+    assert_eq!(
+        digest_file["pin"],
+        "41f18f983bb2bfc82e033fed410d361ba57d5aa4"
+    );
+    assert_eq!(digest_file["culture"], "en-US");
+    let mut canonical = String::new();
+    for case in &cases {
+        canonical.push_str(&number_outcome(case));
+    }
+    let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+    let expected = digest_file["digest"].as_str().unwrap();
+    assert_eq!(digest, expected, "custom numeric digest drifted");
+
+    let literals: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(custom_fixture("literals.json")).unwrap())
+            .unwrap();
+    let rows = literals["cases"].as_array().unwrap();
+    assert!(rows.len() > 20, "literal sample is too small");
+    for row in rows {
+        let case = load_number_case(row);
+        let outcome = number_outcome(&case);
+        if row["ok"] == true {
+            let rendered = row["rendered"].as_str().unwrap();
+            assert!(
+                outcome.contains(&format!("\n{rendered}\n")),
+                "{:?} produced {outcome}",
+                case.format
+            );
+        } else {
+            assert_eq!(row["type"], "FormatException");
+            assert!(outcome.contains(row["message"].as_str().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn custom_pattern_stops_at_the_char_budget() {
+    let modest = format!("{{0:0{}}}", "%".repeat(10));
+    let parsed = parse(Some(&modest)).unwrap();
+    let rendered = render(&parsed, &[Value::Integer(1)]).unwrap();
+    assert!(rendered.ends_with('%'));
+    assert!(rendered.encode_utf16().count() < 65_536);
+
+    let wide = format!("{{0:0{}}}", "%".repeat(40_000));
+    let parsed = parse(Some(&wide)).unwrap();
+    match render(&parsed, &[Value::Integer(1)]) {
         Err(FormatError::Limit { id }) => assert_eq!(id, ferroan_diag::FORMAT_OUTPUT_CHARS),
         other => panic!("{other:?}"),
     }

@@ -19,10 +19,10 @@
 //!
 //! [`parse`] splits a format into literal text and holes. [`accept`] applies
 //! the same argument-count check `string.Format` applies while it walks.
-//! [`render`] applies standard numeric specifiers for a 32-bit integer, a
-//! 32-bit float and a 64-bit float under en-US, including each float's default
-//! `ToString`. A string ignores its specifier. Custom numeric patterns and
-//! dates are later rows.
+//! [`render`] applies numeric specifiers for a 32-bit integer, a 32-bit float
+//! and a 64-bit float under en-US, including each float's default `ToString`
+//! and a custom numeric pattern. A string ignores its specifier. Dates are a
+//! later row.
 //! Alignment is the signed width `CompositeFormat` keeps: positive pads on
 //! the left, negative on the right, and the pad length is a count of UTF-16
 //! code units.
@@ -58,8 +58,8 @@ pub enum Piece {
         index: i32,
         /// Signed width. Zero means no padding.
         alignment: i32,
-        /// The format specifier text. [`render`] applies a standard numeric
-        /// specifier. A custom pattern is left for a later row.
+        /// The format specifier text. [`render`] applies a standard or custom
+        /// numeric specifier. A date pattern is left for a later row.
         format: Option<String>,
     },
 }
@@ -208,8 +208,8 @@ pub enum Value {
 /// numeric specifier is formatted. An empty specifier is the value's default
 /// text. A 32-bit float's default text is `System.Single`'s shortest round
 /// trip. A specifier the type does not support is `Format specifier was invalid.`
-/// A custom numeric pattern renders that same default text; custom patterns
-/// are a later row. Alignment is applied after the value is formatted.
+/// A custom numeric pattern is `NumberToStringFormat` under en-US. Dates are
+/// a later row. Alignment is applied after the value is formatted.
 ///
 /// # Errors
 ///

@@ -7,7 +7,8 @@
 //   src/libraries/System.Private.CoreLib/src/System/Number.Formatting.cs
 //     FormatFloat, FormatInt32, GetFloatingPointMaxDigitsAndPrecision
 //   src/libraries/Common/src/System/Number.Formatting.Common.cs
-//     ParseFormatSpecifier, NumberToString, FormatFixed, FormatScientific,
+//     ParseFormatSpecifier, NumberToString, NumberToStringFormat, RoundNumber,
+//     FindSection, FormatExponent, FormatFixed, FormatScientific,
 //     FormatGeneral, FormatCurrency, FormatNumber, FormatPercent
 //   dotnet/runtime v10.0.14
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -26,12 +27,16 @@
 //! `uint` and the count is masked to five bits. A 32-bit float uses the same
 //! search with at most nine digits, where that margin test is intact. A
 //! 32-bit integer rounds ties away from zero. A text argument is borrowed:
-//! the output budget is applied before that text is copied. Custom numeric
-//! patterns are a later row and render as the value's default text.
+//! the output budget is applied before that text is copied. A custom pattern
+//! is `NumberToStringFormat` under the same en-US symbols. Dates are a later
+//! row.
 
 use std::borrow::Cow;
 
 use crate::{FORMAT_PRECISION_LIMIT, FormatError, Value};
+
+#[path = "custom.rs"]
+mod custom;
 
 const BAD_SPECIFIER: &str = "Format specifier was invalid.";
 const CURRENCY_DIGITS: u32 = 2;
@@ -45,18 +50,18 @@ pub(crate) fn format_value<'a>(
 ) -> Result<Cow<'a, str>, FormatError> {
     match value {
         Value::Text(text) => Ok(Cow::Borrowed(text)),
-        Value::Integer(value) => Ok(Cow::Owned(format_i32(
-            *value,
-            &classify(format.unwrap_or("")),
-        )?)),
-        Value::Float(value) => Ok(Cow::Owned(format_f64(
-            *value,
-            &classify(format.unwrap_or("")),
-        )?)),
-        Value::Single(value) => Ok(Cow::Owned(format_f32(
-            *value,
-            &classify(format.unwrap_or("")),
-        )?)),
+        Value::Integer(value) => {
+            let format = format.unwrap_or("");
+            Ok(Cow::Owned(format_i32(*value, format, &classify(format))?))
+        }
+        Value::Float(value) => {
+            let format = format.unwrap_or("");
+            Ok(Cow::Owned(format_f64(*value, format, &classify(format))?))
+        }
+        Value::Single(value) => {
+            let format = format.unwrap_or("");
+            Ok(Cow::Owned(format_f32(*value, &classify(format))?))
+        }
     }
 }
 
@@ -148,10 +153,10 @@ fn check_precision(precision: Option<u32>) -> Result<(), FormatError> {
     Ok(())
 }
 
-fn format_i32(value: i32, spec: &Spec) -> Result<String, FormatError> {
+fn format_i32(value: i32, format: &str, spec: &Spec) -> Result<String, FormatError> {
     match spec {
         Spec::Bad => Err(bad()),
-        Spec::Custom => Ok(value.to_string()),
+        Spec::Custom => custom::format_integer(value, format),
         Spec::Standard { letter, precision } => {
             check_precision(*precision)?;
             let exp_char = if letter.is_ascii_uppercase() {
@@ -348,13 +353,13 @@ fn group(digits: &str) -> String {
     out
 }
 
-fn format_f64(value: f64, spec: &Spec) -> Result<String, FormatError> {
+fn format_f64(value: f64, format: &str, spec: &Spec) -> Result<String, FormatError> {
     if !value.is_finite() {
         return Ok(non_finite(value));
     }
     match spec {
         Spec::Bad => Err(bad()),
-        Spec::Custom => shortest(value, 'E'),
+        Spec::Custom => custom::format_float(value, format),
         Spec::Standard { letter, precision } => {
             check_precision(*precision)?;
             let exp_char = if letter.is_ascii_uppercase() {
