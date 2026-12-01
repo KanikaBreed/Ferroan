@@ -6,7 +6,9 @@ is the SHA-256 of one canonical line per case. Wire fields use `Guid`,
 `Convert.ToBase64String` and `float.ToString`. Inbound positions use the pin's
 `(uint)Convert.ToInt32` then `float`. Routing follows `MessageTransferModule`
 at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4` with scenes, presence
-and the XML-RPC transport supplied by the case.
+and the XML-RPC transport supplied by the case. Privilege uses `IPAddress.IsLoopback`
+and `MapToIPv4`, the same normalization as `ControlPlaneAccess.NormalizeAddress`.
+The module class itself is not executed.
 
 Regenerate from the repository root:
 

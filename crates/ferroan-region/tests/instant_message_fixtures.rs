@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, MessageTransfer, RemoteCaller,
-    SceneAgent, SendReport, xmlrpc_fields,
+    SceneAgent, SendReport, caller_address, xmlrpc_fields,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -90,7 +90,7 @@ fn transfer_of(case: &Value) -> MessageTransfer {
         .as_array()
         .map(|rows| {
             rows.iter()
-                .map(|row| row.as_str().unwrap().to_owned())
+                .filter_map(|row| caller_address(row.as_str().unwrap()))
                 .collect()
         })
         .unwrap_or_default();

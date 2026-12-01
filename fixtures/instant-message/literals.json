@@ -53,6 +53,14 @@
       "line": "IN in-god success=TRUE stop=done delivery=local scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
     },
     {
+      "id": "in-loopback",
+      "line": "IN in-loopback success=TRUE stop=done delivery=local scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+    },
+    {
+      "id": "in-mapped",
+      "line": "IN in-mapped success=TRUE stop=done delivery=local scenes=0 pos=0,0,0 dialog=25 offline=0 timestamp=1 estate=1 group=FALSE from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb message=2 bucket=0"
+    },
+    {
       "id": "in-script",
       "line": "IN in-script success=FALSE stop=privilege delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
     },

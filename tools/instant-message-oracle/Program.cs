@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -84,7 +86,7 @@ var literalIds = new HashSet<string>
 {
     "object-wire", "bits-wire", "zero-agent", "muted", "root-before-child",
     "grid-ok", "grid-retry", "cache-stays", "no-scene", "handler-object",
-    "in-local", "in-numbers", "in-god", "in-script", "in-unhandled",
+    "in-local", "in-numbers", "in-god", "in-loopback", "in-mapped", "in-script", "in-unhandled",
     "in-deleted", "in-bad", "in-empty-scenes",
 };
 var literalCases = new List<object>();
@@ -544,7 +546,26 @@ sealed class World
     {
         if (dialog != 250 && dialog != 25)
             return true;
-        return HasCaller && !Script && Trusted.Contains(CallerAddress);
+        if (!HasCaller || Script || !IPAddress.TryParse(CallerAddress, out IPAddress address))
+            return false;
+        address = Normalize(address);
+        if (IPAddress.IsLoopback(address))
+            return true;
+        foreach (string entry in Trusted)
+        {
+            if (IPAddress.TryParse(entry, out IPAddress trusted) && Normalize(trusted).Equals(address))
+                return true;
+        }
+        return false;
+    }
+
+    static IPAddress Normalize(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+            return address.MapToIPv4();
+        if (address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId != 0)
+            return new IPAddress(address.GetAddressBytes());
+        return address;
     }
 
     static void AddSet(JsonElement item, string name, HashSet<string> into)

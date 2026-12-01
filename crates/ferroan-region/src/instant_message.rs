@@ -42,11 +42,14 @@
 //! The viewer packet is a later row, and it stays unencoded.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ferroan_diag::{Kind, refuse};
 use uuid::Uuid;
+
+use crate::control_plane::normalize_address;
 
 /// Ferroan cap. The transfer module does not limit a message.
 pub const MESSAGE_BYTE_CAP: usize = 65_536;
@@ -300,7 +303,9 @@ pub struct MessageTransfer {
     pub regions: BTreeSet<Uuid>,
     pub send_ok: BTreeSet<Uuid>,
     pub cache: BTreeMap<Uuid, Uuid>,
-    pub trusted: BTreeSet<String>,
+    /// Addresses `ControlPlaneAccess` has published. Loopback is trusted
+    /// without an entry. Each address is stored after [`normalize_address`].
+    pub trusted: BTreeSet<IpAddr>,
 }
 
 impl MessageTransfer {
@@ -650,14 +655,33 @@ fn required_present(fields: &InboundFields) -> bool {
         && fields.binary_bucket.is_some()
 }
 
-fn authorize(dialog: u8, caller: Option<&RemoteCaller>, trusted: &BTreeSet<String>) -> bool {
+fn authorize(dialog: u8, caller: Option<&RemoteCaller>, trusted: &BTreeSet<IpAddr>) -> bool {
     if dialog != 250 && dialog != 25 {
         return true;
     }
     let Some(caller) = caller else {
         return false;
     };
-    !caller.script && trusted.contains(&caller.address)
+    if caller.script {
+        return false;
+    }
+    // `AuthorizePrivilegedInstantMessage`: a non-script caller, then
+    // `IsTrustedAddress` (loopback, the published set, IPv4-mapped and scoped
+    // forms). Name refresh stays in `ControlPlaneAccess` before this set.
+    let Some(address) = caller_address(&caller.address) else {
+        return false;
+    };
+    address.is_loopback() || trusted.contains(&address)
+}
+
+/// `IPAddress.TryParse`, then `NormalizeAddress`. A zone (`fe80::1%2`) is dropped.
+pub fn caller_address(text: &str) -> Option<IpAddr> {
+    let bare = match text.split_once('%') {
+        Some((host, _)) => host,
+        None => text,
+    };
+    let parsed = bare.parse::<IpAddr>().ok()?;
+    Some(normalize_address(parsed))
 }
 
 enum StopOrBound {
