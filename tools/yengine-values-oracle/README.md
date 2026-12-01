@@ -1,6 +1,6 @@
 # YEngine value oracle
 
-This program calls the pinned `SendArrays` and `RecvObjValue` and writes `fixtures/yengine-values`. It is not part of `cargo xtask check`.
+This program calls the pinned `SendArrays` and `RecvArrays` and writes `fixtures/yengine-values`. It is not part of `cargo xtask check`.
 
 YEngine calls `Microsoft.Extensions.Logging` without a package reference of its own. `Logging.props` adds that package for the YEngine project only. Copy it to `$(MSBuildUserExtensionsPath)/<MSBuildToolsVersion>/Imports/Microsoft.Common.props/ImportBefore/Logging.props` and pass `ImportUserLocationsByWildcardBeforeMicrosoftCommonProps=true`. Point `MSBuildUserExtensionsPath` and `ArtifactsPath` at a scratch directory. `UseArtifactsOutput=true` keeps the pin free of `bin` and `obj`.
 
@@ -18,4 +18,4 @@ The project also references `OpenSim.Region.ScriptEngine.Shared.dll` from `$(Art
 
 The built program takes the output directory. It writes `cases.json` and `digest.json`. The runtime must report `10.0.14`. A direct run uses `FERROAN_REF`, or `~/Git/reference` when that variable is unset. The checkout must be the pin in [REFERENCES.md](../../docs/REFERENCES.md), and `git status --porcelain` must be empty.
 
-The instance is allocated without running the script constructor. `glblVars` is a new `XMRInstArrays`. The private migration dictionaries are created from the field types. `SendArrays` writes the eleven slots. Eleven `RecvObjValue` calls read them back. The text is that received graph: print ids follow the first time a string, list or array is printed, and a list's backing array is not its own node.
+The instance is allocated without running the script constructor. `glblVars` is a new `XMRInstArrays`. The private migration dictionaries are created from the field types. `SendArrays` writes the eleven slots. Reception uses a fresh `XMRInstArrays`, sets `heapLimit` to `int.MaxValue` through reflection, and calls `RecvArrays` once. When that throws, the row text is `refused` and the exception type. Otherwise the text is the eleven `iar*` fields: print ids follow the first time a string, list or array is printed, a list's backing array is not its own node, and `LSLInteger` and `LSLFloat` print as `(lslint ...)` and `(lslfloat ...)`. `after-empty` calls `SendObjValue` on an empty `object[]` before `SendArrays`, and `lead` records that one value. A self-referential `object[]` is not sent through `RecvArrays`, because `HeapTrackerObject.Size` does not return.

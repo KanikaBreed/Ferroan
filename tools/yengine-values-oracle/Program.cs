@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Calls the pinned SendArrays and RecvObjValue. The C# source is not copied.
+// Calls the pinned SendArrays and RecvArrays. The C# source is not copied.
 // XMRInstAbstract is abstract, so the concrete instance is emitted at runtime
 // and allocated without running the script constructor.
 
@@ -49,14 +49,24 @@ string[] names =
     "arrays", "chars", "floats", "integers", "lists", "objects",
     "rotations", "strings", "vectors", "sdt-objects", "sdt-interfaces",
 };
+string[] fields =
+{
+    "iarArrays", "iarChars", "iarFloats", "iarIntegers", "iarLists", "iarObjects",
+    "iarRotations", "iarStrings", "iarVectors", "iarSDTClObjs", "iarSDTIntfObjs",
+};
 
 var rows = new List<CaseRow>
 {
-    Capture("shared", names, Shared),
-    Capture("empty-int-array", names, EmptyIntArray),
-    Capture("self-array", names, SelfArray),
-    Capture("self-list", names, SelfList),
-    Capture("escapes", names, Escapes),
+    Capture("shared", false, 0, names, fields, Shared),
+    Capture("empty-int-array", false, 0, names, fields, EmptyIntArray),
+    Capture("escapes", false, 0, names, fields, Escapes),
+    Capture("after-empty", false, 1, names, fields, AfterEmpty),
+    Capture("self-list", true, 0, names, fields, SelfList),
+    Capture("null-in-list", true, 0, names, fields, NullInList),
+    Capture("bool-in-objects", true, 0, names, fields, BoolInObjects),
+    CaptureBytes("wrong-slot", true, 0, names, fields, WrongSlot()),
+    CaptureBytes("lslkey-int", true, 0, names, fields, LslKeyInt()),
+    CaptureBytes("unknown-code", true, 0, names, fields, UnknownCode()),
 };
 
 var digest = new StringBuilder();
@@ -88,13 +98,13 @@ return 0;
 static void Shared(XMRInstArrays arrays)
 {
     string shared = "shared";
-    object inner = Lsl.ListOf(Lsl.Integer(7), shared);
-    object outer = Lsl.ListOf(inner, Lsl.String("key"), Lsl.Vec(1, 2, 3), Lsl.Rot(0, 0, 0, 1), null);
+    object inner = Lsl.ListOf(Lsl.Integer(7), Lsl.Float(1.5), shared);
+    object outer = Lsl.ListOf(inner, Lsl.String("key"), Lsl.Vec(1, 2, 3), Lsl.Rot(0, 0, 0, 1));
     Set(arrays, "iarChars", new[] { 'A', 'é' });
     Set(arrays, "iarFloats", new[] { 0d, -0d, 1.5d, double.NaN, double.PositiveInfinity, double.NegativeInfinity });
     Set(arrays, "iarIntegers", new[] { int.MinValue, 0, 42 });
     Set(arrays, "iarLists", Lsl.ArrayOf(Lsl.ListType, outer, outer));
-    Set(arrays, "iarObjects", new object[] { shared, outer, true, 1.5f });
+    Set(arrays, "iarObjects", new object[] { shared, outer, 1.5f, 42, Lsl.Integer(7), Lsl.Float(1.5) });
     Set(arrays, "iarRotations", Lsl.ArrayOf(Lsl.RotationType, Lsl.Rot(0, 0, 0, 1)));
     Set(arrays, "iarStrings", new[] { "plain", null, shared });
     Set(arrays, "iarVectors", Lsl.ArrayOf(Lsl.VectorType, Lsl.Vec(1, 2, 3)));
@@ -106,11 +116,17 @@ static void EmptyIntArray(XMRInstArrays arrays)
     Set(arrays, "iarStrings", new[] { "x" });
 }
 
-static void SelfArray(XMRInstArrays arrays)
+static void Escapes(XMRInstArrays arrays)
 {
-    object[] box = new object[1];
-    box[0] = box;
-    Set(arrays, "iarObjects", box);
+    Set(arrays, "iarStrings", new[] { "a\"b\\c\n" });
+}
+
+static void AfterEmpty(XMRInstArrays arrays)
+{
+    string shared = "s";
+    object list = Lsl.ListOf(Lsl.Integer(1), shared);
+    Set(arrays, "iarLists", Lsl.ArrayOf(Lsl.ListType, list));
+    Set(arrays, "iarObjects", new object[] { list, shared });
 }
 
 static void SelfList(XMRInstArrays arrays)
@@ -121,9 +137,39 @@ static void SelfList(XMRInstArrays arrays)
     Set(arrays, "iarLists", Lsl.ArrayOf(Lsl.ListType, self));
 }
 
-static void Escapes(XMRInstArrays arrays)
+static void NullInList(XMRInstArrays arrays)
 {
-    Set(arrays, "iarStrings", new[] { "a\"b\\c\n" });
+    object list = Activator.CreateInstance(Lsl.ListType, new object[] { new object[] { null } });
+    Set(arrays, "iarLists", Lsl.ArrayOf(Lsl.ListType, list));
+}
+
+static void BoolInObjects(XMRInstArrays arrays)
+{
+    Set(arrays, "iarObjects", new object[] { true });
+}
+
+static byte[] WrongSlot()
+{
+    // A char[] in the integers slot. RecvArrays casts that slot to int[].
+    return new byte[]
+    {
+        0, 0, 0,
+        9, 2, (byte)'c', (byte)'h',
+        1, 0, 0, 0,
+        20, (byte)'A',
+    };
+}
+
+static byte[] LslKeyInt()
+{
+    // LSLKEY whose inner value is SYSINT. The cast to string fails.
+    return new byte[] { 4, 12, 0, 0, 0, 0 };
+}
+
+static byte[] UnknownCode()
+{
+    // SYSARRAY whose type code is not in String2SysType. The length is not read.
+    return new byte[] { 9, 2, (byte)'z', (byte)'z' };
 }
 
 static void Set(XMRInstArrays arrays, string name, object value)
@@ -134,42 +180,90 @@ static void Set(XMRInstArrays arrays, string name, object value)
     field.SetValue(arrays, value);
 }
 
-static CaseRow Capture(string name, string[] names, Action<XMRInstArrays> fill)
+static CaseRow Capture(string name, bool refusal, int lead, string[] names, string[] fields, Action<XMRInstArrays> fill)
+{
+    (XMRInstAbstract inst, XMRInstArrays arrays) = Fresh();
+    fill(arrays);
+    byte[] bytes = Send(inst, arrays, lead);
+    return Receive(name, refusal, lead, names, fields, bytes);
+}
+
+static CaseRow CaptureBytes(string name, bool refusal, int lead, string[] names, string[] fields, byte[] bytes)
+{
+    return Receive(name, refusal, lead, names, fields, bytes);
+}
+
+static (XMRInstAbstract, XMRInstArrays) Fresh()
 {
     Type bare = EmitBare();
     XMRInstAbstract inst = (XMRInstAbstract)RuntimeHelpers.GetUninitializedObject(bare);
     XMRInstArrays arrays = new XMRInstArrays(inst);
     typeof(XMRInstAbstract).GetField("glblVars").SetValue(inst, arrays);
-    fill(arrays);
+    return (inst, arrays);
+}
 
+static byte[] Send(XMRInstAbstract inst, XMRInstArrays arrays, int lead)
+{
     FieldInfo writerField = Need("migrateOutWriter");
     FieldInfo objectsField = Need("migrateOutObjects");
     FieldInfo listsField = Need("migrateOutLists");
-    FieldInfo readerField = Need("migrateInReader");
-    FieldInfo inObjectsField = Need("migrateInObjects");
-
     using var stream = new MemoryStream();
     using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
     {
         writerField.SetValue(inst, writer);
         objectsField.SetValue(inst, Activator.CreateInstance(objectsField.FieldType));
         listsField.SetValue(inst, Activator.CreateInstance(listsField.FieldType));
-        Type sender = typeof(XMRInstArrays).GetNestedType("Sender");
         MethodInfo send = typeof(XMRInstAbstract).GetMethod("SendObjValue");
+        if (send is null)
+            throw new MissingMethodException(typeof(XMRInstAbstract).FullName, "SendObjValue");
+        for (int i = 0; i < lead; i++)
+            send.Invoke(inst, new object[] { Array.Empty<object>() });
+        Type sender = typeof(XMRInstArrays).GetNestedType("Sender");
         Delegate callback = Delegate.CreateDelegate(sender, inst, send);
         arrays.SendArrays((XMRInstArrays.Sender)callback);
         writer.Flush();
     }
-    byte[] bytes = stream.ToArray();
+    return stream.ToArray();
+}
 
-    stream.Position = 0;
+static CaseRow Receive(string name, bool refusal, int lead, string[] names, string[] fields, byte[] bytes)
+{
+    (XMRInstAbstract inst, XMRInstArrays fresh) = Fresh();
+    FieldInfo heap = typeof(XMRInstAbstract).GetField("heapLimit", BindingFlags.Instance | BindingFlags.NonPublic);
+    if (heap is null)
+        throw new MissingFieldException(typeof(XMRInstAbstract).FullName, "heapLimit");
+    heap.SetValue(inst, int.MaxValue);
+    FieldInfo readerField = Need("migrateInReader");
+    FieldInfo inObjectsField = Need("migrateInObjects");
+    using var stream = new MemoryStream(bytes);
     using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
     readerField.SetValue(inst, reader);
     inObjectsField.SetValue(inst, Activator.CreateInstance(inObjectsField.FieldType));
+    Type recverType = typeof(XMRInstArrays).GetNestedType("Recver");
     MethodInfo recv = typeof(XMRInstAbstract).GetMethod("RecvObjValue");
-    var received = new object[names.Length];
-    for (int i = 0; i < names.Length; i++)
-        received[i] = recv.Invoke(inst, null);
+    if (recv is null || recverType is null)
+        throw new MissingMethodException(typeof(XMRInstAbstract).FullName, "RecvObjValue");
+    var recver = (XMRInstArrays.Recver)Delegate.CreateDelegate(recverType, inst, recv);
+    for (int i = 0; i < lead; i++)
+        recver();
+    try
+    {
+        fresh.RecvArrays(recver);
+    }
+    catch (Exception ex) when (ex is not InvalidOperationException)
+    {
+        if (!refusal)
+            throw new InvalidOperationException(name + " was refused: " + ex.GetType().Name, ex);
+        return new CaseRow
+        {
+            name = name,
+            bytes = Convert.ToHexString(bytes).ToLowerInvariant(),
+            text = "refused " + ex.GetType().Name + "\n",
+            lead = lead,
+        };
+    }
+    if (refusal)
+        throw new InvalidOperationException(name + " was accepted");
     try
     {
         reader.ReadByte();
@@ -183,12 +277,21 @@ static CaseRow Capture(string name, string[] names, Action<XMRInstArrays> fill)
     var text = new StringBuilder();
     for (int i = 0; i < names.Length; i++)
     {
+        FieldInfo field = typeof(XMRInstArrays).GetField(fields[i]);
+        if (field is null)
+            throw new MissingFieldException(typeof(XMRInstArrays).FullName, fields[i]);
         text.Append(names[i]);
         text.Append(' ');
-        printer.Write(text, received[i]);
+        printer.Write(text, field.GetValue(fresh));
         text.Append('\n');
     }
-    return new CaseRow { name = name, bytes = Convert.ToHexString(bytes).ToLowerInvariant(), text = text.ToString() };
+    return new CaseRow
+    {
+        name = name,
+        bytes = Convert.ToHexString(bytes).ToLowerInvariant(),
+        text = text.ToString(),
+        lead = lead,
+    };
 }
 
 static Type EmitBare()
@@ -293,6 +396,7 @@ static class Lsl
     }
 
     public static object Integer(int value) => Activator.CreateInstance(IntegerType, value);
+    public static object Float(double value) => Activator.CreateInstance(FloatType, value);
     public static object String(string value) => Activator.CreateInstance(StringType, value);
     public static object Vec(double x, double y, double z) => Activator.CreateInstance(VectorType, x, y, z);
     public static object Rot(double x, double y, double z, double s) => Activator.CreateInstance(RotationType, x, y, z, s);
@@ -329,14 +433,16 @@ sealed class Printer
         }
         if (Lsl.IntegerType.IsInstanceOfType(value))
         {
-            text.Append("(i32 ");
+            text.Append("(lslint ");
             text.Append(((int)Field(value, "value")).ToString(System.Globalization.CultureInfo.InvariantCulture));
             text.Append(')');
             return;
         }
         if (Lsl.FloatType.IsInstanceOfType(value))
         {
-            Float64(text, (double)Field(value, "value"));
+            text.Append("(lslfloat ");
+            Hex64(text, (double)Field(value, "value"));
+            text.Append(')');
             return;
         }
         if (value is double number)
@@ -535,23 +641,39 @@ sealed class Printer
 
     static string TypeCode(Type type)
     {
-        if (!type.IsArray || type.GetArrayRank() != 1)
-            throw new InvalidOperationException("unlisted array " + type.FullName);
-        Type element = type.GetElementType();
-        string code = element == typeof(bool) ? "bo"
-            : element == typeof(char) ? "ch"
-            : element == typeof(double) ? "do"
-            : element == typeof(float) ? "fl"
-            : element == typeof(int) ? "in"
-            : element == Lsl.ListType ? "li"
-            : element == typeof(object) ? "ob"
-            : element == Lsl.RotationType ? "ro"
-            : element == typeof(string) ? "st"
-            : element == Lsl.VectorType ? "ve"
-            : null;
-        if (code is null)
-            throw new InvalidOperationException("unlisted element " + element.FullName);
-        return code + "[]";
+        if (type.IsArray)
+        {
+            if (type.GetArrayRank() != 1)
+                throw new InvalidOperationException("unlisted array " + type.FullName);
+            return TypeCode(type.GetElementType()) + "[]";
+        }
+        if (type == typeof(bool))
+            return "bo";
+        if (type == typeof(char))
+            return "ch";
+        if (type == typeof(Delegate))
+            return "de";
+        if (type == typeof(double))
+            return "do";
+        if (type == typeof(float))
+            return "fl";
+        if (type == typeof(int))
+            return "in";
+        if (type == Lsl.ListType)
+            return "li";
+        if (type == typeof(object))
+            return "ob";
+        if (type == Lsl.RotationType)
+            return "ro";
+        if (type == typeof(XMRSDTypeClObj))
+            return "sc";
+        if (type == typeof(string))
+            return "st";
+        if (type == Lsl.VectorType)
+            return "ve";
+        if (type == typeof(XMR_Array))
+            return "xa";
+        throw new InvalidOperationException("unlisted element " + type.FullName);
     }
 }
 
@@ -577,6 +699,7 @@ sealed class CaseFile
 sealed class CaseRow
 {
     public string name { get; set; }
+    public int lead { get; set; }
     public string bytes { get; set; }
     public string text { get; set; }
 }
