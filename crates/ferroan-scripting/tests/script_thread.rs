@@ -19,15 +19,16 @@ fn script_thread_starts_and_joins() {
 }
 
 #[test]
-fn crate_is_a_member_and_links_nothing() {
+fn crate_is_a_member_and_does_not_vendor_the_engine() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(!manifest.join("build.rs").exists());
+    assert!(manifest.join("build.rs").is_file());
     let own = fs::read_to_string(manifest.join("Cargo.toml")).unwrap();
     let own_lower = own.to_ascii_lowercase();
     assert!(!own_lower.contains("slua"));
     assert!(!own_lower.contains("lua"));
     assert!(!own.contains("cc "));
     assert!(!own.contains("cc="));
+    assert!(own.contains("unsafe_code = \"deny\""));
 
     let workspace = manifest.join("../../Cargo.toml");
     let workspace_text = fs::read_to_string(&workspace).unwrap();

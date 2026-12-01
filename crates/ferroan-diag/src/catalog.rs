@@ -149,3 +149,4 @@ pub const FORMAT_OUTPUT_CHARS: &str = "format.output-chars";
 pub const REGEX_TREE_DEPTH: &str = "regex.tree-depth";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
+pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
