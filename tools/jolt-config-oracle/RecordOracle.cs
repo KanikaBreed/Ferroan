@@ -18,6 +18,8 @@
 // It also writes targets.txt: one physical box, stepped through a move, a
 // cancel, hover and repel at two heights, a grab, a grab that starts with
 // spin, a hover-only Second Life interval, and a move held until the box rests.
+// It also writes toggle.txt: a live physical recreate, a phantom pass, and
+// volume detect winning over phantom.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -152,6 +154,7 @@ static partial class RecordOracle
         manifest.Append("targets").Append('\n');
         manifest.Append("hover-ground").Append('\n');
         manifest.Append("hover-ground-east").Append('\n');
+        manifest.Append("toggle").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -184,6 +187,9 @@ static partial class RecordOracle
         string hoverEast = HoverGroundText(true);
         RejectMachinePaths(hoverEast, reference);
         File.WriteAllText(Path.Combine(directory, "hover-ground-east.txt"), hoverEast);
+        string toggle = ToggleText();
+        RejectMachinePaths(toggle, reference);
+        File.WriteAllText(Path.Combine(directory, "toggle.txt"), toggle);
     }
 
 

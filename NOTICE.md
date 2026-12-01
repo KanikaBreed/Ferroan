@@ -170,6 +170,8 @@ Q128's `crates/ferroan-physics/src/targets.rs` ports `HalcyonBasicForces.MoveToV
 
 Q184 reads the stock drop box from the physics heartbeat reply. The stock scenario places the 1 m box and the reply caches the pose read after the backend step. An ordinary region does not place that box. A zero-step reply keeps the cached pose. The pre-contact samples are compared with the Pin9 `drop` recording. `Scene.Update` (`Scene.cs` 1818–1823) and `SceneGraph.UpdatePhysics` (`SceneGraph.cs` 222–224) are the frame that reads positions after `Simulate`. The C# source is not copied. Avatars stay on the stand-in.
 
+Q121's `crates/ferroan-physics/src/live_flags.rs` records a live physical, phantom and volume-detect toggle. `IsPhysical` recreates the body (`JoltPrim.cs` 1168–1218). `Phantom` and `SetVolumeDetect` call `ApplyCollisionLayer` (`JoltPrim.cs` 2215–2220, 2229–2237 and 2257–2267) and keep the body id. `BodyLayer` (`JoltPrim.cs` 241–245) prefers volume detect over phantom. The compare is `free_flight` against the Pin9 harness recording. The C# source is not copied. The kinematic arm and the cut-prim re-cook are later rows.
+
 ## Native libraries
 
 `ferroan-physics` links [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6.0 (commit `e77f175595e64cb44218cc9d9d56fc365ad0e36a`) through [`oxijolt-sys`](https://github.com/pockerhead/oxijolt) 1.6.0 (tag `v1.6.0`). The crate is MIT OR Apache-2.0, copyright Artem Balashow. Jolt is MIT, copyright Jorrit Rouwe. The build uses `JOLTC_PREBUILT=require` and `cross-platform-deterministic`, single precision. The safe `oxijolt` crate is not a dependency. Only `ferroan-physics` depends on `oxijolt-sys`.

@@ -1,0 +1,26 @@
+format 1
+channel harness
+scenario toggle
+baseline det-886e0886-linux-x64
+source_physical JoltPrim.cs 1168-1218
+source_phantom JoltPrim.cs 2229-2237
+source_detect JoltPrim.cs 2215-2220
+source_layer JoltPrim.cs 2257-2267
+source_body JoltPrim.cs 241-245
+rate_hz 11
+physics_rate_hz 0
+reads 2
+beats 0 1 2 3 10
+collision_steps 6
+gravity_z C11CE80A
+linear_damping 3CA3D70A
+heartbeat 3DBA2E8C
+field_z 41200000
+slab_bottom 41DC0000
+
+phase born step 0 handle 16777217 is_physical 1 is_phantom 0 is_volume 0 layer Dynamic motion Dynamic px 42C00000 py 42800000 pz 41F00000 vx 00000000 vy 00000000 vz 00000000
+phase static step 1 handle 33554433 is_physical 0 is_phantom 0 is_volume 0 layer Static motion Static px 42C00000 py 42800000 pz 41EF9F41 vx 00000000 vy 00000000 vz BF63FC4E
+phase dynamic step 2 handle 50331649 is_physical 1 is_phantom 0 is_volume 0 layer Dynamic motion Dynamic px 42C00000 py 42800000 pz 41EF9F41 vx 00000000 vy 00000000 vz BF63FC4E
+phase phantom step 3 handle 50331649 is_physical 1 is_phantom 1 is_volume 0 layer Phantom motion Dynamic px 42C00000 py 42800000 pz 41EE98E0 vx 00000000 vy 00000000 vz BFE3C749
+phase through step 10 handle 50331649 is_physical 1 is_phantom 1 is_volume 0 layer Phantom motion Dynamic px 42C00000 py 42800000 pz 41D567C1 vx 00000000 vy 00000000 vz C0FEA0BF
+phase sensor step 10 handle 50331649 is_physical 1 is_phantom 1 is_volume 1 layer Sensor motion Dynamic px 42C00000 py 42800000 pz 41D567C1 vx 00000000 vy 00000000 vz C0FEA0BF
