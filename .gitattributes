@@ -7,3 +7,4 @@
 *.bin binary
 *.pcap binary
 fixtures/object-cross/*.http -text whitespace=cr-at-eol
+fixtures/seated-cross/*.http -text whitespace=cr-at-eol
