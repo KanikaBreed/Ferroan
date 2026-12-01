@@ -193,6 +193,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "falling"));
     assert!(manifest.lines().any(|line| line == "toggle"));
     assert!(manifest.lines().any(|line| line == "resize"));
+    assert!(manifest.lines().any(|line| line == "pose"));
     let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!falling.contains(banned), "{banned}");
@@ -228,6 +229,21 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(resize.contains("mass sphere "));
     assert!(resize.contains("actor small step 3 "));
     assert!(resize.contains("include "));
+    let pose = std::fs::read_to_string(root.join("pose.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!pose.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&pose, "format "), "1");
+    assert_eq!(value(&pose, "scenario "), "pose");
+    assert!(pose.contains("support before "));
+    assert!(pose.contains("support moved "));
+    assert!(pose.contains("support turned "));
+    assert!(pose.contains("support rejected "));
+    assert!(pose.contains("support stepped "));
+    assert!(pose.contains("carriers 1\n"));
+    assert!(pose.contains("box asleep "));
+    assert!(pose.contains("box woken "));
+    assert!(pose.contains("box after "));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!flags.contains(banned), "{banned}");
