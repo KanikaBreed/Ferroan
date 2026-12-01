@@ -19,8 +19,8 @@ Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`. `ObjectAdd` reaches `HandleObje
 
 ## Reproduce
 
-Build Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` with `cargo xtask live build`. Run `cargo xtask live run rez-prim grid --physics basicphysics` under the shared live lock with a free port base and `UseSharedCompilation=false`. The home region is the standard estate. The harness prints the update, object and physics counts and the scratch directory. Copy the six bodies here.
+The six bodies were published from Pin8 `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`. Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4` changes only Jolt. `cargo xtask live build` at that pin and `cargo xtask live run rez-prim grid --physics basicphysics` (run 30080-388989) reproduced the same six bodies. The command runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The home region is the standard estate.
 
 ## Ferroan compare
 
-`cargo xtask live run rez-prim grid --region ferroan` runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The compare checks these six bodies. It requires two owner blocks in two packets, two observer blocks in two packets, two property replies and one physics event, counted before a repeated body is dropped. It does not publish new files.
+`cargo xtask live run rez-prim grid --region ferroan` (run 30080-390878) runs under the shared live lock with a free port base and `UseSharedCompilation=false`. The compare checks these six bodies. It requires two owner blocks in two packets, two observer blocks in two packets, two property replies and one physics event, counted before a repeated body is dropped. It does not publish new files.
