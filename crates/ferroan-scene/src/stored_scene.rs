@@ -704,21 +704,35 @@ impl StoredScene {
     }
 
     /// The priority entity for one queued local id. A stored part uses its
-    /// root. A rezzed runtime prim uses its own id and group position, the
-    /// same fields `initial_parts` queues. Attachments are not in this store.
-    /// An unknown id is absent so the queue walk can continue.
+    /// root. A moved root uses the posed group position, the same position
+    /// `initial_parts` and the edit offer read. A rezzed runtime prim uses
+    /// its own id and group position, the same fields `initial_parts` queues.
+    /// Attachments are not in this store. An unknown id is absent so the
+    /// queue walk can continue. Hidden stored parts stay visible to this
+    /// walk: the queue already holds them.
     pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let prepared = &self.parts[index];
             let group = &self.groups[prepared.group];
             let root = &group.parts[0];
             let part = &group.parts[prepared.part];
+            let root_local = root.local_id;
+            let stored_position = root.group_position;
+            let id = part.uuid;
+            let linkset = root.uuid;
+            let physical = prepared.physical_root;
+            let position = self
+                .runtime()
+                .posed
+                .get(&root_local)
+                .map(|posed| posed.part.group_position)
+                .unwrap_or(stored_position);
             return Some(PriorityEntity::Prim {
-                id: part.uuid,
-                linkset: root.uuid,
-                position: root.group_position,
+                id,
+                linkset,
+                position,
                 attachment: false,
-                physical: prepared.physical_root,
+                physical,
             });
         }
         let runtime = self.runtime();

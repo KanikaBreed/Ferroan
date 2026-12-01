@@ -7825,6 +7825,74 @@ mod tests {
         assert_eq!(found, Some(expected));
     }
 
+    /// `UpdatePriorityHandler` recomputes every queued entity from
+    /// `priority_entity`. A stored linkset that has moved keeps its new root
+    /// position in the posed overlay, and that is the position the walk reads.
+    #[test]
+    fn a_moved_stored_prim_is_reprioritized_from_its_posed_root() {
+        let owner = Uuid::from_u128(84);
+        let stored = [20.0, 20.0, 22.0];
+        let placed = [128.0, 130.0, 25.0];
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = stored;
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        frame
+            .object_change(owner, vec![prim_edit(stored_id, 1, placed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == placed
+        });
+        let looker = PriorityViewer {
+            agent_id: owner,
+            position: Some([128.0, 128.0, 25.0]),
+            sitting_on: None,
+        };
+        let entity = PriorityEntity::Prim {
+            id: Uuid::from_u128(8),
+            linkset: Uuid::from_u128(8),
+            position: placed,
+            attachment: false,
+            physical: false,
+        };
+        let stale = best_avatar_responsiveness(
+            &looker,
+            &PriorityEntity::Prim {
+                id: Uuid::from_u128(8),
+                linkset: Uuid::from_u128(8),
+                position: stored,
+                attachment: false,
+                physical: false,
+            },
+        );
+        let expected = best_avatar_responsiveness(&looker, &entity);
+        assert_ne!(stale, expected);
+        assert_eq!(frame.objects.priority_entity(stored_id), Some(entity));
+        let avatars: std::collections::HashMap<u32, Uuid> = std::collections::HashMap::new();
+        feed.reprioritize(&looker, &avatars);
+    }
+
     fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
