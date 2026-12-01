@@ -1,0 +1,4 @@
+[
+  {"pattern": "a", "subject": "ab", "start": 0},
+  {"pattern": "(a+)+b", "subject": "aaaaaaaaaaaaaaaaaaaaaaaa", "start": 0}
+]

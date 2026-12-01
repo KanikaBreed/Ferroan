@@ -15,8 +15,8 @@
 //! [`captures`] follows `Regex.Match` and `Match.NextMatch`. Each successful
 //! entry of `Match.Groups` is emitted in that order, as `Value` then `Index`.
 //! That is the sequence `osMatchString` pushes. A hole in the group walk is
-//! never successful. A balancing group is refused. The match timeout is a
-//! later row.
+//! never successful. A balancing group is refused. [`captures_timeout`] stops
+//! each `Match` and `NextMatch` at 250 ms. [`captures`] has no deadline.
 //!
 //! The backtrack stack and the list of nodes still to match live on the heap.
 //! A choice stores one continuation index and the length of the capture undo
@@ -29,6 +29,8 @@
 //! number maps to its slot once per search.
 
 use std::collections::HashMap;
+
+use std::time::{Duration, Instant};
 
 use crate::class::{self, contains};
 use crate::parse;
@@ -53,6 +55,8 @@ pub enum MatchError {
     Limit { id: &'static str },
     /// `Regex.Match` rejected `startat`. The text is .NET's message.
     Argument { message: String },
+    /// `RegexMatchTimeoutException.Message`.
+    Timeout { message: String },
     /// The pattern parses, and this row does not execute it.
     Unsupported,
 }
@@ -60,9 +64,9 @@ pub enum MatchError {
 impl std::fmt::Display for MatchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            MatchError::Invalid { message } | MatchError::Argument { message } => {
-                f.write_str(message)
-            }
+            MatchError::Invalid { message }
+            | MatchError::Argument { message }
+            | MatchError::Timeout { message } => f.write_str(message),
             MatchError::Limit { id } => write!(f, "limit {id}"),
             MatchError::Unsupported => f.write_str("regex construct is not matched"),
         }
@@ -73,6 +77,15 @@ impl std::error::Error for MatchError {}
 
 pub(crate) const START_MESSAGE: &str =
     "Start index cannot be less than 0 or greater than input length. (Parameter 'startat')";
+
+/// `ScriptRegex.MatchTimeout`. Each timed `Match` and `NextMatch` gets this long.
+pub const MATCH_TIMEOUT: Duration = Duration::from_millis(250);
+
+const MATCH_TIMEOUT_MS: u64 = 250;
+
+const TIME_STEPS: u32 = 1024;
+
+const TIMEOUT_MESSAGE: &str = "The Regex engine has timed out while trying to match a pattern to an input string. This can occur for many reasons, including very large inputs or excessive backtracking caused by nested quantifiers, back-references and other factors.";
 
 /// Every successful group of every match, in `osMatchString` order.
 ///
@@ -85,6 +98,33 @@ pub(crate) const START_MESSAGE: &str =
 /// does not parse, [`MatchError::Argument`] when `start` is past the subject,
 /// and [`MatchError::Unsupported`] when the pattern contains a balancing group.
 pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Capture>, MatchError> {
+    collect(pattern, subject, start, None)
+}
+
+/// Every successful group of every match, stopped at [`MATCH_TIMEOUT`].
+///
+/// Each `Regex.Match` and `Match.NextMatch` starts its own 250 ms. The clock
+/// is [`Instant`], not the script clock. The script shout stays outside this
+/// function.
+///
+/// # Errors
+///
+/// Returns the same errors as [`captures`], and [`MatchError::Timeout`] with
+/// `RegexMatchTimeoutException.Message` when a search passes 250 ms.
+pub fn captures_timeout(
+    pattern: &str,
+    subject: &str,
+    start: usize,
+) -> Result<Vec<Capture>, MatchError> {
+    collect(pattern, subject, start, Some(MATCH_TIMEOUT))
+}
+
+fn collect(
+    pattern: &str,
+    subject: &str,
+    start: usize,
+    timeout: Option<Duration>,
+) -> Result<Vec<Capture>, MatchError> {
     let parsed = parse(pattern).map_err(match_parse)?;
     let units: Vec<u16> = subject.encode_utf16().collect();
     if start > units.len() {
@@ -102,6 +142,7 @@ pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Captur
     // the next attempt starts one unit later so the search cannot loop.
     let mut anchor = start;
     loop {
+        let (deadline, started) = clock(timeout);
         let mut run = Run {
             input: &units,
             numbers: parsed.group_numbers(),
@@ -110,6 +151,9 @@ pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Captur
             origin: anchor,
             fault: None,
             rtl: false,
+            deadline,
+            started,
+            steps: 0,
         };
         match run.search(&parsed.tree, pos)? {
             None => break,
@@ -215,6 +259,9 @@ pub(crate) fn next_span(
         origin: anchor,
         fault: None,
         rtl: false,
+        deadline: None,
+        started: None,
+        steps: 0,
     };
     match run.search(parsed.tree(), from)? {
         None => Ok(None),
@@ -261,6 +308,17 @@ struct Run<'a> {
     fault: Option<MatchError>,
     /// Lookbehind consumes toward the start of the subject.
     rtl: bool,
+    deadline: Option<Instant>,
+    started: Option<Instant>,
+    steps: u32,
+}
+
+fn clock(timeout: Option<Duration>) -> (Option<Instant>, Option<Instant>) {
+    let Some(limit) = timeout else {
+        return (None, None);
+    };
+    let started = Instant::now();
+    (started.checked_add(limit), Some(started))
 }
 
 impl<'a> Run<'a> {
@@ -281,9 +339,32 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The timeout row checks the deadline here. This row has no clock.
+    /// Checked once per queued node. The deadline is read every 1,024 steps.
     fn note_time(&mut self) -> bool {
-        true
+        let (Some(deadline), Some(started)) = (self.deadline, self.started) else {
+            return true;
+        };
+        self.steps = self.steps.wrapping_add(1);
+        if self.steps & TIME_STEPS.wrapping_sub(1) != 0 {
+            return true;
+        }
+        let now = Instant::now();
+        if now < deadline {
+            return true;
+        }
+        let observed =
+            u64::try_from(now.saturating_duration_since(started).as_millis()).unwrap_or(u64::MAX);
+        ferroan_diag::refuse(
+            ferroan_diag::REGEX_MATCH_TIMEOUT,
+            ferroan_diag::Kind::Hard,
+            MATCH_TIMEOUT_MS,
+            observed,
+            "regex.match",
+        );
+        self.fault = Some(MatchError::Timeout {
+            message: TIMEOUT_MESSAGE.to_owned(),
+        });
+        false
     }
 
     fn anchor(&self, anchor: crate::tree::Anchor, pos: usize) -> bool {
