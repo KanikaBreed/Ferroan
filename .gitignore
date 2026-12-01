@@ -31,3 +31,5 @@ tools/regex-oracle/bin/
 tools/regex-oracle/obj/
 tools/format-oracle/bin/
 tools/format-oracle/obj/
+tools/load-oar-options-oracle/bin/
+tools/load-oar-options-oracle/obj/
