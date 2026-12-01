@@ -35,13 +35,20 @@
 //! `load_oar` is `FindAndLoadControlFile` plus the `GetRegionFromPath` test
 //! `DearchiveRegion` applies to every later member. The walk decides from the
 //! path and the declared size, then reads or skips. `load_oar` keeps no member
-//! body after the control file. Terrain, objects, parcels, settings and assets
-//! stay with their own rows. A throw reports an empty scene list. The regions
+//! body after the control file. Terrain, objects, parcels and settings stay
+//! with their own rows. [`load_oar_assets`] uploads `assets/` members. A throw
+//! reports an empty scene list. The regions
 //! parsed before a throw that happens after the control file stay on the report.
 
+mod assets;
 mod control;
 mod tar;
 mod xml_text;
+
+pub use assets::{
+    AssetExistence, AssetLoad, AssetMember, AssetOptions, StoredAsset, load_asset_files,
+    load_oar_assets,
+};
 
 use std::io::{Cursor, Read};
 

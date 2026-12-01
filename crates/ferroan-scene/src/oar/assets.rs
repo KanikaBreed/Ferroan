@@ -1,0 +1,759 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs
+//     (loadNeededAssets, the assets/ branch, TryUploadAsset)
+//   Source/OpenSim.Region.Framework/Scenes/Serialization/SceneObjectSerializer.cs
+//     (ModifySerializedObject)
+//   Source/OpenSim.Framework.Serialization/ArchiveConstants.cs
+//     (ASSETS_PATH, ASSET_EXTENSION_SEPARATOR, EXTENSION_TO_ASSET_TYPE)
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Asset uploads from an OAR (`loadNeededAssets`).
+//!
+//! [`load_oar_assets`] walks with [`super::load_oar_with`] and keeps `assets/`
+//! bodies the region would use. Member size and member count stay on
+//! `oar.member-bytes` and `oar.members`. [`load_asset_files`] is the inner
+//! function: it classifies each path, then either uploads every parsed file
+//! (forced cache and a cache) or asks [`AssetExistence`] once. A null reply
+//! or a reply whose length is not the parsed-id count adds that count to the
+//! failures and returns from that batch only. The next batch still runs.
+//! Files are flushed every 32, and the remainder is flushed when the walk
+//! finishes. A walk error drops the unfinished batch, which is what an
+//! exception inside `DearchiveRegion` does.
+//!
+//! An object asset (`_object.xml`) is sanitized, read as coalesced XML or
+//! original XML, rewritten with the load's [`OwnerResolver`], and stored as
+//! the writer emits it. The archive modifier always reports a change, so the
+//! object is always written again. An empty coalesced document and a failed
+//! parse are not stored. Other asset bytes are stored unchanged. This does
+//! not call the region asset service and it does not place objects.
+
+use std::future::Future;
+
+use uuid::Uuid;
+
+use super::tar::TYPE_DIRECTORY;
+use super::{OarSource, SimulatorRegion, load_oar_with};
+use crate::oar_owners::{OwnerLookups, OwnerResolver};
+
+const ASSETS_PATH: &str = "assets/";
+const BATCH: usize = 32;
+/// `AssetType.Object`.
+const OBJECT_TYPE: i8 = 6;
+const NIL_CREATOR: &str = "00000000-0000-0000-0000-000000000000";
+
+/// One `assets/` member `loadNeededAssets` receives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetMember {
+    /// Region-relative path (`GetRegionFromPath`'s file path).
+    pub path: String,
+    pub data: Vec<u8>,
+}
+
+/// The constructor flags the asset branch reads.
+///
+/// `force_cache` clears `skip_assets` before the walk, as the path
+/// constructor does when `forceAssets` is set. Direct upload runs only when
+/// `force_cache` is set and a cache is available. The stream constructor
+/// leaves the cache unset, so `force_cache` there still takes the existence
+/// path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssetOptions {
+    pub skip_assets: bool,
+    pub force_cache: bool,
+    pub cache_available: bool,
+}
+
+/// One asset `TryUploadAsset` stored. `name` is empty and `creator_id` is
+/// the zero id, which is what `new AssetBase(id, "", type, UUID.Zero)` sets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredAsset {
+    pub id: Uuid,
+    /// The filename text `AssetsExist` was given, before UUID parsing.
+    pub id_text: String,
+    pub type_code: i8,
+    pub data: Vec<u8>,
+    /// `IAssetCache.Cache(asset, true)` ran. The existence path does not cache.
+    pub cached: bool,
+    pub name: String,
+    pub creator_id: String,
+}
+
+/// Counts and stored assets from one load. `batches` is the file count of
+/// each `loadNeededAssets` call, including names that failed to parse.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssetLoad {
+    pub successful: i32,
+    pub failed: i32,
+    pub skipped: i32,
+    pub stored: Vec<StoredAsset>,
+    pub batches: Vec<usize>,
+    /// The walk error, when [`load_oar_assets`] stopped early.
+    pub error: Option<String>,
+}
+
+/// `IAssetService.AssetsExist`. `None` is a null reply. The id text is the
+/// filename before the extension separator, not a normalized UUID.
+pub trait AssetExistence {
+    fn assets_exist(&mut self, ids: &[String]) -> impl Future<Output = Option<Vec<bool>>> + Send;
+}
+
+/// `loadNeededAssets` over an already collected list, flushed every 32 files.
+pub async fn load_asset_files<E, L>(
+    files: &[AssetMember],
+    options: &AssetOptions,
+    exist: &mut E,
+    resolver: &mut OwnerResolver<L>,
+) -> AssetLoad
+where
+    E: AssetExistence,
+    L: OwnerLookups,
+{
+    let mut load = AssetLoad::default();
+    let mut start = 0;
+    while start < files.len() {
+        let end = (start + BATCH).min(files.len());
+        load_needed(&files[start..end], options, exist, resolver, &mut load).await;
+        start = end;
+    }
+    load
+}
+
+/// The asset branch of `DearchiveRegion`: keep `assets/` members, then
+/// [`load_asset_files`]. `skip_assets` with no forced cache collects nothing
+/// and still reports a walk error. One resolver serves the whole load.
+pub async fn load_oar_assets<E, L>(
+    root: &SimulatorRegion,
+    scenes: &[SimulatorRegion],
+    bytes: &[u8],
+    source: OarSource,
+    options: &AssetOptions,
+    exist: &mut E,
+    resolver: &mut OwnerResolver<L>,
+) -> AssetLoad
+where
+    E: AssetExistence,
+    L: OwnerLookups,
+{
+    let skip = options.skip_assets && !options.force_cache;
+    let report = load_oar_with(
+        root,
+        scenes,
+        bytes,
+        source,
+        |_path, kind, _size, relative, use_entry| {
+            if skip {
+                return false;
+            }
+            use_entry && kind != TYPE_DIRECTORY && relative.starts_with(ASSETS_PATH)
+        },
+    );
+    if skip {
+        return AssetLoad {
+            error: report.error,
+            ..AssetLoad::default()
+        };
+    }
+    let mut files = Vec::new();
+    for entry in &report.entries {
+        if entry.use_entry
+            && entry.kind != TYPE_DIRECTORY
+            && entry.relative.starts_with(ASSETS_PATH)
+        {
+            files.push(AssetMember {
+                path: entry.relative.clone(),
+                data: entry.body.clone(),
+            });
+        }
+    }
+    let end = if report.error.is_some() {
+        files.len() / BATCH * BATCH
+    } else {
+        files.len()
+    };
+    let mut load = load_asset_files(&files[..end], options, exist, resolver).await;
+    load.error = report.error;
+    load
+}
+
+/// `ModifySerializedObject` for one object asset. `None` means the upload
+/// fails and nothing is stored.
+pub async fn rewrite_object_asset<L: OwnerLookups>(
+    resolver: &mut OwnerResolver<L>,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    let xml = crate::xml::sanitize_object_xml(&bytes_to_string(data));
+    if let Some(mut groups) = crate::xml::from_coalesced_xml(&xml) {
+        if groups.is_empty() {
+            return None;
+        }
+        for group in &mut groups {
+            resolver.modify_scene_object(group).await;
+        }
+        let written = crate::xml::to_coalesced_xml(&groups)?;
+        return Some(string_to_bytes(&written));
+    }
+    let mut group = crate::xml::from_original_xml(&xml)?;
+    resolver.modify_scene_object(&mut group).await;
+    Some(string_to_bytes(&crate::xml::to_original_xml(&group)))
+}
+
+struct Parsed {
+    id_text: String,
+    id: Uuid,
+    type_code: i8,
+}
+
+async fn load_needed<E, L>(
+    files: &[AssetMember],
+    options: &AssetOptions,
+    exist: &mut E,
+    resolver: &mut OwnerResolver<L>,
+    load: &mut AssetLoad,
+) where
+    E: AssetExistence,
+    L: OwnerLookups,
+{
+    load.batches.push(files.len());
+    let mut valid: Vec<(&AssetMember, Parsed)> = Vec::new();
+    for file in files {
+        match classify(&file.path) {
+            Some(parsed) => valid.push((file, parsed)),
+            None => add_count(&mut load.failed, 1),
+        }
+    }
+    let direct = options.force_cache && options.cache_available;
+    if direct {
+        for (file, parsed) in valid {
+            if store_one(resolver, &parsed, &file.data, true, load).await {
+                add_count(&mut load.successful, 1);
+            } else {
+                add_count(&mut load.failed, 1);
+            }
+        }
+        return;
+    }
+    let ids: Vec<String> = valid
+        .iter()
+        .map(|(_, parsed)| parsed.id_text.clone())
+        .collect();
+    let reply = exist.assets_exist(&ids).await;
+    let Some(flags) = reply else {
+        add_count(&mut load.failed, valid.len());
+        return;
+    };
+    if flags.len() != valid.len() {
+        add_count(&mut load.failed, valid.len());
+        return;
+    }
+    for ((file, parsed), exists) in valid.into_iter().zip(flags) {
+        if exists {
+            add_count(&mut load.skipped, 1);
+        } else if store_one(resolver, &parsed, &file.data, false, load).await {
+            add_count(&mut load.successful, 1);
+        } else {
+            add_count(&mut load.failed, 1);
+        }
+    }
+}
+
+async fn store_one<L: OwnerLookups>(
+    resolver: &mut OwnerResolver<L>,
+    parsed: &Parsed,
+    data: &[u8],
+    cache: bool,
+    load: &mut AssetLoad,
+) -> bool {
+    let stored = if parsed.type_code == OBJECT_TYPE {
+        match rewrite_object_asset(resolver, data).await {
+            Some(rewritten) => rewritten,
+            None => return false,
+        }
+    } else {
+        data.to_vec()
+    };
+    load.stored.push(StoredAsset {
+        id: parsed.id,
+        id_text: parsed.id_text.clone(),
+        type_code: parsed.type_code,
+        data: stored,
+        cached: cache,
+        name: String::new(),
+        creator_id: NIL_CREATOR.to_string(),
+    });
+    true
+}
+
+fn classify(path: &str) -> Option<Parsed> {
+    let filename = path.strip_prefix(ASSETS_PATH)?;
+    let chars: Vec<char> = filename.chars().collect();
+    let indx = chars.iter().rposition(|ch| *ch == '_')?;
+    if indx < 32 {
+        return None;
+    }
+    let extension: String = chars[indx..].iter().collect();
+    let type_code = asset_type(&extension)?;
+    let id_text: String = chars[..indx].iter().collect();
+    let id = try_parse_asset_id(&id_text)?;
+    Some(Parsed {
+        id_text,
+        id,
+        type_code,
+    })
+}
+
+/// `EXTENSION_TO_ASSET_TYPE`. The separator is part of the key.
+fn asset_type(extension: &str) -> Option<i8> {
+    Some(match extension {
+        "_animation.bvh" => 20,
+        "_bodypart.txt" => 13,
+        "_callingcard.txt" => 2,
+        "_clothing.txt" => 5,
+        "_folder.txt" => 8,
+        "_gesture.txt" => 21,
+        "_image.jpg" => 19,
+        "_image.tga" => 18,
+        "_landmark.txt" => 3,
+        "_bytecode.lso" => 11,
+        "_script.lsl" => 10,
+        "_mesh.llmesh" => 49,
+        "_notecard.txt" => 7,
+        "_object.xml" => OBJECT_TYPE,
+        "_simstate.bin" => 22,
+        "_sound.ogg" => 1,
+        "_sound.wav" => 17,
+        "_texture.jp2" => 0,
+        "_texture.tga" => 12,
+        "_material.xml" => -2,
+        "_settings.bin" => 56,
+        "_prmat.dat" => 57,
+        _ => return None,
+    })
+}
+
+/// `UUID.TryParse`: at least 32 UTF-16 units after leading spaces. A hyphen
+/// at unit 8 selects the 36-unit form and requires hyphens at 13, 18 and 23.
+fn try_parse_asset_id(text: &str) -> Option<Uuid> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.len() < 32 {
+        return None;
+    }
+    let start = units
+        .iter()
+        .take_while(|unit| **unit == u16::from(b' '))
+        .count();
+    let rest = units.get(start..)?;
+    if rest.len() < 32 {
+        return None;
+    }
+    let hyphen = rest[8] == u16::from(b'-');
+    if hyphen
+        && (rest.get(13) != Some(&u16::from(b'-'))
+            || rest.get(18) != Some(&u16::from(b'-'))
+            || rest.get(23) != Some(&u16::from(b'-')))
+    {
+        return None;
+    }
+    let length = if hyphen { 36 } else { 32 };
+    let digits = String::from_utf16(rest.get(..length)?).ok()?;
+    if !digits
+        .bytes()
+        .all(|byte| byte == b'-' || byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Uuid::try_parse(&digits).ok()
+}
+
+/// `Utils.BytesToString`: UTF-8, stopping at the first NUL.
+fn bytes_to_string(data: &[u8]) -> String {
+    let end = data
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(data.len());
+    String::from_utf8_lossy(&data[..end]).into_owned()
+}
+
+/// `Utils.StringToBytes`: empty stays empty. Any other string is UTF-8 plus a NUL.
+fn string_to_bytes(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(text.len().saturating_add(1));
+    out.extend_from_slice(text.as_bytes());
+    out.push(0);
+    out
+}
+
+fn add_count(slot: &mut i32, amount: usize) {
+    let amount = i32::try_from(amount).unwrap_or(i32::MAX);
+    *slot = slot.saturating_add(amount);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oar_owners::OwnerOptions;
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+
+    struct NoLookups;
+
+    impl OwnerLookups for NoLookups {
+        fn user_exists(&mut self, _id: Uuid) -> impl Future<Output = bool> + Send {
+            std::future::ready(false)
+        }
+        fn group_exists(&mut self, _id: Uuid) -> impl Future<Output = bool> + Send {
+            std::future::ready(false)
+        }
+        fn alias_user(&mut self, _alias: Uuid) -> impl Future<Output = Option<Uuid>> + Send {
+            std::future::ready(None)
+        }
+        fn add_creator_user(&mut self, _id: Uuid, _creator_data: &str) {}
+    }
+
+    struct Scripted {
+        reply: String,
+        scripted: Vec<Vec<bool>>,
+        at: usize,
+        calls: Vec<Vec<String>>,
+    }
+
+    impl AssetExistence for Scripted {
+        fn assets_exist(
+            &mut self,
+            ids: &[String],
+        ) -> impl Future<Output = Option<Vec<bool>>> + Send {
+            self.calls.push(ids.to_vec());
+            let reply = if self.reply == "null" {
+                None
+            } else if self.reply == "empty" {
+                Some(Vec::new())
+            } else if self.reply == "scripted" {
+                let next = self.scripted.get(self.at).cloned().unwrap_or_default();
+                self.at += 1;
+                Some(next)
+            } else {
+                Some(vec![false; ids.len()])
+            };
+            std::future::ready(reply)
+        }
+    }
+
+    fn sha256(data: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(data))
+    }
+
+    fn tag(xml: &str, name: &str) -> String {
+        let open = format!("<{name}>");
+        let Some(at) = xml.find(&open) else {
+            return String::new();
+        };
+        let start = at + open.len();
+        let close = format!("</{name}>");
+        let Some(end) = xml[start..].find(&close) else {
+            return String::new();
+        };
+        xml[start..start + end].to_string()
+    }
+
+    #[tokio::test]
+    async fn pin9_asset_uploads_match_the_recorded_batches() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/oar-assets/load.json");
+        let document: Value =
+            serde_json::from_str(include_str!("../../../../fixtures/oar-assets/load.json"))
+                .unwrap();
+        let references = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/REFERENCES.md"),
+        )
+        .unwrap();
+        let revision = document["revision"].as_str().unwrap();
+        assert!(
+            references.contains(&format!("`{revision}`")),
+            "{revision} missing from REFERENCES.md ({})",
+            path.display()
+        );
+        let estate = Uuid::parse_str(document["estateOwner"].as_str().unwrap()).unwrap();
+        let object_xml = document["objectXml"].as_str().unwrap();
+        let cases = document["cases"].as_array().unwrap();
+        let modes: Vec<&str> = cases
+            .iter()
+            .filter_map(|case| case["mode"].as_str())
+            .collect();
+        assert!(modes.contains(&"forced-cache"), "{modes:?}");
+        assert!(modes.contains(&"existence-reply"), "{modes:?}");
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let files: Vec<AssetMember> = case["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|file| AssetMember {
+                    path: file["path"].as_str().unwrap().to_string(),
+                    data: if file["object"].as_bool().unwrap() {
+                        object_xml.as_bytes().to_vec()
+                    } else {
+                        file["text"].as_str().unwrap().as_bytes().to_vec()
+                    },
+                })
+                .collect();
+            let scripted = case["scripted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| {
+                    row.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|flag| flag.as_bool().unwrap())
+                        .collect()
+                })
+                .collect();
+            let mut exist = Scripted {
+                reply: case["reply"].as_str().unwrap().to_string(),
+                scripted,
+                at: 0,
+                calls: Vec::new(),
+            };
+            let mut resolver = OwnerResolver::new(NoLookups, OwnerOptions::new(None, estate));
+            let options = AssetOptions {
+                skip_assets: false,
+                force_cache: case["forceCache"].as_bool().unwrap(),
+                cache_available: case["cacheAvailable"].as_bool().unwrap(),
+            };
+            let load = load_asset_files(&files, &options, &mut exist, &mut resolver).await;
+            assert!(load.error.is_none(), "{name}");
+            assert_eq!(
+                load.successful as i64,
+                case["successful"].as_i64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                load.failed as i64,
+                case["failed"].as_i64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                load.skipped as i64,
+                case["skipped"].as_i64().unwrap(),
+                "{name}"
+            );
+            assert_eq!(serde_json::json!(load.batches), case["batches"], "{name}");
+            assert_eq!(serde_json::json!(exist.calls), case["existCalls"], "{name}");
+            let stored = case["stored"].as_array().unwrap();
+            assert_eq!(load.stored.len(), stored.len(), "{name}");
+            for (asset, expect) in load.stored.iter().zip(stored) {
+                assert_eq!(
+                    asset.id.to_string(),
+                    expect["id"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    asset.type_code as i64,
+                    expect["type"].as_i64().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    sha256(&asset.data),
+                    expect["sha256"].as_str().unwrap(),
+                    "{name} {}\n{}",
+                    asset.id,
+                    String::from_utf8_lossy(&asset.data)
+                );
+                assert_eq!(asset.name, expect["name"].as_str().unwrap(), "{name}");
+                assert_eq!(
+                    asset.creator_id,
+                    expect["creatorId"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(asset.cached, expect["cached"].as_bool().unwrap(), "{name}");
+                let text = bytes_to_string(&asset.data);
+                assert_eq!(
+                    tag(&text, "OwnerID"),
+                    expect["ownerId"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    tag(&text, "CreatorID"),
+                    expect["creatorPart"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    tag(&text, "LastOwnerID"),
+                    expect["lastOwnerId"].as_str().unwrap(),
+                    "{name}"
+                );
+                assert_eq!(
+                    tag(&text, "GroupID"),
+                    expect["groupId"].as_str().unwrap(),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    fn tar_member(path: &str, data: &[u8], kind: u8) -> Vec<u8> {
+        let mut header = vec![0u8; 512];
+        header[..path.len()].copy_from_slice(path.as_bytes());
+        let size = format!("{:011o}", data.len());
+        header[124..135].copy_from_slice(size.as_bytes());
+        header[156] = kind;
+        header.extend(data);
+        if !data.len().is_multiple_of(512) {
+            header.extend(vec![0u8; 512 - (data.len() % 512)]);
+        }
+        header
+    }
+
+    fn control_xml() -> &'static [u8] {
+        b"<archive major_version=\"1\" minor_version=\"0\">\n\
+          <regions><row><region>\n\
+          <id>11111111-1111-1111-1111-111111111111</id>\n\
+          <dir>west</dir>\n\
+          <size_in_meters>256,256</size_in_meters>\n\
+          </region></row></regions></archive>"
+    }
+
+    fn asset_name(n: u32) -> String {
+        format!("regions/west/assets/cccccccc-cccc-4ccc-8ccc-{n:012x}_texture.jp2")
+    }
+
+    struct Missing;
+
+    impl AssetExistence for Missing {
+        fn assets_exist(
+            &mut self,
+            ids: &[String],
+        ) -> impl Future<Output = Option<Vec<bool>>> + Send {
+            std::future::ready(Some(vec![false; ids.len()]))
+        }
+    }
+
+    fn root() -> SimulatorRegion {
+        SimulatorRegion {
+            id: Uuid::nil(),
+            loc_x: 0,
+            loc_y: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn skip_collects_nothing_and_an_unloaded_region_is_not_uploaded() {
+        let mut bytes = tar_member("archive.xml", control_xml(), b'0');
+        bytes.extend(tar_member(&asset_name(1), b"kept-body", b'0'));
+        bytes.extend(tar_member(
+            "regions/nope/assets/cccccccc-cccc-4ccc-8ccc-000000000002_texture.jp2",
+            b"other-region",
+            b'0',
+        ));
+        bytes.extend(tar_member("regions/west/notes/a.txt", b"note", b'0'));
+        bytes.extend(tar_member("regions/west/assets/", b"", b'5'));
+        let scene = root();
+        let options = AssetOptions {
+            skip_assets: true,
+            force_cache: false,
+            cache_available: false,
+        };
+        let mut resolver =
+            OwnerResolver::new(NoLookups, OwnerOptions::new(None, Uuid::from_u128(2)));
+        let skipped = load_oar_assets(
+            &scene,
+            &[scene],
+            &bytes,
+            OarSource::TarSeek,
+            &options,
+            &mut Missing,
+            &mut resolver,
+        )
+        .await;
+        assert!(skipped.error.is_none(), "{:?}", skipped.error);
+        assert!(skipped.stored.is_empty());
+        assert!(skipped.batches.is_empty());
+
+        let mut resolver =
+            OwnerResolver::new(NoLookups, OwnerOptions::new(None, Uuid::from_u128(2)));
+        let loaded = load_oar_assets(
+            &scene,
+            &[scene],
+            &bytes,
+            OarSource::TarSeek,
+            &AssetOptions {
+                skip_assets: false,
+                force_cache: false,
+                cache_available: false,
+            },
+            &mut Missing,
+            &mut resolver,
+        )
+        .await;
+        assert!(loaded.error.is_none(), "{:?}", loaded.error);
+        assert_eq!(loaded.stored.len(), 1);
+        assert_eq!(loaded.stored[0].data, b"kept-body");
+        assert_eq!(loaded.successful, 1);
+        assert_eq!(loaded.failed, 0);
+    }
+
+    #[tokio::test]
+    async fn a_walk_error_drops_the_unfinished_batch() {
+        let mut bytes = tar_member("archive.xml", control_xml(), b'0');
+        for n in 0..33 {
+            let body = [b'A' + (n % 26) as u8];
+            bytes.extend(tar_member(&asset_name(n), &body, b'0'));
+        }
+        let mut bad = vec![0u8; 512];
+        let name = b"regions/west/assets/cccccccc-cccc-4ccc-8ccc-000000000099_texture.jp2";
+        bad[..name.len()].copy_from_slice(name);
+        bad[124..135].copy_from_slice(b"0000000000/");
+        bad[156] = b'0';
+        bytes.extend(bad);
+        let scene = root();
+        let mut resolver =
+            OwnerResolver::new(NoLookups, OwnerOptions::new(None, Uuid::from_u128(2)));
+        let load = load_oar_assets(
+            &scene,
+            &[scene],
+            &bytes,
+            OarSource::TarSeek,
+            &AssetOptions {
+                skip_assets: false,
+                force_cache: false,
+                cache_available: false,
+            },
+            &mut Missing,
+            &mut resolver,
+        )
+        .await;
+        assert!(load.error.is_some(), "negative size aborts the walk");
+        assert_eq!(load.batches, vec![32]);
+        assert_eq!(load.stored.len(), 32);
+        assert_eq!(load.successful, 32);
+    }
+}

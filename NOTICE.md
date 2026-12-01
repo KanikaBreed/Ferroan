@@ -183,6 +183,8 @@ The parcel vector text parser in `crates/ferroan-scene/src/parcels/vector_text.r
 
 Q214's OAR size parse in `crates/ferroan-scene/src/oar/control.rs` follows `OpenMetaverse.Types/Vector3.cs` `TryParse` at that same libopenmetaverse revision. The components go through `vector_text.rs`. `control.rs` retains the openmetaverse.co BSD notice.
 
+Q223's `crates/ferroan-scene/src/oar/assets.rs` follows `loadNeededAssets`, the `assets/` branch and `TryUploadAsset` in `Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs`, `SceneObjectSerializer.ModifySerializedObject` in `Source/OpenSim.Region.Framework/Scenes/Serialization/SceneObjectSerializer.cs`, and the extension map in `Source/OpenSim.Framework.Serialization/ArchiveConstants.cs` at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. The file retains the OpenSimulator BSD notice. `tools/oar-assets-oracle` builds the pinned archiver and calls `loadNeededAssets`.
+
 The PostgreSQL Presence provider follows `Source/OpenSim.Data.PGSQL/PGSQLPresenceData.cs`, `PGSQLGenericTableHandler.cs`, `PGSQLManager.cs` and `Resources/Presence.migrations` at KanikaBreed/OpenSim-Tranquillity `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` (BSD-3-Clause, copyright OpenSimulator contributors).
 
 The Presence row and in-memory store in `crates/ferroan-services/src/presence` follow `Source/OpenSim.Data/IPresenceData.cs` and `Source/OpenSim.Data.Null/NullPresenceData.cs` at KanikaBreed/OpenSim-Tranquillity `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` (BSD-3-Clause, copyright OpenSimulator contributors).

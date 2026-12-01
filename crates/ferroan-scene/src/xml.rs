@@ -117,6 +117,11 @@ pub use coalesced::{from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xm
 pub(crate) use xml_read::{blank_item, blank_part};
 pub use xml_read::{from_original_xml, from_xml2};
 
+/// `ExternalRepresentation.SanitizeXml`, shared with an OAR object-asset rewrite.
+pub(crate) fn sanitize_object_xml(xml: &str) -> String {
+    xml_read::sanitize_xml(xml)
+}
+
 /// XML2: the form a crossing sends. No script state.
 pub fn to_xml2(group: &ObjectGroup) -> String {
     write_group(group, false)
