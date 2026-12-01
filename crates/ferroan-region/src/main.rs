@@ -1572,8 +1572,8 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.begin_update_pass();
         let pbr = self.supports_pbr.load(std::sync::atomic::Ordering::Acquire);
         let viewer = self.viewer;
-        // drain_pass offers a per-feed follow-up after accept returns, so it
-        // cannot merge into the block this pass is still filling.
+        // One pass of what is already queued. The rez follow-up is a later
+        // frame, so it cannot merge into the block this pass is still filling.
         self.feed.drain_pass(
             supports_animations,
             batch,

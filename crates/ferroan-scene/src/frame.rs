@@ -7367,6 +7367,38 @@ mod tests {
         assert!(full_flags(&stranger_feed, stranger).is_empty());
     }
 
+    /// The tick offers the follow-up. This test does not hold the schedule
+    /// and does not call the forcing request.
+    #[test]
+    fn a_rez_follow_up_arrives_two_frames_after_the_first_block() {
+        use crate::rez::CREATE_SELECTED;
+
+        let owner = Uuid::from_u128(76);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .object_add(owner, rez::tests_request(0.5, CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let first = full_flags(&owner_feed, owner);
+        assert_eq!(first.len(), 1, "the first encode is one block");
+        assert_ne!(first[0] & CREATE_SELECTED, 0);
+        wait_frames(&frame, 2);
+        let second = full_flags(&owner_feed, owner);
+        assert_eq!(second.len(), 1, "the next frames send the follow-up");
+        assert_eq!(second[0] & CREATE_SELECTED, 0);
+    }
+
     fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
