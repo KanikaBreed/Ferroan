@@ -7,9 +7,13 @@
 //! owner, which is the one ban `LoadBanList` keeps when `DenyAnonymous` is set
 //! (TB213). Ferroan then writes that estate,
 //! settings and lists only, and links the region itself. Pin8 reads the store
-//! again. The MySQL and PostgreSQL phases are the evidence for those backends.
-//! SQLite is a scratch file. MySQL and PostgreSQL are throwaway containers
-//! this command removes.
+//! again. The raw settings, ban and six list tables for estate 120 are dumped
+//! after the pin store and again after that write. Those dumps match row for
+//! row, ignoring list order. SQLite cells include `typeof`. MySQL and
+//! PostgreSQL cells are each column cast to text. `BillableFactor` is 1.1,
+//! which is not exact in binary. The MySQL and PostgreSQL phases are the
+//! evidence for those backends. SQLite is a scratch file. MySQL and PostgreSQL
+//! are throwaway containers this command removes.
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -21,6 +25,7 @@ use std::time::Duration;
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{EstateBan, EstateError, StoredEstate, link_region, load_estate, write_estate};
 use serde::Deserialize;
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::asset_oracle::{
@@ -122,15 +127,16 @@ fn sqlite_cross(root: &Path, dll: &Path, pin: &str) -> Result<(), String> {
         fs::remove_file(&db).map_err(|error| error.to_string())?;
     }
     let path = db.display().to_string();
+    let connection = format!("Data Source={path};Version=3");
     run_oracle(dll, "sqlite-migrate", &["sqlite-migrate", &path])?;
     run_oracle(dll, "sqlite-store", &["sqlite-store", &path])?;
+    let stored = raw_rows(Backend::Sqlite, &connection)?;
     let expected = load_pin(
         dll,
         "sqlite-load",
         &["sqlite-load", &path, REGION, pin],
         pin,
     )?;
-    let connection = format!("Data Source={path};Version=3");
     exchange(Backend::Sqlite, &connection, &expected)?;
     println!("{LABEL}: SQLite Pin8 load matches the Rust read");
     prove_decoy(
@@ -142,6 +148,8 @@ fn sqlite_cross(root: &Path, dll: &Path, pin: &str) -> Result<(), String> {
         "SQLite",
     )?;
     restore(Backend::Sqlite, &connection, &expected)?;
+    require_raw("SQLite", &stored, &raw_rows(Backend::Sqlite, &connection)?)?;
+    println!("{LABEL}: SQLite raw estate 120 matches the pin store");
     let again = load_pin(
         dll,
         "sqlite-load",
@@ -173,6 +181,7 @@ fn mysql_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String> {
     let (csharp, rust_url) = mysql_urls(ports.mysql_port);
     migrate(dll, "mysql-migrate", &["mysql-migrate", &csharp])?;
     run_oracle(dll, "mysql-store", &["mysql-store", &csharp])?;
+    let stored = raw_rows(Backend::Mysql, &rust_url)?;
     let expected = load_pin(
         dll,
         "mysql-load",
@@ -190,6 +199,8 @@ fn mysql_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String> {
         "MySQL",
     )?;
     restore(Backend::Mysql, &rust_url, &expected)?;
+    require_raw("MySQL", &stored, &raw_rows(Backend::Mysql, &rust_url)?)?;
+    println!("{LABEL}: MySQL raw estate 120 matches the pin store");
     let again = load_pin(
         dll,
         "mysql-load",
@@ -229,6 +240,7 @@ fn postgres_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String
     let (csharp, rust_url) = postgres_urls(ports.postgres_port);
     migrate(dll, "postgres-migrate", &["postgres-migrate", &csharp])?;
     run_oracle(dll, "postgres-store", &["postgres-store", &csharp])?;
+    let stored = raw_rows(Backend::Postgres, &rust_url)?;
     let expected = load_pin(
         dll,
         "postgres-load",
@@ -246,6 +258,12 @@ fn postgres_cross(dll: &Path, pin: &str, ports: &EstateRun) -> Result<(), String
         "PostgreSQL",
     )?;
     restore(Backend::Postgres, &rust_url, &expected)?;
+    require_raw(
+        "PostgreSQL",
+        &stored,
+        &raw_rows(Backend::Postgres, &rust_url)?,
+    )?;
+    println!("{LABEL}: PostgreSQL raw estate 120 matches the pin store");
     let again = load_pin(
         dll,
         "postgres-load",
@@ -579,15 +597,254 @@ fn prove_insert(
     Ok(())
 }
 
-fn block_on<F>(future: F) -> Result<(), String>
+fn block_on<T, F>(future: F) -> Result<T, String>
 where
-    F: std::future::Future<Output = Result<(), String>>,
+    F: std::future::Future<Output = Result<T, String>>,
 {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(future)
+}
+
+const RAW_TABLES: [&str; 8] = [
+    "estate_settings",
+    "estateban",
+    "estate_managers",
+    "estate_users",
+    "estate_groups",
+    "estate_allowed_experiences",
+    "estate_key_experiences",
+    "estate_blocked_experiences",
+];
+
+struct RawTable {
+    name: &'static str,
+    columns: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+}
+
+fn raw_rows(backend: Backend, connection: &str) -> Result<Vec<RawTable>, String> {
+    let connection = connection.to_owned();
+    block_on(async move {
+        let pool = open_pool(backend, &connection).await?;
+        let result = dump_raw(&pool, backend).await;
+        pool.close().await;
+        result
+    })
+}
+
+fn require_raw(backend: &str, stored: &[RawTable], written: &[RawTable]) -> Result<(), String> {
+    for table in stored {
+        if table.rows.is_empty() {
+            return Err(format!(
+                "{backend} {} has no raw row for estate 120",
+                table.name
+            ));
+        }
+    }
+    if same_raw(stored, written) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{backend} raw estate rows differ after Ferroan wrote the pin estate\nstored:\n{}\nwrote:\n{}",
+            show_raw(stored),
+            show_raw(written)
+        ))
+    }
+}
+
+fn same_raw(stored: &[RawTable], written: &[RawTable]) -> bool {
+    if stored.len() != written.len() {
+        return false;
+    }
+    stored.iter().zip(written).all(|(left, right)| {
+        left.name == right.name
+            && left.columns == right.columns
+            && sorted_rows(left) == sorted_rows(right)
+    })
+}
+
+fn sorted_rows(table: &RawTable) -> Vec<Vec<Option<String>>> {
+    let mut rows = table.rows.clone();
+    rows.sort();
+    rows
+}
+
+fn show_raw(tables: &[RawTable]) -> String {
+    let mut out = String::new();
+    for table in tables {
+        out.push_str(table.name);
+        out.push('\n');
+        out.push_str(&table.columns.join("\t"));
+        out.push('\n');
+        for row in &sorted_rows(table) {
+            for (index, cell) in row.iter().enumerate() {
+                if index > 0 {
+                    out.push('\t');
+                }
+                match cell {
+                    Some(text) => out.push_str(text),
+                    None => out.push_str("<null>"),
+                }
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+async fn dump_raw(pool: &Pool, backend: Backend) -> Result<Vec<RawTable>, String> {
+    let mut tables = Vec::with_capacity(RAW_TABLES.len());
+    for table in RAW_TABLES {
+        tables.push(dump_table(pool, backend, table).await?);
+    }
+    Ok(tables)
+}
+
+async fn dump_table(
+    pool: &Pool,
+    backend: Backend,
+    table: &'static str,
+) -> Result<RawTable, String> {
+    let columns = column_names(pool, backend, table).await?;
+    let sql = dump_sql(backend, table, &columns)?;
+    let rows = fetch_text(pool, &sql).await?;
+    for row in &rows {
+        if row.len() != columns.len() {
+            return Err(format!(
+                "{table} returned {} values, expected {}",
+                row.len(),
+                columns.len()
+            ));
+        }
+    }
+    Ok(RawTable {
+        name: table,
+        columns,
+        rows,
+    })
+}
+
+async fn column_names(pool: &Pool, backend: Backend, table: &str) -> Result<Vec<String>, String> {
+    let sql = column_sql(backend, table)?;
+    let rows = fetch_text(pool, &sql).await?;
+    let mut names = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(Some(name)) = row.into_iter().next() else {
+            return Err(format!("{table} column name was null"));
+        };
+        names.push(name);
+    }
+    if names.is_empty() {
+        return Err(format!("{table} has no columns"));
+    }
+    Ok(names)
+}
+
+fn column_sql(backend: Backend, table: &str) -> Result<String, String> {
+    sql_name(table)?;
+    Ok(match backend {
+        Backend::Sqlite => format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"),
+        Backend::Mysql => format!(
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{table}' \
+             ORDER BY ORDINAL_POSITION"
+        ),
+        Backend::Postgres => format!(
+            "SELECT column_name FROM information_schema.columns \
+             WHERE table_schema = 'public' AND table_name = '{table}' \
+             ORDER BY ordinal_position"
+        ),
+    })
+}
+
+fn dump_sql(backend: Backend, table: &str, columns: &[String]) -> Result<String, String> {
+    let table_sql = quoted(backend, table)?;
+    let mut exprs = Vec::with_capacity(columns.len());
+    for column in columns {
+        exprs.push(cell_expr(backend, &quoted(backend, column)?));
+    }
+    let id = quoted(backend, "EstateID")?;
+    Ok(format!(
+        "SELECT {} FROM {table_sql} WHERE {id} = 120",
+        exprs.join(", ")
+    ))
+}
+
+fn cell_expr(backend: Backend, quoted: &str) -> String {
+    match backend {
+        Backend::Sqlite => {
+            format!("typeof({quoted}) || ':' || ifnull(CAST({quoted} AS TEXT), '')")
+        }
+        Backend::Mysql => format!("CAST({quoted} AS CHAR)"),
+        Backend::Postgres => format!("{quoted}::text"),
+    }
+}
+
+fn quoted(backend: Backend, name: &str) -> Result<String, String> {
+    sql_name(name)?;
+    Ok(match backend {
+        Backend::Mysql => format!("`{name}`"),
+        Backend::Sqlite | Backend::Postgres => format!("\"{name}\""),
+    })
+}
+
+fn sql_name(name: &str) -> Result<(), String> {
+    if !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        Ok(())
+    } else {
+        Err(format!("refusing sql name {name}"))
+    }
+}
+
+async fn fetch_text(pool: &Pool, sql: &str) -> Result<Vec<Vec<Option<String>>>, String> {
+    if let Some(sqlite) = pool.sqlite() {
+        let rows = sqlx::query(sql)
+            .fetch_all(sqlite)
+            .await
+            .map_err(|error| error.to_string())?;
+        return text_matrix(&rows);
+    }
+    if let Some(mysql) = pool.mysql() {
+        let rows = sqlx::query(sql)
+            .fetch_all(mysql)
+            .await
+            .map_err(|error| error.to_string())?;
+        return text_matrix(&rows);
+    }
+    if let Some(postgres) = pool.postgres() {
+        let rows = sqlx::query(sql)
+            .fetch_all(postgres)
+            .await
+            .map_err(|error| error.to_string())?;
+        return text_matrix(&rows);
+    }
+    Err("the estate store is not open".to_owned())
+}
+
+fn text_matrix<R>(rows: &[R]) -> Result<Vec<Vec<Option<String>>>, String>
+where
+    R: Row,
+    usize: sqlx::ColumnIndex<R>,
+    for<'a> Option<String>: sqlx::Decode<'a, R::Database>,
+    Option<String>: sqlx::Type<R::Database>,
+{
+    let mut matrix = Vec::with_capacity(rows.len());
+    for row in rows {
+        let width = row.columns().len();
+        let mut cells = Vec::with_capacity(width);
+        for index in 0..width {
+            cells.push(row.try_get(index).map_err(|error| error.to_string())?);
+        }
+        matrix.push(cells);
+    }
+    Ok(matrix)
 }
 
 async fn open_pool(backend: Backend, connection: &str) -> Result<Pool, String> {
@@ -662,7 +919,9 @@ fn anchor(estate: &StoredEstate) -> Result<(), String> {
         && estate.price_per_meter == 3
         && estate.redirect_grid_x == 4
         && estate.redirect_grid_y == 5
-        && estate.billable_factor == 1.5
+        // 1.1 is not exact in binary. SQLite stores the double nearest to
+        // `float.ToString()`, which the raw dump compares.
+        && estate.billable_factor == 1.1
         && estate.sun_position == 1.0 / 3.0
         && estate.managers.len() == 2
         && estate.users.len() == 2

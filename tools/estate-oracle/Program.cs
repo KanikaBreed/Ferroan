@@ -128,7 +128,8 @@ static class EstateProgram
         settings.PricePerMeter = 3;
         settings.RedirectGridX = 4;
         settings.RedirectGridY = 5;
-        settings.BillableFactor = 1.5f;
+        // 1.1f is not exact in binary. SQLite stores the double nearest to ToString().
+        settings.BillableFactor = 1.1f;
         settings.AllowLandmark = false;
         settings.AllowParcelChanges = false;
         settings.AllowSetHome = false;
@@ -204,7 +205,7 @@ static class EstateProgram
             || settings.UseGlobalTime != true
             || settings.FixedSun != true
             || settings.SunPosition != (1.0d / 3.0d)
-            || settings.BillableFactor != 1.5f
+            || settings.BillableFactor != 1.1f
             || settings.ParentEstateID != 7
             || settings.PricePerMeter != 3
             || settings.RedirectGridX != 4
