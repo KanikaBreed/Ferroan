@@ -56,3 +56,7 @@ link actor root step 2 held 0 physical 1 motion Dynamic handle 33554438 sx 43020
 actor small step 3 held 0 physical 1 motion Dynamic handle 16777218 sx 3F800000 sy 3F800000 sz 3F800000 px 42200000 py 42A00000 pz 4347F3E9 vx 00000000 vy 00000000 vz BF63FC4E
 link actor root step 3 held 0 physical 1 motion Dynamic handle 33554440 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 4347F3E9 vx 00000000 vy 00000000 vz BF63FC4E
 fallingLink resized Dynamic held 0
+hold fitting Kinematic linear 00000000 00000000 00000000 angular 00000000 00000000 00000000
+hold recreated Kinematic linear 00000000 00000000 00000000 angular 00000000 00000000 00000000
+hold released Dynamic linear 3F800000 C0000000 40400000 angular BE800000 3F000000 3F400000
+hold releasedWhileStatic Dynamic linear 00000000 00000000 00000000 angular 00000000 00000000 00000000

@@ -290,7 +290,7 @@ Q377's owner lookups follow `GroupsServiceRemoteConnector.GetGroupRecord`, `Remo
 
 The MySQL Presence v4 store follows `Source/OpenSim.Data.MySQL/MySQLPresenceData.cs`, `MySQLGenericTableHandler.cs`, `MySQLFramework.cs` and `Resources/Presence.migrations` at the same Pin8 revision (BSD-3-Clause, copyright OpenSimulator contributors).
 
-Q122's worker edits in `body_flags.rs` and `native.rs` also follow Pin9 `JoltPrim.cs` (size hold and resize) and `JoltPhysicsBackend.cs` (shape replacement and density) at `41f18f983bb2bfc82e033fed410d361ba57d5aa4`, under the Jolt module notice retained in those files.
+Q122's worker edits in `body_flags.rs` and `native.rs` also follow Pin9 `JoltPrim.cs` (size hold and resize, independent hold and release at 1898–1906 and 1949–1962) and `JoltPhysicsBackend.cs` (shape replacement and density) at `41f18f983bb2bfc82e033fed410d361ba57d5aa4`, under the Jolt module notice retained in those files.
 
 The estate settings writer in `crates/ferroan-scene/src/estate_store.rs` follows `Source/OpenSim.Data.SQLite/SQLiteEstateData.cs`, `Source/OpenSim.Data.MySQL/MySQLEstateData.cs`, `Source/OpenSim.Data.PGSQL/PGSQLEstateData.cs`, `Source/OpenSim.Data.PGSQL/PGSQLManager.cs`, `Source/OpenSim.Framework/EstateSettings.cs`, `Source/OpenSim.Framework/EstateBan.cs` and the three `Resources/EstateStore.migrations` files at KanikaBreed/OpenSim-Tranquillity `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` (BSD-3-Clause, copyright OpenSimulator contributors).
 

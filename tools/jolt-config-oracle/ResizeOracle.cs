@@ -220,6 +220,7 @@ static partial class RecordOracle
                 else if (run.Heartbeats == 120) {
                     fallingChild.Size = new Vector3(2f);
                     lines.Add("fallingLink resized " + ResizeMotion(fallingRoot) + " held " + OnOff((bool)Member(fallingRoot,"_sizeHeld")));
+                    RecordIndependentHold(wide, lines);
                 }
             },
         };
@@ -362,6 +363,40 @@ static partial class RecordOracle
                 return line;
         }
         throw new InvalidOperationException("missing " + prefix);
+    }
+
+    static void RecordIndependentHold(PhysicsActor actor, List<string> lines)
+    {
+        static string Components(object v) =>
+            F(Component(v, "X")) + " " + F(Component(v, "Y")) + " " + F(Component(v, "Z"));
+
+        void Snap(string phase)
+        {
+            object state = ToggleBodyState(actor);
+            lines.Add("hold " + phase + " " + ResizeMotion(actor)
+                + " linear " + Components(Member(state, "LinearVelocity"))
+                + " angular " + Components(Member(state, "AngularVelocity")));
+        }
+
+        actor.Velocity = new Vector3(1f, -2f, 3f);
+        actor.RotationalVelocity = new Vector3(-0.25f, 0.5f, 0.75f);
+        actor.HoldStill();
+        actor.Size = new Vector3(257f, 1f, 1f);
+        actor.Size = Vector3.One;
+        Snap("fitting");
+        actor.IsPhysical = false;
+        actor.IsPhysical = true;
+        Snap("recreated");
+        actor.HoldStill();
+        actor.ReleaseHold();
+        Snap("released");
+
+        actor.HoldStill();
+        actor.IsPhysical = false;
+        actor.ReleaseHold();
+        actor.HoldStill();
+        actor.IsPhysical = true;
+        Snap("releasedWhileStatic");
     }
 
     static string ResizeMotion(PhysicsActor actor)

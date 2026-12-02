@@ -8,7 +8,7 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (BodyLayer 241-245, create-time inert body 594-640,
 //    ActivatePending 664-668, selection 1856-1894,
-//    HoldSelected 1968-1976, IsPhysical 1168-1218,
+//    HoldStill 1898-1906, ReleaseHold 1949-1962, HoldSelected 1968-1976, IsPhysical 1168-1218,
 //    ApplyCollisionLayer 2257-2267,
 //    CheckPhysicalSize 338-363, Size 1141-1153, Shape 1155-1164,
 //    Rebuild 962-983, SetLoneBodyMass 1326-1331)
@@ -270,6 +270,7 @@ struct Live {
     mass: f32,
     /// InWorldz size hold. The physical flag stays set.
     size_held: bool,
+    /// Saved by HoldStill on the actor, across native body replacements.
     held_velocity: Option<([f32; 3], [f32; 3])>,
     created: CreatedBody,
     id: u32,
@@ -777,7 +778,6 @@ impl StepOwner {
         body.awake = false;
         body.pending = created.activation_pending;
         body.score = 0.0;
-        body.held_velocity = None;
         self.apply_size_hold(index);
         id != crate::native::INVALID_BODY
     }
@@ -1027,14 +1027,15 @@ impl StepOwner {
         let Some(body) = self.bodies.get_mut(index) else {
             return self.missing_resize();
         };
-        if body.flags.physical && held != body.held_velocity.is_some() {
-            let saved = body.held_velocity.take();
-            if held {
+        if held {
+            if body.flags.physical && body.held_velocity.is_none() {
                 body.held_velocity = Some((body.velocity, body.angular));
+                self.update_hold(index);
             }
-            let restore = !body.flags.selected && !body.size_held;
+        } else if let Some((linear, angular)) = body.held_velocity.take() {
+            let resume = body.flags.physical && !body.flags.selected && !body.size_held;
             self.update_hold(index);
-            if restore && let Some((linear, angular)) = saved {
+            if resume {
                 self.set_linear_velocity(index, linear);
                 self.set_angular_velocity(index, angular);
             }
@@ -1708,6 +1709,56 @@ mod tests {
         assert!(owner.remove_last());
         owner.insert(body).expect("after remove");
         assert_eq!(owner.len(), 2);
+    }
+
+    #[test]
+    fn independent_hold_survives_recreation_until_released() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        let mut owner = scene([0., 0., -9.8], 0.02, 1. / 11., 6);
+        let body = PlacedBody {
+            position: [180., 180., 20.],
+            half: [0.5; 3],
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                selected: false,
+                volume_detect: false,
+                kinematic: false,
+            },
+        };
+        let trace = include_str!("../../../fixtures/jolt-record/resize.txt");
+        let check = |owner: &StepOwner, phase: &str| {
+            let view = owner.view(0).unwrap();
+            let line = value(trace, &format!("hold {phase} "));
+            let (motion, velocities) = line.split_once(" linear ").unwrap();
+            let (linear, angular) = velocities.split_once(" angular ").unwrap();
+            let pose = owner.world.as_ref().unwrap().pose(owner.handle(0).unwrap());
+            assert_eq!(view.motion.name(), motion, "{phase}");
+            assert_eq!(pose.velocity, hex3(linear), "{phase} native velocity");
+            assert_eq!(pose.angular, hex3(angular), "{phase} native spin");
+            assert_eq!(view.velocity, pose.velocity, "{phase} actor velocity");
+            assert_eq!(view.angular, pose.angular, "{phase} actor spin");
+        };
+        owner.insert(body).unwrap();
+        assert!(owner.set_linear_velocity(0, [1., -2., 3.]));
+        assert!(owner.set_angular_velocity(0, [-0.25, 0.5, 0.75]));
+        owner.set_held(0, true);
+        assert!(owner.set_size(0, [257., 1., 1.]).held);
+        assert!(!owner.set_size(0, [1.; 3]).held);
+        check(&owner, "fitting");
+        assert!(owner.set_physical(0, false));
+        assert!(owner.set_physical(0, true));
+        check(&owner, "recreated");
+        owner.set_held(0, true);
+        owner.set_held(0, false);
+        check(&owner, "released");
+
+        owner.set_held(0, true);
+        assert!(owner.set_physical(0, false));
+        owner.set_held(0, false);
+        owner.set_held(0, true);
+        assert!(owner.set_physical(0, true));
+        check(&owner, "releasedWhileStatic");
     }
 
     #[test]
