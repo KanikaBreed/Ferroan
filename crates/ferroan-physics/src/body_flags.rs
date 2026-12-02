@@ -632,6 +632,16 @@ impl StepOwner {
         self.retarget_layer(index, |flags| flags.volume_detect = param != 0)
     }
 
+    /// The backend sensor bit on this body. `None` when the index or the id is missing.
+    #[must_use]
+    pub fn backend_sensor(&self, index: usize) -> Option<bool> {
+        let id = self.bodies.get(index)?.id;
+        if id == crate::native::INVALID_BODY {
+            return None;
+        }
+        self.world.as_ref().map(|world| world.is_sensor(id))
+    }
+
     fn retarget_layer(&mut self, index: usize, change: impl FnOnce(&mut FlagBody)) -> bool {
         let Some(current) = self.bodies.get(index).copied() else {
             return false;

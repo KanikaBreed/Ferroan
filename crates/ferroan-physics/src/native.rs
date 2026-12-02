@@ -65,12 +65,13 @@ use oxijolt_sys::{
     JPH_BodyInterface_GetAngularVelocity, JPH_BodyInterface_GetGravityFactor,
     JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetPosition,
     JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
-    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetAngularVelocity,
-    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetIsSensor,
-    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
-    JPH_BodyInterface_SetObjectLayer, JPH_BodyLockInterface_LockRead,
-    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
-    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BodyInterface_IsSensor, JPH_BodyInterface_RemoveAndDestroyBody,
+    JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetGravityFactor,
+    JPH_BodyInterface_SetIsSensor, JPH_BodyInterface_SetLinearVelocity,
+    JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetObjectLayer,
+    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead,
+    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
+    JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
     JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
@@ -2601,6 +2602,22 @@ impl FlagWorld {
             JPH_BodyInterface_SetIsSensor(self.bodies, id, sensor);
         }
         true
+    }
+
+    /// The sensor bit on this body. An invalid id is not a sensor.
+    ///
+    /// This is the backend flag `SetBodySensor` writes (`JoltPrim.cs`
+    /// 2264), not the layer or the cached volume-detect flag.
+    pub(crate) fn is_sensor(&self, id: u32) -> bool {
+        if id == INVALID_BODY {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the read does not take the body.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued.
+        unsafe { JPH_BodyInterface_IsSensor(self.bodies, id) }
     }
 }
 

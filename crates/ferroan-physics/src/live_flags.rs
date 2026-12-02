@@ -275,6 +275,7 @@ mod tests {
             VELOCITY_MPS,
         );
 
+        assert_eq!(world.backend_sensor(box_index), Some(false));
         assert!(world.set_volume_detect(box_index, 1));
         let sensor_view = world.view(box_index).expect("sensor view");
         let sensor_id = world.handle(box_index).expect("sensor id");
@@ -295,6 +296,14 @@ mod tests {
             sensor_view.velocity,
             sensor.velocity,
             VELOCITY_MPS,
+        );
+        assert_eq!(world.backend_sensor(box_index), Some(true));
+        assert!(world.set_volume_detect(box_index, 0));
+        assert_eq!(world.handle(box_index), Some(sensor_id));
+        assert_eq!(world.backend_sensor(box_index), Some(false));
+        assert_eq!(
+            world.flag_body(box_index).map(|flags| flags.volume_detect),
+            Some(false)
         );
     }
 
