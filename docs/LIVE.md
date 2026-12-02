@@ -50,13 +50,13 @@ cargo xtask live run ferrobot grid --region ferroan
 
 The harness starts Ferrobot as its test account. The generated password and `FERRO_SHARED_SECRET` stay in a private `ferrobot/environment.json` under the run's `.scratch/` directory. `FERRO_HTTP_BIND=127.0.0.1` and `FERRO_HTTP_PORT=0` give the API a free loopback port. Relog and IM commands are disabled. Requests to `/api/Run` follow the pinned client's API: form fields `commandName`, `args` joined with `~#~`, `unixtime`, and a SHA-1 signature over command, arguments, timestamp and shared secret. API responses and logs are bounded; diagnostics do not print generated credentials. The controller records Ferrobot's process identity so `live down` can recover an interrupted run.
 
-Login requires the signed `SimName` response and captured circuit, handshake/reply, movement request and fresh reliable `AgentMovementComplete` for the test account. The client then stays connected for 120 seconds before the companion bot logs in. The check requires continuing matching ping replies and repeated event polls with captured valid responses: held empty 502 replies or LLSD event batches. Merely seeing poll requests is insufficient. C# runs then exchange synthetic local chat in both directions with `ferroan-bot` and deliver an IM to Ferrobot. All three variants require a matching captured `LogoutRequest` and subsequent `LogoutReply` after SIGTERM; server log lines cannot satisfy this check.
+Login requires the signed `SimName` response and captured circuit, handshake/reply, movement request and fresh reliable `AgentMovementComplete` for the test account. The client then stays connected for 120 seconds before the companion bot logs in. The check requires continuing matching ping replies and repeated event polls with captured valid responses: held empty 502 replies or LLSD event batches. Merely seeing poll requests is insufficient. All three variants then exchange a channel 0 say both ways with `ferroan-bot` and compare `ChatFromViewer` and `ChatFromSimulator` with the Pin9 datagrams in `fixtures/ferrobot/chat-pin9.cap`. C# runs also deliver an IM to Ferrobot. The Ferroan region leaves region IM pending. All three variants require a matching captured `LogoutRequest` and subsequent `LogoutReply` after SIGTERM; server log lines cannot satisfy this check.
 
 | Check | C# standalone and grid | Ferroan region |
 | --- | --- | --- |
 | Arrival | `ferrobot login: pass` | Same |
 | Connected session | `ferrobot connected: pass (120 s; pings and event-queue polls)` | Same |
-| Local chat | `ferrobot chat receive: pass`, `ferrobot chat send: pass` | `ferrobot local chat: pending (P2.0g)` |
+| Local chat | `ferrobot chat receive: pass`, `ferrobot chat send: pass`, `ferrobot chat bytes: ChatFromViewer channel 0 type 1 (say, 20 m, reliable) both ways and ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways match the Pin9 C# ferrobot capture` | Same |
 | IM | `ferrobot IM: pass` | `ferrobot IM: pending (region IM support)` |
 | SIGTERM logout | `ferrobot logout: pass (SIGTERM; LogoutReply)` | Same |
 
