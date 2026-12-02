@@ -83,6 +83,32 @@ if (!chat.Contains("if (c.Channel != 0 && c.Channel != DEBUG_CHANNEL) return;", 
     Console.Error.WriteLine("OnChatFromWorld changed");
     return 1;
 }
+string view = File.ReadAllText(Path.Combine(
+    checkout, "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs"));
+if (!view.Contains("int len = Util.osUTF8Getbytes(fromName, data, 11, 255, true);", StringComparison.Ordinal)
+    || !view.Contains("byte[] msg = Util.StringToBytes1024(message);", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("SendChatMessage changed");
+    return 1;
+}
+string util = File.ReadAllText(Path.Combine(checkout, "Source/OpenSim.Framework/Util.cs"));
+if (!util.Contains("return Utils.StringToBytes(str, 1024);", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("StringToBytes1024 changed");
+    return 1;
+}
+string utils = File.ReadAllText(Path.Combine(metaverse, "OpenMetaverse.Types/UtilsConversions.cs"));
+string msgCount = Extract(utils, "public static int osUTF8GetBytesCount(ReadOnlySpan<char> str, int maxnbytes, out int maxsourcelen)");
+string msgBytes = Extract(utils, "public static unsafe int osUTF8Getbytes(ReadOnlySpan<char> source, int srclenght, byte[] destiny, int maxdstlen)");
+string msgPack = Extract(utils, "public static byte[] StringToBytes(ReadOnlySpan<char> str, int maxlen)");
+string nameTop = Extract(util, "public static int osUTF8Getbytes(ReadOnlySpan<char> srcstr, byte[] dstarray, int maxdstlen, bool NullTerm = true)");
+string namePos = Extract(util, "public static unsafe int osUTF8Getbytes(ReadOnlySpan<char> srcstr, byte[] dstarray, int pos, int maxdstlen, bool NullTerm = true)");
+string namePtr = Extract(util, "public static unsafe int osUTF8Getbytes(char* srcarray, int srclength, byte* dstarray, int maxdstlen, bool NullTerm = true)");
+if (msgCount == null || msgBytes == null || msgPack == null || nameTop == null || namePos == null || namePtr == null)
+{
+    Console.Error.WriteLine("serializer extract failed");
+    return 1;
+}
 
 string dir = Path.Combine(Path.GetTempPath(), "ferroan-object-say-cut");
 Directory.CreateDirectory(dir);
@@ -102,29 +128,62 @@ File.WriteAllText(Path.Combine(dir, "Cut.csproj"), """
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <UseSharedCompilation>false</UseSharedCompilation>
   </PropertyGroup>
 </Project>
+""");
+File.WriteAllText(Path.Combine(dir, "Wire.cs"), """
+public static class PinMsg
+{
+""" + msgPack + "\n" + msgCount + "\n" + msgBytes + """
+}
+public static class PinName
+{
+""" + nameTop + "\n" + namePos + "\n" + namePtr + """
+    public static byte[] Field(string text)
+    {
+        byte[] buf = new byte[255];
+        int n = osUTF8Getbytes(text, buf, 255, true);
+        if (n < 0 || n > buf.Length)
+            throw new System.InvalidOperationException("name length");
+        if (n == 0)
+            return System.Array.Empty<byte>();
+        byte[] cut = new byte[n];
+        System.Array.Copy(buf, cut, n);
+        return cut;
+    }
+}
 """);
 File.WriteAllText(Path.Combine(dir, "Program.cs"), """
 using System.Text;
 string over = new string('a', 1025);
 string split = new string('a', 1023) + "\u00e9";
-Write("say", PinCut.CapUtf8Bytes("Script running", 1024));
-Write("over", PinCut.CapUtf8Bytes(over, 1024));
-Write("split", PinCut.CapUtf8Bytes(split, 1024));
-static void Write(string name, string text)
+Write("say", Encoding.UTF8.GetBytes(PinCut.CapUtf8Bytes("Script running", 1024)));
+Write("over", Encoding.UTF8.GetBytes(PinCut.CapUtf8Bytes(over, 1024)));
+Write("split", Encoding.UTF8.GetBytes(PinCut.CapUtf8Bytes(split, 1024)));
+Write("wire-say", PinMsg.StringToBytes("Script running", 1024));
+Write("wire-empty", PinMsg.StringToBytes("", 1024));
+Write("wire-nul", PinMsg.StringToBytes("\0running", 1024));
+Write("wire-over", PinMsg.StringToBytes(PinCut.CapUtf8Bytes(over, 1024), 1024));
+Write("wire-split", PinMsg.StringToBytes(PinCut.CapUtf8Bytes(split, 1024), 1024));
+Write("name", PinName.Field("Prim"));
+Write("name-empty", PinName.Field(""));
+Write("name-nul", PinName.Field("\0"));
+Write("name-long", PinName.Field(new string('a', 300)));
+Write("name-split", PinName.Field(new string('a', 253) + "\u00e9"));
+static void Write(string name, byte[] bytes)
 {
     Console.Write(name);
     Console.Write(' ');
-    Console.WriteLine(Convert.ToHexString(Encoding.UTF8.GetBytes(text)).ToLowerInvariant());
+    Console.WriteLine(bytes.Length == 0 ? "-" : Convert.ToHexString(bytes).ToLowerInvariant());
 }
 """);
 
 var run = Process.Start(new ProcessStartInfo
 {
     FileName = "dotnet",
-    ArgumentList = { "run", "--project", dir, "-c", "Release" },
+    ArgumentList = { "run", "--project", dir, "-c", "Release", "-tl:off" },
     RedirectStandardOutput = true,
     RedirectStandardError = true,
     UseShellExecute = false,
@@ -143,6 +202,7 @@ if (run.ExitCode != 0)
     return 1;
 }
 var cuts = new Dictionary<string, byte[]>();
+var wires = new Dictionary<string, byte[]>();
 foreach (string line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))
 {
     string[] parts = line.Trim().Split(' ');
@@ -151,7 +211,11 @@ foreach (string line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries
         Console.Error.WriteLine("cut line " + line);
         return 1;
     }
-    cuts[parts[0]] = Convert.FromHexString(parts[1]);
+    byte[] bytes = parts[1] == "-" ? Array.Empty<byte>() : Convert.FromHexString(parts[1]);
+    if (parts[0].StartsWith("wire", StringComparison.Ordinal) || parts[0].StartsWith("name", StringComparison.Ordinal))
+        wires[parts[0]] = bytes;
+    else
+        cuts[parts[0]] = bytes;
 }
 if (!cuts.ContainsKey("say") || !cuts.ContainsKey("over") || !cuts.ContainsKey("split"))
 {
@@ -194,7 +258,37 @@ File.WriteAllBytes(Path.Combine(output, "say.bin"), cuts["say"]);
 File.WriteAllBytes(Path.Combine(output, "over.bin"), cuts["over"]);
 File.WriteAllBytes(Path.Combine(output, "split.bin"), cuts["split"]);
 File.WriteAllText(Path.Combine(output, "digest.sha256"), digest + "\n");
+string[] wireOrder = {
+    "wire-say", "wire-empty", "wire-nul", "wire-over", "wire-split",
+    "name", "name-empty", "name-nul", "name-long", "name-split",
+};
+var wireText = new StringBuilder();
+wireText.Append("pin ").Append(WantPin).Append('\n');
+wireText.Append("metaverse ").Append(WantMeta).Append('\n');
+wireText.Append("serializer StringToBytes1024 osUTF8Getbytes\n");
+foreach (string key in wireOrder)
+{
+    if (!wires.ContainsKey(key))
+    {
+        Console.Error.WriteLine("missing " + key);
+        return 1;
+    }
+    wireText.Append(key).Append(' ').Append(wires[key].Length).Append('\n');
+}
+string wireField = wireText.ToString();
+using var wireHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+wireHash.AppendData(Encoding.UTF8.GetBytes(wireField));
+foreach (string key in wireOrder)
+{
+    wireHash.AppendData(wires[key]);
+    string file = key + ".bin";
+    File.WriteAllBytes(Path.Combine(output, file), wires[key]);
+}
+string wireDigest = Convert.ToHexString(wireHash.GetHashAndReset()).ToLowerInvariant();
+File.WriteAllText(Path.Combine(output, "wire.txt"), wireField);
+File.WriteAllText(Path.Combine(output, "wire.sha256"), wireDigest + "\n");
 Console.WriteLine("say " + cuts["say"].Length + " over " + cuts["over"].Length + " split " + cuts["split"].Length + " " + digest);
+Console.WriteLine("wire " + wireDigest);
 Console.WriteLine("ORACLE:0");
 return 0;
 

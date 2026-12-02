@@ -186,3 +186,4 @@ pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
 pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
+pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";

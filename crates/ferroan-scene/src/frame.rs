@@ -57,11 +57,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, SCRIPT_CHAT_BYTES, hit, refuse,
+    Action, Hit, Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, hit, refuse,
 };
 use ferroan_physics::{Physics, Pose};
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_protocol::str_field;
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -141,8 +141,12 @@ pub const FRAME_TIME: f32 = 0.0909;
 /// use this queue.
 pub const SCENE_INBOUND: usize = 256;
 
-/// Phlox `MaxChatBytes`. The API cut, before any viewer field shortens it.
+/// Phlox `MaxChatBytes`. The API cut, before the viewer field shortens it.
 const OBJECT_SAY_BYTES: usize = 1024;
+/// `StringToBytes1024`: the message field, terminator included.
+const OBJECT_SAY_FIELD: usize = 1024;
+/// `osUTF8Getbytes` destination for the sender name, terminator included.
+const OBJECT_SAY_NAME: usize = 255;
 /// `ChatSourceType.Object`.
 const SOURCE_OBJECT: u8 = 2;
 /// `ChatTypeEnum.Say`.
@@ -182,6 +186,95 @@ fn cap_object_say(message: &str) -> &str {
         agent_id: None,
     });
     &message[..cut]
+}
+
+/// `Utils.StringToBytes` with a maximum that includes the terminator.
+/// A U+0000 ends the text before it is encoded. Nothing written is an empty
+/// field. A nonempty field ends with one NUL and never holds more than
+/// `max_with_nul` bytes.
+fn message_field(text: &str, max_with_nul: usize) -> Vec<u8> {
+    if text.is_empty() || max_with_nul == 0 {
+        return Vec::new();
+    }
+    let room = max_with_nul - 1;
+    let mut out = Vec::new();
+    let mut cut = false;
+    for ch in text.chars() {
+        if ch == '\0' {
+            break;
+        }
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            cut = true;
+            break;
+        }
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    if cut {
+        hit(&Hit {
+            id: SCRIPT_CHAT_BYTES,
+            kind: Kind::Hard,
+            configured: u64::try_from(max_with_nul).unwrap_or(u64::MAX),
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: Action::Truncate,
+            route: "object-say",
+            agent_id: None,
+        });
+    }
+    if out.is_empty() {
+        return Vec::new();
+    }
+    out.push(0);
+    out
+}
+
+/// `Util.osUTF8Getbytes` with a terminator and a destination of `max_with_nul`
+/// bytes. Only the first `max_with_nul - 1` UTF-16 code units are read, and
+/// the encoded bytes stop on a character boundary inside that same room. An
+/// empty result is an empty field. A nonempty field ends with a NUL unless
+/// the encoded bytes already did.
+fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
+    if text.is_empty() || max_with_nul == 0 {
+        return Vec::new();
+    }
+    let room = max_with_nul - 1;
+    let mut units_left = room;
+    let mut out = Vec::new();
+    let mut cut = false;
+    for ch in text.chars() {
+        let units = ch.len_utf16();
+        if units > units_left {
+            cut = true;
+            break;
+        }
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            cut = true;
+            break;
+        }
+        units_left -= units;
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    if cut {
+        hit(&Hit {
+            id: SCRIPT_CHAT_NAME,
+            kind: Kind::Hard,
+            configured: u64::try_from(max_with_nul).unwrap_or(u64::MAX),
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: Action::Truncate,
+            route: "object-say",
+            agent_id: None,
+        });
+    }
+    if out.is_empty() {
+        return Vec::new();
+    }
+    if out.last().is_some_and(|byte| *byte != 0) {
+        out.push(0);
+    }
+    out
 }
 
 /// Waiting child notices. Pin8's queue is unbounded. A full queue rolls a
@@ -595,10 +688,10 @@ enum Request {
         agents: Vec<Uuid>,
         reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
     },
-    /// The pose for one object say. The caller blocks on `reply`.
+    /// The stored prim for one object say. The caller blocks on `reply`.
     ObjectSay {
         source: Uuid,
-        reply: Sender<Option<[f32; 3]>>,
+        reply: Sender<Option<([f32; 3], String, Uuid)>>,
     },
     Teleport {
         agent: Uuid,
@@ -1390,16 +1483,15 @@ impl TerrainFrame {
     }
 
     /// One object say on channel 0. The caller blocks until the frame returns
-    /// the pose it stores for `source`. A missing pose is `Ok(None)`. Any
-    /// channel other than 0 is `Ok(None)` and is not a viewer packet. A second
-    /// call while one is blocked is [`TerrainError::SayInFlight`]. Do not call
-    /// this from the frame thread: the reply would wait for the thread that
-    /// is blocked in the call.
+    /// the stored prim's name, owner and world position. A missing prim is
+    /// `Ok(None)`. Any channel other than 0 is `Ok(None)` and is not a viewer
+    /// packet. A second call while one is blocked is [`TerrainError::SayInFlight`].
+    /// Do not call this from the frame thread: the reply would wait for the
+    /// thread that is blocked in the call. Putting the packet on a viewer's
+    /// circuit is a later row.
     pub fn object_say(
         &self,
         source: Uuid,
-        owner: Uuid,
-        name: &str,
         channel: i32,
         message: &str,
     ) -> Result<Option<ChatFromSimulator>, TerrainError> {
@@ -1421,19 +1513,20 @@ impl TerrainFrame {
                 reply: reply_tx,
             })
             .map_err(|_| TerrainError::Stopped)?;
-        let Some(position) = reply_rx.recv().map_err(|_| TerrainError::Stopped)? else {
+        let Some((position, name, owner)) = reply_rx.recv().map_err(|_| TerrainError::Stopped)?
+        else {
             return Ok(None);
         };
         let text = cap_object_say(message);
         let mut packet = ChatFromSimulator::default();
-        packet.chat_data.from_name = str_field(name);
+        packet.chat_data.from_name = name_field(&name, OBJECT_SAY_NAME);
         packet.chat_data.source_id = source;
         packet.chat_data.owner_id = owner;
         packet.chat_data.source_type = SOURCE_OBJECT;
         packet.chat_data.chat_type = CHAT_SAY;
         packet.chat_data.audible = AUDIBLE_FULLY;
         packet.chat_data.position = Vec3::from_array(position);
-        packet.chat_data.message = str_field(text);
+        packet.chat_data.message = message_field(text, OBJECT_SAY_FIELD);
         Ok(Some(packet))
     }
 
@@ -1646,6 +1739,10 @@ fn answer(
     let culling_on = scene.interest.enabled;
     #[cfg(not(test))]
     let _ = physics_pose;
+    let said = match &request {
+        Request::ObjectSay { source, .. } => Some(scene.objects.speaker(*source)),
+        _ => None,
+    };
     let presences = &mut scene.presences;
     match request {
         Request::Height { x, y, reply } => {
@@ -1881,9 +1978,8 @@ fn answer(
             }
             let _ = reply.send(found);
         }
-        Request::ObjectSay { source, reply } => {
-            let position = presences.get(&source).map(|avatar| avatar.pose.position);
-            let _ = reply.send(position);
+        Request::ObjectSay { reply, .. } => {
+            let _ = reply.send(said.flatten());
         }
         Request::Teleport {
             agent,
@@ -4443,6 +4539,18 @@ mod tests {
         let over = include_bytes!("../../../fixtures/object-say/over.bin");
         let split = include_bytes!("../../../fixtures/object-say/split.bin");
         let digest = include_str!("../../../fixtures/object-say/digest.sha256");
+        let wire_text = include_str!("../../../fixtures/object-say/wire.txt");
+        let wire_say = include_bytes!("../../../fixtures/object-say/wire-say.bin");
+        let wire_empty = include_bytes!("../../../fixtures/object-say/wire-empty.bin");
+        let wire_nul = include_bytes!("../../../fixtures/object-say/wire-nul.bin");
+        let wire_over = include_bytes!("../../../fixtures/object-say/wire-over.bin");
+        let wire_split = include_bytes!("../../../fixtures/object-say/wire-split.bin");
+        let name = include_bytes!("../../../fixtures/object-say/name.bin");
+        let name_empty = include_bytes!("../../../fixtures/object-say/name-empty.bin");
+        let name_nul = include_bytes!("../../../fixtures/object-say/name-nul.bin");
+        let name_long = include_bytes!("../../../fixtures/object-say/name-long.bin");
+        let name_split = include_bytes!("../../../fixtures/object-say/name-split.bin");
+        let wire_digest = include_str!("../../../fixtures/object-say/wire.sha256");
         let parsed = parse_say_fields(fields);
         assert_eq!(parsed.source_type, SOURCE_OBJECT);
         assert_eq!(parsed.chat_type, CHAT_SAY);
@@ -4450,21 +4558,53 @@ mod tests {
         assert_eq!(parsed.max_bytes, OBJECT_SAY_BYTES);
         assert_eq!(parsed.other_channel, 0);
         assert_eq!(sha256_say(fields, say, over, split), digest.trim());
+        assert_eq!(
+            sha256_wire(
+                wire_text,
+                &[
+                    wire_say, wire_empty, wire_nul, wire_over, wire_split, name, name_empty,
+                    name_nul, name_long, name_split,
+                ],
+            ),
+            wire_digest.trim()
+        );
 
-        let frame = TerrainFrame::start_without_map().unwrap();
         let source = Uuid::from_u128(0x1111);
         let owner = Uuid::from_u128(0x2222);
-        let pose = pose_at([12.5, 40.0, 23.0]);
-        let seated = login(&frame, source, pose);
-        let places = frame
-            .chat_positions(&[source])
-            .unwrap()
-            .blocking_wait()
-            .unwrap();
-        assert_eq!(places.get(&source), Some(&seated.position));
+        let child_id = Uuid::from_u128(0x1112);
+        let child_owner = Uuid::from_u128(0x2223);
+        let prim_at = [12.5, 40.0, 23.0];
+        let mut root = crate::xml::blank_part();
+        root.uuid = source;
+        root.name = "Prim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_id;
+        child.name = "Child".to_owned();
+        child.owner_id = child_owner;
+        child.offset = [1.0, 0.0, 0.0];
+        child.link_num = 2;
+        let long_name = "a".repeat(300);
+        let split_name = format!("{}é", "a".repeat(253));
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            },
+            named_group(0x1113, &long_name, owner, [3.0, 4.0, 5.0]),
+            named_group(0x1114, "", owner, [6.0, 7.0, 8.0]),
+            named_group(0x1115, "\0", owner, [9.0, 10.0, 11.0]),
+            named_group(0x1116, &split_name, owner, [14.0, 15.0, 16.0]),
+        ];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let viewer = Uuid::from_u128(0x3333);
+        let seated = login(&frame, viewer, pose_at([1.0, 2.0, 3.0]));
+        assert_ne!(seated.position, prim_at);
 
         let packet = frame
-            .object_say(source, owner, "Prim", 0, "Script running")
+            .object_say(source, 0, "Script running")
             .unwrap()
             .unwrap();
         assert_eq!(packet.chat_data.source_type, parsed.source_type);
@@ -4472,27 +4612,42 @@ mod tests {
         assert_eq!(packet.chat_data.audible, parsed.audible);
         assert_eq!(packet.chat_data.source_id, source);
         assert_eq!(packet.chat_data.owner_id, owner);
-        assert_eq!(packet.chat_data.from_name, str_field("Prim"));
-        assert_eq!(packet.chat_data.position, Vec3::from_array(seated.position));
-        assert_eq!(packet.chat_data.message, with_nul(say));
+        assert_eq!(packet.chat_data.from_name, name);
+        assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
+        assert_ne!(packet.chat_data.position, Vec3::from_array(seated.position));
+        assert_eq!(packet.chat_data.message, wire_say);
+        assert_eq!(say, b"Script running");
+        assert_wire(&packet, prim_at);
+
+        let child_packet = frame
+            .object_say(child_id, 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(child_packet.chat_data.source_id, child_id);
+        assert_eq!(child_packet.chat_data.owner_id, child_owner);
+        assert_eq!(
+            child_packet.chat_data.position,
+            Vec3::from_array([13.5, 40.0, 23.0])
+        );
+        assert_eq!(child_packet.chat_data.message, wire_say);
 
         assert!(
             frame
-                .object_say(source, owner, "Prim", 1, "Script running")
+                .object_say(source, 1, "Script running")
                 .unwrap()
                 .is_none()
         );
         assert!(
             frame
-                .object_say(Uuid::from_u128(9), owner, "Prim", 0, "Script running")
+                .object_say(Uuid::from_u128(9), 0, "Script running")
                 .unwrap()
                 .is_none()
         );
         let again = frame
-            .object_say(source, owner, "Prim", 0, "Script running")
+            .object_say(source, 0, "Script running")
             .unwrap()
             .unwrap();
-        assert_eq!(again.chat_data.message, with_nul(say));
+        assert_eq!(again.chat_data.message, wire_say);
 
         assert!(
             frame
@@ -4500,24 +4655,86 @@ mod tests {
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         );
-        let busy = frame.object_say(source, owner, "Prim", 0, "Script running");
+        let busy = frame.object_say(source, 0, "Script running");
         assert!(matches!(busy, Err(TerrainError::SayInFlight)));
         frame.say_in_flight.store(false, Ordering::Release);
 
+        let empty = frame.object_say(source, 0, "").unwrap().unwrap();
+        assert_eq!(empty.chat_data.message, wire_empty);
+        assert_wire(&empty, prim_at);
+
+        let nul = frame.object_say(source, 0, "\0running").unwrap().unwrap();
+        assert_eq!(nul.chat_data.message, wire_nul);
+
         let over_in = parsed.fill(parsed.over_len, parsed.over_byte);
-        let over_packet = frame
-            .object_say(source, owner, "Prim", 0, &over_in)
-            .unwrap()
-            .unwrap();
-        assert_eq!(over_packet.chat_data.message, with_nul(over));
+        let over_packet = frame.object_say(source, 0, &over_in).unwrap().unwrap();
+        assert_eq!(over_packet.chat_data.message, wire_over);
+        assert_eq!(over.len(), OBJECT_SAY_BYTES);
+        assert_wire(&over_packet, prim_at);
 
         let mut split_in = parsed.fill(parsed.split_prefix, parsed.split_byte);
         split_in.push_str(&parsed.split_char);
-        let split_packet = frame
-            .object_say(source, owner, "Prim", 0, &split_in)
+        let split_packet = frame.object_say(source, 0, &split_in).unwrap().unwrap();
+        assert_eq!(split_packet.chat_data.message, wire_split);
+        assert_eq!(split.len(), parsed.split_prefix);
+
+        let long = frame
+            .object_say(Uuid::from_u128(0x1113), 0, "Script running")
             .unwrap()
             .unwrap();
-        assert_eq!(split_packet.chat_data.message, with_nul(split));
+        assert_eq!(long.chat_data.from_name, name_long);
+        let blank = frame
+            .object_say(Uuid::from_u128(0x1114), 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(blank.chat_data.from_name, name_empty);
+        let named_nul = frame
+            .object_say(Uuid::from_u128(0x1115), 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(named_nul.chat_data.from_name, name_nul);
+        let named_split = frame
+            .object_say(Uuid::from_u128(0x1116), 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(named_split.chat_data.from_name, name_split);
+    }
+
+    fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(id);
+        part.name = name.to_owned();
+        part.owner_id = owner;
+        part.group_position = position;
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    fn assert_wire(packet: &ChatFromSimulator, position: [f32; 3]) {
+        use ferroan_protocol::Msg;
+        let mut writer = ferroan_protocol::Writer::new();
+        packet.encode_body(&mut writer);
+        let buf = &writer.buf;
+        let name_len = buf[0] as usize;
+        assert_eq!(name_len, packet.chat_data.from_name.len());
+        assert_eq!(&buf[1..1 + name_len], packet.chat_data.from_name.as_slice());
+        let fixed = 16 + 16 + 1 + 1 + 1;
+        let pos_at = 1 + name_len + fixed;
+        for (index, value) in position.iter().enumerate() {
+            let start = pos_at + index * 4;
+            assert_eq!(&buf[start..start + 4], &value.to_le_bytes());
+        }
+        let msg_at = pos_at + 12;
+        let msg_len = u16::from_le_bytes([buf[msg_at], buf[msg_at + 1]]) as usize;
+        assert_eq!(msg_len, packet.chat_data.message.len());
+        assert_eq!(
+            &buf[msg_at + 2..msg_at + 2 + msg_len],
+            packet.chat_data.message.as_slice()
+        );
+        assert_eq!(buf.len(), msg_at + 2 + msg_len);
     }
 
     struct SayFields {
@@ -4584,12 +4801,6 @@ mod tests {
         }
     }
 
-    fn with_nul(bytes: &[u8]) -> Vec<u8> {
-        let mut out = bytes.to_vec();
-        out.push(0);
-        out
-    }
-
     fn sha256_say(fields: &str, say: &[u8], over: &[u8], split: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
@@ -4597,6 +4808,20 @@ mod tests {
         hasher.update(say);
         hasher.update(over);
         hasher.update(split);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn sha256_wire(text: &str, files: &[&[u8]]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        for file in files {
+            hasher.update(file);
+        }
         hasher
             .finalize()
             .iter()
