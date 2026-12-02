@@ -1,0 +1,5 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/Scene.cs:4848-4881
+pin9: Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs:5141-5168
+scenario: agent-position
+observe: a child AgentPosition applied, and the Ferroan-neighbour mirror
+member: agent-position
