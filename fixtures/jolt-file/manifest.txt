@@ -10,6 +10,10 @@ compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
 compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
+compile OpenSim.Region.PhysicsModules.Jolt/CapacityReport.cs
+compile OpenSim.Region.PhysicsModules.Jolt/JoltMetrics.cs
+compile OpenSim.Region.PhysicsModules.Jolt/SubstepAccumulator.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs
 
 note-dilation
 character
@@ -21,3 +25,4 @@ collision
 mesh
 rings
 crossing
+console

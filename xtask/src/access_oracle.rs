@@ -141,13 +141,20 @@ fn dotnet(
     if no_build {
         command.arg("--no-build");
     }
+    if action == "build" {
+        // One MSBuild node, as in raw32: with parallel nodes two builds of OpenSim.Region.CoreModules
+        // wrote the same `deps.json` under the artifacts layout and the load-oar-options build failed
+        // with MSB4018 ("being used by another process").
+        command.arg("-m:1");
+    }
     if !program_args.is_empty() {
         command.arg("--");
         command.args(program_args);
     }
     let shown = project.strip_prefix(root).unwrap_or(project).display();
     if program_args.is_empty() {
-        println!("$ dotnet {action} -c Release {shown}");
+        let nodes = if action == "build" { " -m:1" } else { "" };
+        println!("$ dotnet {action} -c Release{nodes} {shown}");
     } else {
         println!(
             "$ dotnet {action} -c Release {shown} -- {}",

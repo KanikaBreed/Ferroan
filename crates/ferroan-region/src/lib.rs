@@ -12,6 +12,7 @@ pub mod child_drive;
 pub mod children;
 pub mod config;
 pub mod control_plane;
+pub mod email;
 pub mod fetch_caps;
 pub mod grid;
 pub mod groups;
