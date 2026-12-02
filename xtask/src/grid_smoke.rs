@@ -177,6 +177,7 @@ fn run_linux() -> Result<String, String> {
         let mut harness = crate::live::harness(
             &report.login_uri,
             &report.private_uri,
+            &report.private_uri,
             password.trim(),
             "",
             &region_log,
