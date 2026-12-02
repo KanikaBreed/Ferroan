@@ -30,7 +30,7 @@
 use std::error::Error;
 use std::fmt;
 use std::os::raw::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 
 use oxijolt_sys::{
@@ -364,6 +364,7 @@ pub struct SceneBodyState {
 /// length, which the physics thread stores before `Update2` and the job
 /// threads load during that update.
 struct ContactLaw {
+    bodies_no_lock: AtomicPtr<JPH_BodyInterface>,
     gravity_z: AtomicU32,
     penetration_slop: AtomicU32,
     position_share: AtomicU32,
@@ -371,8 +372,9 @@ struct ContactLaw {
 }
 
 impl ContactLaw {
-    fn new(gravity_z: f32, slop: f32, share: f32) -> Self {
+    fn new(bodies_no_lock: *mut JPH_BodyInterface, gravity_z: f32, slop: f32, share: f32) -> Self {
         Self {
+            bodies_no_lock: AtomicPtr::new(bodies_no_lock),
             gravity_z: AtomicU32::new(gravity_z.to_bits()),
             penetration_slop: AtomicU32::new(slop.to_bits()),
             position_share: AtomicU32::new(share.to_bits()),
@@ -873,7 +875,14 @@ unsafe fn create_region(job_threads: i32) -> Result<CreatedRegion, NativeError> 
     }
     let share = 1.0 - kept;
     install_contact_procs();
-    let law = Box::new(ContactLaw::new(GRAVITY_Z, slop, share));
+    let no_lock = oxijolt_sys::JPH_PhysicsSystem_GetBodyInterfaceNoLock(system);
+    if no_lock.is_null() {
+        JPH_TempAllocator_Destroy(temp);
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    let law = Box::new(ContactLaw::new(no_lock, GRAVITY_Z, slop, share));
     let listener =
         JPH_ContactListener_Create(Box::as_ref(&law) as *const ContactLaw as *mut c_void);
     if listener.is_null() {
@@ -1102,8 +1111,24 @@ unsafe fn bounce_restitution(
     JPH_ContactManifold_GetWorldSpaceNormal(manifold, &mut normal);
     let dynamic1 = JPH_Body_IsDynamic(body1);
     let dynamic2 = JPH_Body_IsDynamic(body2);
-    let g1 = if dynamic1 { 1.0 } else { 0.0 };
-    let g2 = if dynamic2 { 1.0 } else { 0.0 };
+    let gravity_factor = |body, dynamic| {
+        if dynamic {
+            // SAFETY: The system owns this interface until after listener teardown.
+            // Update pins both contact bodies for this callback. Read only the
+            // supplied body ID through the no-lock interface while Jolt holds
+            // the step locks. No body can be removed or replaced during Update.
+            unsafe {
+                oxijolt_sys::JPH_BodyInterface_GetGravityFactor(
+                    law.bodies_no_lock.load(Ordering::Relaxed),
+                    oxijolt_sys::JPH_Body_GetID(body),
+                )
+            }
+        } else {
+            0.0
+        }
+    };
+    let g1 = gravity_factor(body1, dynamic1);
+    let g2 = gravity_factor(body2, dynamic2);
     let gravity = JPH_Vec3 {
         x: 0.0,
         y: 0.0,
