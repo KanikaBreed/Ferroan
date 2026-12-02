@@ -381,6 +381,7 @@ struct Waiting {
 }
 
 /// Which reserved slot a command took.
+#[derive(Clone, Copy)]
 enum Slot {
     Mailbox,
     Command,
