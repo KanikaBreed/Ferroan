@@ -91,7 +91,9 @@
       {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/q?a=1&b=2&c=1&c=2&flag&e=&A=1&a=9&q=b+c&r=%20x", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 5, "headers": [["x-query-string", "client"], ["X-Remote-Ip", "spoof"]]},
       {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/a%20b", "method": "GET", "remote": "::1", "id": "20000000-0000-0000-0000-000000000002", "tick": 6, "bytes": [255]},
       {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/t?a=1&", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000003", "tick": 7},
-      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/d?p=%+1&n=%aé", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000004", "tick": 8}
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/d?p=%+1&n=%aé", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000004", "tick": 8},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/fold?é=1&É=2", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000005", "tick": 9},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/fold?ǅ=1&ǆ=2", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000006", "tick": 10}
     ]
   },
   {
