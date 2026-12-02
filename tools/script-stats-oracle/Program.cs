@@ -31,6 +31,53 @@ if (!BitConverter.IsLittleEndian)
     return 1;
 }
 
+const string WantPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+string root = Environment.GetEnvironmentVariable("FERROAN_REF");
+if (string.IsNullOrEmpty(root))
+{
+    string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    root = Path.Combine(home, "Git", "reference");
+}
+string checkout = Path.Combine(root, "OpenSim-Tranquillity");
+if (Git(checkout, "rev-parse", "HEAD") != WantPin)
+{
+    Console.Error.WriteLine("pin mismatch");
+    return 1;
+}
+if (Git(checkout, "status", "--porcelain").Length != 0)
+{
+    Console.Error.WriteLine("checkout is dirty");
+    return 1;
+}
+string stats = File.ReadAllText(Path.Combine(checkout, "Source/OpenSim.Framework/SimStats.cs"));
+string reporter = File.ReadAllText(Path.Combine(checkout, "Source/OpenSim.Region.Framework/Scenes/SimStatsReporter.cs"));
+string scene = File.ReadAllText(Path.Combine(checkout, "Source/OpenSim.Region.Framework/Scenes/Scene.cs"));
+if (!stats.Contains("ScriptMS = 10,", StringComparison.Ordinal)
+    || !stats.Contains("ActiveScripts = 15,", StringComparison.Ordinal)
+    || !stats.Contains("ScriptEps = 31,", StringComparison.Ordinal)
+    || !WindowHas(stats, "enum StatsIndex", 2500, "ActiveScripts = 19")
+    || !WindowHas(stats, "enum StatsIndex", 2500, "ScriptEps = 28")
+    || !WindowHas(stats, "enum StatsIndex", 2500, "ScriptMS = 37"))
+{
+    Console.Error.WriteLine("stat ids changed");
+    return 1;
+}
+if (!reporter.Contains("scriptTimeMS   *= perframefactor;", StringComparison.Ordinal)
+    || !reporter.Contains("newvalues[(int)StatsIndex.ActiveScripts] = m_activeScripts;", StringComparison.Ordinal)
+    || !reporter.Contains("newvalues[(int)StatsIndex.ScriptMS] = scriptTimeMS;", StringComparison.Ordinal)
+    || !reporter.Contains("newvalues[(int)StatsIndex.ScriptEps] = (float)Math.Round(m_scriptEventsPerSecond * updateTimeFactor);", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("reporter changed");
+    return 1;
+}
+if (!scene.Contains("StatsReporter.addScriptEvents(1);", StringComparison.Ordinal)
+    || !scene.Contains("public void AddScriptEvents(int cntr)", StringComparison.Ordinal)
+    || !scene.Contains("return (ticks * 1000L) / Stopwatch.Frequency;", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("scene counters changed");
+    return 1;
+}
+
 JsonDocument document;
 try
 {
@@ -163,4 +210,29 @@ static void WritePair(byte[] block, int at, uint id, float value)
 {
     BinaryPrimitives.WriteUInt32LittleEndian(block.AsSpan(at, 4), id);
     BinaryPrimitives.WriteSingleLittleEndian(block.AsSpan(at + 4, 4), value);
+}
+
+static bool WindowHas(string text, string marker, int window, string needle)
+{
+    int at = text.IndexOf(marker, StringComparison.Ordinal);
+    if (at < 0)
+        return false;
+    int end = Math.Min(text.Length, at + window);
+    return text.Substring(at, end - at).Contains(needle, StringComparison.Ordinal);
+}
+
+static string Git(string checkout, string command, string arg)
+{
+    var run = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+    {
+        FileName = "git",
+        ArgumentList = { "-C", checkout, command, arg },
+        RedirectStandardOutput = true,
+        UseShellExecute = false,
+    });
+    if (run == null)
+        return "";
+    string text = run.StandardOutput.ReadToEnd().Trim();
+    run.WaitForExit();
+    return run.ExitCode == 0 ? text : "";
 }

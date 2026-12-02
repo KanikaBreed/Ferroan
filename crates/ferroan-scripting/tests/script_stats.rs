@@ -109,25 +109,29 @@ fn script_stats_match_dotnet_digest_and_literals() {
 #[test]
 fn script_time_moves_between_a_running_script_and_none() {
     let mut thread = ScriptThread::start().unwrap();
-    let idle = thread.report(1.0, 1.0);
+    let caller = std::thread::current().id();
+    let idle = thread.report(1.0, 1.0).unwrap();
     assert_eq!(idle.active_scripts, 0.0);
     assert_eq!(idle.script_ms, 0.0);
     assert_eq!(idle.script_eps, 0.0);
+    assert_eq!(thread.last_thread(), thread.worker_id());
+    assert_ne!(thread.last_thread(), caller);
 
-    thread.set_running(1);
+    thread.set_running(1).unwrap();
     let started = Instant::now();
     while started.elapsed() < Duration::from_millis(2) {
         std::hint::spin_loop();
     }
     let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap();
-    thread.add_execution(ticks, 1_000_000_000);
-    let busy = thread.report(1.0, 1.0);
+    thread.add_execution(ticks, 1_000_000_000, 1).unwrap();
+    let busy = thread.report(1.0, 1.0).unwrap();
     assert_eq!(busy.active_scripts, 1.0);
     assert_ne!(busy.script_ms, 0.0);
     assert_ne!(busy.script_eps, 0.0);
+    assert_eq!(thread.last_thread(), thread.worker_id());
 
-    thread.set_running(0);
-    let done = thread.report(1.0, 1.0);
+    thread.set_running(0).unwrap();
+    let done = thread.report(1.0, 1.0).unwrap();
     assert_eq!(done.active_scripts, 0.0);
     assert_eq!(done.script_ms, 0.0);
     assert_eq!(done.script_eps, 0.0);
@@ -137,22 +141,43 @@ fn script_time_moves_between_a_running_script_and_none() {
 #[test]
 fn two_sub_millisecond_frames_stay_at_zero_milliseconds() {
     let mut thread = ScriptThread::start().unwrap();
-    thread.set_running(1);
-    thread.add_execution(6_000, 10_000_000);
-    thread.add_execution(6_000, 10_000_000);
-    let wire = thread.report(1.0, 1.0);
+    thread.set_running(1).unwrap();
+    thread.add_execution(6_000, 10_000_000, 1).unwrap();
+    thread.add_execution(6_000, 10_000_000, 1).unwrap();
+    let wire = thread.report(1.0, 1.0).unwrap();
     assert_eq!(wire.script_ms.to_bits(), 0);
     assert_eq!(wire.script_eps.to_bits(), 2.0_f32.to_bits());
     thread.stop().unwrap();
 }
 
 #[test]
+fn events_are_counted_apart_from_the_frame() {
+    let mut thread = ScriptThread::start().unwrap();
+    thread
+        .add_execution(1_000_000_000, 1_000_000_000, 0)
+        .unwrap();
+    let timed = thread.report(1.0, 1.0).unwrap();
+    assert_eq!(timed.script_ms.to_bits(), 1_000.0_f32.to_bits());
+    assert_eq!(timed.script_eps.to_bits(), 0.0_f32.to_bits());
+    thread.add_execution(0, 1, 3).unwrap();
+    let many = thread.report(1.0, 1.0).unwrap();
+    assert_eq!(many.script_ms.to_bits(), 0);
+    assert_eq!(many.script_eps.to_bits(), 3.0_f32.to_bits());
+    assert_eq!(thread.last_thread(), thread.worker_id());
+    thread.stop().unwrap();
+}
+
+#[test]
 fn region_clock_is_the_stored_frame_value() {
     let mut thread = ScriptThread::start().unwrap();
-    assert_eq!(thread.region_fps().to_bits(), 0);
-    assert_eq!(thread.region_time_dilation().to_bits(), 0);
-    thread.set_region_clock(f32::from_bits(0x42340000), f32::from_bits(0x3f7d70a4));
-    assert_eq!(thread.region_fps().to_bits(), 0x42340000);
-    assert_eq!(thread.region_time_dilation().to_bits(), 0x3f7d70a4);
+    assert_eq!(thread.region_fps().unwrap().to_bits(), 0);
+    assert_eq!(thread.region_time_dilation().unwrap().to_bits(), 0);
+    thread
+        .set_region_clock(f32::from_bits(0x42340000), f32::from_bits(0x3f7d70a4))
+        .unwrap();
+    assert_eq!(thread.region_fps().unwrap().to_bits(), 0x42340000);
+    assert_eq!(thread.region_time_dilation().unwrap().to_bits(), 0x3f7d70a4);
+    assert_eq!(thread.last_thread(), thread.worker_id());
+    assert_ne!(thread.last_thread(), std::thread::current().id());
     thread.stop().unwrap();
 }

@@ -183,11 +183,11 @@ impl ScriptAccount {
     }
 
     /// One frame. Convert these ticks once, as `GetAndResetScriptExecutionTime`
-    /// does, and count one event. Ticks from several script runs in that frame
-    /// are already summed by the caller.
-    pub fn add_execution(&mut self, ticks: i64, frequency: i64) {
+    /// does. `events` is `AddScriptEvents` for that frame and may be zero.
+    /// Ticks from several script runs in that frame are already summed.
+    pub fn add_execution(&mut self, ticks: i64, frequency: i64, events: i32) {
         self.script_time_ms += execution_millis(ticks, frequency) as f32;
-        self.events = self.events.wrapping_add(1);
+        self.events = self.events.wrapping_add(events);
     }
 
     /// Store the sim FPS and the time dilation the frame already computed.

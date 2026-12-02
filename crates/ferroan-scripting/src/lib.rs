@@ -37,9 +37,9 @@
 //! YEngine token stream, source hash, object-file header and global slots.
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
-//! records. [`ScriptThread`] starts one script thread and joins it. The same
-//! thread reports `ActiveScripts`, `ScriptMS` and `ScriptEps`. Linden's SLua
-//! engine is not linked, and this crate has no unsafe code.
+//! records. [`ScriptThread`] starts one script thread and joins it. That thread
+//! owns the account and reports `ActiveScripts`, `ScriptMS` and `ScriptEps`.
+//! Linden's SLua engine is not linked, and this crate has no unsafe code.
 
 mod error;
 mod number;
