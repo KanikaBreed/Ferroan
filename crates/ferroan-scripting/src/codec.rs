@@ -852,7 +852,8 @@ impl<'a> MigrateReader<'a> {
         if done.contains(&id) {
             return Ok(());
         }
-        // HeapTrackerObject.Size walks a reference array with no cycle guard.
+        // HeapTrackerObject.Size walks a reference array with no cycle guard (TB245).
+        // Ferroan refuses that cycle (D154).
         if visiting.contains(&id) {
             return Err(Failure::Object("object cycle".to_string()));
         }
