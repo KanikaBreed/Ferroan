@@ -858,7 +858,8 @@ impl TerrainFrame {
             limits,
             physics,
             collidable_prims,
-            viewer_objects_cache,            || local_ids.allocate(),
+            viewer_objects_cache,
+            || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
         // Disabled until `set_interest`. The region passes the parsed ini
@@ -5464,7 +5465,13 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent: child, flags: 0x7 }, &mut scene);
+        apply(
+            Inbound::HandshakeReply {
+                agent: child,
+                flags: 0x7,
+            },
+            &mut scene,
+        );
         for _ in 0..3 {
             update_presences(&mut scene);
             assert!(!feed.take_land_pass());
@@ -5698,7 +5705,13 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent: child, flags: 0x7 }, &mut scene);
+        apply(
+            Inbound::HandshakeReply {
+                agent: child,
+                flags: 0x7,
+            },
+            &mut scene,
+        );
         for _ in 0..4 {
             update_presences(&mut scene);
         }

@@ -1553,7 +1553,7 @@ mod tests {
             false,
             || next.fetch_add(1, Ordering::Relaxed),
         ));
-        let ids: Vec<u32> = scene.initial_parts().map(|(_, id, _)| id).collect();
+        let ids: Vec<u32> = scene.initial_parts().map(|(_, id, _, _)| id).collect();
         let root_id = ids[0];
         let child_id = ids[1];
         assert!(scene.remove_group(root_id));

@@ -638,7 +638,6 @@ impl StoredScene {
         })
     }
 
-
     /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
     /// `Scene.PacketHandlers.cs` 177–181 adds `MaterialOvr` whenever
     /// `RenderMaterials` is not null, including an empty override list and a

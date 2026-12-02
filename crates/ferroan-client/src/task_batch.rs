@@ -40,8 +40,8 @@ use crate::AVATAR_TERSE_LEN;
 use ferroan_protocol::{
     Msg, Writer,
     msgs::{
-        ObjectProperties, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed, object_update::ObjectData,
-        object_update_compressed::ObjectData as CompressedObjectData,
+        ObjectProperties, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed,
+        object_update::ObjectData, object_update_compressed::ObjectData as CompressedObjectData,
     },
     packet::{HEADER_SIZE, MAX_DATAGRAM},
 };
