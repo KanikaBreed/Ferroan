@@ -28,6 +28,8 @@
 //! height, avatar, sit, sensor, ray, reload and vehicle queries are later rows.
 //! No command is added to the Ferroan console.
 
+use ferroan_diag::{Kind, PHYSICS_METRICS_REGIONS, refuse};
+
 use crate::substep::{MAX_STEPS_PER_FRAME, SubstepAccumulator};
 
 const SCENE: &str = "[JOLT SCENE]";
@@ -106,7 +108,8 @@ impl JoltConsole {
     ///
     /// `int.TryParse` (`JoltScene.cs` 755–757) allows leading and trailing
     /// numeric whitespace: tab, line feed, vertical tab, form feed, carriage
-    /// return and space. U+00A0 is not whitespace.
+    /// return and space. A trailing U+0000 ends the token. U+00A0 is not
+    /// whitespace, and a character after that NUL does not parse.
     pub fn charframe(&mut self, seconds: Option<&str>) -> String {
         let secs = seconds.and_then(parse_duration_seconds).unwrap_or(20);
         self.char_frame_until = self.step + (f64::from(secs) / FRAME_STEP).ceil() as i64;
@@ -146,6 +149,13 @@ pub struct RegionMetric {
 #[must_use]
 pub fn metrics_report(regions: &[RegionMetric]) -> Option<String> {
     if regions.len() > MAX_METRICS_REGIONS {
+        refuse(
+            PHYSICS_METRICS_REGIONS,
+            Kind::Hard,
+            MAX_METRICS_REGIONS as u64,
+            u64::try_from(regions.len()).unwrap_or(u64::MAX),
+            "physics.metrics",
+        );
         return None;
     }
     Some(render_metrics_report(regions))
@@ -179,11 +189,18 @@ fn render_metrics_report(regions: &[RegionMetric]) -> String {
 }
 
 /// `int.TryParse` with the default integer style. Leading and trailing numeric
-/// whitespace is ignored. A NUL, U+00A0, a comma or a fraction does not parse.
+/// whitespace is ignored. Trailing U+0000 bytes are ignored first, including
+/// when whitespace sits before them. A NUL with a character after it, U+00A0,
+/// a comma or a fraction does not parse.
 fn parse_duration_seconds(text: &str) -> Option<i32> {
     let bytes = text.as_bytes();
-    let mut start = 0;
     let mut end = bytes.len();
+    while end > 0 && bytes[end - 1] == 0 {
+        end -= 1;
+    }
+    let bytes = &bytes[..end];
+    let mut start = 0;
+    end = bytes.len();
     while start < end && is_numeric_white(bytes[start]) {
         start += 1;
     }
@@ -399,6 +416,15 @@ pub fn jolt_console_text() -> String {
     cases.push((
         "charframe-spaced",
         charframe_record(region, 10, Some(" 2 ")).0,
+    ));
+    cases.push(("charframe-nul", charframe_record(region, 10, Some("2\0")).0));
+    cases.push((
+        "charframe-nul-before-end",
+        charframe_record(region, 10, Some("2 \0")).0,
+    ));
+    cases.push((
+        "charframe-nul-then-space",
+        charframe_record(region, 10, Some("2\0 ")).0,
     ));
     cases.push(("usage-unknown", usage_unknown(region)));
     cases.push(("no-backend", format!("{SCENE} no backend.")));
@@ -1246,6 +1272,17 @@ mod tests {
         assert!(padded.contains("~2s"));
         let (nbsp, _) = charframe_record("North", 10, Some("\u{00A0}2"));
         assert!(nbsp.contains("~20s"));
+        let (nul, nul_window) = charframe_record("North", 10, Some("2\0"));
+        assert!(nul.contains("until 33\n"));
+        assert!(nul.contains("~2s"));
+        assert_eq!(nul_window.char_frame_until(), 33);
+        let (nul_space, _) = charframe_record("North", 10, Some("2 \0"));
+        assert!(nul_space.contains("until 33\n"));
+        assert!(nul_space.contains("~2s"));
+        let (space_after, space_window) = charframe_record("North", 10, Some("2\0 "));
+        assert!(space_after.contains("until 231\n"));
+        assert!(space_after.contains("~20s"));
+        assert_eq!(space_window.char_frame_until(), 231);
 
         let mut too_many = Vec::new();
         for index in 0..=super::MAX_METRICS_REGIONS {
@@ -1259,6 +1296,20 @@ mod tests {
             });
         }
         assert!(metrics_report(&too_many).is_none());
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(
+                "limit physics.metrics-regions hard refuse configured=64 observed=65 route=physics.metrics"
+            ),
+            "{report}"
+        );
+        let metrics = ferroan_diag::metrics();
+        assert!(
+            metrics.contains(
+                "ferroan_limit_hits_total{limit=\"physics.metrics-regions\",action=\"refuse\"}"
+            ),
+            "{metrics}"
+        );
         too_many.pop();
         assert!(metrics_report(&too_many).is_some());
     }

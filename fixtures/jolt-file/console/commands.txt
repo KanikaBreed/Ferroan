@@ -174,6 +174,27 @@ trace_at_until true
 trace_past false
 [JOLT SCENE] --- region 'North' ---
 [JOLT SCENE] [charframe]+[charjump] on for ~2s (until step 33). Walk/jump now; trace goes to the log at Debug.
+case charframe-nul 211
+until 33
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~2s (until step 33). Walk/jump now; trace goes to the log at Debug.
+case charframe-nul-before-end 211
+until 33
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~2s (until step 33). Walk/jump now; trace goes to the log at Debug.
+case charframe-nul-then-space 214
+until 231
+trace_command true
+trace_at_until true
+trace_past false
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] [charframe]+[charjump] on for ~20s (until step 231). Walk/jump now; trace goes to the log at Debug.
 case usage-unknown 213
 [JOLT SCENE] --- region 'North' ---
 Usage: jolt capacity | metrics | terraintest | probe <x> <y> | heights <x> <y> | avatarstatus | charframe [secs] | sitstatus | sensortest | raytest | reloadcheck | vehiclestatus
@@ -181,4 +202,4 @@ case no-backend 24
 [JOLT SCENE] no backend.
 case wrong-scene 0
 
-digest EF44EADB5056BE302EE658EC61B1F989E744F182E498EF63FFFA487355AA5FB5
+digest 7F8CDB7CC2280852B71F5561D8F6EE0358C7C6A04DB45BD7CE0E1FB544532993

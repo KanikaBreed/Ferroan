@@ -123,6 +123,9 @@ static class ConsoleOracle
         cases.Add(("charframe-zero", CharFrame(scene, backend, console, 7, new[] { "jolt", "charframe", "0" })));
         cases.Add(("charframe-negative", CharFrame(scene, backend, console, 100, new[] { "jolt", "charframe", "-5" })));
         cases.Add(("charframe-spaced", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe", " 2 " })));
+        cases.Add(("charframe-nul", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe", "2\0" })));
+        cases.Add(("charframe-nul-before-end", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe", "2 \0" })));
+        cases.Add(("charframe-nul-then-space", CharFrame(scene, backend, console, 10, new[] { "jolt", "charframe", "2\0 " })));
 
         console.Clear();
         Handle(scene, new[] { "jolt", "nope" });
