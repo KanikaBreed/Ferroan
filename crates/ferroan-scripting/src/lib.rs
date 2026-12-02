@@ -42,7 +42,10 @@
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread. A command is refused once 64 are
 //! already waiting, and the source is copied only after the queue accepts it.
-//! A sleep leaves the run queue and returns when the injected wake passes.
+//! An evaluation and the default script use that same refusal. A preempted
+//! script counts toward the run queue, and a resume waits until that script
+//! is not still asleep. A sleep leaves the run queue and returns when the
+//! injected wake passes.
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! Unsafe is allowed only in the executor module.
 

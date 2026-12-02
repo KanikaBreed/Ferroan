@@ -151,6 +151,8 @@ pub enum ExecError {
     Clock,
     /// The slice was still preempted at [`QUANTA_RESUMES`].
     Resume,
+    /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
+    Backlog,
 }
 
 impl fmt::Display for ExecError {
@@ -162,6 +164,11 @@ impl fmt::Display for ExecError {
             Self::Engine(message) => formatter.write_str(message),
             Self::Clock => formatter.write_str("script clock is not finite"),
             Self::Resume => formatter.write_str("quanta resume did not finish"),
+            Self::Backlog => write!(
+                formatter,
+                "script command queue is at {}",
+                crate::thread::COMMAND_QUEUE
+            ),
         }
     }
 }
