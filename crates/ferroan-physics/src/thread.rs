@@ -1190,7 +1190,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
         }
         Job::ReadPlaced { reply } => {
             debug_assert!(on_physics_thread());
-            let _ = reply.send(Ok(engine.owner.views()));
+            let _ = reply.send(Ok(engine.owner.observed_views()));
         }
         Job::PlacedGravity { index, reply } => {
             debug_assert!(on_physics_thread());

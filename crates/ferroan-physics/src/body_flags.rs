@@ -616,6 +616,20 @@ impl StepOwner {
         self.bodies.iter().copied().map(Live::view).collect()
     }
 
+    /// Sample the native transforms between steps. The actor targets, velocities and
+    /// awake flags still describe the latest actor update, as in the Pin9 recorder.
+    pub(crate) fn observed_views(&self) -> Vec<StepView> {
+        let mut views = self.views();
+        if let Some(world) = &self.world {
+            for view in &mut views {
+                let pose = world.pose(view.id);
+                view.position = pose.position;
+                view.rotation = pose.rotation;
+            }
+        }
+        views
+    }
+
     /// Drain pending activation and read the pose before a target heartbeat.
     pub fn begin_target_step(&mut self) {
         self.drain_activation();
