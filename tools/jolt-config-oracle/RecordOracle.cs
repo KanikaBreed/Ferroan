@@ -15,6 +15,8 @@
 // metre from the first and still inside the detector, makes that score 2.
 // It also writes scene-settings.txt: [Jolt] Gravity 0 and -3.5 on one
 // 45 Hz drop, and a MaxBodies 2 table that holds the terrain and one box.
+// It also writes targets.txt: one physical box, stepped through a move, a
+// cancel, hover and repel at two heights, a grab and the Second Life spring.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -146,6 +148,7 @@ static partial class RecordOracle
         manifest.Append("body-flags").Append('\n');
         manifest.Append("scene-rays").Append('\n');
         manifest.Append("scene-settings").Append('\n');
+        manifest.Append("targets").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -169,6 +172,9 @@ static partial class RecordOracle
         string settings = SettingsText();
         RejectMachinePaths(settings, reference);
         File.WriteAllText(Path.Combine(directory, "scene-settings.txt"), settings);
+        string targets = TargetTrajectoryText();
+        RejectMachinePaths(targets, reference);
+        File.WriteAllText(Path.Combine(directory, "targets.txt"), targets);
     }
 
 
@@ -176,6 +182,265 @@ static partial class RecordOracle
     // JoltPrim selection 1856-1894, ApplyCollisionLayer 2257-2267).
     // Ten heartbeats so beat 9 is read before the tenth step. Two reads must match.
     const float FlagsDuration = 10f / 11f;
+
+    static string TargetTrajectoryText()
+    {
+        string first = CaptureTargetTrajectory();
+        string second = CaptureTargetTrajectory();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("target trajectory differed between two reads");
+        return first;
+    }
+
+    static string CaptureTargetTrajectory()
+    {
+        const int Steps = 16;
+        var phases = new (string Name, int Count, Action<PhysicsActor, PhysicsScene> Apply, string Detail)[]
+        {
+            ("wake", 1, (_, _) => { }, ""),
+            ("move", 2, (actor, _) =>
+            {
+                actor.PIDTau = 0.5f;
+                actor.PIDTarget = new Vector3(130f, 128f, 40f);
+                actor.PIDActive = true;
+            }, F(130f) + " " + F(128f) + " " + F(40f) + " tau " + F(0.5f)),
+            ("cancel", 1, (actor, _) => actor.PIDActive = false, ""),
+            ("hover", 2, (actor, _) => ArmHover(actor, 15f, false), F(15f) + " tau " + F(0.5f) + " repel 0"),
+            ("hover", 2, (actor, _) => ArmHover(actor, 8f, false), F(8f) + " tau " + F(0.5f) + " repel 0"),
+            ("hover", 2, (actor, _) => ArmHover(actor, 30f, true), F(30f) + " tau " + F(0.5f) + " repel 1"),
+            ("hover", 1, (actor, _) => ArmHover(actor, 2f, true), F(2f) + " tau " + F(0.5f) + " repel 1"),
+            ("grab", 2, (actor, _) =>
+            {
+                actor.PIDActive = true;
+                actor.Grabbed = true;
+            }, ""),
+            ("release", 1, (actor, _) => actor.Grabbed = false, ""),
+            ("mode", 2, (_, scene) => SetBasicForces(scene, "SecondLife"), "SecondLife"),
+        };
+        int counted = 0;
+        foreach (var phase in phases)
+            counted += phase.Count;
+        if (counted != Steps)
+            throw new InvalidOperationException("target phases were " + counted.ToString(CultureInfo.InvariantCulture));
+
+        PhysicsActor actor = null;
+        float heartbeat = 0f, damping = 0f, maxSpeed = 0f, scriptGravity = 0f, ground = 0f, water = 0f;
+        float startX = 0f, startY = 0f, startZ = 0f, halfX = 0f, halfY = 0f, halfZ = 0f;
+        float gravityX = 0f, gravityY = 0f, gravityZ = 0f;
+        int collisionSteps = 0;
+        var shots = new List<string>();
+        var scenario = new Scenario
+        {
+            Name = "targets",
+            Description = "One physical box under move, hover, repel, grab and the Second Life spring.",
+            DefaultDuration = _ => (Steps + 1) / 45f,
+            Setup = run =>
+            {
+                object scene = run.PhysicsScene;
+                object gravity = Member(scene, "DefaultGravity");
+                gravityX = Component(gravity, "X");
+                gravityY = Component(gravity, "Y");
+                gravityZ = Component(gravity, "Z");
+                damping = (float)Member(scene, "PrimLinearDamping");
+                maxSpeed = (float)Member(scene, "BodyMaxLinearSpeed");
+                collisionSteps = (int)Member(scene, "CollisionSteps");
+                water = (float)Member(scene, "WaterLevel");
+                heartbeat = (float)run.Dt;
+                float here = TerrainAt(scene, 128f, 128f);
+                float east = TerrainAt(scene, 132f, 128f);
+                float north = TerrainAt(scene, 128f, 132f);
+                if (here != east || here != north)
+                    throw new InvalidOperationException("target ground is not flat");
+                ground = here;
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                actor = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(128f, 128f, 40f), Quaternion.Identity, true, 7101);
+                if (actor == null)
+                    throw new InvalidOperationException("target prim was not created");
+                run.Actor = actor;
+                startX = actor.Position.X;
+                startY = actor.Position.Y;
+                startZ = actor.Position.Z;
+                halfX = actor.Size.X * 0.5f;
+                halfY = actor.Size.Y * 0.5f;
+                halfZ = actor.Size.Z * 0.5f;
+                scriptGravity = (float)Member(actor, "ScriptGravityFactor");
+            },
+            Input = run =>
+            {
+                if (actor == null)
+                    throw new InvalidOperationException("target prim was not created");
+                int done = run.Heartbeats;
+                if (done > 0 && done <= Steps)
+                    shots.Add(FormatShot(actor, done - 1, PhaseName(phases, done - 1)));
+                if (done < Steps)
+                    ApplyPhase(phases, actor, run.PhysicsScene, done);
+            },
+        };
+        var options = new HarnessOptions
+        {
+            RateHz = 45,
+            PhysicsRateHz = 0,
+            Duration = (Steps + 1) / 45f,
+            WarmUpStep = false,
+        };
+        RunResult result = Harness.Run(scenario, options);
+        if (result.PhysicsRateHz != 0)
+            throw new InvalidOperationException("target physics rate was " + result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture));
+        if (shots.Count != Steps)
+            throw new InvalidOperationException("target samples were " + shots.Count.ToString(CultureInfo.InvariantCulture));
+        if (collisionSteps < 1 || collisionSteps > 16)
+            throw new InvalidOperationException("target collision steps were " + collisionSteps.ToString(CultureInfo.InvariantCulture));
+
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel harness\n");
+        text.Append("scenario targets\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPrim.Targets.cs 109-115\n");
+        text.Append("source JoltPrim.Targets.cs 164-170\n");
+        text.Append("source JoltPrim.Targets.cs 264-275\n");
+        text.Append("source JoltPrim.Targets.cs 384-407\n");
+        text.Append("source BasicForcesStepProvider.cs 247-317\n");
+        text.Append("source BasicForcesStepProvider.cs 384-415\n");
+        text.Append("source VehicleSpring.cs 69-81\n");
+        text.Append("heartbeat ").Append(F(heartbeat)).Append('\n');
+        text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("gravity ").Append(F(gravityX)).Append(' ').Append(F(gravityY)).Append(' ').Append(F(gravityZ)).Append('\n');
+        text.Append("linear_damping ").Append(F(damping)).Append('\n');
+        text.Append("max_linear_speed ").Append(F(maxSpeed)).Append('\n');
+        text.Append("script_gravity ").Append(F(scriptGravity)).Append('\n');
+        text.Append("ground ").Append(F(ground)).Append('\n');
+        text.Append("water ").Append(F(water)).Append('\n');
+        text.Append("hover_measure Ground\n");
+        text.Append("start ").Append(F(startX)).Append(' ').Append(F(startY)).Append(' ').Append(F(startZ)).Append('\n');
+        text.Append("half ").Append(F(halfX)).Append(' ').Append(F(halfY)).Append(' ').Append(F(halfZ)).Append('\n');
+        text.Append("terrain not_off_grid\n");
+        text.Append("vehicle not_used\n");
+        text.Append("native stepped\n");
+        text.Append("phases ").Append(phases.Length.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        foreach (var phase in phases)
+        {
+            text.Append("phase ").Append(phase.Name);
+            if (phase.Detail.Length > 0)
+                text.Append(' ').Append(phase.Detail);
+            text.Append(" steps ").Append(phase.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+        text.Append("samples ").Append(shots.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        foreach (string shot in shots)
+            text.Append(shot);
+        return text.ToString();
+    }
+
+    static void ArmHover(PhysicsActor actor, float height, bool repel)
+    {
+        actor.PIDHoverType = PIDHoverType.Ground;
+        actor.PIDHoverRepel = repel;
+        actor.PIDHoverTau = 0.5f;
+        actor.PIDHoverHeight = height;
+        actor.PIDHoverActive = true;
+    }
+
+    static void SetBasicForces(PhysicsScene scene, string name)
+    {
+        object config = Member(scene, "_joltConfig");
+        FieldInfo field = config.GetType().GetField("BasicForcesBehaviour")
+            ?? throw new InvalidOperationException("BasicForcesBehaviour is missing");
+        object value = Enum.Parse(field.FieldType, name);
+        field.SetValue(config, value);
+    }
+
+    static float TerrainAt(object scene, float x, float y)
+    {
+        object value = scene.GetType().GetMethod("TerrainHeightAt", Inst)?.Invoke(scene, new object[] { x, y })
+            ?? throw new InvalidOperationException("TerrainHeightAt is missing");
+        return value is float height ? height : throw new InvalidOperationException("TerrainHeightAt is not a float");
+    }
+
+    static string PhaseName((string Name, int Count, Action<PhysicsActor, PhysicsScene> Apply, string Detail)[] phases, int step)
+    {
+        int cursor = 0;
+        foreach (var phase in phases)
+        {
+            if (step < cursor + phase.Count)
+                return phase.Name;
+            cursor += phase.Count;
+        }
+        throw new InvalidOperationException("target step was " + step.ToString(CultureInfo.InvariantCulture));
+    }
+
+    static void ApplyPhase((string Name, int Count, Action<PhysicsActor, PhysicsScene> Apply, string Detail)[] phases, PhysicsActor actor, PhysicsScene scene, int step)
+    {
+        int cursor = 0;
+        foreach (var phase in phases)
+        {
+            if (step == cursor)
+            {
+                phase.Apply(actor, scene);
+                return;
+            }
+            if (step < cursor + phase.Count)
+                return;
+            cursor += phase.Count;
+        }
+    }
+
+    static string FormatShot(PhysicsActor actor, int index, string phase)
+    {
+        var text = new StringBuilder();
+        text.Append("sample ").Append(index.ToString(CultureInfo.InvariantCulture)).Append(" phase ").Append(phase).Append('\n');
+        text.Append("position ").Append(F(actor.Position.X)).Append(' ').Append(F(actor.Position.Y)).Append(' ').Append(F(actor.Position.Z)).Append('\n');
+        text.Append("velocity ").Append(F(actor.Velocity.X)).Append(' ').Append(F(actor.Velocity.Y)).Append(' ').Append(F(actor.Velocity.Z)).Append('\n');
+        text.Append("gravity ").Append(F(GravityFactorOf(actor))).Append('\n');
+        AppendPlan(text, actor);
+        return text.ToString();
+    }
+
+    static void AppendPlan(StringBuilder text, PhysicsActor actor)
+    {
+        object plan = actor.GetType().GetField("_basicForces", Inst)?.GetValue(actor);
+        if (plan == null)
+        {
+            text.Append("move 0\nhover 0\ngrab 0\ninworldz 1\n");
+            return;
+        }
+        text.Append("move ").Append(Flag(plan, "Move")).Append('\n');
+        text.Append("hover ").Append(Flag(plan, "Hover")).Append('\n');
+        text.Append("grab ").Append(Flag(plan, "Grab")).Append('\n');
+        text.Append("inworldz ").Append(Flag(plan, "InWorldz")).Append('\n');
+    }
+
+    static string Flag(object target, string name) => Member(target, name) is bool value && value ? "1" : "0";
+
+    // The body record's GravityFactor changes only in SetBodyGravityFactor.
+    // A step listener writes the live factor through the body interface and
+    // leaves that record where LetGo or creation last put it (JoltPhysicsBackend.cs
+    // 2782-2792, StepForceProvider.cs 86-90). The trajectory reads the live factor.
+    static float GravityFactorOf(PhysicsActor actor)
+    {
+        object body = Member(actor, "_body");
+        uint handle = (uint)Member(body, "Value");
+        object backend = Member(actor, "_backend");
+        object table = Member(backend, "_bodies");
+        MethodInfo tryGet = table.GetType().GetMethod("TryGet")
+            ?? throw new InvalidOperationException("TryGet is missing");
+        object[] args = { handle, null };
+        if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+            throw new InvalidOperationException("body record is missing");
+        uint native = (uint)Member(args[1], "NativeBodyId");
+        object iface = Member(backend, "_bodyInterface");
+        MethodInfo get = iface.GetType().GetMethod("GetGravityFactor")
+            ?? throw new InvalidOperationException("GetGravityFactor is missing");
+        ParameterInfo parameter = get.GetParameters().FirstOrDefault()
+            ?? throw new InvalidOperationException("GetGravityFactor has no body");
+        Type bodyId = parameter.ParameterType.IsByRef
+            ? parameter.ParameterType.GetElementType()
+            : parameter.ParameterType;
+        object id = Activator.CreateInstance(bodyId, native)
+            ?? throw new InvalidOperationException("body id was not created");
+        object value = get.Invoke(iface, new[] { id })
+            ?? throw new InvalidOperationException("GetGravityFactor returned nothing");
+        return value is float factor ? factor : throw new InvalidOperationException("GetGravityFactor is not a float");
+    }
 
     static string BodyFlagsText()
     {

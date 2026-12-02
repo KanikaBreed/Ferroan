@@ -1,0 +1,165 @@
+format 1
+channel harness
+scenario targets
+baseline det-886e0886-linux-x64
+source JoltPrim.Targets.cs 109-115
+source JoltPrim.Targets.cs 164-170
+source JoltPrim.Targets.cs 264-275
+source JoltPrim.Targets.cs 384-407
+source BasicForcesStepProvider.cs 247-317
+source BasicForcesStepProvider.cs 384-415
+source VehicleSpring.cs 69-81
+heartbeat 3CB60B61
+collision_steps 6
+gravity 00000000 00000000 C11CE80A
+linear_damping 3CA3D70A
+max_linear_speed 43FA0000
+script_gravity 3F800000
+ground 41C80000
+water 41A00000
+hover_measure Ground
+start 43000000 43000000 42200000
+half 3F000000 3F000000 3F000000
+terrain not_off_grid
+vehicle not_used
+native stepped
+phases 10
+phase wake steps 1
+phase move 43020000 43000000 42200000 tau 3F000000 steps 2
+phase cancel steps 1
+phase hover 41700000 tau 3F000000 repel 0 steps 2
+phase hover 41000000 tau 3F000000 repel 0 steps 2
+phase hover 41F00000 tau 3F000000 repel 1 steps 2
+phase hover 40000000 tau 3F000000 repel 1 steps 1
+phase grab steps 2
+phase release steps 1
+phase mode SecondLife steps 2
+samples 16
+sample 0 phase wake
+position 43000000 43000000 421FFD1B
+velocity 00000000 00000000 BE5F1912
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 1 phase move
+position 43001697 43000000 421FFD3B
+velocity 40795E88 00000000 3BB48A03
+gravity 00000000
+move 1
+hover 0
+grab 0
+inworldz 1
+sample 2 phase move
+position 43002C30 43000000 421FFD59
+velocity 406E5D36 00000000 3BACF415
+gravity 00000000
+move 1
+hover 0
+grab 0
+inworldz 1
+sample 3 phase cancel
+position 43004160 43000000 421FFA94
+velocity 406E4218 00000000 BE59B20E
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 4 phase hover
+position 4300568B 43000000 421FF5DE
+velocity 406E26FB 00000000 BE4FFF77
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 1
+sample 5 phase hover
+position 43006BB5 43000000 421FF15E
+velocity 406E0BE3 00000000 BE46BB77
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 1
+sample 6 phase hover
+position 430080DD 43000000 421FE8F3
+velocity 406DF0CD 00000000 BEFCA600
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 1
+sample 7 phase hover
+position 43009601 43000000 421FD9E9
+velocity 406DD5BB 00000000 BF476D6D
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 1
+sample 8 phase hover
+position 4300AB25 43000000 421FE2E6
+velocity 406DBAAB 00000000 3F2B3866
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 1
+sample 9 phase hover
+position 4300C044 43000000 421FFA92
+velocity 406D9F9F 00000000 3FA69A81
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 1
+sample 10 phase hover
+position 4300D562 43000000 4220154A
+velocity 406D8495 00000000 3F8AA46B
+gravity 3F800000
+move 0
+hover 1
+grab 0
+inworldz 1
+sample 11 phase grab
+position 4300E28F 43000000 42201459
+velocity 40117109 00000000 BD25DF9D
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 12 phase grab
+position 4300EF25 43000000 42201373
+velocity 400B06FD 00000000 BD1E9280
+gravity 00000000
+move 1
+hover 0
+grab 1
+inworldz 1
+sample 13 phase release
+position 4300FB2F 43000000 42201298
+velocity 4004E4C1 00000000 BD17964D
+gravity 00000000
+move 1
+hover 1
+grab 0
+inworldz 1
+sample 14 phase mode
+position 430106BC 43000000 422011C5
+velocity 3FFEFB89 00000000 BD116CA4
+gravity 00000000
+move 1
+hover 0
+grab 0
+inworldz 0
+sample 15 phase mode
+position 430111C6 43000000 422010FC
+velocity 3FF3B1F8 00000000 BD0AFC96
+gravity 00000000
+move 1
+hover 0
+grab 0
+inworldz 0

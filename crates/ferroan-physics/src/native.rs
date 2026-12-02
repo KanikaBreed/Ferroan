@@ -59,12 +59,14 @@ use oxijolt_sys::{
     JPH_BodyCreationSettings_SetOverrideMassProperties, JPH_BodyCreationSettings_SetRestitution,
     JPH_BodyCreationSettings_SetUserData, JPH_BodyID, JPH_BodyInterface,
     JPH_BodyInterface_ActivateBody, JPH_BodyInterface_CreateAndAddBody,
-    JPH_BodyInterface_GetAngularVelocity, JPH_BodyInterface_GetLinearVelocity,
-    JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetUserData,
-    JPH_BodyInterface_IsActive, JPH_BodyInterface_RemoveAndDestroyBody,
-    JPH_BodyInterface_SetMotionQuality, JPH_BodyLockInterface_LockRead,
-    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
-    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BodyInterface_GetAngularVelocity, JPH_BodyInterface_GetGravityFactor,
+    JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetPosition,
+    JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
+    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetGravityFactor,
+    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
+    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead,
+    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
+    JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
     JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
@@ -2410,6 +2412,57 @@ impl FlagWorld {
                 active,
             }
         }
+    }
+
+    /// The gravity factor last written on this body. An invalid id is 1.
+    pub(crate) fn gravity_factor(&self, id: u32) -> f32 {
+        if id == INVALID_BODY {
+            return 1.0;
+        }
+        // SAFETY:
+        // Ownership: the read does not take the body.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread.
+        // Bounds: the id is one this system issued.
+        unsafe { JPH_BodyInterface_GetGravityFactor(self.bodies, id) }
+    }
+
+    /// Replaces linear velocity. A non-finite component is refused.
+    pub(crate) fn set_linear_velocity(&mut self, id: u32, velocity: [f32; 3]) -> bool {
+        if id == INVALID_BODY || !velocity.iter().all(|component| component.is_finite()) {
+            return false;
+        }
+        let velocity = JPH_Vec3 {
+            x: velocity[0],
+            y: velocity[1],
+            z: velocity[2],
+        };
+        // SAFETY:
+        // Ownership: the write does not take the body. The vector is a local
+        // and the call copies it.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. Each component is finite.
+        unsafe {
+            JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &velocity);
+        }
+        true
+    }
+
+    /// Replaces the gravity factor. A non-finite value is refused.
+    pub(crate) fn set_gravity_factor(&mut self, id: u32, factor: f32) -> bool {
+        if id == INVALID_BODY || !factor.is_finite() {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the write does not take the body.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. `factor` is finite.
+        unsafe {
+            JPH_BodyInterface_SetGravityFactor(self.bodies, id, factor);
+        }
+        true
     }
 }
 

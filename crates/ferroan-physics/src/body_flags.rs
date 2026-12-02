@@ -402,6 +402,71 @@ impl StepOwner {
         self.bodies.iter().copied().map(Live::view).collect()
     }
 
+    /// Drain pending activation and read the pose before a target heartbeat.
+    pub fn begin_target_step(&mut self) {
+        self.drain_activation();
+        self.read_poses();
+    }
+
+    /// Read the pose back from the backend.
+    pub fn refresh_poses(&mut self) {
+        self.read_poses();
+    }
+
+    /// One solver slice of `dt` seconds, then the pose.
+    pub fn integrate_slice(&mut self, dt: f32) {
+        if let Some(world) = self.world.as_mut() {
+            let _ = world.step(dt, 1);
+        }
+        self.read_poses();
+    }
+
+    /// The gravity factor stored on this body.
+    #[must_use]
+    pub fn gravity_factor(&self, index: usize) -> Option<f32> {
+        let id = self.bodies.get(index)?.id;
+        self.world.as_ref().map(|world| world.gravity_factor(id))
+    }
+
+    /// Replace one body's linear velocity. The index must already be stored.
+    pub fn set_linear_velocity(&mut self, index: usize, velocity: [f32; 3]) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        let wrote = match self.world.as_mut() {
+            Some(world) => world.set_linear_velocity(id, velocity),
+            None => false,
+        };
+        if wrote && let Some(body) = self.bodies.get_mut(index) {
+            body.velocity = velocity;
+        }
+        wrote
+    }
+
+    /// Replace one body's gravity factor.
+    pub fn set_gravity_factor(&mut self, index: usize, factor: f32) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        match self.world.as_mut() {
+            Some(world) => world.set_gravity_factor(id, factor),
+            None => false,
+        }
+    }
+
+    /// Wake one stored body.
+    pub fn activate_stored(&mut self, index: usize) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        if let Some(world) = self.world.as_mut() {
+            world.activate(id);
+            true
+        } else {
+            false
+        }
+    }
+
     fn add_backend(&mut self, placed: &PlacedBody, created: CreatedBody) -> u32 {
         if self.world.is_none() {
             let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
