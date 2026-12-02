@@ -79,7 +79,7 @@ fn main() -> Result<(), Fail> {
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let layout = host_layout(&os, &target_env)?;
     if let HostKind::WindowsMsvc { static_crt } = layout.kind {
-        stamp.push_str(&format!("msvc-cl static_crt={static_crt}\n"));
+        stamp.push_str(&format!("msvc-cxx-api static_crt={static_crt}\n"));
     }
     let libs_ready = fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str())
         && lib_present(&build, layout.vm)
@@ -391,10 +391,19 @@ fn compile_engine(src: &Path, build: &Path, layout: &Layout) -> Result<(), Fail>
         .unwrap_or_else(|_| "1".to_string());
     let mut configure = Command::new("cmake");
     if let HostKind::WindowsMsvc { static_crt } = layout.kind {
-        configure.args(["-DCMAKE_C_COMPILER=cl", "-DCMAKE_CXX_COMPILER=cl"]);
+        // The pinned VM returns a C++ container from lua_collectfreeobjects.
+        // MSVC requires C++ linkage for it. Keep the VM's longjmp error mode.
+        configure.args([
+            "-DCMAKE_C_COMPILER=cl",
+            "-DCMAKE_CXX_COMPILER=cl",
+            "-DLUAU_EXTERN_C=OFF",
+            "-DCMAKE_CXX_FLAGS_INIT=/DLUA_USE_LONGJMP=1",
+        ]);
         if static_crt {
             configure.arg("-DLUAU_STATIC_CRT=ON");
         }
+    } else {
+        configure.arg("-DLUAU_EXTERN_C=ON");
     }
     run(configure
         .arg("-S")
@@ -408,7 +417,6 @@ fn compile_engine(src: &Path, build: &Path, layout: &Layout) -> Result<(), Fail>
         .arg("-DLUAU_BUILD_CLI=OFF")
         .arg("-DLUAU_BUILD_TESTS=OFF")
         .arg("-DLUAU_BUILD_WEB=OFF")
-        .arg("-DLUAU_EXTERN_C=ON")
         .arg("-DLUAU_WERROR=OFF")
         .arg("-DTAILSLIDE_SKIP_GEN=ON")
         .arg("-DTAILSLIDE_BUILD_CLI=OFF"))?;
@@ -578,6 +586,7 @@ fn compile_msvc(
         .arg("/O2")
         .arg(if static_crt { "/MT" } else { "/MD" })
         .arg("/DNDEBUG")
+        .arg("/DFERROAN_SLUA_CPP_LINKAGE")
         .arg("/EHsc")
         .arg("/c")
         .arg(format!("/Fo{}", object.display()))
