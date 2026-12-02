@@ -39,5 +39,8 @@ box shortenedStep handle 16777218 awake 1 px 430006EB py 42FFFCB6 pz 41D00000 vx
 support halved kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3CCCB6F5 qw 3EFFAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3CCCB6F5 body_qw 3EFFAE19
 support halvedStep kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3CCCB6F5 qw 3EFFAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3CCCB6F5 body_qw 3EFFAE19
 box halvedStep handle 16777218 awake 1 px 43000000 py 43000000 pz 41D00000 vx AF5F2390 vy B092B5D0 vz 00000000
+support tilted kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 3E174E6D qy 00000000 qz 00000000 qw 3EF490EF body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 3E174E6D body_qy 00000000 body_qz 00000000 body_qw 3EF490EF
+support tiltedStep kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 3E174E6D qy 00000000 qz 00000000 qw 3EF490EF body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 3E174E6D body_qy 00000000 body_qz 00000000 body_qw 3EF490EF
+box tiltedStep handle 16777218 awake 1 px 43000000 py 42FFF6DD pz 41CFE2C3 vx B6A4F6B8 vy BEA42A8D vz BEB9BD72
 dynamic steps 0 pending 0 qz 3DCCB6F5 qw 3FFFAE19
 dynamic steps 1 pending 0 qz 3DCCB6F5 qw 3FFFAE19

@@ -232,8 +232,7 @@ fn a_half_length_turn_keeps_the_occupied_support_static() {
             floats(line, ["body_px", "body_py", "body_pz"])
         );
         let raw = floats(line, ["body_qx", "body_qy", "body_qz", "body_qw"]);
-        let length = raw.iter().map(|v| v * v).sum::<f32>().sqrt();
-        assert_eq!(view.rotation, raw.map(|v| v / length));
+        assert_eq!(view.rotation, raw, "{phase} native rotation");
     }
     let rider = worker.placed_views().unwrap()[1];
     let line = snapshot("box", "halvedStep");
@@ -246,6 +245,26 @@ fn a_half_length_turn_keeps_the_occupied_support_static() {
     {
         assert!((value - expected).abs() < 1.0e-6);
     }
+}
+
+#[test]
+fn a_half_length_tilt_matches_the_recorded_rider_motion() {
+    let worker = occupied_support();
+    let before = check_support(&worker, "before");
+    check_rider(worker.placed_views().unwrap()[1], "asleep");
+    let (s, c) = 0.3f32.sin_cos();
+    assert!(
+        worker
+            .edit_body(0, BodyEdit::Rotation([s / 2., 0., 0., c / 2.]))
+            .unwrap()
+            .applied
+    );
+    worker.heartbeat(1. / 11.).unwrap();
+    let views = worker.placed_views().unwrap();
+    assert_eq!(views[0].id, before.0);
+    assert_eq!(views[0].motion, BodyMotion::Static);
+    check_rider(views[1], "tiltedStep");
+    assert_eq!(before, check_support(&worker, "tiltedStep"));
 }
 
 #[test]

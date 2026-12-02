@@ -35,11 +35,13 @@ static partial class RecordOracle
     }
 
     static string CapturePose() =>
-        CaptureSupport(1f) + CaptureSupport(2f) + CaptureSupport(0.9f) + CaptureSupport(0.5f) + CaptureZeroStep();
+        CaptureSupport(1f) + CaptureSupport(2f) + CaptureSupport(0.9f) + CaptureSupport(0.5f)
+        + CaptureSupport(0.5f, tilt: true) + CaptureZeroStep();
 
-    static Quaternion ScaledTurn(float scale)
+    static Quaternion ScaledTurn(float scale, bool tilt = false)
     {
-        var q = Quaternion.CreateFromAxisAngle(0f, 0f, 1f, 0.1f);
+        var q = tilt ? Quaternion.CreateFromAxisAngle(1f, 0f, 0f, 0.6f)
+                     : Quaternion.CreateFromAxisAngle(0f, 0f, 1f, 0.1f);
         return new Quaternion(q.X * scale, q.Y * scale, q.Z * scale, q.W * scale);
     }
 
@@ -71,7 +73,7 @@ static partial class RecordOracle
         return text.ToString().ReplaceLineEndings("\n");
     }
 
-    static string CaptureSupport(float scale)
+    static string CaptureSupport(float scale, bool tilt = false)
     {
         var lines = new List<string>();
         float gravityZ = float.NaN;
@@ -152,12 +154,12 @@ static partial class RecordOracle
                     return;
                 if (scale != 1f)
                 {
-                    string phase = scale switch { 2f => "doubled", 0.5f => "halved", _ => "shortened" };
+                    string phase = tilt ? "tilted" : scale switch { 2f => "doubled", 0.5f => "halved", _ => "shortened" };
                     if (run.Heartbeats == PoseAsleep)
                     {
                         if (scale != 0.5f)
                             support.Position += new Vector3(0.2f, 0, 0);
-                        support.Orientation = ScaledTurn(scale);
+                        support.Orientation = ScaledTurn(scale, tilt);
                         SupportLine(phase);
                     }
                     else if (run.Heartbeats == PoseAfter)
