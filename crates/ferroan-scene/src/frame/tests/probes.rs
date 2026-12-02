@@ -87,6 +87,7 @@ fn a_filled_cache_probes_cachable_parts_with_the_revised_crc() {
                 seen.push((local_id, crc, revised));
             }
             ViewerUpdate::Full { .. } => panic!("cachable part was sent in full"),
+            ViewerUpdate::Kill { .. } => panic!("a probe arrival does not kill"),
             ViewerUpdate::Terse(_) => {}
         }
     }
@@ -148,6 +149,7 @@ fn kinds(feed: &ViewerFeed) -> Vec<&'static str> {
         out.push(match update {
             ViewerUpdate::Full { .. } => "full",
             ViewerUpdate::Probe { .. } => "probe",
+            ViewerUpdate::Kill { .. } => "kill",
             ViewerUpdate::Terse(_) => continue,
         });
     }

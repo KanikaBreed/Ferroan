@@ -4716,6 +4716,9 @@ mod tests {
                 ferroan_scene::terse::ViewerUpdate::Probe { .. } => {
                     panic!("the empty-cache bit keeps the arrival on the full update");
                 }
+                ferroan_scene::terse::ViewerUpdate::Kill { .. } => {
+                    panic!("arrival does not kill a stored part");
+                }
             }
         }
         assert_eq!(parts.len(), 2);
@@ -4781,6 +4784,7 @@ mod tests {
                         hover: 0.0,
                     }),
                     teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
                 },
             )
             .unwrap()
@@ -4795,7 +4799,7 @@ mod tests {
             draw_distance: 255.0,
         };
         frame
-            .post_login(viewer, pose)
+            .post_login(viewer, pose, uuid::Uuid::nil())
             .unwrap()
             .wait()
             .await
