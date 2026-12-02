@@ -72,16 +72,20 @@ fn main() -> Result<(), Fail> {
 
     let stamp_path = out.join("slua-stamp");
     let stamp = format!("{PIN}\n{fingerprint}\n{source_tag}\n");
+    let os = env::var("CARGO_CFG_TARGET_OS")
+        .map_err(|_| Fail("CARGO_CFG_TARGET_OS is unset".to_owned()))?;
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let layout = host_layout(&os, &target_env)?;
     let libs_ready = fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str())
-        && lib_present(&build, "libLuau.VM.a")
-        && lib_present(&build, "libLuau.Executor.a");
+        && lib_present(&build, layout.vm)
+        && lib_present(&build, layout.executor);
     if !libs_ready {
         compile_engine(&src, &build)?;
         fs::write(&stamp_path, &stamp)
             .map_err(|error| Fail(format!("could not write stamp: {error}")))?;
     }
-    compile_shim(&manifest, &src, &out)?;
-    link_static(&build, &out)?;
+    compile_shim(&layout, &manifest, &src, &out)?;
+    link_static(&layout, &build, &out)?;
     Ok(())
 }
 
@@ -408,10 +412,121 @@ fn compile_engine(src: &Path, build: &Path) -> Result<(), Fail> {
     Ok(())
 }
 
-fn compile_shim(manifest: &Path, src: &Path, out: &Path) -> Result<(), Fail> {
+const UNIX_ENGINES: &[&str] = &[
+    "libLuau.Executor.a",
+    "libLuau.Compiler.a",
+    "libLuau.VM.a",
+    "libLuau.Bytecode.a",
+    "libLuau.Ast.a",
+    "libLuau.LSLBuiltins.a",
+    "libLuau.Common.a",
+];
+
+const MSVC_ENGINES: &[&str] = &[
+    "Luau.Executor.lib",
+    "Luau.Compiler.lib",
+    "Luau.VM.lib",
+    "Luau.Bytecode.lib",
+    "Luau.Ast.lib",
+    "Luau.LSLBuiltins.lib",
+    "Luau.Common.lib",
+];
+
+const INCLUDES: &[&str] = &[
+    "VM/include",
+    "Common/include",
+    "Bytecode/include",
+    "Executor/include",
+    "Compiler/include",
+    "LSLBuiltins/include",
+];
+
+struct Layout {
+    kind: HostKind,
+    shim: &'static str,
+    combined: &'static str,
+    vm: &'static str,
+    executor: &'static str,
+    engines: &'static [&'static str],
+    suffix: &'static str,
+    system: &'static [&'static str],
+}
+
+enum HostKind {
+    Linux,
+    Macos,
+    WindowsMsvc,
+    WindowsGnu,
+}
+
+fn host_layout(os: &str, target_env: &str) -> Result<Layout, Fail> {
+    match (os, target_env) {
+        ("linux", _) => Ok(Layout {
+            kind: HostKind::Linux,
+            shim: "libferroan_executor.a",
+            combined: "libferroan_slua.a",
+            vm: "libLuau.VM.a",
+            executor: "libLuau.Executor.a",
+            engines: UNIX_ENGINES,
+            suffix: "tailslide.a",
+            system: &["pthread", "rt", "dl", "m", "stdc++"],
+        }),
+        ("macos", _) => Ok(Layout {
+            kind: HostKind::Macos,
+            shim: "libferroan_executor.a",
+            combined: "libferroan_slua.a",
+            vm: "libLuau.VM.a",
+            executor: "libLuau.Executor.a",
+            engines: UNIX_ENGINES,
+            suffix: "tailslide.a",
+            system: &["pthread", "dl", "m", "c++"],
+        }),
+        ("windows", "msvc") => Ok(Layout {
+            kind: HostKind::WindowsMsvc,
+            shim: "ferroan_executor.lib",
+            combined: "ferroan_slua.lib",
+            vm: "Luau.VM.lib",
+            executor: "Luau.Executor.lib",
+            engines: MSVC_ENGINES,
+            suffix: "tailslide.lib",
+            system: &[],
+        }),
+        ("windows", _) => Ok(Layout {
+            kind: HostKind::WindowsGnu,
+            shim: "libferroan_executor.a",
+            combined: "libferroan_slua.a",
+            vm: "libLuau.VM.a",
+            executor: "libLuau.Executor.a",
+            engines: UNIX_ENGINES,
+            suffix: "tailslide.a",
+            system: &["pthread", "dl", "m", "stdc++"],
+        }),
+        (other, env_name) => Err(Fail(format!(
+            "no script-engine link layout for {other}-{env_name}"
+        ))),
+    }
+}
+
+fn compile_shim(layout: &Layout, manifest: &Path, src: &Path, out: &Path) -> Result<(), Fail> {
+    match layout.kind {
+        HostKind::Linux | HostKind::WindowsGnu => {
+            compile_unix(manifest, src, out, "g++", layout.shim)
+        }
+        HostKind::Macos => compile_unix(manifest, src, out, "c++", layout.shim),
+        HostKind::WindowsMsvc => compile_msvc(manifest, src, out, layout.shim),
+    }
+}
+
+fn compile_unix(
+    manifest: &Path,
+    src: &Path,
+    out: &Path,
+    compiler: &str,
+    shim: &str,
+) -> Result<(), Fail> {
     let object = out.join("executor.o");
-    let archive = out.join("libferroan_executor.a");
-    let mut cmd = Command::new("g++");
+    let archive = out.join(shim);
+    let mut cmd = Command::new(compiler);
     cmd.arg("-std=c++17")
         .arg("-O2")
         .arg("-fPIC")
@@ -420,48 +535,103 @@ fn compile_shim(manifest: &Path, src: &Path, out: &Path) -> Result<(), Fail> {
         .arg(manifest.join("src/executor.cpp"))
         .arg("-o")
         .arg(&object);
-    for include in [
-        "VM/include",
-        "Common/include",
-        "Bytecode/include",
-        "Executor/include",
-        "Compiler/include",
-        "LSLBuiltins/include",
-    ] {
+    for include in INCLUDES {
         cmd.arg("-I").arg(src.join(include));
     }
     cmd.arg("-I").arg(manifest.join("src"));
     run(&mut cmd)?;
-    if archive.exists() {
-        fs::remove_file(&archive)
-            .map_err(|error| Fail(format!("could not replace the shim archive: {error}")))?;
+    replace(&archive)?;
+    run(Command::new("ar").arg("crs").arg(&archive).arg(&object))
+}
+
+fn compile_msvc(manifest: &Path, src: &Path, out: &Path, shim: &str) -> Result<(), Fail> {
+    let object = out.join("executor.obj");
+    let archive = out.join(shim);
+    let mut cmd = Command::new("cl");
+    cmd.arg("/nologo")
+        .arg("/std:c++17")
+        .arg("/O2")
+        .arg("/DNDEBUG")
+        .arg("/EHsc")
+        .arg("/c")
+        .arg(format!("/Fo:{}", object.display()))
+        .arg(manifest.join("src/executor.cpp"));
+    for include in INCLUDES {
+        cmd.arg(format!("/I{}", src.join(include).display()));
     }
-    run(Command::new("ar").arg("crs").arg(&archive).arg(&object))?;
+    cmd.arg(format!("/I{}", manifest.join("src").display()));
+    run(&mut cmd)?;
+    replace(&archive)?;
+    run(Command::new("lib")
+        .arg("/nologo")
+        .arg(format!("/OUT:{}", archive.display()))
+        .arg(&object))
+}
+
+fn link_static(layout: &Layout, build: &Path, out: &Path) -> Result<(), Fail> {
+    let mut libs = Vec::new();
+    libs.push(out.join(layout.shim));
+    for name in layout.engines {
+        libs.push(find_named(build, name)?);
+    }
+    libs.push(find_suffix(build, layout.suffix)?);
+    let combined = out.join(layout.combined);
+    combine_archives(layout, out, &combined, &libs)?;
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=ferroan_slua");
+    for name in layout.system {
+        println!("cargo:rustc-link-lib={name}");
+    }
     Ok(())
 }
 
-fn link_static(build: &Path, out: &Path) -> Result<(), Fail> {
-    let mut libs = Vec::new();
-    libs.push(out.join("libferroan_executor.a"));
-    for name in [
-        "libLuau.Executor.a",
-        "libLuau.Compiler.a",
-        "libLuau.VM.a",
-        "libLuau.Bytecode.a",
-        "libLuau.Ast.a",
-        "libLuau.LSLBuiltins.a",
-        "libLuau.Common.a",
-    ] {
-        libs.push(find_named(build, name)?);
+fn combine_archives(
+    layout: &Layout,
+    out: &Path,
+    combined: &Path,
+    libs: &[PathBuf],
+) -> Result<(), Fail> {
+    replace(combined)?;
+    match layout.kind {
+        HostKind::Linux | HostKind::WindowsGnu => {
+            let mut script = String::from("CREATE libferroan_slua.a\n");
+            for lib in libs {
+                script.push_str("ADDLIB ");
+                script.push_str(&lib.display().to_string());
+                script.push('\n');
+            }
+            script.push_str("SAVE\nEND\n");
+            let path = out.join("ferroan_slua.mri");
+            fs::write(&path, script)
+                .map_err(|error| Fail(format!("could not write the archive script: {error}")))?;
+            let file = fs::File::open(&path)
+                .map_err(|error| Fail(format!("could not read the archive script: {error}")))?;
+            run(Command::new("ar").arg("-M").current_dir(out).stdin(file))
+        }
+        HostKind::Macos => {
+            let mut cmd = Command::new("libtool");
+            cmd.arg("-static").arg("-o").arg(combined);
+            for lib in libs {
+                cmd.arg(lib);
+            }
+            run(&mut cmd)
+        }
+        HostKind::WindowsMsvc => {
+            let mut cmd = Command::new("lib");
+            cmd.arg("/nologo")
+                .arg(format!("/OUT:{}", combined.display()));
+            for lib in libs {
+                cmd.arg(lib);
+            }
+            run(&mut cmd)
+        }
     }
-    libs.push(find_suffix(build, "tailslide.a")?);
-    println!("cargo:rustc-link-arg=-Wl,--start-group");
-    for lib in &libs {
-        println!("cargo:rustc-link-arg={}", lib.display());
-    }
-    println!("cargo:rustc-link-arg=-Wl,--end-group");
-    for flag in ["-lpthread", "-lrt", "-ldl", "-lm", "-lstdc++"] {
-        println!("cargo:rustc-link-arg={flag}");
+}
+
+fn replace(path: &Path) -> Result<(), Fail> {
+    if path.exists() {
+        fs::remove_file(path)
+            .map_err(|error| Fail(format!("could not replace {}: {error}", path.display())))?;
     }
     Ok(())
 }
