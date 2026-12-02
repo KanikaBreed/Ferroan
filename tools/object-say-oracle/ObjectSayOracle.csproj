@@ -12,9 +12,23 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <!-- One root for the build and the revision check. FERROAN_REF wins when
+         FerroanRef was not passed as a property. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <Target Name="RejectSplitReferenceRoot" BeforeTargets="Restore;Build">
+    <Error Condition="'$(FERROAN_REF)' != '' AND '$(FerroanRef)' != '$(FERROAN_REF)'" Text="FerroanRef ($(FerroanRef)) is not FERROAN_REF ($(FERROAN_REF))" />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="nini-core" Version="0.9.2.16" />

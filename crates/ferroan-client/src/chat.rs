@@ -631,13 +631,6 @@ mod tests {
     #[tokio::test]
     async fn an_object_say_reaches_the_near_viewer_as_the_pin_packet() {
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
-        let worker = ferroan_scripting::ScriptThread::start().unwrap();
-        let (said, ran_on) = worker.run_script(lsl, true).unwrap();
-        assert_eq!(ran_on, worker.id());
-        assert_ne!(ran_on, std::thread::current().id());
-        assert_eq!(said.channel, 0);
-        assert_eq!(said.message, b"Script running");
-        let message = std::str::from_utf8(&said.message).unwrap();
         let source = Uuid::from_u128(0x1111);
         let owner = Uuid::from_u128(0x2222);
         let prim_at = [12.5_f32, 40.0, 23.0];
@@ -666,24 +659,39 @@ mod tests {
         let seated = crate::circuit::SeatedSend::prepare(&hub, near_id, "Near");
         let places = HashMap::from([(near_id, near_at), (far_id, far_at)]);
         let audience = hub.audience();
-        let packet = deliver_script_say(&frame, &audience, &places, source, said.channel, message)
-            .unwrap()
+        let worker = ferroan_scripting::ScriptThread::start().unwrap();
+        let script_thread = worker.id();
+        let (delivered_tx, delivered_rx) = std::sync::mpsc::channel();
+        let (said, ran_on) = worker
+            .run_script_with(lsl, true, move |said| {
+                let here = std::thread::current().id();
+                let message = std::str::from_utf8(&said.message).unwrap_or("");
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
+                let skipped = deliver_script_say(
+                    &frame,
+                    &audience,
+                    &places,
+                    source,
+                    said.channel.saturating_add(1),
+                    message,
+                );
+                let _ = delivered_tx.send((here, packet, skipped));
+            })
             .unwrap();
+        assert_eq!(ran_on, script_thread);
+        assert_ne!(ran_on, std::thread::current().id());
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
+        let (delivered_on, packet, skipped) = delivered_rx.recv().unwrap();
+        assert_eq!(delivered_on, script_thread);
+        let packet = packet.unwrap().unwrap();
         assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
         assert_ne!(packet.chat_data.position, Vec3::from_array(near_at));
         assert_eq!(packet.chat_data.source_id, source);
         assert_eq!(packet.chat_data.owner_id, owner);
         assert_eq!(packet.chat_data.source_type, 2);
-        let skipped = deliver_script_say(
-            &frame,
-            &audience,
-            &places,
-            source,
-            said.channel.saturating_add(1),
-            message,
-        )
-        .unwrap();
-        assert!(skipped.is_none());
+        assert!(skipped.unwrap().is_none());
         assert!(take(&mut far.rx).is_empty());
         let raw = seated.datagram().await;
         let expected = include_bytes!("../../../fixtures/object-say/packet.bin");

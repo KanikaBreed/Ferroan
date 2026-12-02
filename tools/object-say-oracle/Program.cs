@@ -30,7 +30,20 @@ if (args.Length != 1)
     return 1;
 }
 
-string root = Environment.GetEnvironmentVariable("FERROAN_REF");
+string built = Assembly.GetExecutingAssembly()
+    .GetCustomAttributes<AssemblyMetadataAttribute>()
+    .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+string fromEnv = Environment.GetEnvironmentVariable("FERROAN_REF");
+if (!string.IsNullOrEmpty(fromEnv) && built != fromEnv)
+{
+    Console.Error.WriteLine("reference root mismatch");
+    return 1;
+}
+string root = built;
+if (string.IsNullOrEmpty(root))
+{
+    root = fromEnv;
+}
 if (string.IsNullOrEmpty(root))
 {
     string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
