@@ -28,8 +28,21 @@
 //   Source/OpenSim.Framework/OutboundUrlFilter.cs
 //   Source/OpenSim.Region.Framework/Interfaces/IHttpRequests.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
-// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// and
+//   src/libraries/Common/src/System/Net/IPv4AddressHelper.Common.cs
+//   (ParseNonCanonical)
+//   dotnet/runtime v10.0.14
+//
+// Copyright (c) .NET Foundation and Contributors
+//
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+//
+// The IPv4 parser remains available under the MIT license. The Tranquillity
+// port remains available under BSD-3-Clause. Both form part of Ferroan's
+// GPL-3.0-or-later work.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: BSD-3-Clause AND MIT
 
 //! Outbound script HTTP: the request module and the URL filter.
 //!
