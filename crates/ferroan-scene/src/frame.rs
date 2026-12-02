@@ -45,9 +45,9 @@
 //! HTTP stays off this thread.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,11 +63,14 @@ use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::culling::CullSettings;
+use crate::entity_queue::FULL_UPDATE;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
+use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
+use crate::rez::{self, RezRequest, clean_string};
 use crate::stored_scene::StoredScene;
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -583,6 +586,12 @@ enum Request {
         settings: CullSettings,
         reply: oneshot::Sender<()>,
     },
+    /// `RegionSettings.WaterHeight` for later rez placement. A missing row
+    /// leaves [`rez::DEFAULT_WATER_HEIGHT`].
+    WaterHeight {
+        height: f32,
+        reply: oneshot::Sender<()>,
+    },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
@@ -595,6 +604,17 @@ enum Request {
     },
     Wake,
     Stop,
+    /// Tests hold the rez follow-up so a drain can see the first block alone.
+    #[cfg(test)]
+    HoldRezFollow {
+        hold: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// Tests schedule every owed rez follow-up now, and release the hold.
+    #[cfg(test)]
+    ScheduleRezFollow {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// Posts with no answer. These share the bounded inbound queue.
@@ -642,6 +662,26 @@ enum Inbound {
         agent: Uuid,
         rights: DeleteRights,
     },
+    /// `ObjectAdd`. The frame places the prim and offers a full update.
+    /// The next frame schedules one later full update for every viewer.
+    ObjectAdd {
+        agent: Uuid,
+        request: RezRequest,
+    },
+    /// `ObjectName`. A later properties reply carries the text.
+    ObjectName {
+        agent: Uuid,
+        edits: Vec<(u32, String)>,
+    },
+    /// `ObjectDescription`. A later properties reply carries the text.
+    ObjectDescription {
+        agent: Uuid,
+        edits: Vec<(u32, String)>,
+    },
+    /// `ObjectDeselect`. A still prim sends no terse update.
+    ObjectDeselect {
+        local_ids: Vec<u32>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -686,11 +726,8 @@ struct Scene {
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     parcel_out: Option<ParcelSender>,
     parcel_region: crate::parcels::ParcelRegion,
-    /// Groups admitted at startup. The prim tally reads this set.
+    /// Groups admitted at startup. The prim tally reads this set and the rezzed prims.
     groups: Arc<Vec<ObjectGroup>>,
-    /// Prim counts for the admitted groups. Filled on the first element.
-    /// The set does not change after startup.
-    admitted_counts: Option<HashMap<Uuid, crate::parcels::PrimCounts>>,
     /// `LandObject.m_lastSeqId` for each local id, shared by every client.
     parcel_seq: HashMap<i32, i32>,
     objects: Arc<StoredScene>,
@@ -698,6 +735,15 @@ struct Scene {
     fly_slow: bool,
     /// `[InterestManagement]`. Off unless the ini turns culling on.
     interest: CullSettings,
+    /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
+    water_height: f32,
+    /// Rezzed prims whose one follow-up is not yet offered. The instant is
+    /// the earliest frame that may send it, so the rez's own tick does not
+    /// merge it into the block still waiting.
+    rez_follow: Mutex<Vec<(u32, Instant)>>,
+    /// While set, only an explicit schedule sends the follow-up.
+    #[cfg(test)]
+    rez_follow_hold: bool,
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -811,11 +857,14 @@ impl TerrainFrame {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             groups: Arc::clone(&objects.groups),
-            admitted_counts: None,
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
             interest,
+            water_height: rez::DEFAULT_WATER_HEIGHT,
+            rez_follow: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            rez_follow_hold: false,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -934,6 +983,15 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `GetNewRezLocation` reads `RegionInfo.RegionSettings.WaterHeight`.
+    /// The region calls this when a settings row was loaded. A missing row
+    /// leaves the 20 m default.
+    pub fn set_water_height(&self, height: f32) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WaterHeight { height, reply })?;
+        Ok(answer)
+    }
+
     /// Install the region values `SendLandProperties` reads. The region calls
     /// this after settings and the estate are loaded, before logins.
     pub fn set_parcel_region(
@@ -1007,7 +1065,7 @@ impl TerrainFrame {
         })
     }
 
-    /// `ObjectSelect`. Selection state stays with a later row.
+    /// `ObjectSelect`. The part is marked selected when the viewer may change it.
     pub fn object_select(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectSelect { agent, local_ids })
     }
@@ -1021,6 +1079,49 @@ impl TerrainFrame {
     /// friend grants. A missing viewer keeps the empty default.
     pub fn set_delete_rights(&self, agent: Uuid, rights: DeleteRights) -> Result<(), TerrainError> {
         self.push(Inbound::DeleteRights { agent, rights })
+    }
+
+    /// `ObjectAdd`. A denied rez sends `You cannot create objects here.`
+    /// One inbound slot, no answer.
+    pub fn object_add(&self, agent: Uuid, request: RezRequest) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectAdd { agent, request })
+    }
+
+    /// `ObjectName`. One inbound slot, no answer.
+    pub fn object_name(&self, agent: Uuid, edits: Vec<(u32, String)>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectName { agent, edits })
+    }
+
+    /// `ObjectDescription`. One inbound slot, no answer.
+    pub fn object_description(
+        &self,
+        agent: Uuid,
+        edits: Vec<(u32, String)>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDescription { agent, edits })
+    }
+
+    /// `ObjectDeselect`. One inbound slot, no answer.
+    pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectDeselect { local_ids })
+    }
+
+    /// Keep the rez follow-up off the next frames until
+    /// [`Self::schedule_rez_follow_ups`].
+    #[cfg(test)]
+    pub(crate) fn hold_rez_follow_ups(&self, hold: bool) -> Result<(), TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::HoldRezFollow { hold, reply })?;
+        answer.blocking_wait()
+    }
+
+    /// Offer every owed rez follow-up now, including one whose frame has not
+    /// come, and let later frames schedule again.
+    #[cfg(test)]
+    pub(crate) fn schedule_rez_follow_ups(&self) -> Result<(), TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScheduleRezFollow { reply })?;
+        answer.blocking_wait()
     }
 
     pub fn has_map(&self) -> bool {
@@ -1311,6 +1412,10 @@ impl Drop for TerrainFrame {
     }
 }
 
+fn no_friend_grant(_: Uuid, _: Uuid) -> bool {
+    false
+}
+
 fn push_inbound(tx: &SyncSender<Inbound>, post: Inbound) -> Result<(), TerrainError> {
     match tx.try_send(post) {
         Ok(()) => Ok(()),
@@ -1394,6 +1499,10 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 viewer.link.rights = rights;
             }
         }
+        Inbound::ObjectAdd { agent, request } => scene.add_prim(agent, &request),
+        Inbound::ObjectName { agent, edits } => scene.rename_parts(agent, &edits),
+        Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
+        Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
     }
 }
 
@@ -1739,6 +1848,10 @@ fn answer(
             scene.interest = settings;
             let _ = reply.send(());
         }
+        Request::WaterHeight { height, reply } => {
+            scene.water_height = height;
+            let _ = reply.send(());
+        }
         Request::ParcelProperties {
             agent,
             query,
@@ -1749,6 +1862,17 @@ fn answer(
         }
         Request::Wake => {}
         Request::Stop => return false,
+        #[cfg(test)]
+        Request::HoldRezFollow { hold, reply } => {
+            scene.rez_follow_hold = hold;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ScheduleRezFollow { reply } => {
+            scene.rez_follow_hold = false;
+            scene.schedule_rez_follow_ups(true);
+            let _ = reply.send(());
+        }
     }
     true
 }
@@ -2388,6 +2512,7 @@ fn run(
 /// One frame: step every avatar, run `ScenePresence.Update` on each, count
 /// the frame, and send the minimap dots on every 50th. Returns the count.
 fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
+    scene.schedule_rez_follow_ups(false);
     step_avatars(&mut scene.presences, map);
     consider_children(scene, scene_now_ms());
     // The delayed stop's `AddNewMovement` can change the movement state.
@@ -2641,20 +2766,32 @@ impl Scene {
         self.emit_parcel(agent, &element);
     }
 
-    /// The element for one parcel: installed region values and the tally of
-    /// admitted groups. The tally is computed once; the admitted set does not
-    /// change.
+    /// The element for one parcel. The tally includes rezzed prims and the
+    /// current selection, so a later request sees a rez or a select.
     fn parcel_element(&mut self, local_id: i32, parcel_id: Uuid) -> Option<Vec<u8>> {
         let parcels = Arc::clone(self.parcels.as_ref()?);
-        if self.admitted_counts.is_none() {
-            self.admitted_counts = Some(crate::parcels::prim_counts(&parcels, &self.groups));
-        }
-        let prims = self
-            .admitted_counts
-            .as_ref()
-            .and_then(|counts| counts.get(&parcel_id).copied())
-            .unwrap_or_default();
+        let counts = self.prim_tally();
+        let prims = counts.get(&parcel_id).copied().unwrap_or_default();
         parcels.parcel_properties(local_id, &self.parcel_region.element(prims))
+    }
+
+    fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
+        let Some(parcels) = &self.parcels else {
+            return HashMap::new();
+        };
+        let (selected, live) = self.objects.count_inputs();
+        let live: Vec<crate::parcels::LivePrim> = live
+            .into_iter()
+            .map(|prim| crate::parcels::LivePrim {
+                position: prim.position,
+                owner: prim.owner,
+                group: prim.group,
+                parts: 1,
+                temporary: prim.temporary,
+                selected: prim.selected,
+            })
+            .collect();
+        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live)
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -2673,7 +2810,8 @@ impl Scene {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i32;
-        let elements = parcels.properties_request(agent, query, now, &mut self.parcel_seq);
+        let counts = self.prim_tally();
+        let elements = parcels.properties_with(agent, query, now, &mut self.parcel_seq, &counts);
         for element in &elements {
             self.emit_parcel(agent, element);
         }
@@ -2908,16 +3046,326 @@ impl Scene {
 
     /// `SelectPrim` sends the property reply. A non-owner select also sends a
     /// full update before the properties (`Scene.PacketHandlers.cs` 210–211).
-    /// That full update is Q68 (P2.8a).
+    /// That full update is Q68 (P2.8a). A foreign owner gets that update.
+    /// The next `ParcelProperties` recounts the selection.
     fn enqueue_selected(&self, agent: &Uuid, local_ids: &[u32]) {
-        let Some(viewer) = self.viewers.get(agent) else {
-            return;
-        };
         for &local_id in local_ids {
-            if self.objects.get(local_id).is_some() {
-                viewer.link.feed.enqueue_object(local_id);
+            if !self.objects.contains(local_id) {
+                continue;
+            }
+            let foreign = self
+                .objects
+                .describe(local_id)
+                .is_some_and(|facts| facts.owner_id != *agent);
+            if self.may_select(*agent, local_id) {
+                self.objects.set_selected(local_id, true);
+            }
+            let priority = if foreign {
+                self.offer_priority(*agent, local_id)
+            } else {
+                None
+            };
+            let Some(viewer) = self.viewers.get(agent) else {
+                return;
+            };
+            // Queue the full update before properties. A drain between the two
+            // calls would otherwise emit ObjectProperties first (`SelectPrim`
+            // sends `SendFullUpdate` and then `SendPropertiesToClient`).
+            if let Some(priority) = priority {
+                viewer.link.feed.offer_full(priority, local_id);
+            }
+            viewer.link.feed.enqueue_object(local_id);
+        }
+    }
+
+    /// `DeselectPrim`. A nonzero angular velocity would schedule prim terse.
+    /// That update is a later row, so this only clears the selection.
+    fn deselect_prims(&self, local_ids: &[u32]) {
+        for &local_id in local_ids {
+            self.objects.set_selected(local_id, false);
+        }
+    }
+
+    /// `PrimName` after `Util.CleanString`. The next properties reply shows it.
+    fn rename_parts(&self, agent: Uuid, edits: &[(u32, String)]) {
+        for (local_id, name) in edits {
+            if self.allows_edit(agent, *local_id) {
+                self.objects
+                    .set_text(*local_id, Some(clean_string(name)), None);
             }
         }
+    }
+
+    /// `PrimDescription` after `Util.CleanString`.
+    fn describe_parts(&self, agent: Uuid, edits: &[(u32, String)]) {
+        for (local_id, text) in edits {
+            if self.allows_edit(agent, *local_id) {
+                self.objects
+                    .set_text(*local_id, None, Some(clean_string(text)));
+            }
+        }
+    }
+
+    /// `AddNewPrim` when `CanRezObject` allows it. A parcel denial and a rez
+    /// past `region.objects` both send the alert. The cap is also reported.
+    /// The scale is clamped before the block is built.
+    fn add_prim(&self, agent: Uuid, request: &RezRequest) {
+        let target_set = !request.ray_target.is_nil();
+        let known = if target_set {
+            self.objects.trace_of(request.ray_target)
+        } else {
+            None
+        };
+        let delta = [
+            request.ray_end[0] - request.ray_start[0],
+            request.ray_end[1] - request.ray_start[1],
+            request.ray_end[2] - request.ray_start[2],
+        ];
+        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        let traces = if target_set
+            && known.is_none()
+            && request.ray_end_is_intersection != 1
+            && dist_sq != 0.0
+        {
+            self.objects.trace_parts()
+        } else {
+            Vec::new()
+        };
+        let position = rez::rez_position(rez::Placement {
+            ray_start: request.ray_start,
+            ray_end: request.ray_end,
+            ray_end_is_intersection: request.ray_end_is_intersection,
+            target_set,
+            known: known.as_ref(),
+            scene: &traces,
+            water_height: self.water_height,
+        });
+        if !self.can_rez_at(agent, position) {
+            self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
+            return;
+        }
+        if !self.objects.room_for_rez() {
+            self.send(&agent, AvatarPacket::Alert(rez::DENIED_REZ.to_owned()));
+            return;
+        }
+        let local_id = self.local_ids.allocate();
+        let mut built = rez::build(request, agent, local_id, position);
+        // AddNewSceneObject clamps every part when ClampPrimSize is set,
+        // including a tree after AdaptTree. ApplyPhysics skips actor
+        // ClampScale for the phantom flag this path sets.
+        let requested = built.part.shape.scale;
+        self.objects.clamp_new_part(&mut built.part);
+        if built.part.shape.scale != requested {
+            let linkset = LinksetPermissions::from_parts(&built.part, &[]);
+            built.update =
+                StoredPrimUpdate::from_rez(&built.part, &linkset, local_id, built.selected);
+        }
+        let id = built.part.uuid;
+        let placed = built.position;
+        self.objects
+            .insert_runtime(built.part, built.update, FULL_UPDATE, built.selected);
+        self.offer_new_prim(id, local_id, placed);
+    }
+
+    fn offer_new_prim(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
+        self.rez_follow
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((local_id, Instant::now() + frame_wait()));
+        self.offer_prim_full(id, local_id, position);
+    }
+
+    /// One full update of a rezzed prim for every open viewer.
+    fn offer_prim_full(&self, id: Uuid, local_id: u32, position: [f32; 3]) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let feed = {
+                let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                    continue;
+                };
+                Arc::clone(&viewer.link.feed)
+            };
+            let looker = PriorityViewer {
+                agent_id: viewer_agent,
+                position: self
+                    .presences
+                    .get(&viewer_agent)
+                    .map(|avatar| avatar.pose.position),
+                sitting_on: None,
+            };
+            let entity = PriorityEntity::Prim {
+                id,
+                linkset: id,
+                position,
+                attachment: false,
+                physical: false,
+            };
+            feed.offer_full(best_avatar_responsiveness(&looker, &entity), local_id);
+        }
+    }
+
+    /// `ScheduleFullUpdate` once for the scene. A viewer that has not taken
+    /// the first block gets the flags merged into it. A viewer that already
+    /// took it gets a second block on the next pass.
+    fn schedule_rez_follow_ups(&self, force: bool) {
+        #[cfg(test)]
+        if self.rez_follow_hold && !force {
+            return;
+        }
+        let now = Instant::now();
+        let due: Vec<u32> = {
+            let mut pending = self
+                .rez_follow
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut due = Vec::new();
+            pending.retain(|(local_id, at)| {
+                if force || *at <= now {
+                    due.push(*local_id);
+                    false
+                } else {
+                    true
+                }
+            });
+            due
+        };
+        for local_id in due {
+            let Some((part, root)) = self.objects.parts_of(local_id) else {
+                continue;
+            };
+            self.offer_prim_full(part.uuid, local_id, root.group_position);
+        }
+    }
+
+    fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
+        let groups = self.login_groups(agent);
+        let actor = ActionPermissions {
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence: self.presence_state(agent),
+            administrator: self.is_administrator(agent),
+            bypass_value: true,
+            service_group_powers: &|group| groups.get(&group).copied(),
+            friend_grant: &no_friend_grant,
+        };
+        let Some(parcels) = &self.parcels else {
+            return false;
+        };
+        actor.can_rez(parcels.at_metres(position[0], position[1]))
+    }
+
+    fn allows_edit(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let administrator = self.is_administrator(agent);
+        self.with_target(local_id, |target| {
+            let membership = groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers));
+            let actor = ActionPermissions {
+                agent,
+                is_god: false,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator,
+                bypass_value: true,
+                service_group_powers: &|group| groups.get(&group).copied(),
+                friend_grant: &no_friend_grant,
+            };
+            actor.allows(ObjectAction::Edit, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    fn may_select(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let administrator = self.is_administrator(agent);
+        self.with_target(local_id, |target| {
+            let membership = groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers));
+            let actor = ActionPermissions {
+                agent,
+                is_god: false,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator,
+                bypass_value: true,
+                service_group_powers: &|group| groups.get(&group).copied(),
+                friend_grant: &no_friend_grant,
+            };
+            actor.can_select(Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// Login membership map. `CanRezObject` answers `IsGroupMember` from it,
+    /// and edit and select use the object's group the way `CanDeleteObject` does.
+    fn login_groups(&self, agent: Uuid) -> HashMap<Uuid, u64> {
+        self.viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.rights.groups.clone())
+            .unwrap_or_default()
+    }
+
+    fn presence_state(&self, agent: Uuid) -> PresenceState {
+        if self.presences.contains_key(&agent) {
+            PresenceState::Active
+        } else {
+            PresenceState::Missing
+        }
+    }
+
+    fn is_administrator(&self, agent: Uuid) -> bool {
+        self.parcels
+            .as_ref()
+            .is_some_and(|parcels| parcels.is_administrator(agent))
+    }
+
+    fn offer_priority(&self, viewer: Uuid, local_id: u32) -> Option<u8> {
+        let (part, root) = self.objects.parts_of(local_id)?;
+        let looker = PriorityViewer {
+            agent_id: viewer,
+            position: self
+                .presences
+                .get(&viewer)
+                .map(|avatar| avatar.pose.position),
+            sitting_on: None,
+        };
+        let entity = PriorityEntity::Prim {
+            id: part.uuid,
+            linkset: root.uuid,
+            position: root.group_position,
+            // `Prioritizer` reads `IsAttachment`, which ObjectAdd does not set.
+            attachment: false,
+            physical: false,
+        };
+        Some(best_avatar_responsiveness(&looker, &entity))
+    }
+
+    fn with_target<T>(
+        &self,
+        local_id: u32,
+        body: impl FnOnce(&ActionTarget<'_>) -> T,
+    ) -> Option<T> {
+        let (part, root, children) = self.objects.link_children(local_id)?;
+        let masks = LinksetPermissions::from_parts(&root, &children);
+        let target = ActionTarget {
+            root: &root,
+            part: &part,
+            masks,
+            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
+            attachment: false,
+            deleted: false,
+        };
+        Some(body(&target))
     }
 
     /// `DeRezObjects` Delete: `CanDeleteObject`, the root, and not an attachment.
@@ -3196,11 +3644,13 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             groups: Arc::clone(&objects.groups),
-            admitted_counts: None,
             parcel_seq: HashMap::new(),
             objects,
             fly_slow: false,
             interest,
+            water_height: rez::DEFAULT_WATER_HEIGHT,
+            rez_follow: Mutex::new(Vec::new()),
+            rez_follow_hold: false,
         }
     }
 
@@ -3986,7 +4436,7 @@ mod tests {
                 AvatarPacket::Animations { agent, .. } => Some(('M', agent.as_u128())),
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
                 // The frame thread's clock decides when a minimap list falls.
-                AvatarPacket::Coarse(_) => None,
+                AvatarPacket::Coarse(_) | AvatarPacket::Alert(_) => None,
             })
             .collect()
     }
@@ -4255,7 +4705,6 @@ mod tests {
             parcel_out: None,
             parcel_region: crate::parcels::ParcelRegion::default(),
             groups: Arc::default(),
-            admitted_counts: None,
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
@@ -4267,6 +4716,9 @@ mod tests {
                 region_y: 256,
                 viewer_cache: true,
             },
+            water_height: rez::DEFAULT_WATER_HEIGHT,
+            rez_follow: Mutex::new(Vec::new()),
+            rez_follow_hold: false,
         }
     }
 
@@ -6734,5 +7186,720 @@ mod tests {
         assert_eq!(notice.position[0], 20.0);
         assert_eq!(notice.position[1], 30.0);
         assert!(notice.position[2].is_finite());
+    }
+
+    fn full_flags(feed: &ViewerFeed, agent: Uuid) -> Vec<u32> {
+        use crate::terse::ViewerUpdate;
+        let mut flags = Vec::new();
+        feed.drain_pass(
+            false,
+            &mut flags,
+            |_: &Vec<u32>| true,
+            |flags, update| {
+                if let ViewerUpdate::Full { update, .. } = update
+                    && let Ok(stored) = update.as_ref()
+                {
+                    flags.push(stored.block_for(agent).update_flags);
+                }
+            },
+        );
+        flags
+    }
+
+    fn wait_until(frame: &TerrainFrame, ready: impl Fn(&TerrainFrame) -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !ready(frame) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the frame did not apply the post"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Rez, select and rename at the frame: the denied parcel, the foreign
+    /// select, the follow-up pass, the scale clamp and the cache clock.
+    #[test]
+    fn a_rez_follows_permissions_scale_and_the_later_full_update() {
+        use crate::objects::MAX_REGION_OBJECTS;
+        use crate::rez::CREATE_SELECTED;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(70);
+        let stranger = Uuid::from_u128(71);
+        // Estate flags without CreateObjects. The owner can still rez.
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(7);
+        root.owner_id = owner;
+        root.name = "Stored".into();
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let now = crate::viewer_cache::utc_ticks();
+        assert!(frame.objects.viewer_cachable(stored_id, now));
+        // Login already queued the admitted part. Drain it before the rez.
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+        // The stored clock is still zero. Selection has to reach the cachable test.
+        frame.object_select(owner, vec![stored_id]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_selected_for_test(stored_id)
+        });
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
+        frame.object_deselect(vec![stored_id]).unwrap();
+        wait_until(&frame, |frame| {
+            !frame.objects.group_selected_for_test(stored_id)
+        });
+        assert!(
+            frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
+
+        frame.objects.set_object_cap(0);
+        let before = crate::parcels::limit_hits("region.objects", "refuse");
+        frame
+            .object_add(owner, rez::tests_request(300.0, CREATE_SELECTED))
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert!(crate::parcels::limit_hits("region.objects", "refuse") > before);
+        assert_eq!(alert_texts(&owner_feed), [rez::DENIED_REZ.to_owned()]);
+        frame.objects.set_object_cap(MAX_REGION_OBJECTS);
+
+        frame
+            .object_add(stranger, rez::tests_request(0.5, CREATE_SELECTED))
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert_eq!(alert_texts(&stranger_feed), [rez::DENIED_REZ.to_owned()]);
+
+        frame.hold_rez_follow_ups(true).unwrap();
+        frame
+            .object_add(owner, rez::tests_request(300.0, CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let scale = frame.objects.view(local_id).unwrap().part.shape.scale;
+        assert_eq!(scale, [256.0, 256.0, 256.0]);
+        assert!(frame.objects.group_selected_for_test(local_id));
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+        );
+
+        let owner_first = full_flags(&owner_feed, owner);
+        let stranger_first = full_flags(&stranger_feed, stranger);
+        assert_eq!(owner_first.len(), 1);
+        assert_ne!(owner_first[0] & CREATE_SELECTED, 0);
+        assert_eq!(stranger_first.len(), 1);
+        assert_eq!(stranger_first[0] & CREATE_SELECTED, 0);
+        frame.schedule_rez_follow_ups().unwrap();
+        let owner_second = full_flags(&owner_feed, owner);
+        let stranger_second = full_flags(&stranger_feed, stranger);
+        assert_eq!(owner_second.len(), 1);
+        assert_eq!(owner_second[0] & CREATE_SELECTED, 0);
+        assert_eq!(stranger_second.len(), 1);
+        assert_eq!(stranger_second[0] & CREATE_SELECTED, 0);
+        assert!(full_flags(&owner_feed, owner).is_empty());
+
+        frame.hold_rez_follow_ups(true).unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let plain = frame
+            .objects
+            .runtime_ids()
+            .into_iter()
+            .find(|id| *id != local_id)
+            .unwrap();
+        assert!(!frame.objects.group_selected_for_test(plain));
+        // The rez itself starts the five-minute clock.
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(plain, crate::viewer_cache::utc_ticks())
+        );
+        // Drain the plain prim's first pass so the select update is the next full block.
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+        frame.schedule_rez_follow_ups().unwrap();
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+
+        frame.object_select(stranger, vec![plain]).unwrap();
+        wait_frames(&frame, 2);
+        assert!(!frame.objects.group_selected_for_test(plain));
+        let foreign = full_flags(&stranger_feed, stranger);
+        assert_eq!(foreign.len(), 1);
+        let properties = stranger_feed.drain_properties(1_000);
+        assert_eq!(properties.objects.len(), 1);
+
+        frame.object_select(owner, vec![plain]).unwrap();
+        wait_until(&frame, |frame| frame.objects.group_selected_for_test(plain));
+
+        frame
+            .object_name(stranger, vec![(local_id, "Nope".into())])
+            .unwrap();
+        frame
+            .object_name(stranger, vec![(stored_id, "Nope".into())])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(frame.objects.view(local_id).unwrap().part.name, "Object");
+        assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Stored");
+
+        let ticks_before = frame.objects.changed_ticks_for_test(local_id);
+        frame
+            .object_name(owner, vec![(local_id, "Box".into())])
+            .unwrap();
+        frame
+            .object_name(owner, vec![(stored_id, "Renamed".into())])
+            .unwrap();
+        let long = "d".repeat(200);
+        frame
+            .object_description(owner, vec![(local_id, long)])
+            .unwrap();
+        wait_frames(&frame, 2);
+        let renamed = frame.objects.view(local_id).unwrap();
+        assert_eq!(renamed.part.name, "Box");
+        assert!(frame.objects.changed_ticks_for_test(local_id) > ticks_before);
+        assert_eq!(renamed.part.description.len(), 127);
+        assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Renamed");
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
+    }
+
+    /// A viewer that has not taken the first block gets one merged follow-up.
+    /// Scheduling again on that drain would leave a second block.
+    #[test]
+    fn a_slow_viewer_merges_the_rez_follow_up() {
+        use crate::rez::CREATE_SELECTED;
+
+        let owner = Uuid::from_u128(74);
+        let stranger = Uuid::from_u128(75);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        frame
+            .object_add(owner, rez::tests_request(0.5, CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        frame.schedule_rez_follow_ups().unwrap();
+        let owner_blocks = full_flags(&owner_feed, owner);
+        let stranger_blocks = full_flags(&stranger_feed, stranger);
+        assert_eq!(owner_blocks.len(), 1);
+        assert_ne!(owner_blocks[0] & CREATE_SELECTED, 0);
+        assert_eq!(stranger_blocks.len(), 1);
+        assert_eq!(stranger_blocks[0] & CREATE_SELECTED, 0);
+        assert!(full_flags(&owner_feed, owner).is_empty());
+        assert!(full_flags(&stranger_feed, stranger).is_empty());
+    }
+
+    /// The tick offers the follow-up. This test does not hold the schedule
+    /// and does not call the forcing request.
+    #[test]
+    fn a_rez_follow_up_arrives_two_frames_after_the_first_block() {
+        use crate::rez::CREATE_SELECTED;
+
+        let owner = Uuid::from_u128(76);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, owner_feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .object_add(owner, rez::tests_request(0.5, CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let first = full_flags(&owner_feed, owner);
+        assert_eq!(first.len(), 1, "the first encode is one block");
+        assert_ne!(first[0] & CREATE_SELECTED, 0);
+        wait_frames(&frame, 2);
+        let second = full_flags(&owner_feed, owner);
+        assert_eq!(second.len(), 1, "the next frames send the follow-up");
+        assert_eq!(second[0] & CREATE_SELECTED, 0);
+    }
+
+    /// A stored water height of 30 m replaces the 20 m default when the ray crosses it.
+    #[test]
+    fn a_stored_water_height_places_the_prim() {
+        let owner = Uuid::from_u128(77);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .set_water_height(30.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut request = rez::tests_request(0.5, 0);
+        request.ray_start = [128.0, 130.0, 40.0];
+        request.ray_end = [128.0, 130.0, 10.0];
+        frame.object_add(owner, request).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let position = frame.objects.view(local_id).unwrap().part.group_position;
+        assert_eq!(position, [128.0, 130.0, 30.0]);
+    }
+
+    /// `CanRezObject` allows a group member on a CreateGroupObjects parcel.
+    /// A group-modifiable prim with a nonzero state is still editable: that
+    /// state is not `IsAttachment`.
+    #[test]
+    fn a_group_member_can_rez_and_rename() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MODIFY, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(78);
+        let member = Uuid::from_u128(79);
+        let group = Uuid::from_u128(80);
+        let mut parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 26) | (1 << 27) | (1 << 29),
+        );
+        parcels.set_group(group);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.group_id = group;
+        root.name = "Stored".into();
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.group_mask = PERM_MODIFY;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.state = 3;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, _owner_feed, _) = attach(&frame, owner);
+        let (_member_id, member_feed, _) = attach(&frame, member);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, member, pose_at([120.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+
+        frame
+            .object_add(member, rez::tests_request(0.5, 0))
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(frame.objects.runtime_ids().is_empty());
+        assert_eq!(alert_texts(&member_feed), [rez::DENIED_REZ.to_owned()]);
+
+        let mut rights = DeleteRights::default();
+        rights.groups.insert(group, 1);
+        frame.set_delete_rights(member, rights).unwrap();
+        frame
+            .object_add(member, rez::tests_request(0.5, 0))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let rezzed = frame.objects.runtime_ids()[0];
+        assert_eq!(frame.objects.view(rezzed).unwrap().part.owner_id, member);
+
+        frame
+            .object_name(member, vec![(stored_id, "Group".into())])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(frame.objects.parts_of(stored_id).unwrap().0.name, "Group");
+    }
+
+    /// A cypress keeps AdaptTree's scale when ClampPrimSize is unset.
+    /// CreateSelected does not select it.
+    #[test]
+    fn a_cypress_keeps_the_vegetation_scale() {
+        let owner = Uuid::from_u128(81);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut request = rez::tests_request(40.0, rez::CREATE_SELECTED);
+        request.pcode = 255;
+        request.state = 7;
+        frame.object_add(owner, request).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = &frame.objects.view(local_id).unwrap().part;
+        assert_eq!(part.shape.scale, [320.0, 320.0, 800.0]);
+        assert_eq!(part.flags & 0x400, 0x400);
+        assert!(!frame.objects.group_selected_for_test(local_id));
+    }
+
+    /// ClampPrimSize runs after AdaptTree. A tree rezzed at scale 2 with max 10
+    /// is 10 on each axis. The phantom flag skips the actor clamp.
+    #[test]
+    fn a_tree_is_clamped_after_it_is_adapted() {
+        let owner = Uuid::from_u128(82);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            Some(PrimScaleLimits {
+                min: 0.001,
+                max: 10.0,
+            }),
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut request = rez::tests_request(2.0, 0);
+        request.pcode = 255;
+        request.state = 0;
+        frame.object_add(owner, request).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = &frame.objects.view(local_id).unwrap().part;
+        assert_eq!(part.shape.scale, [10.0, 10.0, 10.0]);
+        assert_eq!(part.flags & 0x400, 0x400);
+    }
+
+    /// `UpdatePriorityHandler` recomputes every queued entity. A rezzed prim
+    /// is not in the stored map, so the walk has to read the runtime part.
+    /// An absent id would move its full update onto the last queue.
+    #[test]
+    fn a_rezzed_prim_is_reprioritized_from_its_runtime_part() {
+        use crate::entity_queue::QUEUE_COUNT;
+        use crate::terse::ViewerUpdate;
+
+        let owner = Uuid::from_u128(83);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let viewed = frame.objects.view(local_id).unwrap();
+        let looker = PriorityViewer {
+            agent_id: owner,
+            position: Some([128.0, 128.0, 25.0]),
+            sitting_on: None,
+        };
+        let expected = best_avatar_responsiveness(
+            &looker,
+            &PriorityEntity::Prim {
+                id: viewed.part.uuid,
+                linkset: viewed.part.uuid,
+                position: viewed.part.group_position,
+                attachment: false,
+                physical: false,
+            },
+        );
+        assert!(expected < (QUEUE_COUNT - 1) as u8);
+        feed.reprioritize(&looker, &std::collections::HashMap::new());
+        let mut found = None;
+        for _ in 0..8 {
+            let Some(update) = feed.take_update() else {
+                break;
+            };
+            if let ViewerUpdate::Full { queued, .. } = update
+                && queued.local_id == local_id
+            {
+                found = Some(queued.priority);
+                break;
+            }
+        }
+        assert_eq!(found, Some(expected));
+    }
+
+    fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Alert(text) => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn estate(owner: Uuid) -> crate::parcels::ParcelMap {
+        crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29))
+    }
+
+    /// A real ray onto another prim uses the hit point. An intersection flag
+    /// still bumps `RayEnd` when that prim is in the way.
+    #[test]
+    fn a_ray_onto_another_prim_uses_the_hit_and_the_flag_still_bumps() {
+        let owner = Uuid::from_u128(72);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let mut anchor = rez::tests_request(0.5, 0);
+        anchor.ray_start = [200.0, 40.0, 22.0];
+        anchor.ray_end = [200.0, 40.0, 22.0];
+        frame.object_add(owner, anchor).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+        let mut ray = rez::tests_request(0.5, 0);
+        ray.ray_start = [200.0, 40.0, 40.0];
+        ray.ray_end = [200.0, 40.0, 10.0];
+        ray.ray_target = Uuid::from_u128(9);
+        frame.object_add(owner, ray).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let hit_id = frame.objects.runtime_ids()[1];
+        assert_eq!(
+            frame.objects.view(hit_id).unwrap().part.group_position,
+            [200.0, 40.0, 22.5]
+        );
+        let mut flagged = rez::tests_request(0.5, 0);
+        flagged.ray_start = [200.0, 40.0, 40.0];
+        flagged.ray_end = [200.0, 40.0, 30.0];
+        flagged.ray_target = Uuid::from_u128(9);
+        flagged.ray_end_is_intersection = 1;
+        frame.object_add(owner, flagged).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 3);
+        let bumped_id = frame.objects.runtime_ids()[2];
+        assert_eq!(
+            frame.objects.view(bumped_id).unwrap().part.group_position,
+            [200.0, 40.0, 30.25]
+        );
+    }
+
+    /// ParcelProperties counts a rezzed prim, including when it is selected.
+    #[test]
+    fn a_rezzed_prim_is_counted_on_the_next_parcel_properties() {
+        let owner = Uuid::from_u128(73);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .object_add(owner, rez::tests_request(0.5, rez::CREATE_SELECTED))
+            .unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let selected = ask();
+        assert!(
+            selected.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{selected}"
+        );
+        assert!(selected.contains("<key>SelectedPrims</key><integer>1</integer>"));
+        assert!(selected.contains("<key>SimWideTotalPrims</key><integer>2</integer>"));
+        frame.object_deselect(vec![local_id]).unwrap();
+        wait_until(&frame, |frame| {
+            !frame.objects.group_selected_for_test(local_id)
+        });
+        let cleared = ask();
+        assert!(cleared.contains("<key>OwnerPrims</key><integer>2</integer>"));
+        assert!(cleared.contains("<key>SelectedPrims</key><integer />"));
+    }
+
+    /// Copy on a child item narrows the linkset even when the edit names the root.
+    #[test]
+    fn linkset_masks_fold_every_part() {
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MODIFY, PERM_TRANSFER};
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_TRANSFER;
+        root.shape.pcode = 9;
+        let mut restricted = crate::xml::blank_part();
+        restricted.uuid = Uuid::from_u128(2);
+        restricted.items.push(no_copy_item());
+        let mut sibling = crate::xml::blank_part();
+        sibling.uuid = Uuid::from_u128(3);
+        let mut next = 1u32;
+        let objects = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, restricted, sibling],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let groups = Arc::clone(&objects.groups);
+        let mut scene = bare_scene();
+        scene.objects = Arc::new(objects);
+        let root_id = groups[0].parts[0].local_id;
+        let sibling_id = groups[0].parts[2].local_id;
+        let root_mask = scene
+            .with_target(root_id, |target| target.masks.effective_owner)
+            .unwrap();
+        let sibling_mask = scene
+            .with_target(sibling_id, |target| target.masks.effective_owner)
+            .unwrap();
+        assert_eq!(root_mask & PERM_COPY, 0);
+        assert_ne!(root_mask & PERM_TRANSFER, 0);
+        assert_ne!(root_mask & PERM_MODIFY, 0);
+        assert_eq!(sibling_mask & PERM_COPY, 0);
+    }
+
+    fn no_copy_item() -> crate::objects::InventoryItem {
+        use ferroan_types::{PERM_ALL_EFFECTIVE, PERM_COPY};
+        crate::objects::InventoryItem {
+            item_id: Uuid::nil(),
+            parent_part_id: Uuid::nil(),
+            asset_id: Uuid::nil(),
+            parent_id: Uuid::nil(),
+            inv_type: 0,
+            asset_type: 0,
+            name: String::new(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: String::new(),
+            xml_creator_data: None,
+            owner_id: Uuid::nil(),
+            last_owner_id: Uuid::nil(),
+            group_id: Uuid::nil(),
+            next_permissions: PERM_ALL_EFFECTIVE,
+            current_permissions: PERM_ALL_EFFECTIVE & !PERM_COPY,
+            base_permissions: PERM_ALL_EFFECTIVE,
+            everyone_permissions: PERM_ALL_EFFECTIVE,
+            group_permissions: PERM_ALL_EFFECTIVE,
+            flags: 0,
+            experience_id: Uuid::nil(),
+        }
     }
 }

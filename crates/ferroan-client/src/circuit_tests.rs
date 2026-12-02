@@ -418,7 +418,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
-            | SceneCall::DeRezDelete(_) => Ok(SceneReply::Applied),
+            | SceneCall::DeRezDelete(_)
+            | SceneCall::ObjectAdd(_)
+            | SceneCall::ObjectName(_)
+            | SceneCall::ObjectDescription(_)
+            | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -2257,6 +2261,99 @@ async fn an_agent_animation_is_forwarded_block_by_block() {
     forged.agent_data.session_id = Uuid::from_u128(99);
     let bytes = wire(&forged, 5, &[]);
     assert!(!valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect));
+}
+
+#[tokio::test]
+async fn object_add_checks_the_session_and_a_rename_does_not() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut add = ferroan_protocol::msgs::ObjectAdd::default();
+    add.agent_data.agent_id = expect.agent_id;
+    add.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&add, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+
+    add.agent_data.session_id = expect.session_id;
+    let bytes = wire(&add, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // ObjectNamePacket.NeedValidateIDs is true. LLUDPServer drops a mismatch
+    // before HandleObjectName, which itself does not read AgentData.
+    let mut name = ferroan_protocol::msgs::ObjectName::default();
+    name.agent_data.agent_id = Uuid::nil();
+    name.agent_data.session_id = Uuid::nil();
+    name.object_data
+        .push(ferroan_protocol::msgs::object_name::ObjectData {
+            local_id: 4,
+            name: b"Box".to_vec(),
+        });
+    let bytes = wire(&name, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len(),
+        1
+    );
+
+    name.agent_data.agent_id = expect.agent_id;
+    name.agent_data.session_id = expect.session_id;
+    let bytes = wire(&name, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(matches!(seen[0], SceneCall::ObjectAdd(_)));
+    assert!(matches!(seen[1], SceneCall::ObjectName(_)));
 }
 
 #[tokio::test]

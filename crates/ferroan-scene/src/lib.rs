@@ -97,6 +97,7 @@ mod merge;
 mod motion;
 pub mod oar;
 pub mod oar_owners;
+mod obb;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
@@ -105,10 +106,12 @@ mod payloads;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
+mod rez;
 mod row_cell;
 mod settings;
 mod store;
 mod stored_scene;
+mod viewer_cache;
 pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
 pub mod terse;
 #[cfg(test)]
@@ -157,6 +160,7 @@ pub use payloads::{
 };
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
+pub use rez::RezRequest;
 pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,

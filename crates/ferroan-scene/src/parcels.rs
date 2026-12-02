@@ -47,7 +47,7 @@ pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
 pub use overlay::OverlayPacket;
-pub(crate) use properties::prim_counts;
+pub(crate) use properties::{LivePrim, prim_counts};
 pub use properties::{ParcelPropertiesSend, ParcelRegion, PrimCounts, PropertiesRequest};
 
 use std::collections::HashMap;
@@ -315,6 +315,15 @@ impl ParcelMap {
             .administrator = administrator;
     }
 
+    /// The installed administrator rule. The lock is released before the call.
+    pub fn is_administrator(&self, agent: Uuid) -> bool {
+        let administrator = {
+            let ban = self.ban.lock().unwrap_or_else(|poison| poison.into_inner());
+            Arc::clone(&ban.administrator)
+        };
+        administrator(agent)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_tax_free(&self, tax_free: bool) {
         self.ban
@@ -387,6 +396,30 @@ impl ParcelMap {
         }
         for parcel in &mut self.parcels {
             parcel.simwide_area = owned_area[&parcel.owner];
+        }
+    }
+}
+
+#[cfg(test)]
+impl ParcelMap {
+    /// One parcel covering a 256 m region. `flags` replaces the estate defaults.
+    pub(crate) fn test_cover(owner: Uuid, flags: u32) -> Self {
+        let mut map = Self::empty([256, 256]).expect("region");
+        let mut parcel = Parcel::estate_land(owner, 1);
+        parcel.flags = flags;
+        parcel.local_id = 1;
+        parcel.area = 256 * 256;
+        parcel.simwide_area = parcel.area;
+        map.parcels.push(parcel);
+        map.cells.fill(1);
+        map.set_estate(Some(owner), Vec::new(), false);
+        map
+    }
+
+    /// The single parcel from [`Self::test_cover`] belongs to this group.
+    pub(crate) fn set_group(&mut self, group: Uuid) {
+        if let Some(parcel) = self.parcels.first_mut() {
+            parcel.group = group;
         }
     }
 }

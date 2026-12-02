@@ -25,7 +25,7 @@ sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio",
 thiserror = "2.0.21"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 tracing = "0.1"
-uuid = { version = "1.27.0" }
+uuid = { version = "1.27.0", features = ["v4"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
