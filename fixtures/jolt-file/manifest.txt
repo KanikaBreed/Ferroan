@@ -12,6 +12,7 @@ compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs
 compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMesh.cs
 compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
+compile OpenSim.Region.PhysicsModules.Jolt/HalcyonBasicForces.cs
 compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs
 compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs
 compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleProperties.cs
@@ -46,3 +47,4 @@ vehicle
 console
 physics-enabled
 sculpt
+targets

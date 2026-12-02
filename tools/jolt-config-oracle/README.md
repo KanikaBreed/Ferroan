@@ -41,6 +41,8 @@ key, and runs one `Update` with physics off and one `Update` on a separate scene
 It writes `fixtures/jolt-file/physics-enabled`. The same capture turns
 physics back on through the estate request and through the console key, and
 the next `Update` drains the held ray.
+It calls `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover` and writes
+`fixtures/jolt-file/targets`. It does not start native and it does not sample terrain.
 A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
