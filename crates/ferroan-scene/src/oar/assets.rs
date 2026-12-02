@@ -233,11 +233,14 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     // comment, a processing instruction whose target is not `xml`, and a NUL
     // that sits straight after markup. A second XML declaration, a comment
     // that contains `--`, a duplicate attribute, a processing instruction
-    // with an empty target, the literal `]]>` in element text, or an element
-    // the fragment reader cannot finish fails both readers, so nothing is
+    // with an empty target, the literal `]]>` in element text, a default
+    // namespace of `http://www.w3.org/2000/xmlns/`, or an element the
+    // fragment reader cannot finish fails both readers, so nothing is
     // stored. Nesting past `oar.xml-depth` is refused before the reader
-    // descends. Namespace values are expanded before the `xmlns:xml` check
-    // and the duplicate-name check. Any other tail makes `TryFromXml` false,
+    // descends. Namespace values are expanded before the `xmlns:xml` check,
+    // the reserved-namespace check and the duplicate-name check. A child
+    // with no prefix declarations reuses the inherited prefix scope. Any
+    // other tail makes `TryFromXml` false,
     // and `FromOriginalXmlFormat` then stores the first group when its
     // fragment reader can finish, including a top-level CDATA section. A NUL
     // after whitespace fails that reader too.
@@ -533,8 +536,19 @@ fn skip_comment(bytes: &[u8], start: usize) -> Option<usize> {
 /// Elements in one trailing fragment. Pin9's reader has no depth cap.
 const MAX_TAIL_DEPTH: usize = 64;
 
-/// Prefix to a shared namespace id. The URI bytes live once in [`NsTable`].
-type PrefixScope = HashMap<Vec<u8>, u32>;
+/// Inherited prefixes plus the declarations on this element. A child with no
+/// prefix declarations reuses its parent, so that child does not copy the
+/// inherited bindings. The URI bytes live once in [`NsTable`].
+struct PrefixScope<'a> {
+    parent: Option<&'a PrefixScope<'a>>,
+    local: HashMap<Vec<u8>, u32>,
+}
+
+/// The namespace name bound to the prefix `xmlns`. It is not a default namespace.
+const XMLNS_NAMESPACE: &[u8] = b"http://www.w3.org/2000/xmlns/";
+
+/// Prefix declarations on one element. An empty map reuses the parent scope.
+type LocalPrefixes = HashMap<Vec<u8>, u32>;
 
 /// One copy of each namespace URI seen in a tail. Attribute names then carry
 /// the id, so a long URI is not stored again for every prefixed attribute.
@@ -588,10 +602,24 @@ enum TailAttr {
     },
 }
 
-fn xml_scope(names: &NsTable) -> PrefixScope {
-    let mut scope = PrefixScope::new();
-    scope.insert(b"xml".to_vec(), names.xml_id);
-    scope
+fn xml_scope(names: &NsTable) -> PrefixScope<'static> {
+    let mut local = HashMap::new();
+    local.insert(b"xml".to_vec(), names.xml_id);
+    PrefixScope {
+        parent: None,
+        local,
+    }
+}
+
+fn scope_get(scope: &PrefixScope<'_>, prefix: &[u8]) -> Option<u32> {
+    let mut current = Some(scope);
+    while let Some(node) = current {
+        if let Some(id) = node.local.get(prefix) {
+            return Some(*id);
+        }
+        current = node.parent;
+    }
+    None
 }
 
 /// Character data. The literal `]]>` is illegal. A reference must be a
@@ -652,7 +680,7 @@ fn skip_pi(bytes: &[u8], start: usize) -> Option<usize> {
 fn skip_well_formed_element(
     bytes: &[u8],
     start: usize,
-    scope: &PrefixScope,
+    scope: &PrefixScope<'_>,
     names: &mut NsTable,
     depth: usize,
 ) -> Option<usize> {
@@ -666,10 +694,22 @@ fn skip_well_formed_element(
         );
         return None;
     }
-    let (name, mut index, empty, child_scope) = parse_start_tag(bytes, start, scope, names)?;
+    let (name, mut index, empty, local) = parse_start_tag(bytes, start, scope, names)?;
     if empty {
         return Some(index);
     }
+    // A declaration-free child keeps the parent's scope. Only a prefix
+    // declaration adds a local map, and that map does not copy the parent.
+    let child;
+    let child_scope = if local.is_empty() {
+        scope
+    } else {
+        child = PrefixScope {
+            parent: Some(scope),
+            local,
+        };
+        &child
+    };
     loop {
         if index >= bytes.len() || bytes[index] == 0 {
             return None;
@@ -695,7 +735,7 @@ fn skip_well_formed_element(
             return Some(next);
         }
         if bytes[index] == b'<' {
-            index = skip_well_formed_element(bytes, index, &child_scope, names, depth + 1)?;
+            index = skip_well_formed_element(bytes, index, child_scope, names, depth + 1)?;
             continue;
         }
         index = skip_char_data(bytes, index)?;
@@ -705,9 +745,9 @@ fn skip_well_formed_element(
 fn parse_start_tag(
     bytes: &[u8],
     start: usize,
-    scope: &PrefixScope,
+    scope: &PrefixScope<'_>,
     names: &mut NsTable,
-) -> Option<(Vec<u8>, usize, bool, PrefixScope)> {
+) -> Option<(Vec<u8>, usize, bool, LocalPrefixes)> {
     if bytes.get(start) != Some(&b'<') || bytes.get(start + 1) == Some(&b'/') {
         return None;
     }
@@ -753,11 +793,11 @@ fn parse_start_tag(
 
 fn bind_scope(
     names: &mut NsTable,
-    parent: &PrefixScope,
+    parent: &PrefixScope<'_>,
     elem_prefix: &[u8],
     attrs: &[TailAttr],
-) -> Option<PrefixScope> {
-    let mut scope = parent.clone();
+) -> Option<LocalPrefixes> {
+    let mut local = HashMap::new();
     let mut saw_default = false;
     let mut declared = HashSet::new();
     for attr in attrs {
@@ -769,6 +809,11 @@ fn bind_scope(
                 return None;
             }
             saw_default = true;
+            // The expanded value is what Pin9's reader rejects. The reserved
+            // namespace-declaration URI is not a default namespace.
+            if uri.as_slice() == XMLNS_NAMESPACE {
+                return None;
+            }
             // The default namespace does not apply to an unprefixed attribute.
             continue;
         }
@@ -776,26 +821,36 @@ fn bind_scope(
             return None;
         }
         let id = names.intern(uri)?;
-        scope.insert(prefix.clone(), id);
+        local.insert(prefix.clone(), id);
     }
-    if !elem_prefix.is_empty() && !scope.contains_key(elem_prefix) {
+    if !elem_prefix.is_empty()
+        && !local.contains_key(elem_prefix)
+        && scope_get(parent, elem_prefix).is_none()
+    {
         return None;
     }
     let mut seen = HashSet::new();
     for attr in attrs {
-        let TailAttr::Named { prefix, local } = attr else {
+        let TailAttr::Named {
+            prefix,
+            local: name,
+        } = attr
+        else {
             continue;
         };
         let ns = if prefix.is_empty() {
             names.empty_id
         } else {
-            *scope.get(prefix.as_slice())?
+            match local.get(prefix.as_slice()) {
+                Some(id) => *id,
+                None => scope_get(parent, prefix)?,
+            }
         };
-        if !seen.insert((ns, local.clone())) {
+        if !seen.insert((ns, name.clone())) {
             return None;
         }
     }
-    Some(scope)
+    Some(local)
 }
 
 fn classify_attr(prefix: Vec<u8>, local: Vec<u8>, value: Vec<u8>) -> Option<TailAttr> {
@@ -1345,6 +1400,31 @@ mod tests {
             classify_tail(r#"<x xmlns="urn" a="1" a="2"/>"#),
             Tail::Rejected
         ));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns="urn:plain"/>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns="http://www.w3.org/2000/xmlns/"/>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns="http://www.w3.org/2000/xmlns&#x2f;"/>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(
+            classify_tail(r#"<x xml:lang="en"/>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(
+            classify_tail(r#"<a:x xmlns:a="urn:one"><a:y/><a:z/></a:x>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(
+            classify_tail(r#"<a:x xmlns:a="urn:one"><a:y xmlns:a="urn:two"/></a:x>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(classify_tail(r#"<x><a:y/></x>"#), Tail::Rejected));
     }
 
     fn nested_elements(depth: usize) -> String {

@@ -3388,6 +3388,150 @@
           "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
         }
       ]
+    },
+    {
+      "name": "object-xmlns-reserved",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000002d_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            61,
+            34,
+            104,
+            116,
+            116,
+            112,
+            58,
+            47,
+            47,
+            119,
+            119,
+            119,
+            46,
+            119,
+            51,
+            46,
+            111,
+            114,
+            103,
+            47,
+            50,
+            48,
+            48,
+            48,
+            47,
+            120,
+            109,
+            108,
+            110,
+            115,
+            47,
+            34,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000002d"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-xmlns-reserved",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000002e_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            61,
+            34,
+            104,
+            116,
+            116,
+            112,
+            58,
+            47,
+            47,
+            119,
+            119,
+            119,
+            46,
+            119,
+            51,
+            46,
+            111,
+            114,
+            103,
+            47,
+            50,
+            48,
+            48,
+            48,
+            47,
+            120,
+            109,
+            108,
+            110,
+            115,
+            47,
+            34,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000002e"
+        ]
+      ],
+      "stored": []
     }
   ]
 }

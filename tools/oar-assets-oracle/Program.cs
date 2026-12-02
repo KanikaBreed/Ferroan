@@ -196,6 +196,7 @@ static class Program
             ("xmlns-xml-ref", Encoding.UTF8.GetBytes("<x xmlns:xml=\"http://www.w3.org/XML/1998/namespac&#101;\"/>")),
             ("text-escape", Encoding.UTF8.GetBytes("<x>&amp;</x>")),
             ("attr-ref", Encoding.UTF8.GetBytes("<x a=\"&#65;\"/>")),
+            ("xmlns-reserved", Encoding.UTF8.GetBytes("<x xmlns=\"http://www.w3.org/2000/xmlns/\"/>")),
         ];
         var cases = new List<object>();
         int number = 1;
