@@ -12,7 +12,10 @@ module. The file command calls private `JoltScene.NoteDilationSample`
 (`JoltScene.cs` 2928-2942) by reflection on `new JoltScene()` and reads the
 private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
-`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. A later row
+`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`.
+It calls the `jolt` console formatters and the `charframe` handler and writes
+`fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
+A later row
 can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
