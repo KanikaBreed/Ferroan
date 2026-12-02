@@ -140,8 +140,8 @@ pub fn is_match_timeout(pattern: &str, subject: &str, start: usize) -> Result<bo
             message: START_MESSAGE.to_owned(),
         });
     }
-    let (deadline, started) = clock(Some(MATCH_TIMEOUT));
-    Ok(next_span(&parsed, &units, slots, start, start, deadline, started)?.is_some())
+    let mut clock = SharedDeadline::start(Some(MATCH_TIMEOUT));
+    Ok(next_span(&parsed, &units, slots, start, start, &mut clock)?.is_some())
 }
 
 fn collect(
@@ -269,15 +269,36 @@ pub(crate) fn prepare(pattern: &str) -> Result<(Parsed, usize), MatchError> {
     Ok((parsed, slots))
 }
 
+/// One `Regex.Replace` deadline. `steps` is carried across searches, and each
+/// search reads the deadline before it runs.
+pub(crate) struct SharedDeadline {
+    deadline: Option<Instant>,
+    started: Option<Instant>,
+    steps: u32,
+}
+
+impl SharedDeadline {
+    pub(crate) fn start(timeout: Option<Duration>) -> Self {
+        let (deadline, started) = clock(timeout);
+        Self {
+            deadline,
+            started,
+            steps: 0,
+        }
+    }
+}
+
 pub(crate) fn next_span(
     parsed: &Parsed,
     units: &[u16],
     slots: usize,
     from: usize,
     anchor: usize,
-    deadline: Option<Instant>,
-    started: Option<Instant>,
+    shared: &mut SharedDeadline,
 ) -> Result<Option<MatchSpan>, MatchError> {
+    // A search of a few steps would otherwise never reach the 1,024-step
+    // clock read. `Regex.Replace` checks its one deadline across the scan.
+    refuse_if_late(shared.deadline, shared.started)?;
     let mut run = Run {
         input: units,
         numbers: parsed.group_numbers(),
@@ -286,11 +307,13 @@ pub(crate) fn next_span(
         origin: anchor,
         fault: None,
         rtl: false,
-        deadline,
-        started,
-        steps: 0,
+        deadline: shared.deadline,
+        started: shared.started,
+        steps: shared.steps,
     };
-    match run.search(parsed.tree(), from)? {
+    let found = run.search(parsed.tree(), from)?;
+    shared.steps = run.steps;
+    match found {
         None => Ok(None),
         Some(hit) => Ok(Some(MatchSpan {
             start: hit.start,
@@ -298,6 +321,32 @@ pub(crate) fn next_span(
             caps: hit.caps,
         })),
     }
+}
+
+fn refuse_if_late(deadline: Option<Instant>, started: Option<Instant>) -> Result<(), MatchError> {
+    let (Some(deadline), Some(started)) = (deadline, started) else {
+        return Ok(());
+    };
+    let now = Instant::now();
+    if now < deadline {
+        return Ok(());
+    }
+    record_timeout(started, now);
+    Err(MatchError::Timeout {
+        message: TIMEOUT_MESSAGE.to_owned(),
+    })
+}
+
+fn record_timeout(started: Instant, now: Instant) {
+    let observed =
+        u64::try_from(now.saturating_duration_since(started).as_millis()).unwrap_or(u64::MAX);
+    ferroan_diag::refuse(
+        ferroan_diag::REGEX_MATCH_TIMEOUT,
+        ferroan_diag::Kind::Hard,
+        MATCH_TIMEOUT_MS,
+        observed,
+        "regex.match",
+    );
 }
 
 fn push_groups(out: &mut Vec<Capture>, parsed: &Parsed, hit: &Hit, units: &[u16]) {
@@ -366,7 +415,8 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Checked once per queued node. The deadline is read every 1,024 steps.
+    /// Checked once per queued node. The deadline is also read at the start of
+    /// each search. Inside one search it is read every 1,024 steps.
     fn note_time(&mut self) -> bool {
         let (Some(deadline), Some(started)) = (self.deadline, self.started) else {
             return true;
@@ -379,15 +429,7 @@ impl<'a> Run<'a> {
         if now < deadline {
             return true;
         }
-        let observed =
-            u64::try_from(now.saturating_duration_since(started).as_millis()).unwrap_or(u64::MAX);
-        ferroan_diag::refuse(
-            ferroan_diag::REGEX_MATCH_TIMEOUT,
-            ferroan_diag::Kind::Hard,
-            MATCH_TIMEOUT_MS,
-            observed,
-            "regex.match",
-        );
+        record_timeout(started, now);
         self.fault = Some(MatchError::Timeout {
             message: TIMEOUT_MESSAGE.to_owned(),
         });
@@ -1177,6 +1219,9 @@ fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, usize, bo
         origin: 0,
         fault: None,
         rtl: false,
+        deadline: None,
+        started: None,
+        steps: 0,
     };
     let hit = run.search(parsed.tree(), 0)?;
     Ok((
@@ -1334,6 +1379,40 @@ mod retained {
             assert!(
                 visits <= length,
                 "length {length} inspected {visits} ancestors"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod deadline_tests {
+    use std::time::{Duration, Instant};
+
+    use super::{MatchError, SharedDeadline, next_span, prepare};
+
+    /// Pattern `a` finishes in a handful of steps, under the 1,024-step clock
+    /// read. An already expired replace deadline has to stop every one of
+    /// those searches.
+    #[test]
+    fn an_expired_deadline_stops_every_short_search() {
+        let (parsed, slots) = prepare("a").expect("pattern");
+        let units = vec![u16::from(b'a'); 64];
+        let deadline = Instant::now() - Duration::from_millis(5);
+        let started = deadline - super::MATCH_TIMEOUT;
+        let mut clock = SharedDeadline {
+            deadline: Some(deadline),
+            started: Some(started),
+            steps: 0,
+        };
+        for index in 0..32 {
+            let error = match next_span(&parsed, &units, slots, 0, 0, &mut clock) {
+                Err(error) => error,
+                Ok(_) => panic!("search {index} returned a match"),
+            };
+            assert!(
+                matches!(error, MatchError::Timeout { .. }),
+                "search {index}: {error}"
             );
         }
     }

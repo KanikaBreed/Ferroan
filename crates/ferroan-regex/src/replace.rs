@@ -63,6 +63,8 @@ pub fn replace(
 /// `Regex.Replace`. That call shares one deadline across every match. The
 /// clock starts after the pattern parse, the replacement check and the count
 /// and start checks. A count of 0 returns `subject` and does not start it.
+/// Each search reads that deadline, including one that takes fewer than
+/// 1,024 steps.
 ///
 /// # Errors
 ///
@@ -109,7 +111,7 @@ fn replace_at(
     if count == 0 {
         return Ok(subject.to_owned());
     }
-    let (deadline, started) = r#match::clock(timeout);
+    let mut clock = r#match::SharedDeadline::start(timeout);
     let mut out = Vec::new();
     let mut cursor = 0usize;
     let mut pos = start;
@@ -119,8 +121,7 @@ fn replace_at(
         if left == 0 {
             break;
         }
-        let Some(span) =
-            r#match::next_span(&parsed, &units, slots, pos, anchor, deadline, started)?
+        let Some(span) = r#match::next_span(&parsed, &units, slots, pos, anchor, &mut clock)?
         else {
             break;
         };
