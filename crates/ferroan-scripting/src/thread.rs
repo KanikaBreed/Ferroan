@@ -1284,7 +1284,7 @@ mod tests {
 
     #[test]
     fn an_event_queued_during_minimum_delay_runs_at_expiry() {
-        let mut thread = ScriptThread::start().unwrap();
+        let thread = ScriptThread::start().unwrap();
         let source = b"local t = 0 for i = 1, 800 do t += i end";
         assert_eq!(
             thread.begin_script(3, source, 0.001, 0.005).unwrap().status,
@@ -1303,7 +1303,7 @@ mod tests {
 
     #[test]
     fn expired_minimum_delays_leave_room_for_a_plain_wake() {
-        let mut thread = ScriptThread::start().unwrap();
+        let thread = ScriptThread::start().unwrap();
         for id in 0..SLEEP_HEAP as u64 {
             thread.sleep(id, 1, Wake::MinDelay).unwrap();
         }
