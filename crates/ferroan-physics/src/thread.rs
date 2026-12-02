@@ -1,5 +1,13 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The inter-heartbeat dilation sample in Engine::take_steps follows
+// Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs (NoteHeartbeatGap)
+// at KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// Copyright (c) 2026 Legion Builds
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The physics thread and its request queue.
 //!
