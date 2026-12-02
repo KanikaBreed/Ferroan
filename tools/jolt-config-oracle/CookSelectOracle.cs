@@ -77,6 +77,19 @@ static class CookSelectOracle
         Cook(text, "sculpt-empty", false, PhysShapeType.prim, SculptType.Sphere, false, size, Array.Empty<byte>(), UUID.Zero, "bbox(fallback)");
         Cook(text, "honour-off", false, PhysShapeType.convex, SculptType.Mesh, false, size, points, TriAsset, "mesh(mesher)");
         Cook(text, "honour-on", false, PhysShapeType.convex, SculptType.Mesh, true, size, points, TriAsset, "hull(mesher)");
+        var oneTriangle = Triangle(1f);
+        oneTriangle["TriangleList"] = OSD.FromBinary(Pack(new ushort[] { 0, 1, 2 }));
+        var faces = new OSDArray { oneTriangle };
+        var singleFace = Join(("physics_shape", Compress(faces)),
+            ("physics_convex", Compress(Convex(new byte[] { 4 }, Tetra()))));
+        Cook(text, "triangle-with-hull", true, PhysShapeType.prim, SculptType.Mesh, false, size, singleFace, new UUID("44444444-4444-4444-4444-444444444444"), "bbox(fallback)");
+        var tooMany = Join(("physics_shape", triangle),
+            ("physics_convex", Compress(Convex(Enumerable.Repeat((byte)4, 257).ToArray(),
+                Enumerable.Range(0, 257).SelectMany(_ => Tetra()).ToArray()))));
+        Cook(text, "257-hulls", true, PhysShapeType.prim, SculptType.Mesh, false, size, tooMany, new UUID("55555555-5555-5555-5555-555555555555"), "hull(mesher)");
+        Cook(text, "mixed-hulls", true, PhysShapeType.prim, SculptType.Mesh, false, size, twoHulls, HullAsset, "hulls(asset x1)", 1);
+        Cook(text, "refused-hulls", true, PhysShapeType.prim, SculptType.Mesh, false, size, twoHulls, HullAsset, "hull(mesher)", 2);
+        Cook(text, "refused-compound", true, PhysShapeType.prim, SculptType.Mesh, false, size, twoHulls, HullAsset, "hull(mesher)", 0, true);
         text.Append("\ncase prim-cells\n");
         text.Append("volume-selected, waits on NS3\n");
         text.Append("calls 0\n");
@@ -120,7 +133,7 @@ static class CookSelectOracle
     }
 
     static void Cook(StringBuilder text, string name, bool bodyPhysical, PhysShapeType shapeType, SculptType sculpt,
-        bool honour, Vector3 size, byte[] asset, UUID texture, string expectKind)
+        bool honour, Vector3 size, byte[] asset, UUID texture, string expectKind, int refuseConvex = 0, bool refuseCompound = false)
     {
         var scene = new JoltScene();
         object config = typeof(JoltScene).GetField("_joltConfig", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(scene)
@@ -146,7 +159,7 @@ static class CookSelectOracle
         bool cookAsHull = (bool)primType.GetProperty("CookAsHull", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(prim);
         bool useHullList = (bool)primType.GetProperty("UseHullList", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(prim);
 
-        var backend = new RecordingBackend { RecordCook = true };
+        var backend = new RecordingBackend { RecordCook = true, RefuseConvex = refuseConvex, RefuseCompound = refuseCompound };
         object[] args =
         {
             backend, pbs, size, cookAsHull,
@@ -175,6 +188,8 @@ static class CookSelectOracle
         text.Append("sculpt ").Append(sculpt.ToString()).Append('\n');
         text.Append("honour ").Append(honour ? "true" : "false").Append('\n');
         text.Append("size ").Append(Bits(size.X)).Append(' ').Append(Bits(size.Y)).Append(' ').Append(Bits(size.Z)).Append('\n');
+        if (refuseConvex > 0) text.Append("refuse_convex ").Append(refuseConvex).Append('\n');
+        if (refuseCompound) text.Append("refuse_compound true\n");
         text.Append("asset");
         if (asset.Length > 0)
             text.Append(' ').Append(Convert.ToHexString(asset));

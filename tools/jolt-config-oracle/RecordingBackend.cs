@@ -47,6 +47,8 @@ sealed class RecordingBackend : IPhysicsBackend
     // Analytic, terrain and character captures leave this clear and stay
     // fail-closed on a vertex array.
     internal bool RecordCook;
+    internal int RefuseConvex;
+    internal bool RefuseCompound;
     internal readonly List<string> CookLog = new();
     uint _nextCook;
     internal int BoxCalls;
@@ -168,6 +170,12 @@ sealed class RecordingBackend : IPhysicsBackend
     {
         if (!RecordCook)
             return Unexpected<ShapeId>();
+        if (RefuseConvex > 0)
+        {
+            RefuseConvex--;
+            CookLog.Add("refuse convex");
+            throw new InvalidOperationException("scripted convex refusal");
+        }
         uint id = ++_nextCook;
         var text = new System.Text.StringBuilder();
         text.Append("call convex ").Append(id.ToString(CultureInfo.InvariantCulture));
@@ -199,6 +207,12 @@ sealed class RecordingBackend : IPhysicsBackend
     {
         if (!RecordCook)
             return Unexpected<ShapeId>();
+        if (RefuseCompound)
+        {
+
+            CookLog.Add("refuse compound");
+            throw new InvalidOperationException("scripted compound refusal");
+        }
         uint id = ++_nextCook;
         var text = new System.Text.StringBuilder();
         text.Append("call compound ").Append(id.ToString(CultureInfo.InvariantCulture));
