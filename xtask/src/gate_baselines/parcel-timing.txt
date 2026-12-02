@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6757-6757
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:10874-10874
+scenario: parcel-timing
+observe: Pin8 owner Land throttle
+member: parcel-timing
+fixture: fixtures/parcel-timing/owner.cap
+literal: Pin8 owner Land throttle

@@ -1,0 +1,9 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs:1505-1536
+pin9: Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs:2935-3013
+scenario: non-owner-denial
+observe: a denied edit leaves the prim unchanged, and a denied take-copy returns the inventory result, the unchanged source, the denied alert, and the owner's success
+member: denied-edit
+member: inventory-result
+member: unchanged-source
+member: denied-alert
+member: owner-success
