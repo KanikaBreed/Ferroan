@@ -874,6 +874,39 @@ mod tests {
         refuse_raw("terrains/r.f32");
     }
 
+    /// `load_oar_terrain` reads a raw member on `TerrainAction::Merge`.
+    /// Changing `Merge => true` to `false` makes this read the body.
+    fn refuse_merging(merge: bool, merge_terrain: bool) {
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
+        let mut bytes = tar_member("archive.xml", control_xml());
+        bytes.extend(header_only("terrains/r.r32", declared));
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        let class_before = limit_hits(ferroan_diag::OAR_TERRAIN_BYTES);
+        let mut job = flat_job(merge, merge_terrain);
+        let report = load_merging(PanicAfter::new(bytes), &mut job);
+        let error = report.error.expect("terrain member cap");
+        assert!(
+            error.contains(ferroan_diag::OAR_TERRAIN_MEMBER),
+            "merge={merge} merge_terrain={merge_terrain}: {error}"
+        );
+        assert!(!error.contains(ferroan_diag::OAR_TERRAIN_BYTES), "{error}");
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before + 1);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_BYTES), class_before);
+        assert!(job.decoded_edge.is_none());
+    }
+
+    #[test]
+    fn an_oversized_member_on_the_merge_path_is_refused_before_the_body() {
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        refuse_merging(false, false);
+    }
+
+    #[test]
+    fn an_oversized_member_merged_with_terrain_is_refused_before_the_body() {
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        refuse_merging(true, true);
+    }
+
     #[test]
     fn a_merge_without_merge_terrain_skips_an_oversized_member() {
         let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
