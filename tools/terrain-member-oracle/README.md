@@ -1,6 +1,6 @@
 # Terrain-member oracle
 
-Calls Pin9 `RAW32.LoadStream` on a generated 75,759,615-byte buffer and records the channel edge. The buffer is not written.
+Calls Pin9 `RAW32.LoadStream` on a generated 75,759,615-byte buffer and records the channel edge. It then loads constant-height RAW32 members into two Pin9 test scenes in west, east, west order. After each load it reads the baked height from that scene’s simulation data service.
 
 ```
 cargo xtask terrain-member generate
