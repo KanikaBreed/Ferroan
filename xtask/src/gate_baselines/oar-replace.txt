@@ -11,5 +11,6 @@ member: terrain-rows
 member: about-land
 member: restart
 member: loaded-asset
+asset: loaded-asset
 mode: loaded-asset forced-cache
 mode: loaded-asset existence-reply
