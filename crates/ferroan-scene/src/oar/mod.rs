@@ -44,7 +44,9 @@
 //! with their own rows. A `terrains/` `.r32` or `.f32` member the walk will
 //! read is refused above 75,759,615 bytes before the body is read
 //! (`oar.terrain-member`). A member Pin9 skips is skipped first, and the load
-//! completes. [`load_oar_terrain`] merges a member that passes that cap. A throw reports
+//! completes. [`load_oar_terrain`] merges a member that passes that cap.
+//! [`load_oar_terrain_baked`] then stores the baked row and leaves the live
+//! row for the deferred tick. A throw reports
 //! an empty scene list. The regions parsed before a throw that happens after
 //! the control file stay on the report.
 
@@ -141,6 +143,9 @@ pub struct OarTerrain {
     pub map: crate::Heightmap,
     /// Trimmed edge of the last raw member this walk decoded.
     pub decoded_edge: Option<i32>,
+    /// Successful merges this walk. [`load_oar_terrain_baked`] stores the
+    /// baked row once this is non-zero. The live row is not written here.
+    pub merges: u32,
 }
 
 /// Load the control file and map every later member the way Pin8 does.
@@ -193,6 +198,26 @@ pub fn load_oar_terrain(
         |_, _, _, _, _| false,
         Some(terrain),
     )
+}
+
+/// [`load_oar_terrain`], then `store_loaded_baked_terrain` when a raw member
+/// merged. Pin9 calls `UpdateBakedMap` immediately after `MergeWithBounding`
+/// (`TerrainModule.cs` 491–493, 752–758). The live `terrain` row stays for
+/// `save_terrain_on_tick`.
+pub async fn load_oar_terrain_baked(
+    pool: &ferroan_db::Pool,
+    region: Uuid,
+    root: &SimulatorRegion,
+    scenes: &[SimulatorRegion],
+    bytes: &[u8],
+    source: OarSource,
+    terrain: &mut OarTerrain,
+) -> Result<OarReport, crate::error::TerrainError> {
+    let report = load_oar_terrain(root, scenes, bytes, source, terrain);
+    if terrain.merges > 0 {
+        crate::store::store_loaded_baked_terrain(pool, region, &terrain.map).await?;
+    }
+    Ok(report)
 }
 
 fn load_sourced<K>(
@@ -355,6 +380,9 @@ fn merge_raw_member(job: &mut OarTerrain, body: &[u8]) -> Result<(), String> {
     )
     .map_err(|error| error.to_string())?;
     job.decoded_edge = Some(incoming.width());
+    // Pin9 `UpdateBakedMap` runs here, before the next member. The live map
+    // stays tainted. [`load_oar_terrain_baked`] writes the baked row.
+    job.merges = job.merges.saturating_add(1);
     Ok(())
 }
 
@@ -751,6 +779,7 @@ mod tests {
             bounding_size: [256.0, 256.0],
             map: crate::InitialTerrain::Flat.generate(256, 256).unwrap(),
             decoded_edge: None,
+            merges: 0,
         }
     }
 
@@ -1007,6 +1036,105 @@ mod tests {
                 .unwrap();
             assert!(kept.body.is_empty(), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_successful_merge_stores_the_baked_row_and_leaves_the_live_row() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-oar-baked-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("RegionStore.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/db/sqlite/RegionStore.db");
+        std::fs::copy(&fixture, &path).unwrap();
+        let connection = format!("URI=file:{};UseUTF16Encoding=True", path.display());
+        let region = Uuid::from_u128(0x216b);
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let mut job = flat_job(false, false);
+        crate::store::store_terrain(&pool, region, &job.map)
+            .await
+            .unwrap();
+        let bytes = small_raw("terrains/h.r32");
+        let root = one_region();
+        let report = load_oar_terrain_baked(
+            &pool,
+            region,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut job,
+        )
+        .await
+        .unwrap();
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(job.merges, 1);
+        assert!(job.map.any_patch_tainted());
+        let baked = crate::store::read_baked_terrain(&pool, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(baked.taints_are_clear());
+        assert!(baked.cells().iter().all(|cell| *cell == 0.0));
+        let live = crate::store::read_terrain(&pool, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(live.cells().iter().all(|cell| *cell == 21.0));
+        assert!(
+            !crate::store::save_terrain_on_tick(&pool, region, &mut job.map)
+                .await
+                .unwrap()
+        );
+        let still = crate::store::read_terrain(&pool, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(still.cells().iter().all(|cell| *cell == 21.0));
+
+        pool.close().await;
+        let reopened =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let baked = crate::store::read_baked_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(baked.cells().iter().all(|cell| *cell == 0.0));
+        let live = crate::store::read_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(live.cells().iter().all(|cell| *cell == 21.0));
+
+        job.map.check_terrain_updates();
+        assert!(
+            crate::store::save_terrain_on_tick(&reopened, region, &mut job.map)
+                .await
+                .unwrap()
+        );
+        let written = crate::store::read_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(written.cells().iter().all(|cell| *cell == 0.0));
+        let baked = crate::store::read_baked_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(baked.cells().iter().all(|cell| *cell == 0.0));
+        reopened.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
