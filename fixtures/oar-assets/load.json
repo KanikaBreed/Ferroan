@@ -2168,6 +2168,266 @@
           "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
         }
       ]
+    },
+    {
+      "name": "object-xml-decl",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000017_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            63,
+            120,
+            109,
+            108,
+            32,
+            118,
+            101,
+            114,
+            115,
+            105,
+            111,
+            110,
+            61,
+            34,
+            49,
+            46,
+            48,
+            34,
+            63,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000017"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-xml-decl",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000018_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            63,
+            120,
+            109,
+            108,
+            32,
+            118,
+            101,
+            114,
+            115,
+            105,
+            111,
+            110,
+            61,
+            34,
+            49,
+            46,
+            48,
+            34,
+            63,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000018"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-unclosed",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000019_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            111,
+            112,
+            101,
+            110,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000019"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-unclosed",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001a_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            111,
+            112,
+            101,
+            110,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001a"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-bad-comment",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001b_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            32,
+            97,
+            45,
+            45,
+            98,
+            32,
+            45,
+            45,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001b"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-bad-comment",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001c_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            32,
+            97,
+            45,
+            45,
+            98,
+            32,
+            45,
+            45,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001c"
+        ]
+      ],
+      "stored": []
     }
   ]
 }

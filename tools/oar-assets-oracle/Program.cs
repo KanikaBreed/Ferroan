@@ -185,6 +185,9 @@ static class Program
             ("bom", [0xEF, 0xBB, 0xBF]),
             ("comment-nul", Encoding.UTF8.GetBytes("<!--c-->\0\0")),
             ("pi-nul", Encoding.UTF8.GetBytes("<?pi?>\0\0")),
+            ("xml-decl", Encoding.UTF8.GetBytes("<?xml version=\"1.0\"?>")),
+            ("unclosed", Encoding.UTF8.GetBytes("<open>")),
+            ("bad-comment", Encoding.UTF8.GetBytes("<!-- a--b -->")),
         ];
         var cases = new List<object>();
         int number = 1;

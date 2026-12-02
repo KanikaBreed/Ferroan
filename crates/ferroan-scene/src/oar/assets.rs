@@ -217,11 +217,14 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     let root_at = root_end(xml.as_bytes())?;
     let tail = xml.get(root_at..)?;
     // `ModifySerializedObject` stores the coalesced rewrite only when
-    // `TryFromXml` accepts the document. `LoadXml` accepts whitespace,
-    // comments, processing instructions, and a NUL that sits straight after
-    // markup. Any other tail makes `TryFromXml` false, and
-    // `FromOriginalXmlFormat` then stores the first group when its fragment
-    // reader can finish. A NUL after whitespace fails that reader too.
+    // `TryFromXml` accepts the document. `LoadXml` accepts whitespace, a
+    // comment, a processing instruction whose target is not `xml`, and a NUL
+    // that sits straight after markup. A second XML declaration, a comment
+    // that contains `--`, or an element the fragment reader cannot finish
+    // fails both readers, so nothing is stored. Any other tail makes
+    // `TryFromXml` false, and `FromOriginalXmlFormat` then stores the first
+    // group when its fragment reader can finish. A NUL after whitespace
+    // fails that reader too.
     let tail_kind = classify_tail(tail);
     if root_is_coalesced(xml.as_bytes()) && matches!(tail_kind, Tail::Document) {
         let slice = xml.get(..root_at)?;
@@ -455,23 +458,23 @@ fn classify_tail(tail: &str) -> Tail {
             continue;
         }
         if bytes[index..].starts_with(b"<!--") {
-            let Some(end) = find_slice(bytes, index + 4, b"-->") else {
+            let Some(next) = skip_comment(bytes, index) else {
                 return Tail::Rejected;
             };
-            index = end + 3;
+            index = next;
             after_markup = true;
             continue;
         }
         if bytes[index..].starts_with(b"<?") {
-            let Some(end) = find_slice(bytes, index + 2, b"?>") else {
+            let Some(next) = skip_pi(bytes, index) else {
                 return Tail::Rejected;
             };
-            index = end + 2;
+            index = next;
             after_markup = true;
             continue;
         }
         if byte == b'<' {
-            let Some(next) = skip_tail_element(bytes, index) else {
+            let Some(next) = skip_well_formed_element(bytes, index) else {
                 return Tail::Rejected;
             };
             kind = Tail::Fragment;
@@ -486,32 +489,105 @@ fn classify_tail(tail: &str) -> Tail {
     kind
 }
 
-fn skip_tail_element(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut index = start + 1;
-    let mut quote = 0u8;
+/// A comment `LoadXml` and the fragment reader both accept. `--` inside the
+/// body is illegal, including when a later `-->` would close it.
+fn skip_comment(bytes: &[u8], start: usize) -> Option<usize> {
+    let body = start + 4;
+    let end = find_slice(bytes, body, b"-->")?;
+    if find_slice(bytes, body, b"--").is_some_and(|at| at < end) {
+        return None;
+    }
+    Some(end + 3)
+}
+
+/// A processing instruction. The target `xml` is a declaration, and a
+/// declaration is legal only as the first node, so one in the tail fails.
+fn skip_pi(bytes: &[u8], start: usize) -> Option<usize> {
+    let end = find_slice(bytes, start + 2, b"?>")?;
+    let interior = bytes.get(start + 2..end)?;
+    if interior.contains(&0) {
+        return None;
+    }
+    let name_len = interior
+        .iter()
+        .position(|byte| byte.is_ascii_whitespace())
+        .unwrap_or(interior.len());
+    if interior[..name_len].eq_ignore_ascii_case(b"xml") {
+        return None;
+    }
+    Some(end + 2)
+}
+
+/// One element the fragment reader can finish. An empty element is a second
+/// root. A start tag that never reaches its end tag fails the read.
+fn skip_well_formed_element(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'<') || bytes.get(start + 1) == Some(&b'/') {
+        return None;
+    }
+    let (name, _) = tag_name(bytes, start + 1)?;
+    let (mut index, empty) = finish_tag(bytes, start)?;
+    if empty {
+        return Some(index);
+    }
+    loop {
+        if index >= bytes.len() || bytes[index] == 0 {
+            return None;
+        }
+        if bytes[index..].starts_with(b"<!--") {
+            index = skip_comment(bytes, index)?;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<?") {
+            index = skip_pi(bytes, index)?;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<![CDATA[") {
+            let end = find_slice(bytes, index + 9, b"]]>")?;
+            index = end + 3;
+            continue;
+        }
+        if bytes[index..].starts_with(b"</") {
+            let (end_name, next) = end_tag(bytes, index)?;
+            if end_name != name {
+                return None;
+            }
+            return Some(next);
+        }
+        if bytes[index] == b'<' {
+            index = skip_well_formed_element(bytes, index)?;
+            continue;
+        }
+        index += 1;
+    }
+}
+
+fn tag_name(bytes: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    let mut index = start;
     while index < bytes.len() {
         let byte = bytes[index];
         if byte == 0 {
             return None;
         }
-        if quote != 0 {
-            if byte == quote {
-                quote = 0;
-            }
-            index += 1;
-            continue;
-        }
-        if byte == b'"' || byte == b'\'' {
-            quote = byte;
-            index += 1;
-            continue;
-        }
-        if byte == b'>' {
-            return Some(index + 1);
+        if byte.is_ascii_whitespace() || byte == b'/' || byte == b'>' {
+            break;
         }
         index += 1;
     }
-    None
+    if index == start {
+        return None;
+    }
+    Some((bytes[start..index].to_vec(), index))
+}
+
+fn end_tag(bytes: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    let (name, mut index) = tag_name(bytes, start + 2)?;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if bytes.get(index) != Some(&b'>') {
+        return None;
+    }
+    Some((name, index + 1))
 }
 
 fn root_is_coalesced(bytes: &[u8]) -> bool {
