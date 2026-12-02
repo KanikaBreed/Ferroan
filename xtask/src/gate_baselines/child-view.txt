@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs:3285-3285
+scenario: child-view
+observe: stored prim on the child circuit
+member: child-view
+fixture: fixtures/child-view/prim.bin
+sha256: a86c0b11a7ba4bb20d9be4cc47703f30f1c6c95f173be5f64024cc030c035469
+literal: stored prim on the child circuit

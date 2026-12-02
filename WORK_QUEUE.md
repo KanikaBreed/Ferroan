@@ -170,8 +170,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q84 | P2.3d: `UUIDNameRequest` answered with `UUIDNameReply`, so Ferrobot's `nearby` no longer waits about 10 s for names | DONE (this PR) |
 | Q49 | P2.3b1: the animation state machine | DONE (this PR) |
 | Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (this PR) |
-| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | READY after Q50 |
-| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | READY after Q50 |
+| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | DONE (this PR) |
+| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (this PR) |
 | Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | READY after Q379, Q69, Q211, Q212 and Q80b |
 | Q51 | P2.3c1: wearables, then the cached-texture query, and the two-stage `UploadBakedTexture` beside wearables (D38). The three parts stay on this id | READY after Q18a |
 | Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | READY after Q51 and Q48 |
@@ -223,7 +223,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q208 | P2.5c1: object properties and kills | DONE (this PR) |
 | Q209 | P2.5c2: distance culling | DONE (this PR) |
 | Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | DONE (this PR) |
-| Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | DONE (this PR) |
+| Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | READY after Q68 |
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
 | Q210 | P2.8b21: texture, shape, extra params, click action and material | DONE (this PR) |
 | Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | READY after Q210 |
@@ -255,7 +255,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (this PR) |
 | Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (this PR) |
 | Q384 | P2.0e4.9: integrated console `load oar` on SQLite, MySQL and PostgreSQL. Replace and merge are two parts of this id, about a day each. Two prepopulated stores per backend. Settings save and handshake while the settings member is read; the telehub save is later, at object placement | READY after Q214, Q378, Q216b, Q217, Q377, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q382, Q74, Q75 and Q383 |
-| Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | READY |
+| Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | DONE (this PR) |
 | Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (this PR) |
 | Q76b | P2.10a2: seated object-crossing fixture, two C# regions. Reference-only, outside G3 | DONE (this PR) |
 | Q77 | P2.10b: object crossing, Ferroan to C#. Delete the source only after `CreateObject` succeeds; a refusal keeps it | READY after Q76, Q57, Q69 and Q18c |
@@ -346,7 +346,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q109b | P3.13a2: Marker after the bind | READY after Q145 |
 | Q110 | P3.11a: Mesh-asset decode | DONE (this PR) |
 | Q111 | P3.2a: Padded heightfield samples | DONE (this PR) |
-| Q183 | P3.63: Free fall until first contact | READY after Q111 and Q177 |
+| Q183 | P3.63: Free fall until first contact | DONE (this PR) |
 | Q112 | P3.2b: Box at rest on terrain | READY after Q183 |
 | Q113 | P3.2d: Slope and hill | READY after Q111 and Q183 |
 | Q114 | P3.2e: Runtime terrain and water | READY after Q112 and Q389 |
@@ -428,7 +428,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q198 | P3.78: Explicit sit target | READY after Q173 and Q147 |
 | Q199 | P3.79: Stand, failure and the wide-top sit | READY after Q198 |
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
-| Q175 | P3.27: `jolt` console commands | READY after Q100a |
+| Q175 | P3.27: `jolt` console commands | DONE (this PR) |
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
 | Q178 | P3.58: `PhysicsEnabled` off | READY after Q115 |
 | Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |

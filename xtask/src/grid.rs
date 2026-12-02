@@ -97,6 +97,8 @@ mod object_properties;
 #[cfg(target_os = "linux")]
 #[path = "parcel_capture.rs"]
 mod parcel_capture;
+#[path = "parcel_hide_capture.rs"]
+mod parcel_hide_capture;
 #[path = "parcel_properties.rs"]
 mod parcel_properties;
 #[path = "parcel_timing.rs"]
@@ -1340,6 +1342,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         let griduser_probe = griduser_uri.clone().unwrap_or_else(|| private_uri.clone());
         run_bot(
         scenario,
+        spec.basic_physics,
         &format!("http://{ROBUST_BIND}:{robust_public}/"),
         &estate,
         &chat,
@@ -1363,7 +1366,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()))?;
+                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()))?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
@@ -1599,6 +1602,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             "{}\n{comparison}\n{capture}\n{proxy_report}",
             report.lines
         ))
+    } else if ferroan && compare == ferroan_bot::register::Compare::ParcelHide {
+        let comparison = parcel_hide_capture::compare(&root)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!(
+            "{}\n{comparison}\n{capture}\n{proxy_report}",
+            report.lines
+        ))
     } else if ferroan && compare == ferroan_bot::register::Compare::Chat {
         let comparison = login_capture::compare_local_chat(&root)?;
         let capture = live::finish_capture(
@@ -1633,6 +1647,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             "{}\n{comparison}\n{capture}\n{proxy_report}",
             report.lines
         ))
+    } else if crate::gate::ferroan_finish_without_observation(
+        compare,
+        ferroan,
+        report.child.is_some(),
+    ) {
+        Err(
+            "this Ferroan finish has no recorded observation; cargo xtask live gate checks the manifest"
+                .to_string(),
+        )
     } else if ferroan {
         let comparison = login_capture::compare(&root)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
@@ -1934,6 +1957,7 @@ fn scrape_one(name: &str, port: u16, marker: &str) -> Result<String, String> {
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
     scenario: &str,
+    basic_physics: bool,
     login_uri: &str,
     estate: &str,
     chat: &str,
@@ -1959,7 +1983,16 @@ fn run_bot(
     if ferroan_bot::register::get(scenario).is_some_and(|row| row.pass_metrics) {
         harness.metrics = status.map(|(_, metrics)| metrics.to_string());
     }
+    // Pin9 BasicPhysicsScene.Simulate adds the avatar box height to the
+    // 25 m PinHeadIsland peak. Under ubODE, five Pin9 hop pairs stored
+    // resting centres of 26.032139–26.032417 m at the same destination.
+    let hop_landing_z = if basic_physics {
+        25.0 + login_capture::NEIGHBOUR_AVATAR_HEIGHT + login_capture::NEIGHBOUR_PHYSICS_BOX_ADJUST
+    } else {
+        26.032
+    };
     harness.neighbour = Some(ferroan_bot::scenario::Neighbour {
+        hop_landing_z,
         region_id: neighbour_id,
         x: NEIGHBOUR_X,
         y: NEIGHBOUR_Y,
@@ -2009,6 +2042,12 @@ fn run_bot(
                     .http_trace
                     .scope(ferroan_bot::scenario::parcel_properties(harness_ref, true))
                     .await
+            } else if selected_row
+                .is_some_and(|row| row.bot == ferroan_bot::register::Bot::ParcelHide)
+            {
+                // The hide seed is installed at region start. The overlay
+                // branch below would run for any other parcel seed.
+                ferroan_bot::scenario::run(selected, harness_ref).await
             } else if let Some(seed) = ParcelSeed::scenario(selected) {
                 let captures = harness_ref
                     .http_trace
@@ -2454,8 +2493,22 @@ fn griduser_snapshot(
     Ok(Some(line))
 }
 
+/// `LastPosition` is the sixth selected column.
+#[cfg(any(target_os = "linux", test))]
+const LAST_POSITION_FIELD: usize = 5;
+/// Pin9 `ScenePresence.POSITION_SMALLTOLERANCE` (`ScenePresence.cs` 4060 at
+/// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`). `Vector3.ApproxZero` uses `<=`.
+/// Once velocity is low, a move this small is not sent (4122–4126), and
+/// `ActivityDetector` still stores `AbsolutePosition` on MakeRoot (72–91) and
+/// at logout (100–119). The hop wait cannot see that remainder.
+#[cfg(any(target_os = "linux", test))]
+const HOP_LAST_Z_TOLERANCE: f32 = 0.05;
+
 /// Both hop observations, after clock folding. The estate owner has to be the
-/// `UserID` column of a row. A different position, region or user fails the run.
+/// `UserID` column of a row. Every column is exact, except the owner’s `LastPosition` Z,
+/// which may differ by at most [`HOP_LAST_Z_TOLERANCE`]. A different region,
+/// user, X, Y or a larger Z gap fails the run.
+#[cfg(any(target_os = "linux", test))]
 fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Result<(), String> {
     if !observation_has_principal(csharp, user) {
         return Err(format!("C# hop griduser row is missing {user}"));
@@ -2463,7 +2516,7 @@ fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Res
     if !observation_has_principal(ferroan, user) {
         return Err(format!("Ferroan hop griduser row is missing {user}"));
     }
-    if csharp != ferroan {
+    if !griduser_observations_match(csharp, ferroan, user) {
         return Err(format!(
             "hop griduser rows differ\ncsharp:\n{csharp}\nferroan:\n{ferroan}"
         ));
@@ -2471,14 +2524,103 @@ fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Res
     Ok(())
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn griduser_observations_match(csharp: &str, ferroan: &str, user: &str) -> bool {
+    let csharp_rows: Vec<&str> = csharp.split(" ;; ").collect();
+    let ferroan_rows: Vec<&str> = ferroan.split(" ;; ").collect();
+    if csharp_rows.len() != ferroan_rows.len() {
+        return false;
+    }
+    csharp_rows
+        .iter()
+        .zip(ferroan_rows.iter())
+        .all(|(csharp, ferroan)| griduser_row_matches(csharp, ferroan, user))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn griduser_row_matches(csharp: &str, ferroan: &str, user: &str) -> bool {
+    if csharp == ferroan {
+        return true;
+    }
+    if csharp.split('|').next() != Some(user) {
+        return false;
+    }
+    let csharp_fields: Vec<&str> = csharp.split('|').collect();
+    let ferroan_fields: Vec<&str> = ferroan.split('|').collect();
+    if csharp_fields.len() != ferroan_fields.len() || csharp_fields.len() <= LAST_POSITION_FIELD {
+        return false;
+    }
+    csharp_fields
+        .iter()
+        .zip(ferroan_fields.iter())
+        .enumerate()
+        .all(|(index, (csharp, ferroan))| {
+            if index == LAST_POSITION_FIELD {
+                last_position_z_within(csharp, ferroan)
+            } else {
+                csharp == ferroan
+            }
+        })
+}
+
+/// The characters around Z stay exact. Only the Z token is numeric, and only
+/// within [`HOP_LAST_Z_TOLERANCE`]. An unparsable position does not match a
+/// different string.
+#[cfg(any(target_os = "linux", test))]
+fn last_position_z_within(csharp: &str, ferroan: &str) -> bool {
+    if csharp == ferroan {
+        return true;
+    }
+    let Some((csharp_prefix, csharp_z, csharp_suffix)) = position_z_parts(csharp) else {
+        return false;
+    };
+    let Some((ferroan_prefix, ferroan_z, ferroan_suffix)) = position_z_parts(ferroan) else {
+        return false;
+    };
+    if csharp_prefix != ferroan_prefix || csharp_suffix != ferroan_suffix {
+        return false;
+    }
+    let Ok(csharp_z) = csharp_z.parse::<f32>() else {
+        return false;
+    };
+    let Ok(ferroan_z) = ferroan_z.parse::<f32>() else {
+        return false;
+    };
+    csharp_z.is_finite()
+        && ferroan_z.is_finite()
+        && (csharp_z - ferroan_z).abs() <= HOP_LAST_Z_TOLERANCE
+}
+
+/// `<x, y, z>` split so X, Y, the spacing and the closing `>` stay in the
+/// prefix and suffix. The middle is the Z token with its own surrounding
+/// spaces removed.
+#[cfg(any(target_os = "linux", test))]
+fn position_z_parts(text: &str) -> Option<(&str, &str, &str)> {
+    if !text.starts_with('<') || !text.ends_with('>') {
+        return None;
+    }
+    let inner = &text[1..text.len() - 1];
+    let comma = inner.rfind(',')?;
+    let after = &inner[comma + 1..];
+    let z = after.trim();
+    if z.is_empty() {
+        return None;
+    }
+    let z_at = after.find(z)?;
+    let z_start = 1 + comma + 1 + z_at;
+    Some((&text[..z_start], z, &text[z_start + z.len()..]))
+}
+
 /// The stored principal is the first column. A prefix, or the same id in a
 /// region column, is a different user.
+#[cfg(any(target_os = "linux", test))]
 fn observation_has_principal(text: &str, user: &str) -> bool {
     text.split(" ;; ")
-        .any(|row| row.split('|').next().unwrap_or(row).trim() == user)
+        .any(|row| row.split('|').next() == Some(user))
 }
 
 /// Stop at `cap` bytes. A longer file is refused before the extra bytes are kept.
+#[cfg(any(target_os = "linux", test))]
 fn read_capped_text(path: &Path, cap: usize) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|error| {
         format!(
@@ -3499,6 +3641,38 @@ mod tests {
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|{user}|<0,0,0>|<0,0,0>|{user}|<128, 128, 26>|<1, 0, 0>|False|clock|clock"
         );
         assert!(compare_griduser_observations(&other_column, &other_column, user).is_err());
+        let settled = row.replace("<128, 128, 26.031271>", "<128, 128, 26.032368>");
+        assert!(
+            compare_griduser_observations(&row, &settled, user).is_ok(),
+            "a 1 mm landing gap stays inside POSITION_SMALLTOLERANCE"
+        );
+        let within = row.replace("<128, 128, 26.031271>", "<128, 128, 26.07>");
+        assert!(
+            compare_griduser_observations(&row, &within, user).is_ok(),
+            "a gap under POSITION_SMALLTOLERANCE still matches"
+        );
+        let other_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let two_users = format!("{row} ;; {}", row.replace(user, other_id));
+        let other_moved = format!("{row} ;; {}", within.replace(user, other_id));
+        assert!(compare_griduser_observations(&two_users, &other_moved, user).is_err());
+        let owner_moved = format!("{within} ;; {}", row.replace(user, other_id));
+        assert!(compare_griduser_observations(&two_users, &owner_moved, user).is_ok());
+        let over = row.replace("<128, 128, 26.031271>", "<128, 128, 26.09>");
+        let error = compare_griduser_observations(&row, &over, user).expect_err("over");
+        assert!(error.contains("differ"), "{error}");
+        let shifted = row.replace("<128, 128, 26.031271>", "<129, 128, 26.032368>");
+        assert!(compare_griduser_observations(&row, &shifted, user).is_err());
+        let spaced = row.replace("<128, 128, 26.031271>", "<128,128, 26.032368>");
+        assert!(compare_griduser_observations(&row, &spaced, user).is_err());
+        let home = row.replace("|<0,0,0>|", "|<0, 0, 0.01>|");
+        assert!(compare_griduser_observations(&row, &home, user).is_err());
+        let look = row.replace("|<1, 0, 0>|", "|<1, 0, 0.01>|");
+        assert!(compare_griduser_observations(&row, &look, user).is_err());
+        let offline = row.replace("|False|", "|True|");
+        assert!(compare_griduser_observations(&row, &offline, user).is_err());
+        let extra = format!("{row} ;; {row}");
+        assert!(compare_griduser_observations(&row, &extra, user).is_err());
+        assert_eq!(HOP_LAST_Z_TOLERANCE.to_bits(), 0.05f32.to_bits());
         let dir = std::env::temp_dir().join(format!("ferroan-q26f-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("observation.txt");

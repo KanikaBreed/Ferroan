@@ -158,6 +158,7 @@ enum Command {
     Diag {
         urls: Vec<String>,
     },
+    Gate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +276,7 @@ fn execute(command: Command) -> ExitCode {
         } => compare_service(&service, db, backend),
         Command::Fixture { kind, path } => fixture(kind, &path),
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
+        Command::Gate => crate::gate::run(),
     }
 }
 
@@ -424,6 +426,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             urls: rest.iter().map(|url| (*url).to_owned()).collect(),
         }),
         ["record-twice"] => Ok(Command::RecordTwice),
+        ["gate"] => Ok(Command::Gate),
         ["run", rest @ ..] => parse_run(rest),
         ["compare", service, rest @ ..] => {
             if service.starts_with('-') {
@@ -978,6 +981,22 @@ mod tests {
         assert!(properties.ferroan_region);
         assert!(!properties.basic_physics);
         assert!(parse(&["run", "parcel-properties", "grid", "--region", "ferroan"]).is_ok());
+        assert!(parse(&["run", "parcel-hide", "grid"]).is_err());
+        assert!(run(&["run", "parcel-hide", "grid", "--physics", "basicphysics"]).basic_physics);
+        let hide = run(&["run", "parcel-hide", "grid", "--region", "ferroan"]);
+        assert!(hide.ferroan_region);
+        assert!(!hide.basic_physics);
+        let both = run(&[
+            "run",
+            "parcel-hide",
+            "grid",
+            "--region",
+            "ferroan",
+            "--physics",
+            "basicphysics",
+        ]);
+        assert!(both.ferroan_region);
+        assert!(both.basic_physics);
     }
 
     #[test]
@@ -1001,6 +1020,7 @@ mod tests {
     #[test]
     fn existing_live_forms_still_parse() {
         assert!(matches!(parse(&["build"]), Ok(Command::Build)));
+        assert!(matches!(parse(&["gate"]), Ok(Command::Gate)));
         assert!(matches!(parse(&["record-twice"]), Ok(Command::RecordTwice)));
         assert!(parse(&["record-twice", "login"]).is_err());
         assert!(matches!(

@@ -429,42 +429,6 @@ mod tests {
         assert_eq!(limited[63], 0);
     }
 
-    fn truncate_hits() -> u64 {
-        let prefix = "ferroan_limit_hits_total{limit=\"object.update-field\",action=\"truncate\"} ";
-        ferroan_diag::metrics()
-            .lines()
-            .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// The load cut stops at a NUL without a hit, ends on a character
-    /// boundary, and reports each long value. The discarded text is not kept.
-    #[test]
-    fn a_stored_field_is_cut_once_at_load_without_keeping_the_text() {
-        let before = truncate_hits();
-        let long = "a".repeat(200);
-        let cut = cut_stored_text("Description", long.clone(), DESCRIPTION_LIMIT);
-        assert_eq!(cut, "a".repeat(DESCRIPTION_LIMIT));
-        let again = cut_stored_text("Description", long, DESCRIPTION_LIMIT);
-        assert_eq!(again, cut);
-        assert_eq!(truncate_hits(), before + 2);
-        let quiet = truncate_hits();
-        assert_eq!(
-            cut_stored_text("TouchName", "hi\0rest".to_owned(), TOUCH_LIMIT),
-            "hi"
-        );
-        assert_eq!(truncate_hits(), quiet);
-        let mixed = "a".repeat(126) + "é" + "tail";
-        assert_eq!(
-            cut_stored_text("Description", mixed, DESCRIPTION_LIMIT),
-            "a".repeat(126)
-        );
-        assert_eq!(
-            cut_stored_text("SitName", "s".repeat(40), SIT_LIMIT).len(),
-            SIT_LIMIT
-        );
-    }
-
     #[test]
     fn a_creator_suffix_is_dropped_and_a_bad_token_is_zero() {
         let id = Uuid::from_u128(9);

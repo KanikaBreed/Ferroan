@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6757-6757
+scenario: parcel-empty
+observe: whole region, estate owner
+member: parcel-empty
+fixture: fixtures/parcel-overlay/parcel-empty-owner.bin
+sha256: 6a31e729fad03044c95867a38232bdc8ac5a6b39fbad92db263f51715c935b35
+literal: whole region, estate owner

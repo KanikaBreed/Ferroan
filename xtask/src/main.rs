@@ -83,6 +83,11 @@
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
 //!
+//! `terrain-member generate` and `verify` rebuild the terrain-member oracle
+//! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
+//! buffer and records the channel edge. It does not write that buffer and
+//! does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -131,9 +136,11 @@ mod dotnet_ci;
 mod estate;
 mod ferrobot;
 mod ferrobot_build;
+mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
 mod fsasset_live;
+mod gate;
 mod grid;
 mod grid_smoke;
 mod grid_state;
@@ -238,6 +245,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask load-oar-options generate|verify
+       cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore cross
@@ -266,6 +274,7 @@ usage: cargo xtask check [--docs-only]
 ";
     const TAIL: &str = "       cargo xtask live compare <service> [--db sqlite|mysql|pgsql]
        cargo xtask live compare region
+       cargo xtask live gate
        cargo xtask live assets [--db sqlite|mysql|pgsql]
        cargo xtask live assets --backend xasset --db mysql|pgsql
        cargo xtask live accounts [--db sqlite|mysql|pgsql]
@@ -430,6 +439,12 @@ fn main() -> ExitCode {
         ["regionstore", "verify"] => regionstore::verify(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["terrain-member", "generate"] => {
+            access_oracle::run("terrain-member", "TerrainMemberOracle", true)
+        }
+        ["terrain-member", "verify"] => {
+            access_oracle::run("terrain-member", "TerrainMemberOracle", false)
+        }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "cross"] => regionstore::cross(),
@@ -773,6 +788,8 @@ mod tests {
             "       cargo xtask live run parcel-properties grid --physics basicphysics\n",
             "       cargo xtask live run parcel-properties grid --region ferroan\n",
             "       cargo xtask live parcel-properties-fixtures <capture-dir>\n",
+            "       cargo xtask live run parcel-hide grid --physics basicphysics\n",
+            "       cargo xtask live run parcel-hide grid --region ferroan\n",
             "       cargo xtask live run parcel-empty|parcel-multi|parcel-lone|parcel-legacy grid --physics basicphysics\n",
             "       cargo xtask live run prim-load grid --physics basicphysics\n",
             "       cargo xtask live run store-handoff grid --physics basicphysics\n",
