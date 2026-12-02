@@ -7,22 +7,33 @@
 //! thread: a named `std::thread` that starts, parks until it is told to stop,
 //! and is joined by its owner. That thread opens [`crate::Executor`] and runs
 //! its one chunk and the default script. Park and wake are a later row.
+//! An eval is refused once [`MAILBOX`] already holds one. A default-script
+//! command is refused once [`COMMAND_QUEUE`] requests are already waiting.
+//! Each source is copied only after its own queue accepts it.
 
 use std::error::Error;
 use std::fmt;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, ThreadId};
 
-use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_THREAD_MAILBOX, refuse};
+use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_THREAD_MAILBOX, refuse};
 
 use crate::executor::{CHUNK_BYTES, ExecError, Executor, HostSay, run_script};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
 
-/// Commands the script thread holds at once.
+/// Evals the script thread holds at once. The worker may be inside another
+/// command; this is only the waiting slot.
 const MAILBOX: usize = 1;
+
+/// Default-script commands that may wait on the script thread. The worker
+/// holds the command it is running, so this many more can sit in the channel.
+pub const COMMAND_QUEUE: usize = 64;
+
+/// The channel holds one reserved eval and the reserved script commands.
+const JOB_SLOTS: usize = MAILBOX + COMMAND_QUEUE;
 
 /// The script thread did not start, or it did not finish.
 #[derive(Debug)]
@@ -52,17 +63,28 @@ enum Job {
         body: Receiver<Vec<u8>>,
         reply: Sender<Result<(i32, ThreadId), ExecError>>,
     },
+    Script {
+        source: Receiver<Vec<u8>>,
+        lsl: bool,
+        reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
+    },
     #[cfg(test)]
     Hold {
         entered: Sender<()>,
         release: Receiver<()>,
     },
-    Script {
-        source: Vec<u8>,
-        lsl: bool,
-        reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
+    /// A queued command that does not run the engine. The queue test fills
+    /// [`COMMAND_QUEUE`] with these.
+    #[cfg(test)]
+    Pending {
+        done: Sender<()>,
     },
     Stop,
+}
+
+struct Waiting {
+    mailbox: usize,
+    command: usize,
 }
 
 /// One script thread.
@@ -75,14 +97,20 @@ pub struct ScriptThread {
     name: String,
     id: ThreadId,
     jobs: Option<SyncSender<Job>>,
+    waiting: Arc<Mutex<Waiting>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ScriptThread {
     /// Start the script thread and wait until it is parked.
     pub fn start() -> Result<Self, ThreadError> {
-        let (job_tx, job_rx) = mpsc::sync_channel(MAILBOX);
+        let (job_tx, job_rx) = mpsc::sync_channel(JOB_SLOTS);
         let (ready_tx, ready_rx) = mpsc::channel();
+        let waiting = Arc::new(Mutex::new(Waiting {
+            mailbox: 0,
+            command: 0,
+        }));
+        let worker_waiting = Arc::clone(&waiting);
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || {
@@ -96,6 +124,7 @@ impl ScriptThread {
                     match job {
                         Job::Stop => break,
                         Job::Eval { body, reply } => {
+                            release_slot(&worker_waiting, true);
                             let id = std::thread::current().id();
                             let outcome = match body.recv() {
                                 Ok(chunk) => eval_chunk(&mut vm, &chunk).map(|value| (value, id)),
@@ -103,14 +132,25 @@ impl ScriptThread {
                             };
                             let _ = reply.send(outcome);
                         }
+                        Job::Script { source, lsl, reply } => {
+                            release_slot(&worker_waiting, false);
+                            let id = std::thread::current().id();
+                            let outcome = match source.recv() {
+                                Ok(owned) => run_script(&owned, lsl).map(|say| (say, id)),
+                                Err(_) => Err(ExecError::Open),
+                            };
+                            let _ = reply.send(outcome);
+                        }
                         #[cfg(test)]
                         Job::Hold { entered, release } => {
+                            release_slot(&worker_waiting, true);
                             let _ = entered.send(());
                             let _ = release.recv();
                         }
-                        Job::Script { source, lsl, reply } => {
-                            let id = std::thread::current().id();
-                            let _ = reply.send(run_script(&source, lsl).map(|say| (say, id)));
+                        #[cfg(test)]
+                        Job::Pending { done } => {
+                            release_slot(&worker_waiting, false);
+                            let _ = done.send(());
                         }
                     }
                 }
@@ -128,6 +168,7 @@ impl ScriptThread {
             name,
             id,
             jobs: Some(job_tx),
+            waiting,
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -154,6 +195,7 @@ impl ScriptThread {
     /// Run one default script on this thread and report the thread that said.
     ///
     /// The length is checked before the source is copied onto that thread.
+    /// The copy waits until the command queue accepts the request.
     /// The host callback runs on the same thread as the native call.
     pub fn run_script(&self, source: &[u8], lsl: bool) -> Result<(HostSay, ThreadId), ExecError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
@@ -167,16 +209,17 @@ impl ScriptThread {
             );
             return Err(ExecError::Chunk);
         }
-        let Some(jobs) = &self.jobs else {
-            return Err(ExecError::Open);
-        };
         let (reply_tx, reply_rx) = mpsc::channel();
-        jobs.send(Job::Script {
-            source: source.to_vec(),
-            lsl,
-            reply: reply_tx,
-        })
-        .map_err(|_| ExecError::Open)?;
+        let (body_tx, body_rx) = mpsc::channel();
+        self.enqueue(
+            Job::Script {
+                source: body_rx,
+                lsl,
+                reply: reply_tx,
+            },
+            false,
+        )?;
+        body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
@@ -192,37 +235,92 @@ impl ScriptThread {
             );
             return Err(ExecError::Chunk);
         }
-        let Some(jobs) = &self.jobs else {
-            return Err(ExecError::Open);
-        };
         let (body_tx, body_rx) = mpsc::sync_channel(1);
         let (reply_tx, reply_rx) = mpsc::channel();
-        match jobs.try_send(Job::Eval {
-            body: body_rx,
-            reply: reply_tx,
-        }) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => {
-                refuse(SCRIPT_THREAD_MAILBOX, Kind::Hard, 1, 2, "script.thread");
-                return Err(ExecError::Mailbox);
-            }
-            Err(TrySendError::Disconnected(_)) => return Err(ExecError::Open),
-        }
+        self.enqueue(
+            Job::Eval {
+                body: body_rx,
+                reply: reply_tx,
+            },
+            true,
+        )?;
         body_tx.send(chunk.to_vec()).map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
+    /// Reserve one slot, then send. The caller copies the source only after
+    /// this returns `Ok`. `mailbox` selects the one-deep eval slot; otherwise
+    /// the reservation is a default-script command.
+    fn enqueue(&self, job: Job, mailbox: bool) -> Result<(), ExecError> {
+        {
+            let mut waiting = match self.waiting.lock() {
+                Ok(guard) => guard,
+                Err(poison) => poison.into_inner(),
+            };
+            if mailbox {
+                if waiting.mailbox >= MAILBOX {
+                    refuse(SCRIPT_THREAD_MAILBOX, Kind::Hard, 1, 2, "script.thread");
+                    return Err(ExecError::Mailbox);
+                }
+                waiting.mailbox += 1;
+            } else if waiting.command >= COMMAND_QUEUE {
+                let cap = u64::try_from(COMMAND_QUEUE).unwrap_or(u64::MAX);
+                refuse(
+                    SCRIPT_COMMAND_QUEUE,
+                    Kind::Hard,
+                    cap,
+                    cap.saturating_add(1),
+                    "script.command",
+                );
+                return Err(ExecError::Backlog);
+            } else {
+                waiting.command += 1;
+            }
+        }
+        let Some(jobs) = &self.jobs else {
+            release_slot(&self.waiting, mailbox);
+            return Err(ExecError::Open);
+        };
+        match jobs.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                release_slot(&self.waiting, mailbox);
+                if mailbox {
+                    refuse(SCRIPT_THREAD_MAILBOX, Kind::Hard, 1, 2, "script.thread");
+                    Err(ExecError::Mailbox)
+                } else {
+                    let cap = u64::try_from(COMMAND_QUEUE).unwrap_or(u64::MAX);
+                    refuse(
+                        SCRIPT_COMMAND_QUEUE,
+                        Kind::Hard,
+                        cap,
+                        cap.saturating_add(1),
+                        "script.command",
+                    );
+                    Err(ExecError::Backlog)
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                release_slot(&self.waiting, mailbox);
+                Err(ExecError::Open)
+            }
+        }
     }
 
     /// Hold the worker inside one command so another caller can fill the mailbox.
     #[cfg(test)]
     fn park_until(&self, entered: Sender<()>, release: Receiver<()>) -> Result<(), ExecError> {
-        let Some(jobs) = &self.jobs else {
-            return Err(ExecError::Open);
-        };
-        match jobs.try_send(Job::Hold { entered, release }) {
-            Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(ExecError::Mailbox),
-            Err(TrySendError::Disconnected(_)) => Err(ExecError::Open),
-        }
+        self.enqueue(Job::Hold { entered, release }, true)
+    }
+
+    /// Park the worker and return the sender that releases it.
+    #[cfg(test)]
+    fn hold(&self) -> Result<Sender<()>, ExecError> {
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        self.park_until(entered_tx, release_rx)?;
+        entered_rx.recv().map_err(|_| ExecError::Open)?;
+        Ok(release_tx)
     }
 
     /// The name the running thread reported.
@@ -244,8 +342,8 @@ impl ScriptThread {
 
     /// Unblock the thread and join it. A second call does nothing.
     ///
-    /// This still waits for the one mailbox slot. Callers that only evaluate
-    /// do not.
+    /// This waits until the channel accepts `Stop`. A full mailbox and a full
+    /// command queue both occupy that channel.
     pub fn stop(&mut self) -> Result<(), ThreadError> {
         if let Some(jobs) = self.jobs.take() {
             let _ = jobs.send(Job::Stop);
@@ -258,6 +356,18 @@ impl ScriptThread {
             thread.join().map_err(|_| ThreadError::Join)?;
         }
         Ok(())
+    }
+}
+
+fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
+    let mut waiting = match waiting.lock() {
+        Ok(guard) => guard,
+        Err(poison) => poison.into_inner(),
+    };
+    if mailbox {
+        waiting.mailbox = waiting.mailbox.saturating_sub(1);
+    } else {
+        waiting.command = waiting.command.saturating_sub(1);
     }
 }
 
@@ -283,7 +393,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use super::{CHUNK_BYTES, ExecError, ScriptThread};
+    use super::{CHUNK_BYTES, COMMAND_QUEUE, ExecError, Job, ScriptThread};
 
     #[test]
     fn a_full_mailbox_refuses_before_the_copy() {
@@ -344,5 +454,45 @@ mod tests {
             }
             other => panic!("expected the engine refusal, got {other:?}"),
         }
+    }
+
+    /// Sends the release on drop so a failed assertion cannot leave the worker parked.
+    struct Release(Option<mpsc::Sender<()>>);
+
+    impl Release {
+        fn go(&mut self) {
+            if let Some(sender) = self.0.take() {
+                let _ = sender.send(());
+            }
+        }
+    }
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.go();
+        }
+    }
+
+    #[test]
+    fn a_full_command_queue_is_refused_before_the_source_is_copied() {
+        let mut thread = ScriptThread::start().unwrap();
+        let mut release = Release(Some(thread.hold().unwrap()));
+        let mut waiting = Vec::new();
+        for _ in 0..COMMAND_QUEUE {
+            let (done_tx, done_rx) = mpsc::channel();
+            thread
+                .enqueue(Job::Pending { done: done_tx }, false)
+                .unwrap();
+            waiting.push(done_rx);
+        }
+        let rejected = thread.run_script(b"default{state_entry(){}}", true);
+        assert!(matches!(rejected, Err(ExecError::Backlog)));
+        let oversize = vec![b'a'; (CHUNK_BYTES as usize) + 1];
+        assert!(matches!(thread.eval(&oversize), Err(ExecError::Chunk)));
+        release.go();
+        for done in waiting {
+            let _ = done.recv();
+        }
+        thread.stop().unwrap();
     }
 }

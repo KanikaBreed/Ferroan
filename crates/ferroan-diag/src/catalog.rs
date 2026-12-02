@@ -151,3 +151,4 @@ pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
+pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";

@@ -104,6 +104,8 @@ pub enum ExecError {
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
     Engine(String),
+    /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
+    Backlog,
 }
 
 impl fmt::Display for ExecError {
@@ -113,6 +115,11 @@ impl fmt::Display for ExecError {
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
+            Self::Backlog => write!(
+                formatter,
+                "script command queue is at {}",
+                crate::thread::COMMAND_QUEUE
+            ),
         }
     }
 }
