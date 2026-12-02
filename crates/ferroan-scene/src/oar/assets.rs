@@ -57,11 +57,14 @@
 //! not call the region asset service and it does not place objects.
 //!
 //! A trailing element is stored only when the fragment reader can finish it.
-//! A duplicate attribute, a processing instruction with an empty target, and
-//! nesting past `oar.xml-depth` store nothing.
+//! A top-level CDATA section is such a fragment. A duplicate attribute, after
+//! namespace values are expanded, the literal `]]>` in element text, a
+//! processing instruction with an empty target, and nesting past
+//! `oar.xml-depth` store nothing. Each distinct namespace URI is kept once,
+//! and the names on one element are a set.
 
 use ferroan_diag::{Kind, OAR_XML_DEPTH};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use std::future::Future;
 
@@ -230,12 +233,14 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     // comment, a processing instruction whose target is not `xml`, and a NUL
     // that sits straight after markup. A second XML declaration, a comment
     // that contains `--`, a duplicate attribute, a processing instruction
-    // with an empty target, or an element the fragment reader cannot finish
-    // fails both readers, so nothing is stored. Nesting past `oar.xml-depth`
-    // is refused before the reader descends. Any other tail makes
-    // `TryFromXml` false, and `FromOriginalXmlFormat` then stores the first
-    // group when its fragment reader can finish. A NUL after whitespace
-    // fails that reader too.
+    // with an empty target, the literal `]]>` in element text, or an element
+    // the fragment reader cannot finish fails both readers, so nothing is
+    // stored. Nesting past `oar.xml-depth` is refused before the reader
+    // descends. Namespace values are expanded before the `xmlns:xml` check
+    // and the duplicate-name check. Any other tail makes `TryFromXml` false,
+    // and `FromOriginalXmlFormat` then stores the first group when its
+    // fragment reader can finish, including a top-level CDATA section. A NUL
+    // after whitespace fails that reader too.
     let tail_kind = classify_tail(tail);
     if root_is_coalesced(xml.as_bytes()) && matches!(tail_kind, Tail::Document) {
         let slice = xml.get(..root_at)?;
@@ -455,7 +460,8 @@ enum Tail {
 
 fn classify_tail(tail: &str) -> Tail {
     let bytes = tail.as_bytes();
-    let scope = xml_scope();
+    let mut names = NsTable::new();
+    let scope = xml_scope(&names);
     let mut index = 0;
     let mut after_markup = true;
     let mut kind = Tail::Document;
@@ -485,8 +491,17 @@ fn classify_tail(tail: &str) -> Tail {
             after_markup = true;
             continue;
         }
+        if bytes[index..].starts_with(b"<![CDATA[") {
+            let Some(end) = find_slice(bytes, index + 9, b"]]>") else {
+                return Tail::Rejected;
+            };
+            index = end + 3;
+            kind = Tail::Fragment;
+            after_markup = true;
+            continue;
+        }
         if byte == b'<' {
-            let Some(next) = skip_well_formed_element(bytes, index, &scope, 1) else {
+            let Some(next) = skip_well_formed_element(bytes, index, &scope, &mut names, 1) else {
                 return Tail::Rejected;
             };
             kind = Tail::Fragment;
@@ -494,9 +509,12 @@ fn classify_tail(tail: &str) -> Tail {
             index = next;
             continue;
         }
+        let Some(next) = skip_char_data(bytes, index) else {
+            return Tail::Rejected;
+        };
         kind = Tail::Fragment;
         after_markup = false;
-        index += 1;
+        index = next;
     }
     kind
 }
@@ -515,7 +533,48 @@ fn skip_comment(bytes: &[u8], start: usize) -> Option<usize> {
 /// Elements in one trailing fragment. Pin9's reader has no depth cap.
 const MAX_TAIL_DEPTH: usize = 64;
 
-type PrefixScope = HashMap<Vec<u8>, Vec<u8>>;
+/// Prefix to a shared namespace id. The URI bytes live once in [`NsTable`].
+type PrefixScope = HashMap<Vec<u8>, u32>;
+
+/// One copy of each namespace URI seen in a tail. Attribute names then carry
+/// the id, so a long URI is not stored again for every prefixed attribute.
+struct NsTable {
+    ids: HashMap<Vec<u8>, u32>,
+    next: u32,
+    empty_id: u32,
+    xml_id: u32,
+}
+
+impl NsTable {
+    fn new() -> Self {
+        let mut table = Self {
+            ids: HashMap::new(),
+            next: 0,
+            empty_id: 0,
+            xml_id: 0,
+        };
+        table.empty_id = table.insert_builtin(b"");
+        table.xml_id = table.insert_builtin(b"http://www.w3.org/XML/1998/namespace");
+        table
+    }
+
+    fn insert_builtin(&mut self, uri: &[u8]) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.ids.insert(uri.to_vec(), id);
+        id
+    }
+
+    fn intern(&mut self, uri: &[u8]) -> Option<u32> {
+        if let Some(id) = self.ids.get(uri) {
+            return Some(*id);
+        }
+        let id = self.next;
+        self.next = self.next.checked_add(1)?;
+        self.ids.insert(uri.to_vec(), id);
+        Some(id)
+    }
+}
 
 enum TailAttr {
     /// `xmlns` or `xmlns:prefix`. An empty prefix is the default namespace.
@@ -529,13 +588,35 @@ enum TailAttr {
     },
 }
 
-fn xml_scope() -> PrefixScope {
+fn xml_scope(names: &NsTable) -> PrefixScope {
     let mut scope = PrefixScope::new();
-    scope.insert(
-        b"xml".to_vec(),
-        b"http://www.w3.org/XML/1998/namespace".to_vec(),
-    );
+    scope.insert(b"xml".to_vec(), names.xml_id);
     scope
+}
+
+/// Character data. The literal `]]>` is illegal. A reference must be a
+/// predefined entity, a numeric character reference, or some other name.
+/// A NUL or `<` stops the run so the caller can classify it.
+fn skip_char_data(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == 0 || byte == b'<' {
+            break;
+        }
+        if bytes[index..].starts_with(b"]]>") {
+            return None;
+        }
+        if byte == b'&' {
+            index = scan_reference(bytes, index)?;
+            continue;
+        }
+        index += 1;
+    }
+    if index == start {
+        return None;
+    }
+    Some(index)
 }
 
 /// A processing instruction. The target `xml` is a declaration, and a
@@ -572,6 +653,7 @@ fn skip_well_formed_element(
     bytes: &[u8],
     start: usize,
     scope: &PrefixScope,
+    names: &mut NsTable,
     depth: usize,
 ) -> Option<usize> {
     if depth > MAX_TAIL_DEPTH {
@@ -584,7 +666,7 @@ fn skip_well_formed_element(
         );
         return None;
     }
-    let (name, mut index, empty, child_scope) = parse_start_tag(bytes, start, scope)?;
+    let (name, mut index, empty, child_scope) = parse_start_tag(bytes, start, scope, names)?;
     if empty {
         return Some(index);
     }
@@ -613,10 +695,10 @@ fn skip_well_formed_element(
             return Some(next);
         }
         if bytes[index] == b'<' {
-            index = skip_well_formed_element(bytes, index, &child_scope, depth + 1)?;
+            index = skip_well_formed_element(bytes, index, &child_scope, names, depth + 1)?;
             continue;
         }
-        index += 1;
+        index = skip_char_data(bytes, index)?;
     }
 }
 
@@ -624,6 +706,7 @@ fn parse_start_tag(
     bytes: &[u8],
     start: usize,
     scope: &PrefixScope,
+    names: &mut NsTable,
 ) -> Option<(Vec<u8>, usize, bool, PrefixScope)> {
     if bytes.get(start) != Some(&b'<') || bytes.get(start + 1) == Some(&b'/') {
         return None;
@@ -641,11 +724,11 @@ fn parse_start_tag(
             return None;
         }
         if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'>') {
-            let child = bind_scope(scope, &prefix, &attrs)?;
+            let child = bind_scope(names, scope, &prefix, &attrs)?;
             return Some((name, index + 2, true, child));
         }
         if bytes[index] == b'>' {
-            let child = bind_scope(scope, &prefix, &attrs)?;
+            let child = bind_scope(names, scope, &prefix, &attrs)?;
             return Some((name, index + 1, false, child));
         }
         if !spaced {
@@ -663,15 +746,20 @@ fn parse_start_tag(
         }
         let value_at = index + 1;
         index = scan_attr_value(bytes, value_at, quote)?;
-        let value = bytes[value_at..index - 1].to_vec();
+        let value = expand_attr(&bytes[value_at..index - 1])?;
         attrs.push(classify_attr(attr_prefix, attr_local, value)?);
     }
 }
 
-fn bind_scope(parent: &PrefixScope, elem_prefix: &[u8], attrs: &[TailAttr]) -> Option<PrefixScope> {
+fn bind_scope(
+    names: &mut NsTable,
+    parent: &PrefixScope,
+    elem_prefix: &[u8],
+    attrs: &[TailAttr],
+) -> Option<PrefixScope> {
     let mut scope = parent.clone();
     let mut saw_default = false;
-    let mut declared = Vec::new();
+    let mut declared = HashSet::new();
     for attr in attrs {
         let TailAttr::Xmlns { prefix, uri } = attr else {
             continue;
@@ -681,34 +769,31 @@ fn bind_scope(parent: &PrefixScope, elem_prefix: &[u8], attrs: &[TailAttr]) -> O
                 return None;
             }
             saw_default = true;
+            // The default namespace does not apply to an unprefixed attribute.
             continue;
         }
-        if declared.iter().any(|item: &Vec<u8>| item == prefix) {
+        if !declared.insert(prefix.clone()) {
             return None;
         }
-        declared.push(prefix.clone());
-        scope.insert(prefix.clone(), uri.clone());
+        let id = names.intern(uri)?;
+        scope.insert(prefix.clone(), id);
     }
     if !elem_prefix.is_empty() && !scope.contains_key(elem_prefix) {
         return None;
     }
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
     for attr in attrs {
         let TailAttr::Named { prefix, local } = attr else {
             continue;
         };
         let ns = if prefix.is_empty() {
-            Vec::new()
+            names.empty_id
         } else {
-            scope.get(prefix.as_slice())?.clone()
+            *scope.get(prefix.as_slice())?
         };
-        if seen
-            .iter()
-            .any(|(bound, name)| bound == &ns && name == local)
-        {
+        if !seen.insert((ns, local.clone())) {
             return None;
         }
-        seen.push((ns, local.clone()));
     }
     Some(scope)
 }
@@ -794,6 +879,7 @@ fn scan_reference(bytes: &[u8], start: usize) -> Option<usize> {
             if index == begin || bytes.get(index) != Some(&b';') {
                 return None;
             }
+            numeric_scalar(&bytes[begin..index], true)?;
             return Some(index + 1);
         }
         let begin = index;
@@ -803,6 +889,7 @@ fn scan_reference(bytes: &[u8], start: usize) -> Option<usize> {
         if index == begin || bytes.get(index) != Some(&b';') {
             return None;
         }
+        numeric_scalar(&bytes[begin..index], false)?;
         return Some(index + 1);
     }
     if index >= bytes.len() || !is_name_start(bytes[index]) {
@@ -816,6 +903,60 @@ fn scan_reference(bytes: &[u8], start: usize) -> Option<usize> {
         return None;
     }
     Some(index + 1)
+}
+
+/// Predefined entities expand. A numeric character reference becomes its
+/// scalar, including U+0000. An unknown name is kept as the raw `&name;`
+/// bytes: the fragment reader here does not consult a DTD.
+fn expand_attr(raw: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut index = 0;
+    while index < raw.len() {
+        if raw[index] != b'&' {
+            out.push(raw[index]);
+            index += 1;
+            continue;
+        }
+        let end = scan_reference(raw, index)?;
+        let body = raw.get(index + 1..end - 1)?;
+        if let Some(byte) = predefined_entity(body) {
+            out.push(byte);
+        } else if body.first() == Some(&b'#') {
+            let scalar = char_reference(body)?;
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(scalar.encode_utf8(&mut buf).as_bytes());
+        } else {
+            out.extend_from_slice(raw.get(index..end)?);
+        }
+        index = end;
+    }
+    Some(out)
+}
+
+fn predefined_entity(body: &[u8]) -> Option<u8> {
+    match body {
+        b"amp" => Some(b'&'),
+        b"lt" => Some(b'<'),
+        b"gt" => Some(b'>'),
+        b"quot" => Some(b'"'),
+        b"apos" => Some(b'\''),
+        _ => None,
+    }
+}
+
+fn char_reference(body: &[u8]) -> Option<char> {
+    let (digits, hex) = if body.get(1) == Some(&b'x') {
+        (body.get(2..)?, true)
+    } else {
+        (body.get(1..)?, false)
+    };
+    numeric_scalar(digits, hex)
+}
+
+fn numeric_scalar(digits: &[u8], hex: bool) -> Option<char> {
+    let text = std::str::from_utf8(digits).ok()?;
+    let code = u32::from_str_radix(text, if hex { 16 } else { 10 }).ok()?;
+    char::from_u32(code)
 }
 
 fn is_name_start(byte: u8) -> bool {
@@ -1172,6 +1313,38 @@ mod tests {
             Tail::Document
         ));
         assert!(matches!(classify_tail("<!--c-->"), Tail::Document));
+        assert!(matches!(classify_tail("<![CDATA[hello]]>"), Tail::Fragment));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns:a="urn:n" xmlns:b="urn&#x3a;n" a:q="1" b:q="2"/>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(classify_tail("<x>]]></x>"), Tail::Rejected));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns:xml="http://www.w3.org/XML/1998/namespac&#101;"/>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(classify_tail("<x>&amp;</x>"), Tail::Fragment));
+        assert!(matches!(classify_tail(r#"<x a="&#65;"/>"#), Tail::Fragment));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns:a="urn:one" xmlns:b="urn:two" a:q="1" b:q="2"/>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(classify_tail("<x>&#X41;</x>"), Tail::Rejected));
+        assert!(matches!(
+            classify_tail(r#"<x a="&#X41;"/>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(classify_tail(r#"<x a="&#0;"/>"#), Tail::Fragment));
+        assert!(matches!(
+            classify_tail(r#"<x a="&unknown;"/>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(classify_tail(r#"<x a="]]>"/>"#), Tail::Fragment));
+        assert!(matches!(classify_tail("<!--]]>-->"), Tail::Document));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns="urn" a="1" a="2"/>"#),
+            Tail::Rejected
+        ));
     }
 
     fn nested_elements(depth: usize) -> String {

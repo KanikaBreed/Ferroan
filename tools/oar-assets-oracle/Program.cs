@@ -190,6 +190,12 @@ static class Program
             ("bad-comment", Encoding.UTF8.GetBytes("<!-- a--b -->")),
             ("dup-attr", Encoding.UTF8.GetBytes("<x a=\"1\" a=\"2\"/>")),
             ("empty-pi", Encoding.UTF8.GetBytes("<??>")),
+            ("cdata", Encoding.UTF8.GetBytes("<![CDATA[hello]]>")),
+            ("dup-ns-ref", Encoding.UTF8.GetBytes("<x xmlns:a=\"urn:n\" xmlns:b=\"urn&#x3a;n\" a:q=\"1\" b:q=\"2\"/>")),
+            ("cdata-close", Encoding.UTF8.GetBytes("<x>]]></x>")),
+            ("xmlns-xml-ref", Encoding.UTF8.GetBytes("<x xmlns:xml=\"http://www.w3.org/XML/1998/namespac&#101;\"/>")),
+            ("text-escape", Encoding.UTF8.GetBytes("<x>&amp;</x>")),
+            ("attr-ref", Encoding.UTF8.GetBytes("<x a=\"&#65;\"/>")),
         ];
         var cases = new List<object>();
         int number = 1;
