@@ -209,7 +209,9 @@ impl RegionChat {
     }
 }
 
-pub(crate) struct ChatAudience(Arc<HashMap<Uuid, Seat>>);
+/// Seats that can receive a chat datagram. The region builds one from the
+/// live circuits and passes it to [`deliver_script_say`].
+pub struct ChatAudience(Arc<HashMap<Uuid, Seat>>);
 
 impl ChatAudience {
     pub(crate) fn seated_ids(&self) -> Vec<Uuid> {
@@ -282,7 +284,10 @@ impl ChatAudience {
         ];
         for (id, seat) in self.0.iter() {
             if let Some(&to) = places.get(id)
-                && !(SAY_SQ < distance_squared(from, to))
+                && !matches!(
+                    SAY_SQ.partial_cmp(&distance_squared(from, to)),
+                    Some(std::cmp::Ordering::Less)
+                )
             {
                 seat.send(ViewerBound::Chat(packet.clone()));
             }
@@ -294,7 +299,7 @@ impl ChatAudience {
 ///
 /// Channel 0 returns the prim packet and queues that same packet. Any other
 /// channel, and a missing prim, return `Ok(None)` and queue nothing.
-pub(crate) fn deliver_script_say(
+pub fn deliver_script_say(
     frame: &ferroan_scene::TerrainFrame,
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
@@ -670,7 +675,10 @@ mod tests {
         ferroan_protocol::build_packet(received[0], 0, true, false, &[], &mut raw);
         let expected = include_bytes!("../../../fixtures/object-say/packet.bin");
         assert_eq!(raw, expected);
-        assert!(!ChatFromSimulator::ZEROCODED);
+        const {
+            assert!(!ChatFromSimulator::ZEROCODED);
+        };
+        assert_eq!(raw[0] & ferroan_protocol::PacketFlags::ZEROCODED, 0);
         assert!((raw[0] & 0x40) != 0);
         let skipped =
             deliver_script_say(&frame, &audience, &places, source, 1, "Script running").unwrap();
