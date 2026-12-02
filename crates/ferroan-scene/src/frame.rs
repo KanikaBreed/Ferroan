@@ -7993,7 +7993,6 @@ mod tests {
         let priority = frame
             .objects
             .initial_parts()
-            .into_iter()
             .find_map(|(entity, id, _)| (id == stored_id).then_some(entity))
             .expect("stored part");
         let PriorityEntity::Prim { position, .. } = priority else {
