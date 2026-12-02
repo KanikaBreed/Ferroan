@@ -1,4 +1,8 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// Adapted from Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
+// OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The wake rule follows CheckSleepingScripts. The C# source is not copied.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The script thread.
@@ -9,21 +13,23 @@
 //! its one chunk and the default script. It also owns the run queue and the
 //! sleep heap. A sleep leaves the run queue. When the injected clock reaches
 //! that wake, `Wake::None` returns to the run queue and any other wake leaves
-//! the heap without returning. The quanta slice runs on this same thread.
+//! the heap without returning. One resume is one quanta window of a script
+//! this thread keeps. Another script can run while the first is parked.
+//! `run_quanta` still runs one source to completion on this thread.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::thread::{JoinHandle, ThreadId};
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, refuse,
 };
 
 use crate::executor::{
-    self, CHUNK_BYTES, ExecError, Executor, HostSay, QuantaRun, run_script,
+    self, CHUNK_BYTES, ExecError, Executor, HostSay, QuantaRun, QuantaSlice, run_script,
 };
-
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -37,6 +43,10 @@ pub const SLEEP_HEAP: usize = 64;
 /// Scripts waiting to run. Phlox does not cap this queue. Ferroan refuses
 /// the 65th.
 pub const RUN_QUEUE: usize = 64;
+
+/// Commands waiting for the script thread. The channel refuses the next
+/// command once this many are already waiting.
+pub const COMMAND_QUEUE: usize = 64;
 
 /// Why a script was parked.
 ///
@@ -129,6 +139,22 @@ enum Command {
         quanta: f64,
         reply: Sender<Result<QuantaRun, ScheduleError>>,
     },
+    Begin {
+        id: u64,
+        source: Vec<u8>,
+        clock_step: f64,
+        quanta: f64,
+        reply: Sender<Result<QuantaSlice, ScheduleError>>,
+    },
+    Resume {
+        id: u64,
+        reply: Sender<Result<QuantaSlice, ScheduleError>>,
+    },
+    #[cfg(test)]
+    Hold {
+        entered: Sender<()>,
+        release: Receiver<()>,
+    },
 }
 
 /// The script thread refused a schedule or quanta request.
@@ -140,6 +166,8 @@ pub enum ScheduleError {
     Heap,
     /// The run queue is at [`RUN_QUEUE`].
     Run,
+    /// The command channel already holds [`COMMAND_QUEUE`] requests.
+    Backlog,
     /// The chunk is longer than the executor's byte cap.
     Chunk,
     /// The clock step or the quanta is not a finite value the shim can run.
@@ -156,6 +184,7 @@ impl fmt::Display for ScheduleError {
             Self::Closed => f.write_str("script thread has stopped"),
             Self::Heap => write!(f, "script sleep heap is at {SLEEP_HEAP}"),
             Self::Run => write!(f, "script run queue is at {RUN_QUEUE}"),
+            Self::Backlog => write!(f, "script command queue is at {COMMAND_QUEUE}"),
             Self::Chunk => f.write_str("script chunk is too long"),
             Self::Clock => f.write_str("script clock is not finite"),
             Self::Resume => f.write_str("quanta resume did not finish"),
@@ -165,30 +194,6 @@ impl fmt::Display for ScheduleError {
 }
 
 impl Error for ScheduleError {}
-
-enum Command {
-    Stop,
-    Enqueue {
-        id: u64,
-        reply: Sender<Result<(), ScheduleError>>,
-    },
-    Sleep {
-        id: u64,
-        ready_on: u64,
-        wake: Wake,
-        reply: Sender<Result<(), ScheduleError>>,
-    },
-    Tick {
-        now: u64,
-        reply: Sender<Result<Schedule, ScheduleError>>,
-    },
-    Quanta {
-        source: Vec<u8>,
-        clock_step: f64,
-        quanta: f64,
-        reply: Sender<Result<QuantaRun, ScheduleError>>,
-    },
-}
 
 struct Entry {
     id: u64,
@@ -316,14 +321,14 @@ fn from_exec(error: ExecError) -> ScheduleError {
 pub struct ScriptThread {
     name: String,
     id: ThreadId,
-    tx: Sender<Command>,
+    tx: SyncSender<Command>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl ScriptThread {
     /// Start the script thread and wait until it is parked.
     pub fn start() -> Result<Self, ThreadError> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(COMMAND_QUEUE);
         let (ready_tx, ready_rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
@@ -380,12 +385,13 @@ impl ScriptThread {
             return Err(ExecError::Chunk);
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.tx.send(Command::Script {
-            source: source.to_vec(),
-            lsl,
-            reply: reply_tx,
-        })
-        .map_err(|_| ExecError::Open)?;
+        self.tx
+            .send(Command::Script {
+                source: source.to_vec(),
+                lsl,
+                reply: reply_tx,
+            })
+            .map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
@@ -402,12 +408,32 @@ impl ScriptThread {
             return Err(ExecError::Chunk);
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        self.tx.send(Command::Eval {
-            chunk: chunk.to_vec(),
-            reply: reply_tx,
-        })
-        .map_err(|_| ExecError::Open)?;
+        self.tx
+            .send(Command::Eval {
+                chunk: chunk.to_vec(),
+                reply: reply_tx,
+            })
+            .map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
+    fn submit(&self, command: Command) -> Result<(), ScheduleError> {
+        match self.tx.try_send(command) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                refuse(
+                    SCRIPT_COMMAND_QUEUE,
+                    Kind::Hard,
+                    u64::try_from(COMMAND_QUEUE).unwrap_or(u64::MAX),
+                    u64::try_from(COMMAND_QUEUE)
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(1),
+                    "script.command",
+                );
+                Err(ScheduleError::Backlog)
+            }
+            Err(TrySendError::Disconnected(_)) => Err(ScheduleError::Closed),
+        }
     }
 
     /// The name the running thread reported.
@@ -426,9 +452,7 @@ impl ScriptThread {
     /// Put `id` on the run queue unless it is already running or asleep.
     pub fn enqueue(&self, id: u64) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(Command::Enqueue { id, reply })
-            .map_err(|_| ScheduleError::Closed)?;
+        self.submit(Command::Enqueue { id, reply })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
@@ -438,14 +462,12 @@ impl ScriptThread {
     /// That replacement does not grow the heap.
     pub fn sleep(&self, id: u64, ready_on: u64, wake: Wake) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(Command::Sleep {
-                id,
-                ready_on,
-                wake,
-                reply,
-            })
-            .map_err(|_| ScheduleError::Closed)?;
+        self.submit(Command::Sleep {
+            id,
+            ready_on,
+            wake,
+            reply,
+        })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
@@ -457,9 +479,7 @@ impl ScriptThread {
     /// already due.
     pub fn tick(&self, now: u64) -> Result<Schedule, ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(Command::Tick { now, reply })
-            .map_err(|_| ScheduleError::Closed)?;
+        self.submit(Command::Tick { now, reply })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
@@ -470,15 +490,41 @@ impl ScriptThread {
         clock_step: f64,
         quanta: f64,
     ) -> Result<QuantaRun, ScheduleError> {
+        checked_source(source, clock_step, quanta)?;
         let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(Command::Quanta {
-                source: source.to_vec(),
-                clock_step,
-                quanta,
-                reply,
-            })
-            .map_err(|_| ScheduleError::Closed)?;
+        self.submit(Command::Quanta {
+            source: source.to_vec(),
+            clock_step,
+            quanta,
+            reply,
+        })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Load `id` and run its first window. The script stays on this thread.
+    pub fn begin_script(
+        &self,
+        id: u64,
+        source: &[u8],
+        clock_step: f64,
+        quanta: f64,
+    ) -> Result<QuantaSlice, ScheduleError> {
+        checked_source(source, clock_step, quanta)?;
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::Begin {
+            id,
+            source: source.to_vec(),
+            clock_step,
+            quanta,
+            reply,
+        })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// One more window of a script [`Self::begin_script`] kept.
+    pub fn resume_script(&self, id: u64) -> Result<QuantaSlice, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::Resume { id, reply })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
@@ -504,6 +550,24 @@ fn eval_chunk(vm: &mut Option<Executor>, chunk: &[u8]) -> Result<i32, ExecError>
     }
 }
 
+fn checked_source(source: &[u8], clock_step: f64, quanta: f64) -> Result<(), ScheduleError> {
+    if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
+        return Err(ScheduleError::Clock);
+    }
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ScheduleError::Chunk);
+    }
+    Ok(())
+}
+
 fn script_main(ready_tx: Sender<String>, rx: Receiver<Command>) {
     let name = std::thread::current()
         .name()
@@ -515,6 +579,7 @@ fn script_main(ready_tx: Sender<String>, rx: Receiver<Command>) {
         running: Vec::new(),
         sleeping: Vec::new(),
     };
+    let mut sessions = HashMap::new();
     while let Ok(command) = rx.recv() {
         match command {
             Command::Stop => break,
@@ -549,6 +614,47 @@ fn script_main(ready_tx: Sender<String>, rx: Receiver<Command>) {
                 let _ = reply
                     .send(executor::run_quanta(&source, clock_step, quanta).map_err(from_exec));
             }
+            Command::Begin {
+                id,
+                source,
+                clock_step,
+                quanta,
+                reply,
+            } => {
+                if sessions.contains_key(&id) {
+                    let _ = reply.send(Err(ScheduleError::Engine(
+                        "script is already open".to_owned(),
+                    )));
+                    continue;
+                }
+                match executor::open_session(&source, clock_step, quanta) {
+                    Ok((session, slice)) => {
+                        if slice.status != 0 {
+                            sessions.insert(id, session);
+                        }
+                        let _ = reply.send(Ok(slice));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(from_exec(error)));
+                    }
+                }
+            }
+            Command::Resume { id, reply } => {
+                let step = match sessions.get_mut(&id) {
+                    Some(session) => session.resume().map_err(from_exec),
+                    None => Err(ScheduleError::Engine("script is not open".to_owned())),
+                };
+                let finished = step.as_ref().ok().is_some_and(|slice| slice.status == 0);
+                if finished || step.is_err() {
+                    sessions.remove(&id);
+                }
+                let _ = reply.send(step);
+            }
+            #[cfg(test)]
+            Command::Hold { entered, release } => {
+                let _ = entered.send(());
+                let _ = release.recv();
+            }
         }
     }
 }
@@ -562,6 +668,73 @@ impl Drop for ScriptThread {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parked_script_keeps_its_prints_while_another_runs() {
+        let mut thread = ScriptThread::start().unwrap();
+        assert_ne!(thread.id(), std::thread::current().id());
+        let first = b"print(\"one\")\nlocal total = 0\nfor i = 1, 80 do\n    total += i\nend\nprint(\"two\")\n";
+        let mut slice = thread.begin_script(1, first, 0.001, 0.005).unwrap();
+        let mut steps = 0;
+        while !slice.printed.contains("one") && slice.status == 1 && steps < 16 {
+            slice = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert!(slice.printed.contains("one"), "{}", slice.printed);
+        assert!(!slice.printed.contains("two"), "{}", slice.printed);
+        assert_eq!(slice.status, 1);
+
+        let mut other = thread
+            .begin_script(2, b"print(\"bee\")\n", 0.001, 0.005)
+            .unwrap();
+        steps = 0;
+        while other.status == 1 && steps < 8 {
+            other = thread.resume_script(2).unwrap();
+            steps += 1;
+        }
+        assert_eq!(other.status, 0);
+        assert!(other.printed.contains("bee"));
+
+        let mut again = thread.resume_script(1).unwrap();
+        steps = 0;
+        while again.status == 1 && steps < 32 {
+            again = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert_eq!(again.status, 0, "{}", again.printed);
+        assert_eq!(again.printed.matches("one").count(), 1);
+        assert!(again.printed.contains("two"), "{}", again.printed);
+        thread.stop().unwrap();
+    }
+
+    #[test]
+    fn an_oversize_quanta_is_refused_before_it_is_queued() {
+        let thread = ScriptThread::start().unwrap();
+        let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
+        let error = thread.run_quanta(&source, 0.001, 0.005).unwrap_err();
+        assert!(matches!(error, ScheduleError::Chunk));
+    }
+
+    #[test]
+    fn a_full_command_queue_is_refused() {
+        let thread = ScriptThread::start().unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        thread
+            .submit(Command::Hold {
+                entered: entered_tx,
+                release: release_rx,
+            })
+            .unwrap();
+        entered_rx.recv().unwrap();
+        for id in 0..COMMAND_QUEUE as u64 {
+            let (reply, _rx) = mpsc::channel();
+            thread.submit(Command::Enqueue { id, reply }).unwrap();
+        }
+        let rejected = thread.enqueue(u64::try_from(COMMAND_QUEUE).unwrap());
+        let _ = release_tx.send(());
+        assert!(matches!(rejected, Err(ScheduleError::Backlog)));
+    }
 
     #[test]
     fn park_and_wake_match_the_pin_fixture() {

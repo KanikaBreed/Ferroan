@@ -148,6 +148,8 @@ The published `oxijolt-sys` 1.6.0 crate ships Jolt's `vendor/JoltPhysics/LICENSE
 
 `crates/ferroan-scripting/src/executor.cpp` and `ferroan_executor.h` are the C interface over Linden's `Executor` ([D123](docs/DECISIONS.md)). Both files are GPL-3.0-or-later, copyright Ferroan contributors. They link the MIT engine and do not go back into that tree. The build obtains the pinned revision and compiles it under Cargo's `OUT_DIR` ([D151](docs/DECISIONS.md)). Nothing from the engine is committed.
 
+`crates/ferroan-scripting/src/thread.rs` adapts the wake rule in `Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs` at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. That file's notice is the InWorldz Halcyon BSD-3-Clause grant (copyright 2015, InWorldz Halcyon Developers), lines 1–29, and the adaptation note that follows it. The C# source is not copied. `fixtures/park-wake/source.lua` is the body of the quanta preemption test in SLua `tests/SLExecutor.test.cpp` at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1` (MIT). `fixtures/park-wake/replay.txt` is a constructed trace of that wake rule, not a captured scheduler log.
+
 Linden Lab's [SLua engine](https://github.com/secondlife/slua) at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1` is MIT. `LICENSE.txt` names Linden Lab, Roblox (Luau) and Lua.org, PUC-Rio. The Lua.org grant is also in `lua_LICENSE.txt`. Tailslide, which the LSL compiler links, is MIT (`Tailslide/LICENSE`). `Tailslide/NOTICE.txt` is the upstream notice that some of that tree was public domain unless noted. The build does not relicense it.
 
 | Name | Licence | Text |

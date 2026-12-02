@@ -3,7 +3,8 @@
  *
  * C interface over Linden's Executor (D123). One environment, one chunk,
  * an integer result, then free. A separate entry runs one default script.
- * Another entry runs one quanta slice on the calling thread. The Resident
+ * Another entry runs one quanta slice on the calling thread. A pair of
+ * entries keeps that script and resumes it one window at a time. The Resident
  * policy checks the injected clock at the engine's safepoint.
  */
 #ifndef FERROAN_EXECUTOR_H
@@ -61,6 +62,30 @@ int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_
                                 int max_resumes, int *first_status, int *yield_due, int *handler_active,
                                 int *preemptions, int *resumes, float *sleep_after, uint8_t *printed,
                                 size_t printed_cap, size_t *printed_len, char *err, size_t err_cap);
+
+typedef struct FerroanQuanta FerroanQuanta;
+
+/*
+ * Loads one Luau source and runs its first resume. The handle keeps that
+ * script. Null on failure. The source is not read when len is above
+ * FERROAN_EXECUTOR_CHUNK_BYTES. *status is the resume's HandlerRunStatus.
+ */
+FerroanQuanta *ferroan_executor_quanta_open(const uint8_t *source, size_t len, double clock_step, double quanta,
+                                            int *status, int *yield_due, int *handler_active, float *sleep_after,
+                                            uint8_t *printed, size_t printed_cap, size_t *printed_len, char *err,
+                                            size_t err_cap);
+
+/*
+ * One more resume of the same script. A preempted script has its sleep
+ * cleared first. Returns 3 when the script has already finished. Returns 1
+ * on a fault. Does not call lua_gc or luaSL_may_interrupt.
+ */
+int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yield_due, int *handler_active,
+                                   float *sleep_after, uint8_t *printed, size_t printed_cap, size_t *printed_len,
+                                   char *err, size_t err_cap);
+
+/* Frees the script. A null pointer does nothing. */
+void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 #ifdef __cplusplus
 }

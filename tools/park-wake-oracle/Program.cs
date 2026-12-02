@@ -103,6 +103,7 @@ var returns = new Dictionary<string, bool>
     ["touch"] = false,
     ["mindelay"] = false,
 };
+// Constructed trace of the wake rule. This is not a captured scheduler log.
 var replay = new StringBuilder();
 var sim = new Sim(returns);
 foreach (string command in new[]

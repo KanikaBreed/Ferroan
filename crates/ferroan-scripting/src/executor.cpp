@@ -44,6 +44,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
 using Luau::Executor::IEnvironment;
+using Luau::Executor::IImage;
 using Luau::Executor::ImageConfig;
 using Luau::Executor::InterruptInstallPolicy;
 using Luau::Executor::Provisioner;
@@ -522,6 +523,82 @@ void populate_print(IEnvironment &, lua_State *L) {
     lua_setglobal(L, "print");
 }
 
+std::mutex &quanta_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+
+// One live script. The clock accumulates across resumes of this script only.
+// `record` is declared first so it outlives `script`, which holds its address.
+struct QuantaSession {
+    PrintRecord record;
+    StepClock clock;
+    double quanta = 0.0;
+    int status = 0;
+    bool ran = false;
+    std::shared_ptr<Provisioner<Script>> provisioner;
+    std::shared_ptr<IImage> image;
+    std::shared_ptr<Script> script;
+};
+
+int copy_session_print(const QuantaSession *session, uint8_t *printed, size_t printed_cap, size_t *printed_len,
+                       char *err, size_t err_cap) {
+    if (session->record.bad) {
+        write_cstr(err, err_cap, "print record is not a string");
+        return 1;
+    }
+    *printed_len = session->record.text.size();
+    if (printed == nullptr || session->record.text.size() > printed_cap) {
+        write_cstr(err, err_cap, "print record exceeds the buffer");
+        return 1;
+    }
+    if (!session->record.text.empty()) {
+        std::memcpy(printed, session->record.text.data(), session->record.text.size());
+    }
+    return 0;
+}
+
+void session_flags(const QuantaSession *session, int *yield_due, int *handler_active, float *sleep_after) {
+    if (yield_due != nullptr) {
+        *yield_due = session->script->isYieldDue() ? 1 : 0;
+    }
+    if (handler_active != nullptr) {
+        *handler_active = session->script->isHandlerActive() ? 1 : 0;
+    }
+    if (sleep_after != nullptr) {
+        *sleep_after = session->script->getSleep();
+    }
+}
+
+int step_session(QuantaSession *session, bool clear_sleep, char *err, size_t err_cap) {
+    if (session->ran && session->status == static_cast<int>(HandlerRunStatus::Ok)) {
+        write_cstr(err, err_cap, "script has finished");
+        return 3;
+    }
+    if (clear_sleep) {
+        session->script->setSleep(0.0f);
+    }
+    StepClock *previous = StepClock::current;
+    StepClock::current = &session->clock;
+    RunResult result;
+    {
+        RunWindow window(*session->script, session->quanta);
+        result = session->script->resumeEventHandler();
+    }
+    StepClock::current = previous;
+    session->ran = true;
+    session->status = static_cast<int>(result.status);
+    if (result.status == HandlerRunStatus::Fault) {
+        const char *fault = session->script->getFaultString().c_str();
+        if (fault == nullptr || fault[0] == '\0') {
+            fault = "script faulted";
+        }
+        write_cstr(err, err_cap, fault);
+        return 1;
+    }
+    return 0;
+}
+
 } // namespace
 
 extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_step, double quanta,
@@ -553,8 +630,7 @@ extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, do
         return 2;
     }
 
-    static std::mutex quanta_mu;
-    std::lock_guard<std::mutex> guard(quanta_mu);
+    std::lock_guard<std::mutex> guard(quanta_mutex());
     ClockUse clock(clock_step);
 
     try {
@@ -677,4 +753,141 @@ extern "C" int ferroan_executor_run_quanta(const uint8_t *source, size_t len, do
         write_cstr(err, err_cap, "script failed");
         return 1;
     }
+}
+
+extern "C" FerroanQuanta *ferroan_executor_quanta_open(const uint8_t *source, size_t len, double clock_step,
+                                                       double quanta, int *status, int *yield_due, int *handler_active,
+                                                       float *sleep_after, uint8_t *printed, size_t printed_cap,
+                                                       size_t *printed_len, char *err, size_t err_cap) {
+    if (status != nullptr) {
+        *status = 0;
+    }
+    if (printed_len != nullptr) {
+        *printed_len = 0;
+    }
+    if (status == nullptr || yield_due == nullptr || handler_active == nullptr || sleep_after == nullptr ||
+        printed_len == nullptr) {
+        write_cstr(err, err_cap, "missing quanta record");
+        return nullptr;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return nullptr;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return nullptr;
+    }
+    if (!std::isfinite(clock_step) || !std::isfinite(quanta) || clock_step < 0.0 || quanta <= 0.0) {
+        write_cstr(err, err_cap, "clock is not finite");
+        return nullptr;
+    }
+
+    std::lock_guard<std::mutex> guard(quanta_mutex());
+    auto *session = new QuantaSession();
+    session->clock.step = clock_step;
+    session->quanta = quanta;
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        Luau::BytecodeHeader header;
+        size_t bytecode_start = 0;
+        if (!Luau::readBytecodeHeader(asset.data(), asset.size(), header, bytecode_start)) {
+            write_cstr(err, err_cap, "asset header did not parse");
+            delete session;
+            return nullptr;
+        }
+        if (header.isLSL || header.apiVersion != 0) {
+            write_cstr(err, err_cap, "asset header does not match the environment");
+            delete session;
+            return nullptr;
+        }
+        HostCallbacks callbacks;
+        callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.quantaClockProvider = StepClock::read;
+        callbacks.populateEnvironment = populate_print;
+        session->provisioner = std::make_shared<Provisioner<Script>>(callbacks);
+        auto environment = session->provisioner->createEnvironment(false, 0);
+        if (!environment || environment->getBaseState() == nullptr) {
+            write_cstr(err, err_cap, "script environment did not open");
+            delete session;
+            return nullptr;
+        }
+        ImageConfig image_config;
+        image_config.asset = asset.data();
+        image_config.assetSize = asset.size();
+        image_config.name = "quanta";
+        session->image = session->provisioner->buildImage(std::move(environment), image_config);
+        if (!session->image || !session->image->isValid()) {
+            const char *why = session->image ? session->image->getError().c_str() : "script image did not build";
+            if (why == nullptr || why[0] == '\0') {
+                why = "script image did not build";
+            }
+            write_cstr(err, err_cap, why);
+            delete session;
+            return nullptr;
+        }
+        ScriptConfig script_config;
+        script_config.hostContext = &session->record;
+        session->script = session->provisioner->instantiateScript(session->image, script_config);
+        if (!session->script || !session->script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            delete session;
+            return nullptr;
+        }
+        if (int code = step_session(session, false, err, err_cap)) {
+            delete session;
+            return nullptr;
+        }
+        *status = session->status;
+        session_flags(session, yield_due, handler_active, sleep_after);
+        if (copy_session_print(session, printed, printed_cap, printed_len, err, err_cap) != 0) {
+            delete session;
+            return nullptr;
+        }
+        return reinterpret_cast<FerroanQuanta *>(session);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        delete session;
+        return nullptr;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        delete session;
+        return nullptr;
+    }
+}
+
+extern "C" int ferroan_executor_quanta_resume(FerroanQuanta *handle, int *status, int *yield_due, int *handler_active,
+                                              float *sleep_after, uint8_t *printed, size_t printed_cap,
+                                              size_t *printed_len, char *err, size_t err_cap) {
+    if (printed_len != nullptr) {
+        *printed_len = 0;
+    }
+    if (handle == nullptr || status == nullptr || yield_due == nullptr || handler_active == nullptr ||
+        sleep_after == nullptr || printed_len == nullptr) {
+        write_cstr(err, err_cap, "missing quanta record");
+        return 1;
+    }
+    std::lock_guard<std::mutex> guard(quanta_mutex());
+    auto *session = reinterpret_cast<QuantaSession *>(handle);
+    // A preempted script is parked. The next slice clears that sleep, which is
+    // the pin's resume shape, and runs one window. The caller can run a
+    // different script between these calls.
+    bool clear = session->ran && session->status == static_cast<int>(HandlerRunStatus::Preempted);
+    int code = step_session(session, clear, err, err_cap);
+    *status = session->status;
+    session_flags(session, yield_due, handler_active, sleep_after);
+    if (code != 0) {
+        return code;
+    }
+    return copy_session_print(session, printed, printed_cap, printed_len, err, err_cap);
+}
+
+extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
+    if (handle == nullptr) {
+        return;
+    }
+    std::lock_guard<std::mutex> guard(quanta_mutex());
+    delete reinterpret_cast<QuantaSession *>(handle);
 }

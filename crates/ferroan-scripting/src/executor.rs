@@ -30,6 +30,27 @@ pub const CHUNK_BYTES: u64 = 1_048_576;
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
 
+/// One resume of a script the worker is keeping.
+#[derive(Debug, PartialEq)]
+pub struct QuantaSlice {
+    /// `Ok` is 0 and `Preempted` is 1.
+    pub status: i32,
+    /// The resume left the yield flag set.
+    pub yield_due: bool,
+    /// The handler was still active after the resume.
+    pub handler_active: bool,
+    /// Sleep the engine left after this resume.
+    pub sleep: f32,
+    /// Lines `print` has recorded so far, joined with newlines.
+    pub printed: String,
+}
+
+/// One live quanta script. The script thread is the only owner.
+pub(crate) struct QuantaSession {
+    raw: *mut FerroanQuanta,
+    _nosend: PhantomData<*const ()>,
+}
+
 /// One quanta run, after the slice has finished.
 #[derive(Debug, PartialEq)]
 pub struct QuantaRun {
@@ -390,6 +411,202 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    fn ferroan_executor_quanta_open(
+        source: *const u8,
+        len: usize,
+        clock_step: f64,
+        quanta: f64,
+        status: *mut i32,
+        yield_due: *mut i32,
+        handler_active: *mut i32,
+        sleep_after: *mut f32,
+        printed: *mut u8,
+        printed_cap: usize,
+        printed_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> *mut FerroanQuanta;
+    fn ferroan_executor_quanta_resume(
+        script: *mut FerroanQuanta,
+        status: *mut i32,
+        yield_due: *mut i32,
+        handler_active: *mut i32,
+        sleep_after: *mut f32,
+        printed: *mut u8,
+        printed_cap: usize,
+        printed_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+}
+
+#[repr(C)]
+struct FerroanQuanta {
+    _private: [u8; 0],
+}
+
+fn read_slice(
+    status: i32,
+    yield_due: i32,
+    handler_active: i32,
+    sleep: f32,
+    printed: &mut Vec<u8>,
+    printed_len: usize,
+) -> Result<QuantaSlice, ExecError> {
+    if printed_len > printed.len() {
+        return Err(ExecError::Engine(
+            "print record exceeds the buffer".to_owned(),
+        ));
+    }
+    let printed = String::from_utf8(printed[..printed_len].to_vec())
+        .map_err(|_| ExecError::Engine("print record is not utf-8".to_owned()))?;
+    Ok(QuantaSlice {
+        status,
+        yield_due: yield_due != 0,
+        handler_active: handler_active != 0,
+        sleep,
+        printed,
+    })
+}
+
+/// Load one source and run its first resume. The session keeps the script.
+pub(crate) fn open_session(
+    source: &[u8],
+    clock_step: f64,
+    quanta: f64,
+) -> Result<(QuantaSession, QuantaSlice), ExecError> {
+    if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
+        return Err(ExecError::Clock);
+    }
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    let mut status = 0i32;
+    let mut yield_due = 0i32;
+    let mut handler_active = 0i32;
+    let mut sleep = 0f32;
+    let mut printed = vec![0u8; 4096];
+    let mut printed_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: a non-null return is the one handle. The caller frees it
+    // through `QuantaSession`. `source` is borrowed for the call.
+    // Lifetime: the shim copies the source and does not keep `printed` or `err`.
+    // Threading: the script thread is the caller. The shim locks the quanta
+    // clock for this resume only, so another script can run before the next one.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `printed` and `err`
+    // are the buffers the shim writes.
+    let raw = unsafe {
+        ferroan_executor_quanta_open(
+            source.as_ptr(),
+            source.len(),
+            clock_step,
+            quanta,
+            &mut status,
+            &mut yield_due,
+            &mut handler_active,
+            &mut sleep,
+            printed.as_mut_ptr(),
+            printed.len(),
+            &mut printed_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if raw.is_null() {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    let slice = match read_slice(
+        status,
+        yield_due,
+        handler_active,
+        sleep,
+        &mut printed,
+        printed_len,
+    ) {
+        Ok(slice) => slice,
+        Err(error) => {
+            // SAFETY: `raw` is the handle just returned. This is the one free.
+            unsafe { ferroan_executor_quanta_close(raw) }
+            return Err(error);
+        }
+    };
+    Ok((
+        QuantaSession {
+            raw,
+            _nosend: PhantomData,
+        },
+        slice,
+    ))
+}
+
+impl QuantaSession {
+    /// One more window of the same script.
+    pub(crate) fn resume(&mut self) -> Result<QuantaSlice, ExecError> {
+        let mut status = 0i32;
+        let mut yield_due = 0i32;
+        let mut handler_active = 0i32;
+        let mut sleep = 0f32;
+        let mut printed = vec![0u8; 4096];
+        let mut printed_len = 0usize;
+        let mut err = [0u8; 512];
+        // SAFETY:
+        // Ownership: `raw` is the handle `open_session` returned and this
+        // value still owns it. The call does not free it.
+        // Lifetime: `printed` and `err` last for the call.
+        // Threading: the script thread owns this value. It is not `Send`.
+        // Bounds: `printed` and `err` are the buffers the shim writes.
+        let code = unsafe {
+            ferroan_executor_quanta_resume(
+                self.raw,
+                &mut status,
+                &mut yield_due,
+                &mut handler_active,
+                &mut sleep,
+                printed.as_mut_ptr(),
+                printed.len(),
+                &mut printed_len,
+                err.as_mut_ptr().cast::<c_char>(),
+                err.len(),
+            )
+        };
+        if code != 0 {
+            return Err(ExecError::Engine(message_from(&err)));
+        }
+        read_slice(
+            status,
+            yield_due,
+            handler_active,
+            sleep,
+            &mut printed,
+            printed_len,
+        )
+    }
+}
+
+impl Drop for QuantaSession {
+    fn drop(&mut self) {
+        if self.raw.is_null() {
+            return;
+        }
+        // SAFETY:
+        // Ownership: `raw` is the handle `open_session` returned. This is the
+        // one free. The pointer is cleared so a second drop does not free it.
+        // Lifetime: no borrow of the script outlives this call.
+        // Threading: drop runs on the thread that owns the value.
+        // Bounds: the call takes that one pointer.
+        unsafe { ferroan_executor_quanta_close(self.raw) }
+        self.raw = ptr::null_mut();
+    }
 }
 
 #[cfg(test)]
