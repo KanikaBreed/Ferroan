@@ -41,6 +41,9 @@
 // native call. Each call site that enters them is one `unsafe` block whose
 // `SAFETY` comment covers that whole call.
 #![allow(unsafe_op_in_unsafe_fn)]
+
+mod ellipsoid;
+
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
@@ -2254,6 +2257,7 @@ unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
 /// The C# source is not copied. This type owns the system, the job pool, the
 /// scratch allocator and the contact listener. The caller is the physics thread.
 pub(crate) struct FlagWorld {
+    pub(crate) two_sided_meshes: bool,
     system: *mut JPH_PhysicsSystem,
     bodies: *mut JPH_BodyInterface,
     temp: *mut JPH_TempAllocator,
@@ -2743,7 +2747,12 @@ impl FlagWorld {
     /// A dynamic body receives the shape inertia scaled to that mass. A kinematic body keeps
     /// the recorded mass and does not rewrite motion properties, matching
     /// `SetBodyDensity` when the motion type is not dynamic.
-    pub(crate) fn apply_density(&mut self, id: u32, density: f32) -> Option<f32> {
+    pub(crate) fn apply_density(
+        &mut self,
+        id: u32,
+        density: f32,
+        mass_volume: Option<f32>,
+    ) -> Option<f32> {
         if id == INVALID_BODY || !density.is_finite() || density <= 0.0 {
             return None;
         }
@@ -2759,7 +2768,7 @@ impl FlagWorld {
             if shape.is_null() {
                 return None;
             }
-            let volume = JPH_Shape_GetVolume(shape);
+            let volume = mass_volume.unwrap_or_else(|| JPH_Shape_GetVolume(shape));
             if !volume.is_finite() || volume < 0.0 {
                 return None;
             }
@@ -3175,6 +3184,7 @@ unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, Nativ
     }
     JPH_PhysicsSystem_SetContactListener(system, listener);
     Ok(FlagWorld {
+        two_sided_meshes: false,
         system,
         bodies,
         temp,

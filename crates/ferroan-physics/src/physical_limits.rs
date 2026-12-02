@@ -126,7 +126,7 @@ pub fn include_part(
 /// `Vector4.Transform` builds `(x, y, z, 1)`, conjugates the rotation, and
 /// concatenates. `Concatenate(a, b)` is `b * a`, and `operator *` is the
 /// DirectX multiply (`Quaternion.cs`).
-fn transform(value: [f32; 3], rotation: [f32; 4]) -> [f32; 3] {
+pub(crate) fn transform(value: [f32; 3], rotation: [f32; 4]) -> [f32; 3] {
     let point = [value[0], value[1], value[2], 1.0];
     let conjugate = [-rotation[0], -rotation[1], -rotation[2], rotation[3]];
     let temp = quaternion_mul(point, conjugate);
@@ -135,7 +135,7 @@ fn transform(value: [f32; 3], rotation: [f32; 4]) -> [f32; 3] {
 }
 
 /// `Quaternion.operator *`, value2 multiplied on the left of value1.
-fn quaternion_mul(left: [f32; 4], right: [f32; 4]) -> [f32; 4] {
+pub(crate) fn quaternion_mul(left: [f32; 4], right: [f32; 4]) -> [f32; 4] {
     let mut result = [
         right[0] * left[3],
         right[1] * left[3],
@@ -173,7 +173,7 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use super::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
+    use super::{PhysicalVerdict, check_extent, include_part};
 
     const POSITION_M: f32 = 0.001;
     const VELOCITY_MPS: f32 = 0.01;
@@ -267,18 +267,6 @@ mod tests {
         assert_eq!(field(nan, "sx ").to_bits(), 2.0f32.to_bits());
         assert_eq!(field(nan, "sy ").to_bits(), 2.0f32.to_bits());
         assert_eq!(field(nan, "sz ").to_bits(), 2.0f32.to_bits());
-        let actor_cost = field(line_starting(&text, "cost actor "), "actor ");
-        let prim_cost = field(line_starting(&text, "cost prim "), "prim ");
-        let none_cost = field(line_starting(&text, "cost none "), "none ");
-        assert_eq!(
-            prim_cost.to_bits(),
-            reported_shape_cost(false, actor_cost).to_bits()
-        );
-        assert_eq!(
-            none_cost.to_bits(),
-            reported_shape_cost(true, actor_cost).to_bits()
-        );
-        assert_eq!(none_cost.to_bits(), 0f32.to_bits());
         let small0 = actor(&text, "small", 0);
         let small1 = actor(&text, "small", 1);
         let small2 = actor(&text, "small", 2);
@@ -322,7 +310,7 @@ mod tests {
 
     #[test]
     fn the_worker_resize_matches_the_recording() {
-        use crate::{BodyEdit, BodyMotion, FlagBody, Physics, PlacedBody};
+        use crate::{BodyEdit, BodyMotion, Physics};
 
         let text = std::fs::read_to_string(fixture()).unwrap();
         let heartbeat = hex_line(&text, "heartbeat ");
@@ -369,18 +357,16 @@ mod tests {
         assert_eq!(refused.size[2].to_bits(), 2.0f32.to_bits());
         let count = mass_owner.shape_count(0).expect("cost").expect("prim");
         let actor_cost = field(line_starting(&text, "cost actor "), "actor ");
-        let prim_cost = field(line_starting(&text, "cost prim "), "prim ");
-        let none_cost = field(line_starting(&text, "cost none "), "none ");
         assert_eq!(count.to_bits(), actor_cost.to_bits());
+        let ellipsoid = mass_owner
+            .edit_body(0, BodyEdit::Size([2., 1., 1.]))
+            .unwrap();
+        assert!(ellipsoid.applied);
+        assert_eq!(ellipsoid.mass.to_bits(), mass_bits(&text, "ellipsoid"));
         assert_eq!(
-            reported_shape_cost(false, count).to_bits(),
-            prim_cost.to_bits()
+            mass_owner.shape_count(0).unwrap().unwrap().to_bits(),
+            field(line_starting(&text, "cost ellipsoid "), "ellipsoid ").to_bits()
         );
-        assert_eq!(
-            reported_shape_cost(true, count).to_bits(),
-            none_cost.to_bits()
-        );
-        assert_eq!(none_cost.to_bits(), 0);
         drop(mass_owner);
 
         let small = Physics::start(&config, heartbeat).expect("small worker");
@@ -465,12 +451,17 @@ mod tests {
                 ]),
             )
             .expect("yaw");
+        turned.heartbeat(f64::from(heartbeat)).unwrap();
         let turned_held = turned
             .edit_body(0, BodyEdit::Size(turned_snap.size))
             .expect("turned hold");
         assert!(turned_held.held);
         assert!(turned_held.physical);
         assert_eq!(turned_held.motion, BodyMotion::Kinematic);
+        assert_eq!(
+            turned_held.motion.name(),
+            word(line_starting(&text, "turned afterStep "), "afterStep ")
+        );
         drop(turned);
 
         assert_eq!(
@@ -554,24 +545,68 @@ mod tests {
         assert!(within(fallen_link.velocity, link3.velocity, VELOCITY_MPS));
         drop(link);
 
-        let _ = FlagBody {
-            physical: true,
-            phantom: false,
-            volume_detect: false,
-            selected: false,
-            kinematic: false,
-        };
-        let _ = PlacedBody {
-            flags: FlagBody {
-                physical: true,
-                phantom: false,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [0.0; 3],
-            half: [0.5; 3],
-        };
+        for (selected, expected) in [(true, "selected fitting "), (false, "independent fitting ")] {
+            let worker = Physics::start(&config, heartbeat).unwrap();
+            let mut body = physical_at([0., 0., 100.], [0.5; 3]);
+            body.flags.selected = selected;
+            worker.create_placed(body).unwrap();
+            if !selected {
+                worker.edit_body(0, BodyEdit::HoldStill(true)).unwrap();
+            }
+            assert!(
+                worker
+                    .edit_body(0, BodyEdit::Size([257., 1., 1.]))
+                    .unwrap()
+                    .held
+            );
+            let fits = worker.edit_body(0, BodyEdit::Size([1.; 3])).unwrap();
+            assert!(!fits.held);
+            assert_eq!(
+                fits.motion.name(),
+                word(line_starting(&text, expected), "fitting ")
+            );
+            if !selected {
+                assert_eq!(
+                    worker
+                        .edit_body(0, BodyEdit::HoldStill(false))
+                        .unwrap()
+                        .motion,
+                    BodyMotion::Dynamic
+                );
+            }
+        }
+        let worker = Physics::start(&config, heartbeat).unwrap();
+        let at = [40., 140., 1000.];
+        worker.create_placed(physical_at(at, [0.5; 3])).unwrap();
+        let identity = [0., 0., 0., 1.];
+        worker
+            .edit_body(
+                0,
+                BodyEdit::Link {
+                    position: at,
+                    rotation: identity,
+                    size: [1.; 3],
+                },
+            )
+            .unwrap();
+        for _ in 0..120 {
+            worker.heartbeat(f64::from(heartbeat)).unwrap();
+        }
+        let resized = worker
+            .edit_body(
+                0,
+                BodyEdit::LinkedSize {
+                    part: 0,
+                    size: [2.; 3],
+                },
+            )
+            .unwrap();
+        assert!(at[2] - resized.position[2] > 256.);
+        assert_eq!(
+            resized.motion.name(),
+            word(line_starting(&text, "fallingLink resized "), "resized ")
+        );
+        assert!(!resized.held);
     }
 
     fn physical_at(position: [f32; 3], half: [f32; 3]) -> crate::PlacedBody {

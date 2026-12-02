@@ -54,6 +54,8 @@
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b, and Utils.Clamp at libopenmetaverse
 // a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
 
+// SceneObjectPart.PhysicsCost at Tranquillity 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
 use std::collections::{HashMap, HashSet};
@@ -101,6 +103,30 @@ fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
         vy + w * ty + (z * tx - x * tz),
         vz + w * tz + (x * ty - y * tx),
     ]
+}
+
+impl ObjectPart {
+    /// Physics cost reported by this scene part. A Jolt actor supplies a shape count.
+    /// A missing actor uses SceneObjectPart's default cost and physical scale factor.
+    pub fn physics_cost(
+        &self,
+        actor: Option<(&ferroan_physics::Physics, usize)>,
+    ) -> Result<f32, ferroan_physics::Refusal> {
+        if self.physics_shape_type == PHYS_SHAPE_NONE {
+            return Ok(0.0);
+        }
+        if let Some((worker, index)) = actor
+            && let Some(count) = worker.shape_count(index)?
+        {
+            return Ok(count);
+        }
+        let cost = if self.flags & PHYSICS != 0 {
+            0.1 * (1.0 + 0.01333 * self.shape.scale.iter().map(|v| v * v).sum::<f32>())
+        } else {
+            0.1
+        };
+        Ok(cost)
+    }
 }
 
 /// Effective nonphysical scale limits when ClampPrimSize is enabled.
@@ -2742,5 +2768,55 @@ mod backup_tests {
         let saved = scene.collect_backup(last + 150, &policy(), false, false, &mut || 0);
         assert_eq!(saved.batch.save.len(), 1);
         assert_eq!(saved.batch.save[0].parts[0].name, "two");
+    }
+}
+
+#[cfg(test)]
+mod physics_cost_tests {
+    use super::*;
+    use ferroan_physics::{BodyEdit, FlagBody, Physics, PlacedBody};
+    #[test]
+    fn part_cost_uses_its_shape_type_and_the_live_actor_count() {
+        let trace = include_str!("../../../fixtures/jolt-record/resize.txt");
+        let expected = |name: &str| {
+            let prefix = format!("cost {name} ");
+            let value = trace
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap();
+            u32::from_str_radix(value, 16).unwrap()
+        };
+        let worker = Physics::for_frame(1.0 / 11.0).unwrap();
+        worker
+            .create_placed(PlacedBody {
+                position: [0., 0., 30.],
+                half: [0.5; 3],
+                flags: FlagBody {
+                    physical: true,
+                    selected: false,
+                    phantom: false,
+                    volume_detect: false,
+                    kinematic: false,
+                },
+            })
+            .unwrap();
+        let mut part = crate::xml::blank_part();
+        part.physics_shape_type = 0;
+        let actor = Some((&worker, 0));
+        assert_eq!(
+            part.physics_cost(actor).unwrap().to_bits(),
+            expected("prim")
+        );
+        worker.edit_body(0, BodyEdit::Sphere).unwrap();
+        worker.edit_body(0, BodyEdit::Size([2., 1., 1.])).unwrap();
+        assert_eq!(
+            part.physics_cost(actor).unwrap().to_bits(),
+            expected("ellipsoid")
+        );
+        part.physics_shape_type = PHYS_SHAPE_NONE;
+        assert_eq!(
+            part.physics_cost(actor).unwrap().to_bits(),
+            expected("none")
+        );
     }
 }

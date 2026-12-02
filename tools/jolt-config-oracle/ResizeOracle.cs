@@ -43,6 +43,8 @@ static partial class RecordOracle
         PhysicsActor small = null;
         PhysicsActor wide = null;
         PhysicsActor turned = null;
+        PhysicsActor fallingRoot = null;
+        PhysicsActor fallingChild = null;
         PhysicsActor linkRoot = null;
         PhysicsActor linkChild = null;
 
@@ -132,6 +134,18 @@ static partial class RecordOracle
                     throw new InvalidOperationException("non-finite size changed the prim");
                 lines.Add("nan sx " + F(afterNaN.X) + " sy " + F(afterNaN.Y) + " sz " + F(afterNaN.Z));
 
+                mass.Size = new Vector3(2f, 1f, 1f);
+                lines.Add("mass ellipsoid " + F(mass.Mass));
+                lines.Add("shape ellipsoid " + Member(mass, "_shapeKind"));
+                lines.Add("cost ellipsoid " + F(mass.PhysicsCost));
+                lines.Add("volume ellipsoid " + F((float)(double)Member(mass, "_massVolume")));
+                mass.IsPhysical = false;
+                lines.Add("shape staticEllipsoid " + Member(mass, "_shapeKind"));
+                mass.Size = new Vector3(2f);
+                lines.Add("shape staticSphere " + Member(mass, "_shapeKind"));
+                mass.IsPhysical = true;
+                lines.Add("mass remadeSphere " + F(mass.Mass));
+
                 small.Size = new Vector3(0.008f, 0.008f, 1f);
                 wide.Size = new Vector3(129f, 129f, 1f);
                 Quaternion yaw = Quaternion.CreateFromAxisAngle(0f, 0f, 1f, MathF.PI / 4f);
@@ -140,6 +154,15 @@ static partial class RecordOracle
                 ActorLine("small", 0);
                 ActorLine("wide", 0);
                 ActorLine("turned", 0);
+                wide.Selected = true;
+                wide.Size = Vector3.One;
+                lines.Add("selected fitting " + ResizeMotion(wide));
+                wide.Selected = false;
+                wide.HoldStill();
+                wide.Size = new Vector3(257f, 1f, 1f);
+                wide.Size = Vector3.One;
+                lines.Add("independent fitting " + ResizeMotion(wide));
+                wide.ReleaseHold();
 
                 var min = new Num.Vector3(float.PositiveInfinity);
                 var max = new Num.Vector3(float.NegativeInfinity);
@@ -169,6 +192,9 @@ static partial class RecordOracle
                     + " qz " + F(yaw90.Z) + " qw " + F(yaw90.W)
                     + " sx " + F(linkSize.X) + " sy " + F(linkSize.Y) + " sz " + F(linkSize.Z));
                 LinkLine(0);
+                fallingRoot = run.AddPart(box, one, new Vector3(40f, 140f, 1000f), Quaternion.Identity, true, 7707);
+                fallingChild = run.AddPart(box, one, fallingRoot.Position, Quaternion.Identity, true, 7708, fallingRoot);
+                turned.Size = Vector3.One;
             },
             Input = run =>
             {
@@ -176,6 +202,8 @@ static partial class RecordOracle
                 {
                     ActorLine("small", 1);
                     LinkLine(1);
+                    turned.Size = new Vector3(100f);
+                    lines.Add("turned afterStep " + ResizeMotion(turned));
                 }
                 else if (run.Heartbeats == 2 && small != null && linkChild != null)
                 {
@@ -189,13 +217,17 @@ static partial class RecordOracle
                     ActorLine("small", ResizeFell);
                     LinkLine(ResizeFell);
                 }
+                else if (run.Heartbeats == 120) {
+                    fallingChild.Size = new Vector3(2f);
+                    lines.Add("fallingLink resized " + ResizeMotion(fallingRoot) + " held " + OnOff((bool)Member(fallingRoot,"_sizeHeld")));
+                }
             },
         };
         RunResult result = Harness.Run(scenario, new HarnessOptions
         {
             RateHz = 11.0,
             PhysicsRateHz = 0.0,
-            Duration = (ResizeFell + 1) / 11f,
+            Duration = 122 / 11f,
             WarmUpStep = false,
         });
         if (result.PhysicsRateHz != 0)

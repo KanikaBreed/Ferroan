@@ -287,6 +287,8 @@ pub enum BodyEdit {
     Sphere,
     /// Prim orientation, xyzw, used by the size check.
     Rotation([f32; 4]),
+    /// Independent hold for a physical root.
+    HoldStill(bool),
     /// One child of this root. The child has no body of its own.
     Link {
         /// World position, metres.
@@ -778,6 +780,7 @@ impl Engine {
                     u32::try_from(loaded.config.collision_steps).unwrap_or(0),
                     body_budget(loaded.config.max_bodies),
                 );
+                owner.two_sided_meshes = loaded.config.two_sided_mesh_collision;
                 owner.inworldz_sizes =
                     loaded.config.basic_forces_behaviour == BasicForces::InWorldz;
                 owner
@@ -1229,6 +1232,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
                 BodyEdit::Size(size) => engine.owner.set_size(index, size),
                 BodyEdit::Sphere => engine.owner.set_sphere(index),
                 BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
+                BodyEdit::HoldStill(held) => engine.owner.set_held(index, held),
                 BodyEdit::Link {
                     position,
                     rotation,

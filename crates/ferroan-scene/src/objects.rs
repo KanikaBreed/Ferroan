@@ -122,7 +122,7 @@ use crate::payloads::{
 /// Prim count a region load admits. Scene startup has no such cap (D42).
 pub const MAX_REGION_OBJECTS: u64 = 100_000;
 /// Prim count one linkset admits. A default region allows any size (D42).
-pub const MAX_LINKSET_PRIMS: u64 = 10_000;
+pub use ferroan_diag::MAX_LINKSET_PRIMS;
 /// Bytes of one object-XML document. The same ceiling as `http.xml-chars`.
 pub const MAX_OBJECT_XML_BYTES: u64 = 50_000_000;
 /// Task-inventory rows one part admits from object XML. The pin has no cap.
