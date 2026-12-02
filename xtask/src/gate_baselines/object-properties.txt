@@ -1,0 +1,8 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6173-6173
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6396-6396
+scenario: object-properties
+observe: ObjectPropertiesFamily for the linkset root
+member: object-properties
+fixture: fixtures/object-properties/family-1.bin
+sha256: 1d8222fd5236ea60d9d02bc8d0ecc5669c54c5e0827072ee25727620cd92a5c3
+literal: ObjectPropertiesFamily for the linkset root

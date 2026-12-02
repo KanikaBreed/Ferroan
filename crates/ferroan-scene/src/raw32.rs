@@ -43,7 +43,8 @@
 //! `fileHeight` is unused. A changed sample whose taint word lies outside the
 //! array `TerrainData` allocated fails, as `TerrainTaintsArray.Set` throws.
 //! The console merge reads a map this decoder already returned. The archive
-//! walk does not call it yet.
+//! walk calls it for a `terrains/` `.r32` or `.f32` member that passes
+//! `oar.terrain-member`.
 
 use crate::error::TerrainError;
 use crate::height::{Heightmap, MAX_EDGE};
@@ -52,10 +53,10 @@ use crate::height::{Heightmap, MAX_EDGE};
 const REGION: i32 = 256;
 
 /// `.r32` and `.f32` are the same RAW32 loader (`TerrainModule.cs` 735–736).
-/// Pin8's `EndsWith` is culture-sensitive at `TerrainModule.cs` 485. Ferroan
+/// Pin9's `EndsWith` is culture-sensitive at `TerrainModule.cs` 485. Ferroan
 /// matches the suffix with ordinal `ends_with` and refuses a name that matches
-/// `.r32` only through an ICU ignorable code point. Q216b records that
-/// difference as TB210, and the decision, when the walk uses this predicate.
+/// `.r32` only through an ICU ignorable code point (TB214, D153). The archive
+/// walk uses this predicate for `oar.terrain-member`.
 pub fn is_raw32_name(filename: &str) -> bool {
     filename.ends_with(".r32") || filename.ends_with(".f32")
 }

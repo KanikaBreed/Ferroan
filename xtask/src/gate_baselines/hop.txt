@@ -1,0 +1,4 @@
+pin9: Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs:1134-1142
+scenario: hop
+observe: hop without a child, both directions
+member: hop
