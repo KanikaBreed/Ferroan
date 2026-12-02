@@ -451,7 +451,7 @@ fn read_slice(
     yield_due: i32,
     handler_active: i32,
     sleep: f32,
-    printed: &mut Vec<u8>,
+    printed: &mut [u8],
     printed_len: usize,
 ) -> Result<QuantaSlice, ExecError> {
     if printed_len > printed.len() {
