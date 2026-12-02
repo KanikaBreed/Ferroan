@@ -41,9 +41,10 @@
 //! `DearchiveRegion` applies to every later member. The walk decides from the
 //! path and the declared size, then reads or skips. `load_oar` keeps no member
 //! body after the control file. Objects, parcels, settings and assets stay
-//! with their own rows. A `terrains/` `.r32` or `.f32` member above
-//! 75,759,615 bytes is refused before the body is read (`oar.terrain-member`).
-//! [`load_oar_terrain`] merges a member that passes that cap. A throw reports
+//! with their own rows. A `terrains/` `.r32` or `.f32` member the walk will
+//! read is refused above 75,759,615 bytes before the body is read
+//! (`oar.terrain-member`). A member Pin9 skips is skipped first, and the load
+//! completes. [`load_oar_terrain`] merges a member that passes that cap. A throw reports
 //! an empty scene list. The regions parsed before a throw that happens after
 //! the control file stay on the report.
 
@@ -143,7 +144,8 @@ pub struct OarTerrain {
 }
 
 /// Load the control file and map every later member the way Pin8 does.
-/// No member body after the control file is kept. The terrain-member cap still runs.
+/// No member body after the control file is kept, so `oar.terrain-member`
+/// does not apply.
 pub fn load_oar(
     root: &SimulatorRegion,
     scenes: &[SimulatorRegion],
@@ -172,8 +174,10 @@ where
 /// [`load_oar`] that also merges each selected raw terrain member into `terrain.map`.
 ///
 /// The walk does not parse the console line. `terrain.merge` skips `terrains/`
-/// members unless `terrain.merge_terrain` is set. An oversized raw member is
-/// refused before that skip reads the body.
+/// members unless `terrain.merge_terrain` is set, and that skip happens before
+/// `oar.terrain-member`. Another region's terrain is skipped the same way.
+/// A raw member this load will read is refused above 75,759,615 bytes before
+/// the body is read.
 pub fn load_oar_terrain(
     root: &SimulatorRegion,
     scenes: &[SimulatorRegion],
@@ -389,12 +393,20 @@ where
             continue;
         }
         let (use_entry, scene_id, relative) = state.region_from_path(&member.path);
-        // The cap runs before a merge skip, and before a keep callback, so an
-        // oversized raw member is never allocated.
-        if let Err(error) = tar::terrain_member_limit(&relative, member.size) {
+        let action = terrain_action(&relative, use_entry, terrain.as_deref());
+        // Cap only a raw member this walk will read. Pin9 skips another
+        // region's terrain, and `--merge` without `--merge-terrain`, and
+        // those loads complete.
+        let will_read = match action {
+            TerrainAction::Skip => false,
+            TerrainAction::Merge => true,
+            TerrainAction::Defer => {
+                keep(&member.path, member.kind, member.size, &relative, use_entry)
+            }
+        };
+        if will_read && let Err(error) = tar::terrain_member_limit(&relative, member.size) {
             return (entries, Some(error));
         }
-        let action = terrain_action(&relative, use_entry, terrain.as_deref());
         let body = match action {
             TerrainAction::Skip => match session.skip_body() {
                 Ok(()) => Vec::new(),
@@ -420,7 +432,7 @@ where
                 Vec::new()
             }
             TerrainAction::Defer => {
-                if keep(&member.path, member.kind, member.size, &relative, use_entry) {
+                if will_read {
                     if let Err(error) = tar::kept_limit(&relative, member.size) {
                         return (entries, Some(error));
                     }
@@ -843,7 +855,7 @@ mod tests {
         bytes.extend(header_only(path, declared));
         let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
         let class_before = limit_hits(ferroan_diag::OAR_TERRAIN_BYTES);
-        let report = load_bytes(PanicAfter::new(bytes), |_, _, _, _, _| false);
+        let report = load_bytes(PanicAfter::new(bytes), |_, _, _, _, _| true);
         let error = report.error.expect("terrain member cap");
         assert!(
             error.contains(ferroan_diag::OAR_TERRAIN_MEMBER),
@@ -863,19 +875,43 @@ mod tests {
     }
 
     #[test]
-    fn a_merge_that_skips_terrain_still_refuses_an_oversized_member() {
+    fn a_merge_without_merge_terrain_skips_an_oversized_member() {
         let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
         let mut bytes = tar_member("archive.xml", control_xml());
         bytes.extend(header_only("terrains/r.r32", declared));
         let _guard = tar::LIMIT_TEST.lock().unwrap();
         let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
         let mut job = flat_job(true, false);
-        let report = load_merging(PanicAfter::new(bytes), &mut job);
-        let error = report.error.expect("terrain member cap");
-        assert!(error.contains(ferroan_diag::OAR_TERRAIN_MEMBER), "{error}");
-        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before + 1);
+        let report = load_merging(Cursor::new(bytes), &mut job);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before);
         assert_eq!(job.map.cells()[0], 21.0);
         assert!(job.decoded_edge.is_none());
+    }
+
+    #[test]
+    fn another_regions_oversized_terrain_is_skipped_before_the_cap() {
+        let xml = b"<archive major_version=\"1\" minor_version=\"0\">\n\
+            <regions><row><region>\n\
+            <id>11111111-1111-1111-1111-111111111111</id>\n\
+            <dir>west</dir>\n\
+            <size_in_meters>256,256</size_in_meters>\n\
+            </region><region>\n\
+            <id>22222222-2222-2222-2222-222222222222</id>\n\
+            <dir>east</dir>\n\
+            <size_in_meters>256,256</size_in_meters>\n\
+            </region></row></regions></archive>";
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
+        let mut bytes = tar_member("archive.xml", xml);
+        bytes.extend(header_only("regions/east/terrains/r.r32", declared));
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        let mut job = flat_job(false, false);
+        let report = load_merging(Cursor::new(bytes), &mut job);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before);
+        assert!(job.decoded_edge.is_none());
+        assert_eq!(job.map.cells()[0], 21.0);
     }
 
     #[test]

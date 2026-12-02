@@ -250,8 +250,9 @@ impl<R: Read> Session<R> {
 pub(super) const MAX_TERRAIN_MEMBER_BYTES: u64 = 75_759_615;
 
 /// Refuse a `terrains/` `.r32` or `.f32` member above [`MAX_TERRAIN_MEMBER_BYTES`]
-/// before the body is read. A skipped member still hits this. A negative size
-/// is left for the read. This is not `oar.terrain-bytes` and not `terrain.edge`.
+/// before the body is read. The walk calls this only for a member it will
+/// read. A negative size is left for the read. This is not `oar.terrain-bytes`
+/// and not `terrain.edge`.
 pub(super) fn terrain_member_limit(relative: &str, size: i32) -> Result<(), String> {
     if size < 0 {
         return Ok(());
