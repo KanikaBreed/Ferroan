@@ -102,8 +102,15 @@ pub enum ViewerUpdate {
     Full {
         queued: QueuedUpdate,
         part: Arc<crate::ObjectPart>,
-        /// Collection selected for a separate object-animation update at dequeue.
+        /// `ObjectAnimation` body. Absent when the root lacks the mesh-flags
+        /// entry, the viewer does not support object animations, the flag is
+        /// clear, or the part's collection is null.
         animations: Option<Vec<crate::ObjectAnimation>>,
+        /// Dequeue reservation `24 + 20 * count`. Present when the viewer
+        /// supports object animations, the queued word has the animation flag
+        /// and the collection is non-null, including when the packet is skipped
+        /// (`LLClientView.cs` 5196–5203, then 5698–5700).
+        animation_count: Option<usize>,
         update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
@@ -1011,11 +1018,12 @@ impl ViewerFeed {
         self.take_update_for_viewer(false)
     }
 
-    /// Select a separate animation update only when this viewer supports it,
-    /// the queued part still has an animation collection, and the stored root
-    /// still has the mesh-flags entry. A root that lost the entry keeps the
-    /// full update and skips the animation packet (`LLClientView.cs`
-    /// 5698–5700). The queue lock is dropped before the part is read.
+    /// Reserve a separate animation when this viewer supports it and the queued
+    /// part still has a collection. The packet itself also needs the stored
+    /// root's mesh-flags entry. A root that lost the entry keeps the full
+    /// update and the byte reservation, and skips the animation packet
+    /// (`LLClientView.cs` 5196–5203, then 5698–5700). The queue lock is dropped
+    /// before the part is read.
     pub fn take_update_for_viewer(&self, supports_object_animations: bool) -> Option<ViewerUpdate> {
         let pass = *self.pass_cull();
         loop {
@@ -1053,11 +1061,18 @@ impl ViewerFeed {
                     let point = self.objects.attachment_point(queued.local_id);
                     return Some(ViewerUpdate::PrimTerse(prim_block(&view.part, point)));
                 }
-                let animations = if supports_object_animations
+                // The charge is the dequeue (`LLClientView.cs` 5196–5203). The
+                // root check only decides whether the packet is emitted.
+                let collection = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
-                    && self.objects.root_has_mesh_flags(queued.local_id)
                 {
                     view.part.animations.clone()
+                } else {
+                    None
+                };
+                let animation_count = collection.as_ref().map(Vec::len);
+                let animations = if self.objects.root_has_mesh_flags(queued.local_id) {
+                    collection
                 } else {
                     None
                 };
@@ -1065,6 +1080,7 @@ impl ViewerFeed {
                     queued,
                     part: view.part,
                     animations,
+                    animation_count,
                     update: view.update,
                 });
             }
@@ -1346,7 +1362,8 @@ mod tests {
             group.parts[0].shape.extra_params = mesh.clone();
         }
         // Queued after the root lost the mesh-flags entry. The full update
-        // still leaves; the animation packet does not.
+        // still leaves and the dequeue still reserves the animation. The
+        // animation packet does not.
         assert!(groups.len() > 3, "stale-root fixture");
         groups[3].parts[0].animations = Some(vec![animation.clone()]);
         groups[3].parts[0].shape.extra_params = vec![0];
@@ -1356,29 +1373,36 @@ mod tests {
 
         // Inject the flag even on the part with no collection, independently
         // of the SendUpdateToClient filter that normally clears it at offer.
-        for (index, flags, supported, expected) in [
-            (0, FULL_UPDATE_WITH_ANIM, true, None),
-            (1, FULL_UPDATE_WITH_ANIM, true, Some(&[][..])),
+        // The last column is the dequeue reservation, which survives a missing
+        // root entry (`LLClientView.cs` 5196–5203).
+        for (index, flags, supported, packet, charge) in [
+            (0, FULL_UPDATE_WITH_ANIM, true, None, None),
+            (1, FULL_UPDATE_WITH_ANIM, true, Some(&[][..]), Some(0)),
             (
                 2,
                 FULL_UPDATE_WITH_ANIM,
                 true,
                 Some(std::slice::from_ref(&animation)),
+                Some(1),
             ),
-            (2, FULL_UPDATE_WITH_ANIM, false, None),
-            (2, FULL_UPDATE, true, None),
-            (3, FULL_UPDATE_WITH_ANIM, true, None),
+            (2, FULL_UPDATE_WITH_ANIM, false, None, None),
+            (2, FULL_UPDATE, true, None, None),
+            (3, FULL_UPDATE_WITH_ANIM, true, None, Some(1)),
         ] {
             let id = groups[index].parts[0].local_id;
             assert!(feed.queue().enqueue(4, id, flags));
             let Some(ViewerUpdate::Full {
-                queued, animations, ..
+                queued,
+                animations,
+                animation_count,
+                ..
             }) = feed.take_update_for_viewer(supported)
             else {
                 panic!("missing full update for {id}");
             };
             assert_eq!(queued.flags, flags);
-            assert_eq!(animations.as_deref(), expected);
+            assert_eq!(animations.as_deref(), packet);
+            assert_eq!(animation_count, charge);
         }
     }
 

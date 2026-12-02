@@ -1711,6 +1711,7 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ViewerUpdate::Full {
                     update,
                     animations,
+                    animation_count,
                     part,
                     queued,
                 } => {
@@ -1719,9 +1720,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         return;
                     };
                     let block = update.block_for(viewer);
-                    let anims = animations.as_deref();
-                    batch.push_full(&block, anims.map(<[_]>::len));
-                    if let Some(anims) = anims {
+                    // Pin9 subtracts 24 + 20 * count at dequeue, then may skip
+                    // the packet. The count stays when the packet does not.
+                    batch.push_full(&block, animation_count);
+                    if let Some(anims) = animations.as_deref() {
                         let listed: Vec<(uuid::Uuid, i32)> =
                             anims.iter().map(|anim| (anim.id, anim.sequence)).collect();
                         batch.push_animation(ferroan_client::object_animation_payload(
@@ -2736,6 +2738,118 @@ mod tests {
         let sent = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
         assert!(sent.animations.is_empty());
         assert!(!sent.full.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One ordinary full update with one animation and no root mesh entry costs
+    /// 212 bytes (18 + 150 + 44). A 169-byte budget therefore takes that part
+    /// and leaves the next one queued (`LLClientView.cs` 5037, 5196–5203,
+    /// 5309–5321, 5698–5700). The suppressed packet is not refunded.
+    #[tokio::test]
+    async fn a_missing_root_mesh_entry_still_reserves_one_animation_on_a_169_byte_budget() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_protocol::msgs::ObjectUpdate;
+        use ferroan_protocol::parse_packet;
+        use ferroan_scene::terse::ViewerUpdate;
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-object-anim-budget-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0c33);
+        let mut armed = false;
+        for group in &mut groups {
+            let root = &mut group.parts[0];
+            if root.shape.extra_params.contains(&0x70) || matches!(root.shape.pcode, 95 | 111 | 255)
+            {
+                continue;
+            }
+            root.animations = Some(vec![StoredAnimation {
+                id: known,
+                name: "turn".into(),
+                sequence: 41,
+            }]);
+            armed = true;
+            break;
+        }
+        assert!(armed, "ordinary root");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let stored = frame.stored_groups();
+        let first = stored
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .expect("queued animation")
+            .clone();
+        assert!(
+            !first.shape.extra_params.contains(&0x70),
+            "root still has the mesh-flags entry"
+        );
+        assert!(
+            !matches!(first.shape.pcode, 95 | 111 | 255),
+            "a tree costs 70 and would not cross 169"
+        );
+        let second = stored
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.local_id != first.local_id)
+            .expect("second part")
+            .clone();
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: first.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+        };
+        feed.offer_full_anim(4, first.local_id);
+        feed.offer_full(4, second.local_id);
+        let sent = ferroan_client::TaskBatch::drain(&scene, 0, 169, 8);
+        assert!(sent.animations.is_empty());
+        let mut sent_ids = Vec::new();
+        for body in &sent.full {
+            let mut wire = vec![0xc0, 0, 0, 0, 1, 0];
+            wire.extend_from_slice(body);
+            let packet = parse_packet(&wire)
+                .unwrap()
+                .decode::<ObjectUpdate>()
+                .unwrap();
+            sent_ids.extend(packet.object_data.iter().map(|block| block.id));
+        }
+        assert_eq!(sent_ids, vec![first.local_id]);
+        let Some(ViewerUpdate::Full { part: waiting, .. }) = feed.take_update() else {
+            panic!("the 169-byte budget drained the second part");
+        };
+        assert_eq!(waiting.local_id, second.local_id);
+        assert!(feed.take_update().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
