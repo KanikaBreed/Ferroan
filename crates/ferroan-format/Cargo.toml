@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-format"
-description = "The part of string.Format that parses a composite format item or raises the same error"
+description = "The part of string.Format that parses a composite format item and applies a standard numeric format"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -143,4 +143,6 @@ pub const YENGINE_HEADER_STRING: &str = "yengine.header-string";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";
 pub const FORMAT_CHARS: &str = "format.chars";
+pub const FORMAT_PRECISION: &str = "format.precision";
+pub const FORMAT_OUTPUT_CHARS: &str = "format.output-chars";
 pub const REGEX_TREE_DEPTH: &str = "regex.tree-depth";
