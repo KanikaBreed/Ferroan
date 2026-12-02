@@ -3196,7 +3196,8 @@ fn run(
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
             // Pose after the reply, then the stand-in. The reply carries the
-            // stock drop box. P3.76 is what removes the stand-in. A refused
+            // stock drop box only when that scenario is running. An ordinary
+            // region leaves it absent. P3.76 is what removes the stand-in. A refused
             // heartbeat is logged and leaves the queued ray and body in place.
             // The time is not dropped without a trace. Physics off skips the
             // worker and keeps the last dilation word. Objects and presences

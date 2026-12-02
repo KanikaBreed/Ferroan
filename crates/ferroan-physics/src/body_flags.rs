@@ -561,6 +561,12 @@ impl StepOwner {
         }
     }
 
+    /// One stored view. `None` when `index` is past the table.
+    #[must_use]
+    pub(crate) fn view(&self, index: usize) -> Option<StepView> {
+        self.bodies.get(index).copied().map(Live::view)
+    }
+
     fn add_backend(&mut self, placed: &PlacedBody, created: CreatedBody) -> u32 {
         if self.world.is_none() {
             let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
