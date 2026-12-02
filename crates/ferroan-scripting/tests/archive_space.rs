@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A target directory whose path contains a space still combines archives.
+//!
+//! The whole file is Linux-only. Windows CI denies warnings, and the archive
+//! helpers would be unused there. The downstream executable test stays on
+//! every runner.
 
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
@@ -12,7 +17,6 @@ use std::process::Command;
 
 include!("../archive_mri.rs");
 
-#[cfg(unix)]
 #[test]
 fn a_spaced_target_directory_combines_archives() {
     let root =
