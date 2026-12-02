@@ -127,7 +127,7 @@ pub async fn open_estate_on(
     };
     let pool = Pool::open(backend, connection, &["EstateStore"])
         .await
-        .map_err(|error| EstateError(error.to_string()))?;
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
     let result = read_remote_estate(&pool, kind, region).await;
     pool.close().await;
     result
@@ -138,12 +138,10 @@ async fn read_remote_estate(
     kind: ObjectStoreKind,
     region: Uuid,
 ) -> Result<Option<EstateAccess>, EstateError> {
-    let failed = |error: sqlx::Error| EstateError(error.to_string());
+    let failed = EstateError::Database;
     let limit = i64::try_from(MAX_ESTATE_MANAGERS).unwrap_or(i64::MAX);
     if kind == ObjectStoreKind::Mysql {
-        let mysql = pool
-            .mysql()
-            .ok_or_else(|| EstateError("connection is not MySQL".to_owned()))?;
+        let mysql = pool.mysql().ok_or(EstateError::Refused)?;
         let Some(row) = sqlx::query(MYSQL_ESTATE_SQL)
             .bind(region.as_hyphenated().to_string())
             .fetch_optional(mysql)
@@ -163,9 +161,7 @@ async fn read_remote_estate(
             .map_err(failed)?;
         return access_from(&row, &managers);
     }
-    let postgres = pool
-        .postgres()
-        .ok_or_else(|| EstateError("connection is not PostgreSQL".to_owned()))?;
+    let postgres = pool.postgres().ok_or(EstateError::Refused)?;
     let Some(row) = sqlx::query(POSTGRES_ESTATE_SQL)
         .bind(region)
         .fetch_optional(postgres)
@@ -177,8 +173,7 @@ async fn read_remote_estate(
     let Some(estate_id) = estate_id(&row)? else {
         return Ok(None);
     };
-    let estate_id =
-        i32::try_from(estate_id).map_err(|_| EstateError("EstateID does not fit".to_owned()))?;
+    let estate_id = i32::try_from(estate_id).map_err(|_| EstateError::Refused)?;
     let managers = sqlx::query(POSTGRES_MANAGERS_SQL)
         .bind(estate_id)
         .bind(limit)
@@ -189,10 +184,17 @@ async fn read_remote_estate(
 }
 
 fn estate_id(row: &impl CellRow) -> Result<Option<i64>, EstateError> {
-    Ok(match row.read_cell("EstateID").map_err(EstateError)? {
-        Cell::Int(value) if value > 0 => Some(value),
-        _ => None,
-    })
+    Ok(
+        match row
+            .read_cell("EstateID")
+            .map_err(|_| EstateError::BadCell {
+                table: "estate_settings",
+                column: "EstateID",
+            })? {
+            Cell::Int(value) if value > 0 => Some(value),
+            _ => None,
+        },
+    )
 }
 
 fn access_from<R: CellRow, M: CellRow>(
@@ -227,26 +229,43 @@ const POSTGRES_MANAGERS_SQL: &str =
     "SELECT uuid FROM estate_managers WHERE \"EstateID\" = $1 ORDER BY uuid LIMIT $2";
 
 fn estate_owner(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
-    match row.read_cell("EstateOwner").map_err(EstateError)? {
+    match row
+        .read_cell("EstateOwner")
+        .map_err(|_| EstateError::BadCell {
+            table: "estate_settings",
+            column: "EstateOwner",
+        })? {
         Cell::Text(text) => Ok(parse_agent(&text)),
         Cell::Null => Ok(None),
-        _ => Err(EstateError("EstateOwner could not be read".to_owned())),
+        _ => Err(EstateError::BadCell {
+            table: "estate_settings",
+            column: "EstateOwner",
+        }),
     }
 }
 
 fn estate_flag(row: &impl CellRow, name: &'static str) -> Result<bool, EstateError> {
-    match row.read_cell(name).map_err(EstateError)? {
+    match row.read_cell(name).map_err(|_| EstateError::BadCell {
+        table: "estate_settings",
+        column: name,
+    })? {
         Cell::Bool(value) => Ok(value),
         Cell::Int(value) => Ok(value != 0),
         Cell::Text(text) if text == "1" || text.eq_ignore_ascii_case("true") => Ok(true),
         Cell::Text(text) if text == "0" || text.eq_ignore_ascii_case("false") => Ok(false),
         Cell::Null => Ok(false),
-        _ => Err(EstateError(format!("{name} could not be read"))),
+        _ => Err(EstateError::BadCell {
+            table: "estate_settings",
+            column: name,
+        }),
     }
 }
 
 fn manager_id(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
-    match row.read_cell("uuid").map_err(EstateError)? {
+    match row.read_cell("uuid").map_err(|_| EstateError::BadCell {
+        table: "estate_managers",
+        column: "uuid",
+    })? {
         Cell::Text(text) => Ok(parse_agent(&text)),
         Cell::Null => Ok(None),
         _ => Ok(None),
