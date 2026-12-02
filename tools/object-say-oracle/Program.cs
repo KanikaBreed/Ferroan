@@ -3,8 +3,16 @@
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using Nini.Config;
+using OpenMetaverse;
+using OpenSim.Region.ClientStack.LindenUDP;
+using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 
 const string WantPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
 const string WantMeta = "a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b";
@@ -295,11 +303,12 @@ if (!view.Contains("Helpers.MSG_RELIABLE,", StringComparison.Ordinal)
     Console.Error.WriteLine("SendChatMessage header changed");
     return 1;
 }
-byte[] packet = ScriptPacket(wires["name"], wires["wire-say"]);
+byte[] packet = CaptureChat(WireId(0x1111), WireId(0x2222));
 var packetText = new StringBuilder();
 packetText.Append("pin ").Append(WantPin).Append('\n');
 packetText.Append("metaverse ").Append(WantMeta).Append('\n');
-packetText.Append("header reliable sequence 0 id 139\n");
+packetText.Append("header reliable sequence 1 id 139\n");
+packetText.Append("sender LLClientView.SendChatMessage LLUDPServer.SendPacketFinal\n");
 packetText.Append("source 1111 owner 2222 position 12.5 40 23\n");
 packetText.Append("name Prim message Script running\n");
 string packetField = packetText.ToString();
@@ -316,31 +325,66 @@ Console.WriteLine("packet " + packet.Length + " " + packetDigest);
 Console.WriteLine("ORACLE:0");
 return 0;
 
-static byte[] ScriptPacket(byte[] name, byte[] message)
-{
-    var packet = new List<byte> { 0x40, 0, 0, 0, 0, 0, 0xff, 0xff, 0x00, 139 };
-    packet.Add((byte)name.Length);
-    packet.AddRange(name);
-    packet.AddRange(NetId(0x1111));
-    packet.AddRange(NetId(0x2222));
-    packet.Add(2);
-    packet.Add(1);
-    packet.Add(1);
-    packet.AddRange(BitConverter.GetBytes(12.5f));
-    packet.AddRange(BitConverter.GetBytes(40f));
-    packet.AddRange(BitConverter.GetBytes(23f));
-    packet.Add((byte)(message.Length & 0xff));
-    packet.Add((byte)((message.Length >> 8) & 0xff));
-    packet.AddRange(message);
-    return packet.ToArray();
-}
-
-static byte[] NetId(ulong value)
+static byte[] WireId(ulong value)
 {
     byte[] bytes = new byte[16];
     for (int i = 0; i < 8; i++)
         bytes[15 - i] = (byte)(value >> (8 * i));
     return bytes;
+}
+
+static byte[] CaptureChat(byte[] source, byte[] owner)
+{
+    using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var remote = (IPEndPoint)listener.Client.LocalEndPoint;
+    using var serverSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+    serverSocket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+    var server = (LLUDPServer)RuntimeHelpers.GetUninitializedObject(typeof(LLUDPServer));
+    SetMember(server, "m_udpSocket", serverSocket);
+    var rates = new ThrottleRates(new IniConfigSource(new StringReader("")));
+    var parent = new TokenBucket(null, rates.Total, rates.Total);
+    var client = new LLUDPClient(server, rates, parent, 1, UUID.Zero, remote, 0, 0);
+    if (!client.IsConnected)
+        throw new InvalidOperationException("client is not connected");
+    var view = (LLClientView)RuntimeHelpers.GetUninitializedObject(typeof(LLClientView));
+    SetMember(view, "m_udpServer", server);
+    SetMember(view, "m_udpClient", client);
+    var sourceId = new UUID(source, 0);
+    var ownerId = new UUID(owner, 0);
+    if (!sourceId.GetBytes().AsSpan().SequenceEqual(source) || !ownerId.GetBytes().AsSpan().SequenceEqual(owner))
+        throw new InvalidOperationException("UUID.ToBytes did not keep the wire id");
+    view.SendChatMessage(
+        "Script running",
+        1,
+        new Vector3(12.5f, 40f, 23f),
+        "Prim",
+        sourceId,
+        ownerId,
+        2,
+        1);
+    listener.Client.ReceiveTimeout = 2000;
+    IPEndPoint from = new(IPAddress.Any, 0);
+    byte[] got = listener.Receive(ref from);
+    if (got.Length < 10 || got[0] != 0x40 || got[1] != 0 || got[2] != 0 || got[3] != 0 || got[4] != 1
+        || got[6] != 0xff || got[7] != 0xff || got[8] != 0 || got[9] != 139)
+        throw new InvalidOperationException("chat datagram was not the first reliable packet " + Convert.ToHexString(got.AsSpan(0, Math.Min(10, got.Length))));
+    if (client.CurrentSequence != 1)
+        throw new InvalidOperationException("sequence " + client.CurrentSequence);
+    return got;
+}
+
+static void SetMember(object target, string name, object value)
+{
+    for (Type cursor = target.GetType(); cursor != null; cursor = cursor.BaseType)
+    {
+        FieldInfo field = cursor.GetField(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (field != null)
+        {
+            field.SetValue(target, value);
+            return;
+        }
+    }
+    throw new InvalidOperationException(name + " was not found");
 }
 
 static string Extract(string source, string signature)

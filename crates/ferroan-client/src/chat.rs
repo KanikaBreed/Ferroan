@@ -628,9 +628,16 @@ mod tests {
         assert!(alerts_of(&take(&mut speaker.rx)).is_empty());
     }
 
-    #[test]
-    fn an_object_say_reaches_the_near_viewer_as_the_pin_packet() {
-        use ferroan_protocol::Msg;
+    #[tokio::test]
+    async fn an_object_say_reaches_the_near_viewer_as_the_pin_packet() {
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let worker = ferroan_scripting::ScriptThread::start().unwrap();
+        let (said, ran_on) = worker.run_script(lsl, true).unwrap();
+        assert_eq!(ran_on, worker.id());
+        assert_ne!(ran_on, std::thread::current().id());
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
+        let message = std::str::from_utf8(&said.message).unwrap();
         let source = Uuid::from_u128(0x1111);
         let owner = Uuid::from_u128(0x2222);
         let prim_at = [12.5_f32, 40.0, 23.0];
@@ -655,11 +662,11 @@ mod tests {
         let near_at = [12.5, 50.0, 23.0];
         let far_at = [1.0, 2.0, 3.0];
         let hub = RegionChat::new();
-        let mut near = hub.seat(near_id, "Near".to_owned());
         let mut far = hub.seat(far_id, "Far".to_owned());
+        let seated = crate::circuit::SeatedSend::prepare(&hub, near_id, "Near");
         let places = HashMap::from([(near_id, near_at), (far_id, far_at)]);
         let audience = hub.audience();
-        let packet = deliver_script_say(&frame, &audience, &places, source, 0, "Script running")
+        let packet = deliver_script_say(&frame, &audience, &places, source, said.channel, message)
             .unwrap()
             .unwrap();
         assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
@@ -667,12 +674,18 @@ mod tests {
         assert_eq!(packet.chat_data.source_id, source);
         assert_eq!(packet.chat_data.owner_id, owner);
         assert_eq!(packet.chat_data.source_type, 2);
-        let heard = take(&mut near.rx);
-        let received = chat_of(&heard);
-        assert_eq!(received.len(), 1);
+        let skipped = deliver_script_say(
+            &frame,
+            &audience,
+            &places,
+            source,
+            said.channel.saturating_add(1),
+            message,
+        )
+        .unwrap();
+        assert!(skipped.is_none());
         assert!(take(&mut far.rx).is_empty());
-        let mut raw = Vec::new();
-        ferroan_protocol::build_packet(received[0], 0, true, false, &[], &mut raw);
+        let raw = seated.datagram().await;
         let expected = include_bytes!("../../../fixtures/object-say/packet.bin");
         assert_eq!(raw, expected);
         const {
@@ -680,10 +693,6 @@ mod tests {
         };
         assert_eq!(raw[0] & ferroan_protocol::PacketFlags::ZEROCODED, 0);
         assert!((raw[0] & 0x40) != 0);
-        let skipped =
-            deliver_script_say(&frame, &audience, &places, source, 1, "Script running").unwrap();
-        assert!(skipped.is_none());
-        assert!(take(&mut near.rx).is_empty());
         assert!(take(&mut far.rx).is_empty());
     }
 }
