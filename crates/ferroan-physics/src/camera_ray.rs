@@ -59,8 +59,8 @@ pub struct CameraReply {
 }
 
 /// One queued request. The physics thread sends [`CameraReply`] on `reply`.
-pub struct PendingRay {
-    pub hits: Vec<ScriptedHit>,
+pub(crate) struct PendingRay {
+    pub hits: Box<[ScriptedHit]>,
     pub reply: Sender<CameraReply>,
 }
 
@@ -140,7 +140,8 @@ pub fn answer(hits: &[ScriptedHit]) -> CameraReply {
 
 /// `RaycastWorld`. A null callback does not answer. A disabled budget answers
 /// the base miss and does not queue. Otherwise the ray waits.
-pub fn submit(
+#[cfg(test)]
+fn submit(
     queue: &mut std::collections::VecDeque<PendingRay>,
     budget_ms: f64,
     null_callback: bool,
@@ -154,14 +155,17 @@ pub fn submit(
         let _ = reply.send(base_miss());
         return true;
     }
-    queue.push_back(PendingRay { hits, reply });
+    queue.push_back(PendingRay {
+        hits: hits.into_boxed_slice(),
+        reply,
+    });
     true
 }
 
 /// `DrainCameraRays`. An empty queue does not read the clock. The ray already
 /// popped is answered before the elapsed check. `pop` must not return a ray
 /// the caller still wants queued.
-pub fn drain(
+pub(crate) fn drain(
     mut pop: impl FnMut() -> Option<PendingRay>,
     budget_ms: f64,
     mut now: impl FnMut() -> i64,
@@ -185,7 +189,7 @@ pub fn drain(
 }
 
 /// `AnswerQueuedCameraRaysWithMisses`.
-pub fn teardown(mut pop: impl FnMut() -> Option<PendingRay>) {
+pub(crate) fn teardown(mut pop: impl FnMut() -> Option<PendingRay>) {
     while let Some(ray) = pop() {
         let _ = ray.reply.send(queue_miss());
     }
@@ -239,6 +243,31 @@ mod tests {
     }
 
     #[test]
+    fn configured_budget_applies_on_the_worker() {
+        let start = |budget: &str| {
+            let config =
+                ferroan_config::Config::parse(&format!("[Jolt]\nCameraRayBudgetMs = {budget}"))
+                    .unwrap();
+            crate::Physics::start(&config, 1.0 / 11.0).unwrap()
+        };
+        let disabled = start("0");
+        assert_eq!(
+            disabled.camera_ray(Vec::new()).try_recv().unwrap(),
+            base_miss()
+        );
+
+        // A positive sub-nanosecond budget rounds to zero stopwatch ticks.
+        let limited = start("0.0000001");
+        let first = limited.camera_ray(Vec::new());
+        let second = limited.camera_ray(Vec::new());
+        limited.heartbeat(1.0 / 11.0).unwrap();
+        assert_eq!(first.try_recv().unwrap(), queue_miss());
+        assert!(second.try_recv().is_err());
+        limited.heartbeat(1.0 / 11.0).unwrap();
+        assert_eq!(second.try_recv().unwrap(), queue_miss());
+    }
+
+    #[test]
     fn a_heartbeat_answers_one_camera_ray_and_the_257th_is_a_miss() {
         let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
         let hit = ScriptedHit {
@@ -247,6 +276,8 @@ mod tests {
             position_bits: [0, 0, 0],
             normal_bits: [0, 0, 1.0f32.to_bits()],
         };
+        let too_many = physics.camera_ray(vec![hit; 257]);
+        assert_eq!(too_many.try_recv().unwrap(), queue_miss());
         let waiting = physics.camera_ray(vec![hit]);
         assert!(waiting.try_recv().is_err());
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");

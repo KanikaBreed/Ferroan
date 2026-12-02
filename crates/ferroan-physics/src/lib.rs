@@ -120,7 +120,7 @@ pub use body_flags::{
 };
 pub use camera_ray::{
     CAMERA_FILTER_BITS, CAMERA_RAY_BACKLOG, CLOCK_FREQUENCY, CameraReply, DEFAULT_BUDGET_MS,
-    PendingRay, ScriptedHit, answer, base_miss, drain, queue_miss, submit, supports_ray, teardown,
+    ScriptedHit, answer, base_miss, queue_miss, supports_ray,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,

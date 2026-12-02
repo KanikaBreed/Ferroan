@@ -147,6 +147,7 @@ pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
+pub const PHYSICS_CAMERA_RAY_HITS: &str = "physics.camera-ray-hits";
 pub const PHYSICS_CAMERA_RAY_BACKLOG: &str = "physics.camera-ray-backlog";
 pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 pub const PARCEL_REPLY: &str = "parcel.reply";

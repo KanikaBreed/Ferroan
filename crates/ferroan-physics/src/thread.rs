@@ -42,10 +42,7 @@ use std::time::{Duration, Instant};
 use ferroan_config::Config;
 use ferroan_diag::{Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_REQUEST_QUEUE, refuse};
 
-use crate::camera_ray::{
-    CAMERA_RAY_BACKLOG, CLOCK_FREQUENCY, CameraReply, DEFAULT_BUDGET_MS, PendingRay, ScriptedHit,
-    queue_miss,
-};
+use crate::camera_ray::{CAMERA_RAY_BACKLOG, CameraReply, PendingRay, ScriptedHit, queue_miss};
 
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, BasicForces, JoltLoad};
@@ -414,6 +411,8 @@ struct Share {
     heartbeats: SyncSender<Job>,
     /// Viewer camera rays. Not [`REQUEST_QUEUE`]. Depth [`CAMERA_RAY_BACKLOG`].
     camera: SyncSender<PendingRay>,
+    camera_budget_ms: f64,
+    camera_max_hits: usize,
     wake: SyncSender<()>,
     stopping: Arc<AtomicBool>,
     heartbeat_seconds: f32,
@@ -433,6 +432,7 @@ struct Engine {
     effective_rate: f32,
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
+    camera_budget_ms: f64,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -499,6 +499,8 @@ impl Physics {
             requests: requests_tx,
             heartbeats: heartbeats_tx,
             camera: camera_tx,
+            camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
+            camera_max_hits: usize::try_from(loaded.config.ray_cast_max_hits).unwrap_or(0),
             wake: wake_tx,
             stopping: Arc::clone(&stopping),
             heartbeat_seconds: loaded.heartbeat_seconds,
@@ -843,6 +845,7 @@ impl Engine {
             effective_rate: loaded.effective_step_rate,
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
+            camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
             owner: {
                 let mut owner = crate::body_flags::StepOwner::new(
                     [0.0, 0.0, loaded.config.gravity],
@@ -1039,7 +1042,25 @@ impl Share {
     /// the thread: the heartbeat drains this channel.
     fn camera_ray(&self, hits: Vec<ScriptedHit>) -> Receiver<CameraReply> {
         let (tx, rx) = mpsc::channel();
-        let pending = PendingRay { hits, reply: tx };
+        if !crate::camera_ray::supports_ray(self.camera_budget_ms) {
+            let _ = tx.send(crate::camera_ray::base_miss());
+            return rx;
+        }
+        if hits.len() > self.camera_max_hits {
+            refuse(
+                ferroan_diag::PHYSICS_CAMERA_RAY_HITS,
+                Kind::Hard,
+                self.camera_max_hits as u64,
+                hits.len() as u64,
+                "physics",
+            );
+            let _ = tx.send(queue_miss());
+            return rx;
+        }
+        let pending = PendingRay {
+            hits: hits.into_boxed_slice(),
+            reply: tx,
+        };
         match self.camera.try_send(pending) {
             Ok(()) => rx,
             Err(TrySendError::Full(pending)) => {
@@ -1210,14 +1231,12 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             mut reply,
         } => {
             let held = reply.take_held();
-            // The step does not cast. Time does not pass here, so a 30 ms
-            // budget answers every ray already queued. The split across two
-            // heartbeats is `drain`'s clock, checked against the pinned callbacks.
+            let start = Instant::now();
             crate::camera_ray::drain(
                 || camera.try_recv().ok(),
-                DEFAULT_BUDGET_MS,
-                || 0,
-                CLOCK_FREQUENCY,
+                engine.camera_budget_ms,
+                || i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX),
+                1_000_000_000,
             );
             if let Some(hold) = hold {
                 pause(&hold, &engine.stopping);

@@ -589,3 +589,5 @@ Q389 compares both configured worker rates, awake state and pose, and advances t
 The Linux x64 half-gravity contact in `fixtures/jolt-record/falling.txt` checks the frame-45 rebound bit for bit, including vertical velocity `3FF6416E`. All hosts compare the two rebounding boxes at that frame within 1 mm and 0.01 m/s per axis and compare the other falling samples exactly.
 
 The native scene-ray test also reads `fixtures/jolt-record/scene-rays.txt`. Run `cargo xtask jolt record-verify` to reproduce the two boxes, coincident terrain intersection, shortened spans and oblique displacement on Pin9.
+
+The camera worker tests cover the configured immediate base miss, rollover across two heartbeats, overflow and shutdown. The Pin9 callback fixture is reproduced with `cargo xtask jolt file-verify`.

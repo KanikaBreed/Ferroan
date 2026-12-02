@@ -119,3 +119,5 @@ The physics worker applies uncut resize and sphere edits to the existing native 
 The region contact listener reads the gravity factor of each dynamic body through the native no-lock body interface during the step. Static and kinematic participants contribute zero gravitational pull to the bounce. The worker creates that scene from the region's `[Jolt] Gravity` and `MaxBodies`: the system's gravity and the contact law's pull use the configured gravity, the Jolt body table is the configured size (65,536 when 0), and the terrain holds one slot, so a box past `MaxBodies - 1` is refused as `physics.scene-bodies`.
 
 The physics worker exposes closest and all-hit scene rays over its persistent region. Each hit carries the retained body handle and the caller's user data. Ray collection removes coincident hits before applying the caller's output length.
+
+The camera queue reads `CameraRayBudgetMs` when the physics worker starts. A zero budget replies immediately. Each heartbeat answers the current request, reads a monotonic clock and leaves remaining requests queued once the budget expires.
