@@ -23,6 +23,7 @@ pub mod library;
 pub mod lsl_http;
 pub mod names;
 pub mod objects;
+mod ordinal_case;
 pub mod owners;
 pub mod remote_asset;
 pub mod script_http;

@@ -1277,59 +1277,10 @@ fn merge_query(items: Vec<QueryItem>) -> Vec<QueryItem> {
 }
 
 /// `HttpUtility.ParseQueryString` compares names with `StringComparer.OrdinalIgnoreCase`.
-/// That comparer uppercases one UTF-16 unit at a time and does not expand a unit
-/// (`ß` stays `ß`). The stored name is the first spelling.
+/// The stored name is the first spelling. The map is the runtime's ordinal uppercase:
+/// one scalar, no expansion, so `ß` stays `ß` and dotless `ı` does not become `I`.
 fn ordinal_ignore_eq(left: &str, right: &str) -> bool {
-    OrdinalUnits::new(left).eq(OrdinalUnits::new(right))
-}
-
-struct OrdinalUnits<'a> {
-    chars: std::str::Chars<'a>,
-    extra: Option<u16>,
-}
-
-impl<'a> OrdinalUnits<'a> {
-    fn new(text: &'a str) -> Self {
-        Self {
-            chars: text.chars(),
-            extra: None,
-        }
-    }
-}
-
-impl Iterator for OrdinalUnits<'_> {
-    type Item = u16;
-
-    fn next(&mut self) -> Option<u16> {
-        if let Some(unit) = self.extra.take() {
-            return Some(unit);
-        }
-        let ch = self.chars.next()?;
-        let value = u32::from(ch);
-        if value > 0xFFFF {
-            let shifted = value - 0x10000;
-            self.extra = Some(0xDC00 + (shifted & 0x3FF) as u16);
-            return Some(0xD800 + ((shifted >> 10) as u16));
-        }
-        Some(simple_upper_unit(ch))
-    }
-}
-
-fn simple_upper_unit(ch: char) -> u16 {
-    if ch.is_ascii_lowercase() {
-        return u16::from(ch as u8 - b'a' + b'A');
-    }
-    if ch.is_ascii() {
-        return ch as u16;
-    }
-    let mut folded = ch.to_uppercase();
-    let Some(first) = folded.next() else {
-        return ch as u16;
-    };
-    if folded.next().is_some() || u32::from(first) > 0xFFFF {
-        return ch as u16;
-    }
-    first as u16
+    crate::ordinal_case::ordinal_ignore_eq(left, right)
 }
 
 fn hex_byte(hi: u8, lo: u8) -> Option<u8> {
