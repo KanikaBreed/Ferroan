@@ -751,6 +751,9 @@ struct DispatchCtx {
     /// Tests wait until a dequeued agent has passed same-agent cleanup.
     started: Arc<StartGate>,
     hop: HopEnv,
+    /// Account, group and alias lookups, and the creator-name cache the
+    /// circuit's `UUIDNameRequest` answers from.
+    owners: ferroan_region::owners::RegionOwners,
 }
 
 fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_scene::MotionUpdate {
@@ -972,12 +975,15 @@ async fn dispatch_circuits(
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
-    circuit.enable_names(ferroan_region::names::GridNames::new(
+    // Creator names are inserted into this same cache.
+    let names = ferroan_client::RegionNames::start(ferroan_region::names::GridNames::new(
         &config.user_account_server_uri,
         config.scope_id,
         &config.grid_user_server_uri,
         config.grid_home.clone(),
     ));
+    circuit.install_names(names.clone());
+    let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         circuit.set_login_scene(Arc::new(move |agent, call| scene_call(&frame, agent, call)));
@@ -993,7 +999,12 @@ async fn dispatch_circuits(
         stop: stop.clone(),
         started,
         hop,
+        owners,
     };
+    tracing::debug!(
+        alias = ctx.owners.alias_enabled(),
+        "owner lookups follow the region's account, groups and alias connectors"
+    );
     dispatch(agents, stop, DISPATCH_CAPACITY, |mut agent, stopping| {
         let ctx = ctx.clone();
         async move {

@@ -31,6 +31,8 @@
 // Source/OpenSim.Region.OptionalModules/Avatar/XmlRpcGroups/{GroupsModule,XmlRpcGroupsServicesConnectorModule}.cs
 // and Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (RefreshGroupMembership)
 // at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// GetGroupRecord was read again at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// Those files match c401bceecd outside the Jolt module.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -38,6 +40,8 @@
 //!
 //! The Remote connector reads Robust. The Local connector reads the SQLite
 //! `os_groups` tables the way `GroupsService.GetAgentGroupMemberships` does.
+//! `group_exists` is `GetGroupRecord`: a row with that GroupID, or a `RESULT`
+//! map from `METHOD=GETGROUP`.
 use crate::{
     config::{RegionConfigError, boolean, check_uri, value},
     grid::GridError,
@@ -174,6 +178,19 @@ impl GroupsClient {
             Some(Source::Local(store)) => local_memberships(store, agent).await,
         }
     }
+
+    /// `GroupsModule.GetGroupRecord(id)` is not null. No connector, the zero
+    /// id, a failed call or no row is false. A store error is no group.
+    pub async fn group_exists(&self, group: Uuid) -> bool {
+        if group.is_nil() {
+            return false;
+        }
+        match &self.0 {
+            None => false,
+            Some(Source::Remote(remote)) => remote_group_exists(remote, group).await,
+            Some(Source::Local(store)) => local_group_exists(store, group).await,
+        }
+    }
 }
 
 async fn remote_memberships(
@@ -197,6 +214,71 @@ async fn remote_memberships(
     )
     .await?;
     memberships(&response)
+}
+
+/// `GroupsServiceRemoteConnector.GetGroupRecord`. The zero id never reaches
+/// here. `RequestingAgentID` is `UUID.Zero`, and the form order is the
+/// connector's insertion order. A `RESULT` map is a record. Anything else,
+/// including a failed call, is no record. The reply body is not logged.
+async fn remote_group_exists(remote: &Remote, group: Uuid) -> bool {
+    let fields = FieldMap::from_iter([
+        ("GroupID".into(), Field::Str(group.to_string())),
+        (
+            "RequestingAgentID".into(),
+            Field::Str(Uuid::nil().to_string()),
+        ),
+        ("METHOD".into(), Field::Str("GETGROUP".into())),
+    ]);
+    let Ok(response) = post_form_with_client(
+        &remote.http,
+        &remote.endpoint,
+        &fields,
+        FormOptions::checked(Duration::from_secs(30), 1024 * 1024),
+    )
+    .await
+    else {
+        return false;
+    };
+    matches!(response.get("RESULT"), Some(Field::Map(_)))
+}
+
+/// `GroupsService.GetGroupRecord` reads the first `os_groups_groups` row for
+/// this id. The id is `UUID.ToString()`, which is lowercase, and SQLite
+/// compares it as stored. A row is a record. Parsing a corrupt cell is not
+/// required: a store error is no group.
+async fn local_group_exists(store: &LocalStore, group: Uuid) -> bool {
+    let Ok(pool) = Pool::open(Backend::Sqlite, &store.connection, &["os_groups_Store"]).await
+    else {
+        return false;
+    };
+    let found = match pool.sqlite() {
+        Some(sqlite) => group_row(sqlite, group).await,
+        None => false,
+    };
+    pool.close().await;
+    found
+}
+
+async fn group_row(sqlite: &sqlx::SqlitePool, group: Uuid) -> bool {
+    let id = group.to_string();
+    if within_column_bytes(
+        sqlite,
+        &["GroupID"],
+        "FROM os_groups_groups WHERE GroupID = ?",
+        &[&id],
+    )
+    .await
+    .is_err()
+    {
+        return false;
+    }
+    let rows = sqlx::query_as::<_, (String,)>(
+        "SELECT GroupID FROM os_groups_groups WHERE GroupID = ? LIMIT 2",
+    )
+    .bind(&id)
+    .fetch_all(sqlite)
+    .await;
+    matches!(rows, Ok(rows) if !rows.is_empty())
 }
 
 /// `[Groups]` overrides `[DatabaseService]` for a key that is present, including
@@ -897,6 +979,70 @@ mod tests {
 
     fn captured_map(xml: &str) -> BTreeMap<Uuid, u64> {
         memberships(&ferroan_http::parse_xml_response(xml).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn local_group_record_follows_the_seeded_row() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        apply_sql(
+            &db,
+            include_str!("../../../fixtures/group-memberships/seed.sql"),
+        )
+        .await;
+        let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
+        let east = Uuid::from_u128(10);
+        let west = Uuid::from_u128(11);
+        assert!(client.group_exists(east).await);
+        assert!(client.group_exists(west).await);
+        assert!(!client.group_exists(Uuid::from_u128(99)).await);
+        assert!(!client.group_exists(Uuid::nil()).await);
+        assert!(!GroupsClient(None).group_exists(east).await);
+    }
+
+    #[tokio::test]
+    async fn remote_getgroup_posts_the_zero_requesting_agent() {
+        use axum::{Router, http::StatusCode, routing::post};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = Config::parse(
+            "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\n",
+        )
+        .unwrap();
+        config.set(
+            "Groups",
+            "GroupsServerURI",
+            &format!("http://{}/", socket.local_addr().unwrap()),
+        );
+        let east = Uuid::from_u128(10);
+        let app = Router::new().route(
+            "/groups",
+            post(move |body: String| async move {
+                let expected = format!(
+                    "GroupID={east}&RequestingAgentID={}&METHOD=GETGROUP",
+                    Uuid::nil()
+                );
+                if body == expected {
+                    (
+                        StatusCode::OK,
+                        format!(
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>{east}</GroupID><Name>East</Name></RESULT></ServerResponse>"
+                        ),
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        "<?xml version=\"1.0\"?><ServerResponse><RESULT>NULL</RESULT></ServerResponse>"
+                            .to_owned(),
+                    )
+                }
+            }),
+        );
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GroupsClient::from_config(&config).unwrap();
+        assert!(client.group_exists(east).await);
+        assert!(!client.group_exists(Uuid::from_u128(99)).await);
+        assert!(!client.group_exists(Uuid::nil()).await);
+        task.abort();
     }
 
     #[tokio::test]

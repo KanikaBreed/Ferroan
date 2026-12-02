@@ -191,6 +191,8 @@ Q65c2's stored-prim admission and initial feed follow `Source/OpenSim.Region.Fra
 
 The Q60c1 region membership reader in `crates/ferroan-region/src/groups.rs` follows `Addons/OpenSim.Addons.Groups/{GroupsModule,GroupsExtendedData}.cs`, `Remote/{GroupsServiceRemoteConnectorModule,GroupsServiceRemoteConnector,GroupsSecretKey}.cs` in that addon, its Local and Hypergrid connector modules, `Source/OpenSim.Region.OptionalModules/Avatar/XmlRpcGroups/{GroupsModule,XmlRpcGroupsServicesConnectorModule}.cs`, and `LLClientView.RefreshGroupMembership` at Tranquillity `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`. It retains the OpenSimulator BSD notice.
 
+Q377's owner lookups follow `GroupsServiceRemoteConnector.GetGroupRecord`, `RemoteUserAliasServicesConnector`, `UserAliasServicesConnector.GetUserForAlias`, `UserManagementModule.AddCreatorUser` and `GridInfo.OSHTTPURI` at KanikaBreed/OpenSim-Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. The ports in `crates/ferroan-region/src/{groups,alias,names,owners}.rs` and `crates/ferroan-client/src/names.rs` retain the OpenSimulator BSD notice. Those sources match `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` outside the Jolt module.
+
 
 
 The MySQL Presence v4 store follows `Source/OpenSim.Data.MySQL/MySQLPresenceData.cs`, `MySQLGenericTableHandler.cs`, `MySQLFramework.cs` and `Resources/Presence.migrations` at the same Pin8 revision (BSD-3-Clause, copyright OpenSimulator contributors).

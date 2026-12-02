@@ -28,8 +28,13 @@
 //     (GetUser, CheckUrl)
 //   Source/OpenSim.Framework/Util.cs (ParseFullUniversalUserIdentifier)
 //   Source/OpenSim.Framework/GridInfo.cs (GridInfo gatekeeper settings,
-//     IsLocalGrid, OSHHTPHost)
+//     IsLocalGrid, OSHHTPHost, OSHTTPURI)
+//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs
+//     (AddCreatorUser)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+// AddCreatorUser and OSHTTPURI were read again at
+// 41f18f983bb2bfc82e033fed410d361ba57d5aa4. Those files match c401bceecd
+// outside the Jolt module.
 // The gatekeeper is not resolved through DNS. C# refuses to start when it
 // cannot resolve it; Ferroan compares host and port only, as IsLocalGrid does.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -242,6 +247,123 @@ fn parse_universal_id(value: &str) -> Option<(String, String, String)> {
     let first = parts.next()?.to_owned();
     let last = parts.next().unwrap_or_default().to_owned();
     Some((url, first, last))
+}
+
+/// What `AddCreatorUser` stores. `tried` is `HasGridUserTried`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatorUser {
+    pub name: UserName,
+    pub tried: bool,
+    pub unknown: bool,
+    pub local: bool,
+}
+
+/// `AddCreatorUser`'s parse of `<endpoint>;<name>`. `None` is a string the
+/// module returns without writing the cache. A valid home URL that is not
+/// this grid is stored as `first.last` and `@host:port`, still untried, so
+/// the first `UUIDNameRequest` runs `GetUser`. A local URL, and a URL whose
+/// host stays empty, is stored as the given names and answered at once.
+pub fn creator_user(home: &GridHome, creator_data: &str) -> Option<CreatorUser> {
+    if creator_data.is_empty() {
+        return None;
+    }
+    let mut parts = creator_data.split(';');
+    let home_url = parts.next().unwrap_or("");
+    let names = parts.next()?;
+    let nameparts: Vec<&str> = names.split(' ').collect();
+    if nameparts.len() < 2 {
+        return None;
+    }
+    let firstname = nameparts[0];
+    let lastname: String = nameparts[1..].concat();
+    if blank(firstname) || blank(&lastname) {
+        return None;
+    }
+    let parsed = parse_creator_home(home_url);
+    if parsed.valid {
+        if matches!(home.check(&parsed.url), Some((true, _))) {
+            Some(local_creator(firstname, lastname))
+        } else {
+            Some(CreatorUser {
+                name: UserName::new(
+                    format!("{firstname}.{}", lastname.replace(' ', ".")),
+                    format!("@{}:{}", parsed.host, parsed.port),
+                ),
+                tried: false,
+                unknown: false,
+                local: false,
+            })
+        }
+    } else if parsed.host.is_empty() {
+        Some(local_creator(firstname, lastname))
+    } else {
+        Some(CreatorUser {
+            name: UserName::new(
+                format!("{firstname}.{}", lastname.replace(' ', ".")),
+                "UMMM1Unknown",
+            ),
+            tried: true,
+            unknown: true,
+            local: true,
+        })
+    }
+}
+
+fn local_creator(firstname: &str, lastname: String) -> CreatorUser {
+    CreatorUser {
+        name: UserName::new(firstname, lastname),
+        tried: true,
+        unknown: false,
+        local: true,
+    }
+}
+
+fn blank(text: &str) -> bool {
+    text.chars().all(char::is_whitespace)
+}
+
+/// `new OSHTTPURI(url)` without DNS. `url` is `scheme://host:port`, and the
+/// port is always present. An unusable string keeps an empty host, which
+/// `AddCreatorUser` treats as a local name.
+struct CreatorHome {
+    valid: bool,
+    host: String,
+    port: u16,
+    url: String,
+}
+
+fn parse_creator_home(text: &str) -> CreatorHome {
+    let invalid = CreatorHome {
+        valid: false,
+        host: String::new(),
+        port: 0,
+        url: String::new(),
+    };
+    if text.is_empty() {
+        return invalid;
+    }
+    let Ok(parsed) = reqwest::Url::parse(text) else {
+        return invalid;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return invalid;
+    }
+    let Some(raw_host) = parsed.host_str() else {
+        return invalid;
+    };
+    // `Uri.DnsSafeHost` has no brackets.
+    let host = raw_host
+        .trim_matches(|ch| ch == '[' || ch == ']')
+        .to_lowercase();
+    let Some(port) = parsed.port_or_known_default() else {
+        return invalid;
+    };
+    CreatorHome {
+        valid: true,
+        url: format!("{}://{host}:{port}", parsed.scheme()),
+        host,
+        port,
+    }
 }
 
 /// The account and GridUser services of one region.

@@ -136,6 +136,9 @@ pub struct RegionConfig {
     pub presence_server_uri: String,
     pub grid_user_server_uri: String,
     pub groups: crate::groups::GroupsClient,
+    /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
+    /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
+    pub alias: crate::alias::AliasClient,
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
     pub staff_permissions: StaffPermissions,
@@ -461,6 +464,7 @@ impl RegionConfig {
             region_manager_is_god,
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
+            alias: crate::alias::AliasClient::from_config(server)?,
             grid_home,
             estate_store: estate_connection(server),
             estate_kind: estate_provider(server),

@@ -2269,7 +2269,7 @@ struct CircuitInner {
     waiting_chat: Mutex<HashMap<Uuid, (RegionChat, String)>>,
     /// Login posts its landed pose here and reads that record back.
     login_scene: Mutex<Option<LoginScene>>,
-    /// Name lookups for `UUIDNameRequest`. Empty until [`CircuitServer::enable_names`].
+    /// Name lookups for `UUIDNameRequest`. Empty until the region installs its cache.
     names: Mutex<Option<RegionNames>>,
 }
 
@@ -2659,17 +2659,24 @@ impl CircuitServer {
             .insert(agent, (chat, name));
     }
 
-    /// Answer `UUIDNameRequest` on every later serve, from `source`. Call it
-    /// on the tokio runtime: it starts the region's lookup queue.
-    pub fn enable_names(&self, source: Arc<dyn crate::NameSource>) {
-        let mut names = self
+    /// Keep `names` when this circuit has none yet, so creator inserts and
+    /// `UUIDNameRequest` share one cache. A second install is left unused.
+    pub fn install_names(&self, names: RegionNames) {
+        let mut slot = self
             .inner
             .names
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if names.is_none() {
-            *names = Some(RegionNames::start(source));
+        if slot.is_none() {
+            *slot = Some(names);
         }
+    }
+
+    /// Answer `UUIDNameRequest` on every later serve, from `source`. Call it
+    /// on the tokio runtime: it starts the region's lookup queue. A cache
+    /// already installed is left as it was.
+    pub fn enable_names(&self, source: Arc<dyn crate::NameSource>) {
+        self.install_names(RegionNames::start(source));
     }
 
     /// `Scene.CacheUserName` for a resident of this grid: the arrival's names.
