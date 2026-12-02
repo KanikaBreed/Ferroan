@@ -1,6 +1,6 @@
 # OAR RAW32 terrain
 
-Pin8 `c401bceecd` ran `load oar` on [region.oar](region.oar). The scene name is `Raw32`. The archive is a gzip tar. `archive.xml` is a single-region control file (`major_version` 0, `minor_version` 3). The terrain member is `terrains/Raw32.r32`, byte for byte [member.r32](member.r32), including seven trailing bytes the reader ignores.
+Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4` regenerated this capture with the same bytes as the Pin8 `c401bceecd` run of `load oar` on [region.oar](region.oar). The scene name is `Raw32`. The archive is a gzip tar. `archive.xml` is a single-region control file (`major_version` 0, `minor_version` 3). The terrain member is `terrains/Raw32.r32`, byte for byte [member.r32](member.r32), including seven trailing bytes the reader ignores.
 
 [initial.r32](initial.r32) is `SaveToStream` of the scene heightmap before any load: the generated pinhead island, 256 by 256 little-endian floats, Y outer and X inner. Each later load writes that map back onto the scene first, so the merges do not pile up.
 
@@ -23,6 +23,10 @@ The member's first row holds NaN, positive infinity, negative infinity, a zero w
 [tiny-in.r32](tiny-in.r32) is 16 zero floats. `LoadFile` of a 4 by 4 section returns them ([tiny-out.r32](tiny-out.r32)). [taint-in.r32](taint-in.r32) is the same length with the first sample set to 1. That load throws `IndexOutOfRangeException` ([taint.txt](taint.txt)). The channel is 4 by 4, so the taint array has length 0, and the changed sample calls `TerrainTaintsArray.Set`. [word-in.r32](word-in.r32) is a 17 by 16 section with 1 at x=16. The taint array is one bit, which still occupies one int, so that sample is stored ([word-out.r32](word-out.r32)).
 
 [short.r32](short.r32) is 100 zero bytes. `LoadStream` throws `EndOfStreamException` ([short.txt](short.txt)).
+
+[terrain-row.bin](terrain-row.bin) is `GetDatabaseBlob` after a fresh default `load oar` of [region.oar](region.oar): the island is written back, the archive is loaded, the patch check runs, and the terrain tick calls `SaveTerrain`. The file is revision 23's gzip heightfield (the revision number is not in the file; the run requires 23). Its cells are [loaded.r32](loaded.r32) rounded to three decimals, away from zero. A tick before that check does not store. A later check and tick do not store again. The scene's region id is not in the blob.
+
+[baked-row.bin](baked-row.bin) is `GetDatabaseBlob` of the baked row stored during that load, before the tick. A sentinel baked row is stored just before the load, and the load must replace it. It is the same rounded heightfield, and on this run the gzip bytes match [terrain-row.bin](terrain-row.bin). The copy's taint flags start clear, and the live map stays tainted so the tick still writes the terrain row.
 
 ## Reproduce
 
