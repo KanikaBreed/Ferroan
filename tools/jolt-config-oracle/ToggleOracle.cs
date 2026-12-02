@@ -153,7 +153,117 @@ static partial class RecordOracle
         text.Append('\n');
         foreach (string line in snaps)
             text.Append(line).Append('\n');
+        text.Append(CaptureSpin());
         return text.ToString();
+    }
+
+    // A tipped spinning box. Physical off and on recreate the body. Pin9
+    // copies orientation and angular velocity into that body (JoltPrim.cs
+    // 569-575, 1173-1183, 1209-1218). No heartbeat runs, so the spin does not
+    // integrate. The body orientation is TryGetBodyState, which is the
+    // backend rotation rather than the actor cache.
+    static string CaptureSpin()
+    {
+        var lines = new List<string>();
+        PhysicsActor box = null;
+        var prim = new Quaternion(0.5f, 0.5f, 0.5f, 0.5f);
+        var spin = new Vector3(0.25f, -0.5f, 0.75f);
+
+        void Snap(string phase)
+        {
+            if (box == null)
+                throw new InvalidOperationException("spin box was not created");
+            object state = ToggleBodyState(box);
+            object orientation = Member(state, "Orientation");
+            object angular = Member(state, "AngularVelocity");
+            lines.Add(
+                "phase " + phase
+                + " handle " + ToggleHandle(box).ToString(CultureInfo.InvariantCulture)
+                + " qx " + F(Component(orientation, "X"))
+                + " qy " + F(Component(orientation, "Y"))
+                + " qz " + F(Component(orientation, "Z"))
+                + " qw " + F(Component(orientation, "W"))
+                + " ax " + F(Component(angular, "X"))
+                + " ay " + F(Component(angular, "Y"))
+                + " az " + F(Component(angular, "Z")));
+        }
+
+        var scenario = new Scenario
+        {
+            Name = "toggle-spin",
+            DefaultDuration = _ => 0f,
+            Setup = run =>
+            {
+                if (run.PhysicsScene is not JoltScene scene)
+                    throw new InvalidOperationException("spin scene was not Jolt");
+                int region = (int)Member(scene, "_regionSizeX");
+                float[] map = new float[region * region];
+                for (int i = 0; i < map.Length; i++)
+                    map[i] = ToggleField;
+                scene.SetTerrain(map);
+                PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+                var size = new Vector3(1f, 1f, 1f);
+                box = run.AddPart(shape, size, new Vector3(96f, 64f, 40f), prim, true, 7603);
+                box.RotationalVelocity = spin;
+                Snap("spin-born");
+                box.IsPhysical = false;
+                Snap("spin-static");
+                box.IsPhysical = true;
+                Snap("spin-dynamic");
+            },
+            Input = _ => { },
+        };
+        _ = Harness.Run(scenario, new HarnessOptions
+        {
+            RateHz = 11.0,
+            PhysicsRateHz = 0.0,
+            Duration = 0f,
+            WarmUpStep = false,
+        });
+        if (lines.Count != 3)
+            throw new InvalidOperationException("spin snaps were " + lines.Count.ToString(CultureInfo.InvariantCulture));
+        RequireSpin(lines);
+        var text = new StringBuilder();
+        text.Append("spin_source JoltPrim.cs 569-575\n");
+        text.Append("spin_source JoltPrim.cs 1173-1183\n");
+        text.Append("spin_source JoltPrim.cs 1209-1218\n");
+        text.Append("spin_prim 3F000000 3F000000 3F000000 3F000000\n");
+        text.Append("spin_rate 3E800000 BF000000 3F400000\n");
+        foreach (string line in lines)
+            text.Append(line).Append('\n');
+        return text.ToString();
+    }
+
+    static void RequireSpin(List<string> lines)
+    {
+        string born = NeedPhase(lines, "spin-born");
+        string held = NeedPhase(lines, "spin-static");
+        string dynamic = NeedPhase(lines, "spin-dynamic");
+        foreach (string axis in new[] { "qx", "qy", "qz", "qw" })
+        {
+            string bornBits = Field(born, axis);
+            if (Field(held, axis) != bornBits || Field(dynamic, axis) != bornBits)
+                throw new InvalidOperationException("spin orientation changed on " + axis + " " + born + " | " + held + " | " + dynamic);
+        }
+        foreach (string axis in new[] { "ax", "ay", "az" })
+        {
+            if (Field(dynamic, axis) != Field(born, axis))
+                throw new InvalidOperationException("spin did not return on " + axis + " " + born + " | " + dynamic);
+        }
+        if (Field(born, "ax") == "00000000" && Field(born, "ay") == "00000000" && Field(born, "az") == "00000000")
+            throw new InvalidOperationException("spin box was not spinning " + born);
+    }
+
+    static object ToggleBodyState(PhysicsActor actor)
+    {
+        object backend = Member(actor, "_backend");
+        object body = Member(actor, "_body");
+        System.Reflection.MethodInfo tryGet = backend.GetType().GetMethod("TryGetBodyState")
+            ?? throw new InvalidOperationException("TryGetBodyState is missing");
+        object[] args = { body, null };
+        if (tryGet.Invoke(backend, args) is not bool found || !found || args[1] == null)
+            throw new InvalidOperationException("toggle body state is missing");
+        return args[1];
     }
 
     static void RequireToggle(List<string> snaps, float slabBottom, float gravityZ)

@@ -54,10 +54,10 @@ use oxijolt_sys::{
     JPH_Body_GetRestitution, JPH_Body_GetWorldSpaceSurfaceNormal, JPH_Body_IsDynamic,
     JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
     JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
-    JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetFriction,
-    JPH_BodyCreationSettings_SetGravityFactor, JPH_BodyCreationSettings_SetIsSensor,
-    JPH_BodyCreationSettings_SetLinearDamping, JPH_BodyCreationSettings_SetLinearVelocity,
-    JPH_BodyCreationSettings_SetMassPropertiesOverride,
+    JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetAngularVelocity,
+    JPH_BodyCreationSettings_SetFriction, JPH_BodyCreationSettings_SetGravityFactor,
+    JPH_BodyCreationSettings_SetIsSensor, JPH_BodyCreationSettings_SetLinearDamping,
+    JPH_BodyCreationSettings_SetLinearVelocity, JPH_BodyCreationSettings_SetMassPropertiesOverride,
     JPH_BodyCreationSettings_SetMaxAngularVelocity, JPH_BodyCreationSettings_SetMaxLinearVelocity,
     JPH_BodyCreationSettings_SetOverrideMassProperties, JPH_BodyCreationSettings_SetRestitution,
     JPH_BodyCreationSettings_SetUserData, JPH_BodyID, JPH_BodyInterface,
@@ -69,9 +69,9 @@ use oxijolt_sys::{
     JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetGravityFactor,
     JPH_BodyInterface_SetIsSensor, JPH_BodyInterface_SetLinearVelocity,
     JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetObjectLayer,
-    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead,
-    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
-    JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BodyInterface_SetRotation, JPH_BodyLockInterface_LockRead,
+    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
+    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
     JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
@@ -538,6 +538,10 @@ pub(crate) struct BoxBody {
     pub damping: f32,
     /// Linear velocity carried onto a dynamic body. Static bodies keep it on the actor.
     pub velocity: [f32; 3],
+    /// Body orientation, `(x, y, z, w)`. Identity is `(0, 0, 0, 1)`.
+    pub rotation: [f32; 4],
+    /// Angular velocity carried onto a dynamic body. Static bodies keep it on the actor.
+    pub angular: [f32; 3],
 }
 
 /// Pose, linear and angular velocity, and whether the body is in the active set.
@@ -545,6 +549,8 @@ pub(crate) struct BodyPose {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub angular: [f32; 3],
+    /// Body orientation, `(x, y, z, w)`.
+    pub rotation: [f32; 4],
     pub active: bool,
 }
 
@@ -2462,6 +2468,7 @@ impl FlagWorld {
                 position: [0.0; 3],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
                 active: false,
             };
         }
@@ -2486,14 +2493,22 @@ impl FlagWorld {
                 y: 0.0,
                 z: 0.0,
             };
+            let mut rotation = JPH_Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            };
             JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
             JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
             JPH_BodyInterface_GetAngularVelocity(self.bodies, id, &mut angular);
+            JPH_BodyInterface_GetRotation(self.bodies, id, &mut rotation);
             let active = JPH_BodyInterface_IsActive(self.bodies, id);
             BodyPose {
                 position: [position.x, position.y, position.z],
                 velocity: [velocity.x, velocity.y, velocity.z],
                 angular: [angular.x, angular.y, angular.z],
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
                 active,
             }
         }
@@ -2552,6 +2567,37 @@ impl FlagWorld {
         // Bounds: the id is one this system issued. Each component is finite.
         unsafe {
             JPH_BodyInterface_SetAngularVelocity(self.bodies, id, &mut angular);
+        }
+        true
+    }
+
+    /// Replaces orientation. A non-finite component is refused. The id stays.
+    ///
+    /// Does not wake the body. Pin9's recreate copies the orientation into the
+    /// new body (`JoltPrim.cs` 572) rather than leaving identity.
+    pub(crate) fn set_rotation(&mut self, id: u32, rotation: [f32; 4]) -> bool {
+        if id == INVALID_BODY || !rotation.iter().all(|component| component.is_finite()) {
+            return false;
+        }
+        let mut rotation = JPH_Quat {
+            x: rotation[0],
+            y: rotation[1],
+            z: rotation[2],
+            w: rotation[3],
+        };
+        // SAFETY:
+        // Ownership: the write does not take the body. The quaternion is a
+        // local and the call copies it.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. Each component is finite.
+        unsafe {
+            JPH_BodyInterface_SetRotation(
+                self.bodies,
+                id,
+                &mut rotation,
+                JPH_Activation_DontActivate,
+            );
         }
         true
     }
@@ -2638,6 +2684,7 @@ impl StepAccess<'_> {
                 position: [0.0; 3],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
                 active: false,
             };
         }
@@ -2663,14 +2710,22 @@ impl StepAccess<'_> {
                 y: 0.0,
                 z: 0.0,
             };
+            let mut rotation = JPH_Quat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            };
             JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
             JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
             JPH_BodyInterface_GetAngularVelocity(self.bodies, id, &mut angular);
+            JPH_BodyInterface_GetRotation(self.bodies, id, &mut rotation);
             let active = JPH_BodyInterface_IsActive(self.bodies, id);
             BodyPose {
                 position: [position.x, position.y, position.z],
                 velocity: [velocity.x, velocity.y, velocity.z],
                 angular: [angular.x, angular.y, angular.z],
+                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
                 active,
             }
         }
@@ -2977,11 +3032,20 @@ unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
         y: body.position[1],
         z: body.position[2],
     };
-    let rotation = JPH_Quat {
-        x: 0.0,
-        y: 0.0,
-        z: 0.0,
-        w: 1.0,
+    let rotation = if body.rotation.iter().all(|component| component.is_finite()) {
+        JPH_Quat {
+            x: body.rotation[0],
+            y: body.rotation[1],
+            z: body.rotation[2],
+            w: body.rotation[3],
+        }
+    } else {
+        JPH_Quat {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.0,
+        }
     };
     let motion = match body.motion {
         1 => JPH_MotionType_Kinematic,
@@ -3012,6 +3076,16 @@ unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
             z: body.velocity[2],
         };
         JPH_BodyCreationSettings_SetLinearVelocity(settings, &velocity);
+    }
+    // Pin9 copies `_rotationalVelocity` into `BodyDesc.AngularVelocity` on
+    // recreate (`JoltPrim.cs` 574). A static body has no motion properties.
+    if body.motion != 0 && body.angular.iter().all(|component| component.is_finite()) {
+        let angular = JPH_Vec3 {
+            x: body.angular[0],
+            y: body.angular[1],
+            z: body.angular[2],
+        };
+        JPH_BodyCreationSettings_SetAngularVelocity(settings, &angular);
     }
     let id = JPH_BodyInterface_CreateAndAddBody(bodies, settings, JPH_Activation_DontActivate);
     JPH_BodyCreationSettings_Destroy(settings);
@@ -3671,6 +3745,8 @@ mod tests {
                     sensor: false,
                     damping: 0.0,
                     velocity: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    angular: [0.0; 3],
                 });
                 let cube = world.add_box(&BoxBody {
                     half: [0.5; 3],
@@ -3680,6 +3756,8 @@ mod tests {
                     sensor: false,
                     damping: 0.0,
                     velocity: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    angular: [0.0; 3],
                 });
                 world.watch_contact(cube, true);
                 world.activate(cube);

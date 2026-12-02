@@ -194,6 +194,8 @@ pub struct StepView {
     pub velocity: [f32; 3],
     /// Angular velocity, radians per second.
     pub angular: [f32; 3],
+    /// Body orientation, `(x, y, z, w)`.
+    pub rotation: [f32; 4],
     /// Awake after the last wake or step.
     pub awake: bool,
     /// Still waiting for `DrainPendingActivation`.
@@ -219,6 +221,7 @@ struct Live {
     position: [f32; 3],
     velocity: [f32; 3],
     angular: [f32; 3],
+    rotation: [f32; 4],
     awake: bool,
     pending: bool,
     score: f32,
@@ -232,6 +235,7 @@ impl Live {
             position: self.position,
             velocity: self.velocity,
             angular: self.angular,
+            rotation: self.rotation,
             awake: self.awake,
             pending: self.pending,
             score: self.score,
@@ -340,7 +344,7 @@ impl StepOwner {
             }));
         }
         let created = create_body(placed.flags);
-        let id = self.add_backend(&placed, created, [0.0; 3]);
+        let id = self.add_backend(&placed, created, [0.0; 3], [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
         if id == crate::native::INVALID_BODY {
             return Err(InsertError::Backend);
         }
@@ -355,6 +359,7 @@ impl StepOwner {
             position: placed.position,
             velocity: [0.0; 3],
             angular: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
             awake: false,
             pending: created.activation_pending,
             score: 0.0,
@@ -542,6 +547,42 @@ impl StepOwner {
         wrote
     }
 
+    /// Replace one body's orientation. The index must already be stored.
+    ///
+    /// The id stays. A non-finite component is refused. Pin9's physical toggle
+    /// copies this orientation into the replacement (`JoltPrim.cs` 572).
+    pub fn set_orientation(&mut self, index: usize, rotation: [f32; 4]) -> bool {
+        if !rotation.iter().all(|component| component.is_finite()) {
+            return false;
+        }
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        let wrote = match self.world.as_mut() {
+            Some(world) => world.set_rotation(id, rotation),
+            None => false,
+        };
+        if wrote && let Some(body) = self.bodies.get_mut(index) {
+            body.rotation = rotation;
+        }
+        wrote
+    }
+
+    /// Backend orientation and angular velocity. `None` when the index or the id is missing.
+    ///
+    /// This is `GetRotation` and `GetAngularVelocity`, not the cached actor values.
+    #[must_use]
+    pub fn backend_spin(&self, index: usize) -> Option<([f32; 4], [f32; 3])> {
+        let id = self.bodies.get(index)?.id;
+        if id == crate::native::INVALID_BODY {
+            return None;
+        }
+        self.world.as_ref().map(|world| {
+            let pose = world.pose(id);
+            (pose.rotation, pose.angular)
+        })
+    }
+
     /// Replace one body's gravity factor.
     pub fn set_gravity_factor(&mut self, index: usize, factor: f32) -> bool {
         let Some(id) = self.bodies.get(index).map(|body| body.id) else {
@@ -585,7 +626,8 @@ impl StepOwner {
     }
 
     /// `IsPhysical`. A change removes the body and creates another at the same
-    /// pose, carrying linear velocity. The same value keeps the id.
+    /// pose, carrying linear velocity, angular velocity and orientation
+    /// (`JoltPrim.cs` 569–575 and 1209–1218). The same value keeps the id.
     pub fn set_physical(&mut self, index: usize, physical: bool) -> bool {
         let Some(current) = self.bodies.get(index).copied() else {
             return false;
@@ -607,6 +649,8 @@ impl StepOwner {
             },
             created,
             current.velocity,
+            current.angular,
+            current.rotation,
         );
         let Some(body) = self.bodies.get_mut(index) else {
             return false;
@@ -616,6 +660,8 @@ impl StepOwner {
         body.id = id;
         body.position = current.position;
         body.velocity = current.velocity;
+        body.angular = current.angular;
+        body.rotation = current.rotation;
         body.awake = false;
         body.pending = created.activation_pending;
         body.score = 0.0;
@@ -682,6 +728,8 @@ impl StepOwner {
         placed: &PlacedBody,
         created: CreatedBody,
         velocity: [f32; 3],
+        angular: [f32; 3],
+        rotation: [f32; 4],
     ) -> u32 {
         if self.world.is_none() {
             let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
@@ -704,6 +752,8 @@ impl StepOwner {
             sensor: created.sensor,
             damping: self.damping,
             velocity,
+            angular,
+            rotation,
         };
         match self.world.as_mut() {
             Some(world) => world.add_box(&desc),
@@ -741,8 +791,10 @@ impl StepOwner {
         };
         for (body, pose) in self.bodies.iter_mut().zip(poses) {
             body.position = pose.position;
+            body.rotation = pose.rotation;
             // A static body has no motion properties. Pin9 keeps the actor's
-            // last drained velocity across that recreate (`JoltPrim.Velocity`).
+            // last drained velocity across that recreate (`JoltPrim.Velocity`
+            // and `JoltPrim.RotationalVelocity`).
             if body.created.motion == BodyMotion::Dynamic {
                 body.velocity = pose.velocity;
                 body.angular = pose.angular;

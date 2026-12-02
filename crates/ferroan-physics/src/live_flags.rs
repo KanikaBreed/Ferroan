@@ -307,6 +307,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_recreate_keeps_orientation_and_spin() {
+        let text = std::fs::read_to_string(fixture()).unwrap();
+        let gravity_z = hex_line(&text, "gravity_z ");
+        let damping = hex_line(&text, "linear_damping ");
+        let heartbeat = hex_line(&text, "heartbeat ");
+        let steps: u32 = text
+            .lines()
+            .find(|line| line.starts_with("collision_steps "))
+            .unwrap()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let born = spin_phase(&text, "spin-born");
+        let held = spin_phase(&text, "spin-static");
+        let dynamic = spin_phase(&text, "spin-dynamic");
+        let _owner = crate::thread::OwnerGuard::enter();
+        let mut world = crate::StepOwner::new([0.0, 0.0, gravity_z], damping, heartbeat, steps, 64);
+        let flags = crate::FlagBody {
+            physical: true,
+            phantom: false,
+            volume_detect: false,
+            selected: false,
+            kinematic: false,
+        };
+        world
+            .insert(crate::PlacedBody {
+                flags,
+                position: [96.0, 64.0, 40.0],
+                half: [0.5, 0.5, 0.5],
+            })
+            .expect("spin box");
+        assert!(world.set_orientation(0, born.rotation));
+        assert!(world.set_angular_velocity(0, born.angular));
+        assert!(world.set_physical(0, false));
+        let (rotation, _) = world.backend_spin(0).expect("static backend");
+        near4("static-q", rotation, held.rotation);
+        assert!(world.set_physical(0, true));
+        let (rotation, angular) = world.backend_spin(0).expect("dynamic backend");
+        near4("dynamic-q", rotation, dynamic.rotation);
+        near("dynamic-w", angular, dynamic.angular, 0.0);
+    }
+
     /// Jolt 5.6 packs `(sequence << 23) | index` (`BodyID.h` `cSequenceNumberShift`).
     /// The Pin9 handle in the recording is `(sequence << 24) | index`.
     fn id_parts(id: u32) -> (u32, u32) {
@@ -315,6 +360,38 @@ mod tests {
 
     fn recorded_parts(id: u32) -> (u32, u32) {
         (id & 0x00ff_ffff, id >> 24)
+    }
+
+    struct SpinPhase {
+        rotation: [f32; 4],
+        angular: [f32; 3],
+    }
+
+    fn spin_phase(text: &str, name: &str) -> SpinPhase {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("phase {name} ")))
+            .unwrap_or_else(|| panic!("{name}"));
+        SpinPhase {
+            rotation: [
+                field(line, "qx "),
+                field(line, "qy "),
+                field(line, "qz "),
+                field(line, "qw "),
+            ],
+            angular: [field(line, "ax "), field(line, "ay "), field(line, "az ")],
+        }
+    }
+
+    fn near4(label: &str, got: [f32; 4], want: [f32; 4]) {
+        for (index, (left, right)) in got.iter().zip(want).enumerate() {
+            assert!(
+                left.is_finite() && right.is_finite() && left.to_bits() == right.to_bits(),
+                "{label}[{index}] {:08X} vs {:08X}",
+                left.to_bits(),
+                right.to_bits()
+            );
+        }
     }
 
     fn near(label: &str, got: [f32; 3], want: [f32; 3], limit: f32) {
