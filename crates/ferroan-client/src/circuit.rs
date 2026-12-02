@@ -90,9 +90,9 @@ use ferroan_protocol::msgs::{
     CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator, KickUser, LayerData,
     LogoutReply, LogoutRequest, ObjectAdd, ObjectDescription, ObjectDeselect, ObjectName,
     ObjectSelect, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
-    start_ping_check,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
+    packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -3899,7 +3899,7 @@ mod tests {
                 | SceneCall::PropertiesFamily { .. }
                 | SceneCall::ObjectSelect(_)
                 | SceneCall::DeRezDelete(_)
-            | SceneCall::Objects(_)
+                | SceneCall::Objects(_)
                 | SceneCall::ObjectAdd(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)

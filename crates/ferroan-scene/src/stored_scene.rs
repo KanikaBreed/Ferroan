@@ -216,6 +216,7 @@ struct RuntimeObjects {
 
 /// One part and its shared full-update block, after the runtime lock is dropped.
 pub(crate) struct PartView {
+    flags: u32,
     pub part: Arc<ObjectPart>,
     pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
@@ -643,17 +644,12 @@ impl StoredScene {
     /// `RenderMaterials` is not null, including an empty override list and a
     /// reflection probe. Arrival's flags omit that bit for those parts.
     pub(crate) fn request_update(&self, id: u32) -> Option<(PriorityEntity, u32)> {
-        if self.hidden(id) {
-            return None;
-        }
-        let prepared = self.by_local_id.get(&id).map(|index| &self.parts[*index])?;
-        let (entity, _) = prepared_entity(&self.groups, prepared);
-        let part = &self.groups[prepared.group].parts[prepared.part];
-        let mut flags = prepared.flags & !MATERIAL_OVR;
-        if part.shape.materials.is_some() {
+        let view = self.view(id)?;
+        let mut flags = view.flags & !MATERIAL_OVR;
+        if view.part.shape.materials.is_some() {
             flags |= MATERIAL_OVR;
         }
-        Some((entity, flags))
+        Some((self.priority_entity(id)?, flags))
     }
 
     pub(crate) fn view(&self, id: u32) -> Option<PartView> {
@@ -663,6 +659,7 @@ impl StoredScene {
         if let Some(&index) = self.by_local_id.get(&id) {
             let entry = &self.parts[index];
             return Some(PartView {
+                flags: entry.flags,
                 part: Arc::clone(&entry.snapshot),
                 update: Arc::clone(&entry.update),
             });
@@ -670,6 +667,7 @@ impl StoredScene {
         let runtime = self.runtime();
         let prim = runtime.parts.get(&id)?;
         Some(PartView {
+            flags: prim.flags,
             part: Arc::new(prim.part.clone()),
             update: Arc::clone(&prim.update),
         })
@@ -1170,18 +1168,4 @@ fn cut_description(text: &str) -> String {
         return text.to_owned();
     }
     text[..text.floor_char_boundary(DESCRIPTION_LIMIT)].to_owned()
-}
-
-fn prepared_entity(groups: &[ObjectGroup], prepared: &PreparedPart) -> (PriorityEntity, u32) {
-    let group = &groups[prepared.group];
-    let root = &group.parts[0];
-    let part = &group.parts[prepared.part];
-    let entity = PriorityEntity::Prim {
-        id: part.uuid,
-        linkset: root.uuid,
-        position: root.group_position,
-        attachment: false,
-        physical: prepared.physical_root,
-    };
-    (entity, part.local_id)
 }

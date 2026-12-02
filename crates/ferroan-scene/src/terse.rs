@@ -110,7 +110,7 @@ pub enum ViewerUpdate {
         cachable: bool,
     },
     /// `ObjectUpdateCached`. `crc` is the revised `PseudoCRC` the compressed
-    /// block sends. Client flags are applied when the region builds the packet.
+    /// block sends. Flags belong to the viewer whose queue is being drained.
     Probe {
         local_id: u32,
         crc: u32,
@@ -904,9 +904,9 @@ impl ViewerFeed {
         }
     }
 
-    /// One `ProcessEntityUpdates` pass. `has_room` and `accept` take the batch
-    /// as an argument so one pass can both test and fill it. The rez follow-up
-    /// is a later frame (`Scene::schedule_rez_follow_ups`), not this pass.
+    /// One `ProcessEntityUpdates` pass. When only a probe fits in the open
+    /// datagram, check each queue head under the dequeue lock. A rez follow-up
+    /// is offered on a later frame (`Scene::schedule_rez_follow_ups`).
     pub fn drain_pass<B>(
         &self,
         supports_object_animations: bool,
@@ -915,7 +915,9 @@ impl ViewerFeed {
         mut accept: impl FnMut(&mut B, ViewerUpdate),
     ) {
         while accepts(batch, true) {
-            let Some(update) = self.take_update_for_viewer(supports_object_animations, !accepts(batch, false)) else {
+            let Some(update) =
+                self.take_update_for_viewer(supports_object_animations, !accepts(batch, false))
+            else {
                 break;
             };
             accept(batch, update);
@@ -928,7 +930,11 @@ impl ViewerFeed {
     pub(crate) fn offer_stored_parts(&self, viewer: &PriorityViewer, probes: bool) {
         let mut queued = false;
         for (entity, local_id, flags) in self.objects.initial_parts() {
-            let flags = if probes && self.objects.viewer_cachable(local_id, crate::viewer_cache::utc_ticks()) {
+            let flags = if probes
+                && self
+                    .objects
+                    .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+            {
                 crate::entity_queue::UPDATE_PROBE
             } else {
                 flags
@@ -996,7 +1002,11 @@ impl ViewerFeed {
     /// Select a separate animation update only when this viewer supports it
     /// and the queued part still has an animation collection. The queue lock
     /// is dropped before the part is read.
-    pub fn take_update_for_viewer(&self, supports_object_animations: bool, probe_only: bool) -> Option<ViewerUpdate> {
+    pub fn take_update_for_viewer(
+        &self,
+        supports_object_animations: bool,
+        probe_only: bool,
+    ) -> Option<ViewerUpdate> {
         let pass = *self.pass_cull();
         loop {
             let queued = {
@@ -1032,7 +1042,9 @@ impl ViewerFeed {
             };
             if let Some(view) = self.objects.view(queued.local_id) {
                 if queued.flags & UPDATE_PROBE != 0 {
-                    let Ok(update) = view.update.as_ref() else { continue; };
+                    let Ok(update) = view.update.as_ref() else {
+                        continue;
+                    };
                     return Some(ViewerUpdate::Probe {
                         local_id: queued.local_id,
                         crc: update.crc(),

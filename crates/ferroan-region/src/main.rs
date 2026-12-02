@@ -1603,7 +1603,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
             |batch, update| match update {
                 ViewerUpdate::Terse(block) => batch.push_terse(block),
                 ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
-                ViewerUpdate::Probe { local_id, crc, flags } => batch.push_probe(local_id, crc, flags),
+                ViewerUpdate::Probe {
+                    local_id,
+                    crc,
+                    flags,
+                } => batch.push_probe(local_id, crc, flags),
                 ViewerUpdate::Full {
                     update,
                     animations,
@@ -2314,7 +2318,7 @@ mod tests {
             .await
             .unwrap();
         seeds.store(true, std::sync::atomic::Ordering::Release);
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !feed.has_updates() {
             assert!(

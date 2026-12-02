@@ -75,15 +75,19 @@ fn offered(group: ObjectGroup, flags: u32, cache: bool) -> (TerrainFrame, Uuid, 
 #[test]
 fn a_filled_cache_probes_cachable_parts_with_the_revised_crc() {
     let (frame, agent, feed) = offered(linkset(), FILLED_CACHE, true);
+    feed.begin_update_pass();
     let mut seen = Vec::new();
     while let Some(update) = feed.take_update() {
         match update {
             ViewerUpdate::Probe {
                 local_id,
                 crc,
-                update,
+                flags,
             } => {
-                let revised = update.block_for(Uuid::nil()).crc;
+                let view = frame.objects.view(local_id).unwrap();
+                let block = view.update.as_ref().as_ref().unwrap().block_for(agent);
+                assert_eq!(flags, block.update_flags);
+                let revised = block.crc;
                 seen.push((local_id, crc, revised));
             }
             ViewerUpdate::Full { .. } => panic!("cachable part was sent in full"),
