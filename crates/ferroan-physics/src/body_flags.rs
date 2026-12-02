@@ -8,7 +8,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (BodyLayer 241-245, create-time inert body 594-640,
 //    ActivatePending 664-668, selection 1856-1894,
-//    HoldSelected 1968-1976, ApplyCollisionLayer 2257-2267)
+//    HoldSelected 1968-1976, IsPhysical 1168-1218,
+//    ApplyCollisionLayer 2257-2267)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (DrainPendingActivation before the step, 2748-2811,
@@ -211,6 +212,8 @@ pub struct StepView {
 
 #[derive(Clone, Copy, Debug)]
 struct Live {
+    flags: FlagBody,
+    half: [f32; 3],
     created: CreatedBody,
     id: u32,
     position: [f32; 3],
@@ -337,7 +340,7 @@ impl StepOwner {
             }));
         }
         let created = create_body(placed.flags);
-        let id = self.add_backend(&placed, created);
+        let id = self.add_backend(&placed, created, [0.0; 3]);
         if id == crate::native::INVALID_BODY {
             return Err(InsertError::Backend);
         }
@@ -345,6 +348,8 @@ impl StepOwner {
             world.watch_contact(id, false);
         }
         let body = Live {
+            flags: placed.flags,
+            half: placed.half,
             created,
             id,
             position: placed.position,
@@ -567,7 +572,107 @@ impl StepOwner {
         self.bodies.get(index).copied().map(Live::view)
     }
 
-    fn add_backend(&mut self, placed: &PlacedBody, created: CreatedBody) -> u32 {
+    /// The backend id of one stored body.
+    #[must_use]
+    pub fn handle(&self, index: usize) -> Option<u32> {
+        self.bodies.get(index).map(|body| body.id)
+    }
+
+    /// The flags last written on this body.
+    #[must_use]
+    pub fn flag_body(&self, index: usize) -> Option<FlagBody> {
+        self.bodies.get(index).map(|body| body.flags)
+    }
+
+    /// `IsPhysical`. A change removes the body and creates another at the same
+    /// pose, carrying linear velocity. The same value keeps the id.
+    pub fn set_physical(&mut self, index: usize, physical: bool) -> bool {
+        let Some(current) = self.bodies.get(index).copied() else {
+            return false;
+        };
+        if current.flags.physical == physical {
+            return current.id != crate::native::INVALID_BODY;
+        }
+        let mut flags = current.flags;
+        flags.physical = physical;
+        let created = create_body(flags);
+        if let Some(world) = self.world.as_mut() {
+            world.remove(current.id);
+        }
+        let id = self.add_backend(
+            &PlacedBody {
+                flags,
+                position: current.position,
+                half: current.half,
+            },
+            created,
+            current.velocity,
+        );
+        let Some(body) = self.bodies.get_mut(index) else {
+            return false;
+        };
+        body.flags = flags;
+        body.created = created;
+        body.id = id;
+        body.position = current.position;
+        body.velocity = current.velocity;
+        body.awake = false;
+        body.pending = created.activation_pending;
+        body.score = 0.0;
+        id != crate::native::INVALID_BODY
+    }
+
+    /// `Phantom`. The body id stays. The layer is applied in place.
+    pub fn set_phantom(&mut self, index: usize, phantom: bool) -> bool {
+        self.retarget_layer(index, |flags| flags.phantom = phantom)
+    }
+
+    /// `SetVolumeDetect`. Non-zero is on. The body id stays and volume detect wins.
+    pub fn set_volume_detect(&mut self, index: usize, param: i32) -> bool {
+        self.retarget_layer(index, |flags| flags.volume_detect = param != 0)
+    }
+
+    fn retarget_layer(&mut self, index: usize, change: impl FnOnce(&mut FlagBody)) -> bool {
+        let Some(current) = self.bodies.get(index).copied() else {
+            return false;
+        };
+        if current.id == crate::native::INVALID_BODY {
+            return false;
+        }
+        let mut flags = current.flags;
+        change(&mut flags);
+        if flags == current.flags {
+            return true;
+        }
+        let created = create_body(flags);
+        let layer = object_layer(created, self.phantom_contact);
+        let wrote = match self.world.as_mut() {
+            Some(world) => {
+                world.set_object_layer(current.id, layer)
+                    && world.set_sensor(current.id, created.sensor)
+            }
+            None => false,
+        };
+        if !wrote {
+            return false;
+        }
+        let Some(body) = self.bodies.get_mut(index) else {
+            return false;
+        };
+        body.flags = flags;
+        body.created = created;
+        if flags.physical {
+            body.pending = true;
+        }
+        true
+    }
+
+    fn add_backend(
+        &mut self,
+        placed: &PlacedBody,
+        created: CreatedBody,
+        velocity: [f32; 3],
+    ) -> u32 {
         if self.world.is_none() {
             let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
             match opened {
@@ -588,6 +693,7 @@ impl StepOwner {
             layer,
             sensor: created.sensor,
             damping: self.damping,
+            velocity,
         };
         match self.world.as_mut() {
             Some(world) => world.add_box(&desc),
@@ -625,8 +731,12 @@ impl StepOwner {
         };
         for (body, pose) in self.bodies.iter_mut().zip(poses) {
             body.position = pose.position;
-            body.velocity = pose.velocity;
-            body.angular = pose.angular;
+            // A static body has no motion properties. Pin9 keeps the actor's
+            // last drained velocity across that recreate (`JoltPrim.Velocity`).
+            if body.created.motion == BodyMotion::Dynamic {
+                body.velocity = pose.velocity;
+                body.angular = pose.angular;
+            }
             body.awake = pose.active;
         }
     }

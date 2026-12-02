@@ -4,9 +4,10 @@
 //! Live physical, phantom and volume-detect toggles.
 //!
 //! `IsPhysical` recreates the body (`JoltPrim.cs` 1168–1218). `Phantom` and
-//! `SetVolumeDetect` call `ApplyCollisionLayer` (2257–2267) and keep the body
-//! id. `BodyLayer` (241–245) prefers volume detect over phantom. The kinematic
-//! arm of that rule is not this row.
+//! `SetVolumeDetect` call `ApplyCollisionLayer` (2215–2237, 2257–2267) and
+//! keep the body id. `BodyLayer` (241–245) prefers volume detect over phantom.
+//! The setter runs on [`crate::StepOwner`]. The kinematic arm and the cut-prim
+//! re-cook are not this row.
 
 use crate::analytic::free_flight;
 
@@ -94,8 +95,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        PhantomFall, collision_layer, layer_change_keeps_body, phantom_fall_matches,
-        physical_toggle_recreates,
+        POSITION_M, PhantomFall, VELOCITY_MPS, collision_layer, layer_change_keeps_body,
+        phantom_fall_matches, physical_toggle_recreates,
     };
 
     #[test]
@@ -159,6 +160,171 @@ mod tests {
             heartbeat,
             collision_steps: steps,
         }));
+
+        let _owner = crate::thread::OwnerGuard::enter();
+        let mut world = crate::StepOwner::new([0.0, 0.0, gravity_z], damping, heartbeat, steps, 64);
+        let idle = crate::FlagBody {
+            physical: false,
+            phantom: false,
+            volume_detect: false,
+            selected: false,
+            kinematic: false,
+        };
+        world
+            .insert(crate::PlacedBody {
+                flags: idle,
+                position: [0.0, 0.0, -50.0],
+                half: [0.1, 0.1, 0.1],
+            })
+            .expect("spacer");
+        let mut box_flags = idle;
+        box_flags.physical = true;
+        world
+            .insert(crate::PlacedBody {
+                flags: box_flags,
+                position: born.position,
+                half: [0.5, 0.5, 0.5],
+            })
+            .expect("box");
+        world
+            .insert(crate::PlacedBody {
+                flags: idle,
+                position: [96.0, 64.0, 27.75],
+                half: [1.5, 1.5, 0.25],
+            })
+            .expect("slab");
+        let box_index = 1;
+        let born_view = world.view(box_index).expect("born view");
+        let born_id = world.handle(box_index).expect("born id");
+        assert_eq!(id_parts(born_id), recorded_parts(born.handle));
+        assert_eq!(born_view.layer.name(), born.layer);
+        assert_eq!(born_view.position, born.position);
+        assert_eq!(born_view.velocity, born.velocity);
+
+        world.heartbeat();
+        assert!(world.set_physical(box_index, false));
+        let held_view = world.view(box_index).expect("static view");
+        let held_id = world.handle(box_index).expect("static id");
+        assert_ne!(held_id, born_id);
+        assert_eq!(id_parts(held_id), recorded_parts(held.handle));
+        assert_eq!(held_view.layer.name(), held.layer);
+        assert_eq!(held_view.motion.name(), held_motion(&text, "static"));
+        near("static", held_view.position, held.position, POSITION_M);
+        near("static-v", held_view.velocity, held.velocity, VELOCITY_MPS);
+
+        world.heartbeat();
+        assert!(world.set_physical(box_index, true));
+        let dynamic_view = world.view(box_index).expect("dynamic view");
+        let dynamic_id = world.handle(box_index).expect("dynamic id");
+        assert_ne!(dynamic_id, held_id);
+        assert_eq!(id_parts(dynamic_id), recorded_parts(dynamic.handle));
+        assert_eq!(dynamic_view.layer.name(), dynamic.layer);
+        near(
+            "dynamic",
+            dynamic_view.position,
+            dynamic.position,
+            POSITION_M,
+        );
+        near(
+            "dynamic-v",
+            dynamic_view.velocity,
+            dynamic.velocity,
+            VELOCITY_MPS,
+        );
+
+        world.heartbeat();
+        assert!(world.set_phantom(box_index, true));
+        let phantom_view = world.view(box_index).expect("phantom view");
+        let phantom_id = world.handle(box_index).expect("phantom id");
+        assert_eq!(phantom_id, dynamic_id);
+        assert_eq!(id_parts(phantom_id), recorded_parts(phantom.handle));
+        assert_eq!(phantom_view.layer.name(), phantom.layer);
+        near(
+            "phantom",
+            phantom_view.position,
+            phantom.position,
+            POSITION_M,
+        );
+        near(
+            "phantom-v",
+            phantom_view.velocity,
+            phantom.velocity,
+            VELOCITY_MPS,
+        );
+
+        let extra = through.step.saturating_sub(phantom.step);
+        for _ in 0..extra {
+            world.heartbeat();
+        }
+        let through_view = world.view(box_index).expect("through view");
+        let through_id = world.handle(box_index).expect("through id");
+        assert_eq!(through_id, phantom_id);
+        assert_eq!(id_parts(through_id), recorded_parts(through.handle));
+        assert_eq!(through_view.layer.name(), through.layer);
+        assert!(through_view.position[2] < slab);
+        near(
+            "through",
+            through_view.position,
+            through.position,
+            POSITION_M,
+        );
+        near(
+            "through-v",
+            through_view.velocity,
+            through.velocity,
+            VELOCITY_MPS,
+        );
+
+        assert!(world.set_volume_detect(box_index, 1));
+        let sensor_view = world.view(box_index).expect("sensor view");
+        let sensor_id = world.handle(box_index).expect("sensor id");
+        assert_eq!(sensor_id, through_id);
+        assert_eq!(id_parts(sensor_id), recorded_parts(sensor.handle));
+        assert_eq!(sensor_view.layer.name(), sensor.layer);
+        assert_eq!(
+            world.flag_body(box_index).map(|flags| flags.phantom),
+            Some(true)
+        );
+        assert_eq!(
+            world.flag_body(box_index).map(|flags| flags.volume_detect),
+            Some(true)
+        );
+        near("sensor", sensor_view.position, sensor.position, POSITION_M);
+        near(
+            "sensor-v",
+            sensor_view.velocity,
+            sensor.velocity,
+            VELOCITY_MPS,
+        );
+    }
+
+    /// Jolt 5.6 packs `(sequence << 23) | index` (`BodyID.h` `cSequenceNumberShift`).
+    /// The Pin9 handle in the recording is `(sequence << 24) | index`.
+    fn id_parts(id: u32) -> (u32, u32) {
+        (id & 0x007f_ffff, id >> 23)
+    }
+
+    fn recorded_parts(id: u32) -> (u32, u32) {
+        (id & 0x00ff_ffff, id >> 24)
+    }
+
+    fn near(label: &str, got: [f32; 3], want: [f32; 3], limit: f32) {
+        for (index, (left, right)) in got.iter().zip(want).enumerate() {
+            assert!(
+                left.is_finite() && right.is_finite() && (left - right).abs() <= limit,
+                "{label}[{index}] {:08X} vs {:08X}",
+                left.to_bits(),
+                right.to_bits()
+            );
+        }
+    }
+
+    fn held_motion(text: &str, name: &str) -> String {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("phase {name} ")))
+            .unwrap_or_else(|| panic!("{name}"));
+        word(line, "motion ").to_string()
     }
 
     struct Phase {

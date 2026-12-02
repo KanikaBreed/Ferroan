@@ -56,7 +56,8 @@ use oxijolt_sys::{
     JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
     JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetFriction,
     JPH_BodyCreationSettings_SetGravityFactor, JPH_BodyCreationSettings_SetIsSensor,
-    JPH_BodyCreationSettings_SetLinearDamping, JPH_BodyCreationSettings_SetMassPropertiesOverride,
+    JPH_BodyCreationSettings_SetLinearDamping, JPH_BodyCreationSettings_SetLinearVelocity,
+    JPH_BodyCreationSettings_SetMassPropertiesOverride,
     JPH_BodyCreationSettings_SetMaxAngularVelocity, JPH_BodyCreationSettings_SetMaxLinearVelocity,
     JPH_BodyCreationSettings_SetOverrideMassProperties, JPH_BodyCreationSettings_SetRestitution,
     JPH_BodyCreationSettings_SetUserData, JPH_BodyID, JPH_BodyInterface,
@@ -65,8 +66,9 @@ use oxijolt_sys::{
     JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetPosition,
     JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
     JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetAngularVelocity,
-    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetLinearVelocity,
-    JPH_BodyInterface_SetMotionQuality, JPH_BodyLockInterface_LockRead,
+    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetIsSensor,
+    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
+    JPH_BodyInterface_SetObjectLayer, JPH_BodyLockInterface_LockRead,
     JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
@@ -533,6 +535,8 @@ pub(crate) struct BoxBody {
     pub sensor: bool,
     /// Linear damping. Static bodies ignore it.
     pub damping: f32,
+    /// Linear velocity carried onto a dynamic body. Static bodies keep it on the actor.
+    pub velocity: [f32; 3],
 }
 
 /// Pose, linear and angular velocity, and whether the body is in the active set.
@@ -2566,6 +2570,38 @@ impl FlagWorld {
         }
         true
     }
+
+    /// Moves one body onto `layer`. The id stays. A layer outside `0..10` is refused.
+    pub(crate) fn set_object_layer(&mut self, id: u32, layer: u32) -> bool {
+        if id == INVALID_BODY || layer >= REGION_LAYERS {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the write does not take the body.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: `layer` is below `REGION_LAYERS` (10). The id is one this system issued.
+        unsafe {
+            JPH_BodyInterface_SetObjectLayer(self.bodies, id, layer);
+        }
+        true
+    }
+
+    /// Sets the sensor flag in place. The id stays.
+    pub(crate) fn set_sensor(&mut self, id: u32, sensor: bool) -> bool {
+        if id == INVALID_BODY {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the write does not take the body.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued.
+        unsafe {
+            JPH_BodyInterface_SetIsSensor(self.bodies, id, sensor);
+        }
+        true
+    }
 }
 
 /// No-lock body access for one step-listener call.
@@ -2951,6 +2987,14 @@ unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
     }
     if body.motion != 0 && body.damping.is_finite() {
         JPH_BodyCreationSettings_SetLinearDamping(settings, body.damping);
+    }
+    if body.motion != 0 && body.velocity.iter().all(|component| component.is_finite()) {
+        let velocity = JPH_Vec3 {
+            x: body.velocity[0],
+            y: body.velocity[1],
+            z: body.velocity[2],
+        };
+        JPH_BodyCreationSettings_SetLinearVelocity(settings, &velocity);
     }
     let id = JPH_BodyInterface_CreateAndAddBody(bodies, settings, JPH_Activation_DontActivate);
     JPH_BodyCreationSettings_Destroy(settings);
@@ -3609,6 +3653,7 @@ mod tests {
                     layer: LAYER_STATIC,
                     sensor: false,
                     damping: 0.0,
+                    velocity: [0.0; 3],
                 });
                 let cube = world.add_box(&BoxBody {
                     half: [0.5; 3],
@@ -3617,6 +3662,7 @@ mod tests {
                     layer: LAYER_DYNAMIC,
                     sensor: false,
                     damping: 0.0,
+                    velocity: [0.0; 3],
                 });
                 world.watch_contact(cube, true);
                 world.activate(cube);
