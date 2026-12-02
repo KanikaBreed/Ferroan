@@ -433,10 +433,10 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         };
         self.pos = choice.pos;
         self.run.rtl = choice.rtl;
-        // The failed attempt's continuation is not the saved one. Release it
-        // before the saved head becomes active, or its frames stay allocated.
-        self.release_continuation(self.head, choice.head);
-        self.restore_stack(choice.head);
+        // The first already-active ancestor belongs to both continuations.
+        // Keep that suffix active while releasing the abandoned prefix.
+        let shared = self.restore_stack(choice.head);
+        self.release_continuation(self.head, shared);
         self.release_root(choice.head);
         self.head = choice.head;
         self.undo_log(choice.log_len);
@@ -506,21 +506,20 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     ///
     /// Ancestors of an active frame are active too, so a backtrack does not
     /// walk a suffix whose lifetime did not change.
-    fn restore_stack(&mut self, mut index: usize) {
+    fn restore_stack(&mut self, mut index: usize) -> usize {
         while index != NO_FRAME {
             #[cfg(test)]
             {
                 self.ancestor_visits = self.ancestor_visits.saturating_add(1);
             }
-            let Some(frame) = self.frames.get_mut(index) else {
-                return;
-            };
+            let frame = &mut self.frames[index];
             if frame.on_stack {
-                return;
+                return index;
             }
             frame.on_stack = true;
             index = frame.parent;
         }
+        NO_FRAME
     }
 
     /// Take `index` and its ancestors off the stack, stopping before `keep`.
@@ -1156,6 +1155,21 @@ mod retained {
         let found = captures("(?=(?=a))a", "a", 0).expect("match");
         let whole = found.first().expect("group");
         assert_eq!(whole.units, vec![u16::from(b'a')]);
+    }
+
+    #[test]
+    fn backtracking_after_a_matched_arm_keeps_the_shared_suffix() {
+        for length in [8_usize, 16, 32] {
+            let pattern = "(?:a|ab)c".repeat(length);
+            let subject = "abc".repeat(length);
+            let (live, pushed, visits, hit) = retention_of(&pattern, &subject).expect("drive");
+            assert!(hit);
+            assert_eq!(live, 0);
+            assert!(
+                visits <= pushed,
+                "{visits} restoration visits for {pushed} pushes"
+            );
+        }
     }
 
     /// Each fallback used to walk every ancestor of the saved continuation.
