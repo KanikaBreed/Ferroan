@@ -34,7 +34,44 @@ static partial class RecordOracle
         return first;
     }
 
-    static string CapturePose()
+    static string CapturePose() =>
+        CaptureSupport(1f) + CaptureSupport(2f) + CaptureSupport(0.9f) + CaptureSupport(0.5f) + CaptureZeroStep();
+
+    static Quaternion ScaledTurn(float scale)
+    {
+        var q = Quaternion.CreateFromAxisAngle(0f, 0f, 1f, 0.1f);
+        return new Quaternion(q.X * scale, q.Y * scale, q.Z * scale, q.W * scale);
+    }
+
+    static string CaptureZeroStep()
+    {
+        var text = new StringBuilder();
+        var scenario = new Scenario
+        {
+            Name = "pose-substeps",
+            DefaultDuration = _ => 0f,
+            Setup = run =>
+            {
+                var scene = (JoltScene)run.PhysicsScene;
+                var box = run.AddPart(PrimitiveBaseShape.CreateBox(), Vector3.One,
+                    new Vector3(128f, 128f, 27f), Quaternion.Identity, true, 7802);
+                run.Actor = box;
+                box.Orientation = ScaledTurn(2f);
+                foreach (float dt in new[] { 0.00001f, 1f / 45f })
+                {
+                    scene.Simulate(dt);
+                    var q = box.Orientation;
+                    text.AppendLine("dynamic steps " + Member(Member(scene, "Substeps"), "Steps")
+                        + " pending " + OnOff((bool)Member(box, "_activationPending")) + " qz " + F(q.Z) + " qw " + F(q.W));
+                }
+            },
+            Input = _ => { },
+        };
+        Harness.Run(scenario, new HarnessOptions { RateHz = 11, PhysicsRateHz = 45, Duration = 0, WarmUpStep = false });
+        return text.ToString().ReplaceLineEndings("\n");
+    }
+
+    static string CaptureSupport(float scale)
     {
         var lines = new List<string>();
         float gravityZ = float.NaN;
@@ -113,6 +150,23 @@ static partial class RecordOracle
             {
                 if (support == null || box == null)
                     return;
+                if (scale != 1f)
+                {
+                    string phase = scale switch { 2f => "doubled", 0.5f => "halved", _ => "shortened" };
+                    if (run.Heartbeats == PoseAsleep)
+                    {
+                        if (scale != 0.5f)
+                            support.Position += new Vector3(0.2f, 0, 0);
+                        support.Orientation = ScaledTurn(scale);
+                        SupportLine(phase);
+                    }
+                    else if (run.Heartbeats == PoseAfter)
+                    {
+                        SupportLine(phase + "Step");
+                        BoxLine(phase + "Step");
+                    }
+                    return;
+                }
                 if (run.Heartbeats == PoseAsleep)
                 {
                     BoxLine("asleep");
@@ -156,6 +210,8 @@ static partial class RecordOracle
         RunResult result = Harness.Run(scenario, options);
         if (result.PhysicsRateHz != 0)
             throw new InvalidOperationException("pose physics rate was not 0");
+        if (scale != 1f)
+            return string.Join("\n", lines) + "\n";
         RequirePose(lines, moved, turned, gravityZ);
 
         var text = new StringBuilder();

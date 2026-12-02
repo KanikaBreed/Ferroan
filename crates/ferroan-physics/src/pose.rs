@@ -30,6 +30,21 @@ fn floats<const N: usize>(line: &str, keys: [&str; N]) -> [f32; N] {
     keys.map(|key| f32::from_bits(u32::from_str_radix(field(line, key), 16).unwrap()))
 }
 
+fn check_motion_components<const N: usize>(actual: [f32; N], expected: [f32; N], phase: &str) {
+    // A unit target reconstructed from the 0.9-scale edit rounds to f32.
+    let tolerance = if phase == "shortenedStep" {
+        f32::EPSILON
+    } else {
+        0.0
+    };
+    for (value, recorded) in actual.into_iter().zip(expected) {
+        assert!(
+            (value - recorded).abs() <= tolerance,
+            "{phase}: {value} versus {recorded}"
+        );
+    }
+}
+
 fn check_support(worker: &Physics, phase: &str) -> (u32, u32) {
     let s = worker.placed_views().unwrap()[0];
     let line = snapshot("support", phase);
@@ -53,10 +68,10 @@ fn check_support(worker: &Physics, phase: &str) -> (u32, u32) {
         floats(line, ["body_px", "body_py", "body_pz"]),
         "{phase} backend"
     );
-    assert_eq!(
+    check_motion_components(
         s.rotation,
         floats(line, ["body_qx", "body_qy", "body_qz", "body_qw"]),
-        "{phase} backend rotation"
+        phase,
     );
     (s.id, field(line, "handle").parse().unwrap())
 }
@@ -69,40 +84,45 @@ fn check_rider(s: StepView, phase: &str) -> (u32, u32) {
         floats(line, ["px", "py", "pz"]),
         "{phase} rider position"
     );
-    assert_eq!(
-        s.velocity,
-        floats(line, ["vx", "vy", "vz"]),
-        "{phase} rider velocity"
-    );
+    check_motion_components(s.velocity, floats(line, ["vx", "vy", "vz"]), phase);
     (s.id, field(line, "handle").parse().unwrap())
 }
 
-#[test]
-fn the_support_pose_matches_the_recording() {
+fn placed(physical: bool, z: f32, half: [f32; 3]) -> PlacedBody {
+    PlacedBody {
+        flags: FlagBody {
+            physical,
+            phantom: false,
+            volume_detect: false,
+            selected: false,
+            kinematic: false,
+        },
+        position: [128.0, 128.0, z],
+        half,
+    }
+}
+
+fn occupied_support() -> Physics {
     let config = Config::parse(
         "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMovedPrimsCarryRiders = true\n",
     )
     .unwrap();
     let dt = 1.0 / 11.0;
     let worker = Physics::start(&config, dt as f32).unwrap();
-    for (physical, z, half) in [(false, 25.0, [2.0, 2.0, 0.5]), (true, 27.0, [0.5; 3])] {
-        worker
-            .create_placed(PlacedBody {
-                flags: FlagBody {
-                    physical,
-                    phantom: false,
-                    volume_detect: false,
-                    selected: false,
-                    kinematic: false,
-                },
-                position: [128.0, 128.0, z],
-                half,
-            })
-            .unwrap();
-    }
+    worker
+        .create_placed(placed(false, 25.0, [2.0, 2.0, 0.5]))
+        .unwrap();
+    worker.create_placed(placed(true, 27.0, [0.5; 3])).unwrap();
     for _ in 0..60 {
         worker.heartbeat(dt).unwrap();
     }
+    worker
+}
+
+#[test]
+fn the_support_pose_matches_the_recording() {
+    let worker = occupied_support();
+    let dt = 1.0 / 11.0;
     let asleep = check_rider(worker.placed_views().unwrap()[1], "asleep");
     let before = check_support(&worker, "before");
     assert!(
@@ -157,6 +177,100 @@ fn the_support_pose_matches_the_recording() {
     let fixed = check_support(&worker, "quiet6");
     assert_ne!(fixed.0, moved.0);
     assert_ne!(fixed.1, moved.1);
+}
+
+#[test]
+fn raw_turn_on_a_moving_support_matches_the_native_step() {
+    for (scale, edit, step) in [
+        (2., "doubled", "doubledStep"),
+        (0.9, "shortened", "shortenedStep"),
+    ] {
+        let worker = occupied_support();
+        let before = check_support(&worker, "before");
+        worker
+            .edit_body(0, BodyEdit::Position([128.2, 128., 25.]))
+            .unwrap();
+        let (s, c) = 0.05f32.sin_cos();
+        assert!(
+            worker
+                .edit_body(0, BodyEdit::Rotation([0., 0., scale * s, scale * c]))
+                .unwrap()
+                .applied
+        );
+        let moved = check_support(&worker, edit);
+        assert_ne!(before.0, moved.0);
+        worker.heartbeat(1. / 11.).unwrap();
+        assert_eq!(moved, check_support(&worker, step));
+        check_rider(worker.placed_views().unwrap()[1], step);
+    }
+}
+
+#[test]
+fn a_half_length_turn_keeps_the_occupied_support_static() {
+    let worker = occupied_support();
+    let before = check_support(&worker, "before");
+    let (s, c) = 0.05f32.sin_cos();
+    assert!(
+        worker
+            .edit_body(0, BodyEdit::Rotation([0., 0., s / 2., c / 2.]))
+            .unwrap()
+            .applied
+    );
+    for phase in ["halved", "halvedStep"] {
+        if phase == "halvedStep" {
+            worker.heartbeat(1. / 11.).unwrap();
+        }
+        let line = snapshot("support", phase);
+        let view = worker.placed_views().unwrap()[0];
+        assert_eq!(view.id, before.0);
+        assert_eq!(field(line, "handle").parse::<u32>().unwrap(), before.1);
+        assert_eq!(view.motion, BodyMotion::Static);
+        assert_eq!(field(line, "kinematic"), "0");
+        assert_eq!(view.actor_rotation, floats(line, ["qx", "qy", "qz", "qw"]));
+        assert_eq!(
+            view.position,
+            floats(line, ["body_px", "body_py", "body_pz"])
+        );
+        let raw = floats(line, ["body_qx", "body_qy", "body_qz", "body_qw"]);
+        let length = raw.iter().map(|v| v * v).sum::<f32>().sqrt();
+        assert_eq!(view.rotation, raw.map(|v| v / length));
+    }
+    let rider = worker.placed_views().unwrap()[1];
+    let line = snapshot("box", "halvedStep");
+    assert_eq!(rider.awake, field(line, "awake") == "1");
+    assert_eq!(rider.position, floats(line, ["px", "py", "pz"]));
+    for (value, expected) in rider
+        .velocity
+        .into_iter()
+        .zip(floats(line, ["vx", "vy", "vz"]))
+    {
+        assert!((value - expected).abs() < 1.0e-6);
+    }
+}
+
+#[test]
+fn a_zero_substep_heartbeat_preserves_the_actor_rotation() {
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n").unwrap();
+    let worker = Physics::start(&config, 1. / 11.).unwrap();
+    worker.create_placed(placed(true, 27., [0.5; 3])).unwrap();
+    let (s, c) = 0.05f32.sin_cos();
+    worker
+        .edit_body(0, BodyEdit::Rotation([0., 0., 2. * s, 2. * c]))
+        .unwrap();
+    for (dt, count) in [(0.00001, 0), (1. / 45., 1)] {
+        assert_eq!(worker.heartbeat(dt).unwrap().count, count);
+        let line = TRACE
+            .lines()
+            .find(|l| l.starts_with(&format!("dynamic steps {count} ")))
+            .unwrap();
+        let view = worker.placed_views().unwrap()[0];
+        assert_eq!(view.pending, field(line, "pending") == "1");
+        assert_eq!(
+            [view.actor_rotation[2], view.actor_rotation[3]],
+            floats(line, ["qz", "qw"])
+        );
+    }
 }
 
 #[test]

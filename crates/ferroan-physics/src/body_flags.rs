@@ -591,8 +591,7 @@ impl StepOwner {
     /// `step_seconds` and the configured collision-step count.
     pub fn simulate(&mut self, steps: i32, step_seconds: f32) {
         self.drain_activation();
-        if steps <= 0 {
-            self.read_poses();
+        if steps <= 0 || !step_seconds.is_finite() || step_seconds <= 0.0 {
             return;
         }
         self.step_supports(step_seconds * steps as f32);
@@ -609,7 +608,7 @@ impl StepOwner {
                 self.collect_reports(&reports, &mut pairs);
             }
         }
-        self.read_poses();
+        self.read_poses(true);
         self.apply_pair_scores(&pairs);
     }
 
@@ -636,12 +635,12 @@ impl StepOwner {
     /// Drain pending activation and read the pose before a target heartbeat.
     pub fn begin_target_step(&mut self) {
         self.drain_activation();
-        self.read_poses();
+        self.read_poses(false);
     }
 
     /// Read the pose back from the backend.
     pub fn refresh_poses(&mut self) {
-        self.read_poses();
+        self.read_poses(false);
     }
 
     /// One solver slice of `dt` seconds, then the pose.
@@ -649,7 +648,7 @@ impl StepOwner {
         if let Some(world) = self.world.as_mut() {
             let _ = world.step(dt, 1);
         }
-        self.read_poses();
+        self.read_poses(true);
     }
 
     /// The gravity factor stored on this body.
@@ -1225,7 +1224,7 @@ impl StepOwner {
         }
     }
 
-    fn read_poses(&mut self) {
+    fn read_poses(&mut self, after_step: bool) {
         let poses: Vec<crate::native::BodyPose> = {
             let Some(world) = self.world.as_ref() else {
                 return;
@@ -1234,12 +1233,17 @@ impl StepOwner {
         };
         for (body, pose) in self.bodies.iter_mut().zip(poses) {
             body.position = pose.position;
-            body.rotation = pose.rotation;
             // Pin9 drains active dynamic bodies and their final sleep update.
             // A kinematic support keeps the orientation supplied by its actor.
-            if body.created.motion == BodyMotion::Dynamic && (pose.active || body.awake) {
+            // A translation-only step leaves even a non-unit prim rotation intact.
+            if after_step
+                && body.created.motion == BodyMotion::Dynamic
+                && (pose.active || body.awake)
+                && body.rotation != pose.rotation
+            {
                 body.actor_rotation = pose.rotation;
             }
+            body.rotation = pose.rotation;
             // A static body has no motion properties. Pin9 keeps the actor's
             // last drained velocity across that recreate (`JoltPrim.Velocity`
             // and `JoltPrim.RotationalVelocity`).
@@ -1339,7 +1343,7 @@ impl StepOwner {
                 });
             }
             self.note_reports(pairs);
-            self.refresh_poses();
+            self.read_poses(true);
         } else {
             for _ in 0..slices {
                 self.integrate_slice(slice);

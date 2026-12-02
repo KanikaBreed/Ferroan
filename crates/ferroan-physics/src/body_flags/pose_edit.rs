@@ -5,10 +5,30 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // Ported from Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs,
-// JoltPrim.Kinematic.cs, JoltScene.cs and NonFiniteGuard.cs, KanikaBreed/OpenSim-Tranquillity
+// JoltPrim.Kinematic.cs, JoltPrim.AngularTarget.cs, JoltScene.cs and NonFiniteGuard.cs, KanikaBreed/OpenSim-Tranquillity
 // at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
-// SPDX-License-Identifier: MPL-2.0
+//
+// Kinematic angular motion follows Jolt/Math/Quat.inl and Jolt/Physics/Body/Body.cpp
+// at Jolt Physics e77f175595e64cb44218cc9d9d56fc365ad0e36a.
+// Copyright 2021 Jorrit Rouwe
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy of this
+// software and associated documentation files (the "Software"), to deal in the Software
+// without restriction, including without limitation the rights to use, copy, modify, merge,
+// publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons
+// to whom the Software is furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all copies or
+// substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR
+// PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+// FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+// SPDX-License-Identifier: MPL-2.0 AND MIT
 
 use super::{BodyLayer, Live, ResizeReply, StepOwner};
 
@@ -26,6 +46,43 @@ pub(super) struct SupportMove {
 
 fn dot(a: [f32; 4], b: [f32; 4]) -> f32 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+// Pin9 AngleBetween compares the supplied components before deciding whether
+// the jump exceeds a quarter turn (JoltPrim.AngularTarget.cs 251–255).
+fn jump_angle(a: [f32; 4], b: [f32; 4]) -> bool {
+    2.0 * dot(a, b).abs().min(1.0).acos() > std::f32::consts::FRAC_PI_2
+}
+
+// MoveKinematic derives spin from target * conjugate(current). Preserve the
+// parts of that delta used by Jolt 5.6 Quat::GetAngularVelocity, then give the
+// solver a unit target. Wide intermediates also cover finite, very large edits.
+fn kinematic_rotation(current: [f32; 4], target: [f32; 4]) -> [f32; 4] {
+    if (dot(target, target) - 1.0).abs() <= 1.0e-6 {
+        return target;
+    }
+    let [x, y, z, w] = target.map(f64::from);
+    let [a, b, c, d] = current.map(f64::from);
+    let scalar = x * a + y * b + z * c + w * d;
+    let axis = [
+        d * x - w * a - y * c + z * b,
+        d * y - w * b - z * a + x * c,
+        d * z - w * c - x * b + y * a,
+    ]
+    .map(|v| v * scalar.signum());
+    let length_sq = axis.iter().map(|v| v * v).sum::<f64>();
+    let (xyz, w) = if length_sq < 4.0e-4 {
+        // Jolt uses twice the imaginary vector for very small rotations.
+        (axis, (1.0 - length_sq).sqrt())
+    } else {
+        let w = scalar.abs().min(1.0);
+        let scale = ((1.0 - w * w) / length_sq).sqrt();
+        (axis.map(|v| v * scale), w)
+    };
+    crate::physical_limits::quaternion_mul(
+        [xyz[0] as f32, xyz[1] as f32, xyz[2] as f32, w as f32],
+        current,
+    )
 }
 
 fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
@@ -125,7 +182,7 @@ impl StepOwner {
             && body.created.layer == BodyLayer::Static
             && !body.flags.kinematic
             && distance <= 4.0
-            && dot(rotation, body.rotation).abs() >= std::f32::consts::FRAC_1_SQRT_2
+            && !jump_angle(old.actor_rotation, actor_rotation)
             && !world
                 .overlap_support(body.position, body.half, body.rotation, body.id, true, 16)
                 .is_empty();
@@ -220,7 +277,7 @@ impl StepOwner {
             let segment_complete = pose.duration > 0.0 && pose.elapsed >= pose.duration;
             let fast_complete = pose.duration == 0.0 && pose.elapsed >= 2.0 * seconds;
             let jump = pose.elapsed == 0.0
-                && (dot(body.rotation, pose.rotation).abs() < std::f32::consts::FRAC_1_SQRT_2
+                && (jump_angle(body.rotation, body.actor_rotation)
                     || body
                         .position
                         .iter()
@@ -244,7 +301,7 @@ impl StepOwner {
                 let t = (pose.elapsed / pose.duration).min(1.0);
                 (
                     std::array::from_fn(|i| pose.from[i] * (1.0 - t) + pose.target[i] * t),
-                    slerp(pose.from_rotation, pose.rotation, t),
+                    slerp(pose.from_rotation, body.actor_rotation, t),
                 )
             } else {
                 pose.elapsed += seconds;
@@ -252,10 +309,15 @@ impl StepOwner {
                     std::array::from_fn(|i| {
                         body.position[i] + ((pose.target[i] - body.position[i]) / seconds) * seconds
                     }),
-                    pose.rotation,
+                    body.actor_rotation,
                 )
             };
-            world.move_kinematic(body.id, position, rotation, seconds);
+            world.move_kinematic(
+                body.id,
+                position,
+                kinematic_rotation(body.rotation, rotation),
+                seconds,
+            );
             self.bodies[index].support = Some(pose);
         }
     }
