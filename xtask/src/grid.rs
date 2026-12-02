@@ -2444,8 +2444,19 @@ fn griduser_snapshot(
     Ok(Some(line))
 }
 
+/// `LastPosition` is the sixth selected column.
+const LAST_POSITION_FIELD: usize = 5;
+/// Pin9 `ScenePresence.POSITION_SMALLTOLERANCE` (`ScenePresence.cs` 4060 at
+/// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`). `Vector3.ApproxZero` uses `<=`.
+/// Once velocity is low, a move this small is not sent (4122–4126), and
+/// `ActivityDetector` still stores `AbsolutePosition` on MakeRoot (72–91) and
+/// at logout (100–119). The hop wait cannot see that remainder.
+const HOP_LAST_Z_TOLERANCE: f32 = 0.05;
+
 /// Both hop observations, after clock folding. The estate owner has to be the
-/// `UserID` column of a row. A different position, region or user fails the run.
+/// `UserID` column of a row. Every column is exact, except `LastPosition` Z,
+/// which may differ by at most [`HOP_LAST_Z_TOLERANCE`]. A different region,
+/// user, X, Y or a larger Z gap fails the run.
 fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Result<(), String> {
     if !observation_has_principal(csharp, user) {
         return Err(format!("C# hop griduser row is missing {user}"));
@@ -2453,12 +2464,92 @@ fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Res
     if !observation_has_principal(ferroan, user) {
         return Err(format!("Ferroan hop griduser row is missing {user}"));
     }
-    if csharp != ferroan {
+    if !griduser_observations_match(csharp, ferroan) {
         return Err(format!(
             "hop griduser rows differ\ncsharp:\n{csharp}\nferroan:\n{ferroan}"
         ));
     }
     Ok(())
+}
+
+fn griduser_observations_match(csharp: &str, ferroan: &str) -> bool {
+    let csharp_rows: Vec<&str> = csharp.split(" ;; ").collect();
+    let ferroan_rows: Vec<&str> = ferroan.split(" ;; ").collect();
+    if csharp_rows.len() != ferroan_rows.len() {
+        return false;
+    }
+    csharp_rows
+        .iter()
+        .zip(ferroan_rows.iter())
+        .all(|(csharp, ferroan)| griduser_row_matches(csharp, ferroan))
+}
+
+fn griduser_row_matches(csharp: &str, ferroan: &str) -> bool {
+    if csharp == ferroan {
+        return true;
+    }
+    let csharp_fields: Vec<&str> = csharp.split('|').collect();
+    let ferroan_fields: Vec<&str> = ferroan.split('|').collect();
+    if csharp_fields.len() != ferroan_fields.len() || csharp_fields.len() <= LAST_POSITION_FIELD {
+        return false;
+    }
+    csharp_fields
+        .iter()
+        .zip(ferroan_fields.iter())
+        .enumerate()
+        .all(|(index, (csharp, ferroan))| {
+            if index == LAST_POSITION_FIELD {
+                last_position_z_within(csharp, ferroan)
+            } else {
+                csharp == ferroan
+            }
+        })
+}
+
+/// The characters around Z stay exact. Only the Z token is numeric, and only
+/// within [`HOP_LAST_Z_TOLERANCE`]. An unparsable position does not match a
+/// different string.
+fn last_position_z_within(csharp: &str, ferroan: &str) -> bool {
+    if csharp == ferroan {
+        return true;
+    }
+    let Some((csharp_prefix, csharp_z, csharp_suffix)) = position_z_parts(csharp) else {
+        return false;
+    };
+    let Some((ferroan_prefix, ferroan_z, ferroan_suffix)) = position_z_parts(ferroan) else {
+        return false;
+    };
+    if csharp_prefix != ferroan_prefix || csharp_suffix != ferroan_suffix {
+        return false;
+    }
+    let Ok(csharp_z) = csharp_z.parse::<f32>() else {
+        return false;
+    };
+    let Ok(ferroan_z) = ferroan_z.parse::<f32>() else {
+        return false;
+    };
+    csharp_z.is_finite()
+        && ferroan_z.is_finite()
+        && (csharp_z - ferroan_z).abs() <= HOP_LAST_Z_TOLERANCE
+}
+
+/// `<x, y, z>` split so X, Y, the spacing and the closing `>` stay in the
+/// prefix and suffix. The middle is the Z token with its own surrounding
+/// spaces removed.
+fn position_z_parts(text: &str) -> Option<(&str, &str, &str)> {
+    if !text.starts_with('<') || !text.ends_with('>') {
+        return None;
+    }
+    let inner = &text[1..text.len() - 1];
+    let comma = inner.rfind(',')?;
+    let after = &inner[comma + 1..];
+    let z = after.trim();
+    if z.is_empty() {
+        return None;
+    }
+    let z_at = after.find(z)?;
+    let z_start = 1 + comma + 1 + z_at;
+    Some((&text[..z_start], z, &text[z_start + z.len()..]))
 }
 
 /// The stored principal is the first column. A prefix, or the same id in a
@@ -3489,6 +3580,32 @@ mod tests {
             "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|{user}|<0,0,0>|<0,0,0>|{user}|<128, 128, 26>|<1, 0, 0>|False|clock|clock"
         );
         assert!(compare_griduser_observations(&other_column, &other_column, user).is_err());
+        let settled = row.replace("<128, 128, 26.031271>", "<128, 128, 26.032368>");
+        assert!(
+            compare_griduser_observations(&row, &settled, user).is_ok(),
+            "a 1 mm landing gap stays inside POSITION_SMALLTOLERANCE"
+        );
+        let within = row.replace("<128, 128, 26.031271>", "<128, 128, 26.07>");
+        assert!(
+            compare_griduser_observations(&row, &within, user).is_ok(),
+            "a gap under POSITION_SMALLTOLERANCE still matches"
+        );
+        let over = row.replace("<128, 128, 26.031271>", "<128, 128, 26.09>");
+        let error = compare_griduser_observations(&row, &over, user).expect_err("over");
+        assert!(error.contains("differ"), "{error}");
+        let shifted = row.replace("<128, 128, 26.031271>", "<129, 128, 26.032368>");
+        assert!(compare_griduser_observations(&row, &shifted, user).is_err());
+        let spaced = row.replace("<128, 128, 26.031271>", "<128,128, 26.032368>");
+        assert!(compare_griduser_observations(&row, &spaced, user).is_err());
+        let home = row.replace("|<0,0,0>|", "|<0, 0, 0.01>|");
+        assert!(compare_griduser_observations(&row, &home, user).is_err());
+        let look = row.replace("|<1, 0, 0>|", "|<1, 0, 0.01>|");
+        assert!(compare_griduser_observations(&row, &look, user).is_err());
+        let offline = row.replace("|False|", "|True|");
+        assert!(compare_griduser_observations(&row, &offline, user).is_err());
+        let extra = format!("{row} ;; {row}");
+        assert!(compare_griduser_observations(&row, &extra, user).is_err());
+        assert_eq!(HOP_LAST_Z_TOLERANCE.to_bits(), 0.05f32.to_bits());
         let dir = std::env::temp_dir().join(format!("ferroan-q26f-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("observation.txt");
