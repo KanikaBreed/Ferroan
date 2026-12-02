@@ -862,11 +862,12 @@ impl TerrainFrame {
             || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
-        // Disabled until `set_interest`. The region passes the parsed ini
-        // there, so this constructor does not read the keys again.
+        // Culling stays off until `set_interest`. The cache flag is the same
+        // value admission already used, so a disabled region cache sends full
+        // updates before the region replaces both settings.
         let interest = crate::culling::settings(
             false,
-            true,
+            viewer_objects_cache,
             crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
