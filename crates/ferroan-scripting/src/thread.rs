@@ -1079,10 +1079,7 @@ mod tests {
         let quanta = thread.run_quanta(b"return 1", 0.001, 0.005);
         let began = thread.begin_script(1, b"return 1", 0.001, 0.005);
         COUNT_SOURCE.with(|flag| flag.set(false));
-        assert_eq!(
-            SOURCE_COPIES.load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
+        assert_eq!(SOURCE_COPIES.load(std::sync::atomic::Ordering::Relaxed), 0);
         let _ = release_tx.send(());
         let accepted = thread.eval(b"return 7");
         assert!(matches!(script, Err(ExecError::Backlog)));
