@@ -82,109 +82,125 @@ pub fn select_cook(
     size: [f32; 3],
     asset: &[u8],
 ) -> CookChoice {
+    let mut backend = Ids::default();
+    let mut choice = select_cook_with_backend(
+        &mut backend,
+        body_physical,
+        shape,
+        sculpt,
+        honour,
+        size,
+        asset,
+    );
+    choice.calls = backend.calls;
+    choice
+}
+
+/// Shape creation and reference release for one cook. A refused operation returns no handle.
+pub trait CookBackend {
+    fn box_shape(&mut self, half: [f32; 3]) -> u32;
+    fn convex(&mut self, points: &[[f32; 3]]) -> Option<u32>;
+    fn mesh(&mut self, points: &[[f32; 3]], indices: &[i32]) -> Option<u32>;
+    fn compound(&mut self, children: &[u32]) -> Option<u32>;
+    fn release(&mut self, shape: u32);
+}
+
+/// Apply the selector to a backend whose shape cooks can fail.
+pub fn select_cook_with_backend(
+    backend: &mut impl CookBackend,
+    body_physical: bool,
+    shape: &str,
+    sculpt: &str,
+    honour: bool,
+    size: [f32; 3],
+    asset: &[u8],
+) -> CookChoice {
     let sculpt_mesh = sculpt == "Mesh";
     let as_hull = cook_as_hull(body_physical, shape, sculpt_mesh, honour);
     let hull_list = use_hull_list(body_physical, shape);
-    if sculpt_mesh && !body_physical && under_small_side(size) {
-        return box_choice(as_hull, hull_list, "box(small mesh)", size);
-    }
-    if !sculpt_mesh {
-        return box_choice(as_hull, hull_list, "bbox(fallback)", size);
-    }
-    let Some(decoded) = decode_mesh_asset(asset, size) else {
-        return box_choice(as_hull, hull_list, "bbox(fallback)", size);
-    };
-    if hull_list
-        && as_hull
-        && let Some(choice) = hull_list_choice(as_hull, hull_list, &decoded, size)
-    {
-        return choice;
-    }
-    let (points, indices) = unique_points(&decoded.triangles);
-    // `CookMeshShapeCore` refuses a vertex list under four points.
-    if points.len() < 4 || indices.len() < 3 || indices.len() % 3 != 0 {
-        return box_choice(as_hull, hull_list, "bbox(fallback)", size);
-    }
-    let mut ids = Ids::default();
-    if as_hull {
-        let id = ids.convex(&points);
-        CookChoice {
-            cook_as_hull: as_hull,
-            use_hull_list: hull_list,
-            kind: "hull(mesher)".to_owned(),
-            hull_count: 1,
-            shape_id: id,
-            calls: ids.calls,
-        }
-    } else {
-        let id = ids.mesh(&points, &indices);
-        CookChoice {
-            cook_as_hull: as_hull,
-            use_hull_list: hull_list,
-            kind: "mesh(mesher)".to_owned(),
-            hull_count: 1,
-            shape_id: id,
-            calls: ids.calls,
-        }
-    }
-}
-
-fn under_small_side(size: [f32; 3]) -> bool {
-    size[0] < SMALL_MESH_SIDE && size[1] < SMALL_MESH_SIDE && size[2] < SMALL_MESH_SIDE
-}
-
-fn box_choice(as_hull: bool, hull_list: bool, kind: &str, size: [f32; 3]) -> CookChoice {
-    let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
-    let mut ids = Ids::default();
-    let id = ids.box_(half);
-    CookChoice {
+    let small = sculpt_mesh && !body_physical && size.iter().all(|v| *v < SMALL_MESH_SIDE);
+    let mut choice = CookChoice {
         cook_as_hull: as_hull,
         use_hull_list: hull_list,
-        kind: kind.to_owned(),
+        kind: if small {
+            "box(small mesh)"
+        } else {
+            "bbox(fallback)"
+        }
+        .to_owned(),
         hull_count: 1,
-        shape_id: id,
-        calls: ids.calls,
+        shape_id: 0,
+        calls: Vec::new(),
+    };
+    if sculpt_mesh
+        && !small
+        && let Some(decoded) = decode_mesh_asset(asset, size)
+    {
+        let (points, indices) = unique_points(&decoded.triangles);
+        if points.len() >= 4 && indices.len() >= 3 && indices.len().is_multiple_of(3) {
+            if hull_list
+                && as_hull
+                && let Some((id, count)) = hull_list_choice(backend, &decoded, size)
+            {
+                choice.kind = format!("hulls(asset x{count})");
+                choice.hull_count = count;
+                choice.shape_id = id;
+                return choice;
+            }
+            let (id, kind) = if as_hull {
+                (backend.convex(&points), "hull(mesher)")
+            } else {
+                (backend.mesh(&points, &indices), "mesh(mesher)")
+            };
+            if let Some(id) = id {
+                choice.kind = kind.to_owned();
+                choice.shape_id = id;
+                return choice;
+            }
+        }
     }
+    choice.shape_id = backend.box_shape(size.map(|v| v * 0.5));
+    choice
 }
 
 fn hull_list_choice(
-    as_hull: bool,
-    hull_list: bool,
+    backend: &mut impl CookBackend,
     decoded: &DecodedMesh,
     size: [f32; 3],
-) -> Option<CookChoice> {
+) -> Option<(u32, u32)> {
     let hulls = decoded.hulls.as_ref()?;
-    let usable: Vec<Vec<[f32; 3]>> = hulls
-        .iter()
-        .filter(|hull| hull.len() >= 4)
-        .map(|hull| hull.iter().map(|point| scale(*point, size)).collect())
-        .collect();
-    if usable.is_empty() {
+    let extent = hulls
+        .len()
+        .max(hulls.iter().map(Vec::len).max().unwrap_or(0));
+    if extent > 256 {
+        ferroan_diag::refuse(
+            ferroan_diag::PHYSICS_ASSET_HULL_LIMIT,
+            ferroan_diag::Kind::Hard,
+            256,
+            extent as u64,
+            "physics.mesh",
+        );
         return None;
     }
-    let mut ids = Ids::default();
-    let mut children = Vec::new();
-    for hull in &usable {
-        children.push(ids.convex(hull));
-    }
-    let shape_id = if children.len() == 1 {
-        children[0]
-    } else {
-        let compound = ids.compound(&children);
-        for child in &children {
-            ids.release(*child);
+    let mut children = Vec::with_capacity(hulls.len());
+    for hull in hulls.iter().filter(|h| h.len() >= 4) {
+        let scaled: Vec<_> = hull.iter().map(|p| scale(*p, size)).collect();
+        if let Some(id) = backend.convex(&scaled) {
+            children.push(id);
         }
-        compound
-    };
-    let count = u32::try_from(children.len()).unwrap_or(u32::MAX);
-    Some(CookChoice {
-        cook_as_hull: as_hull,
-        use_hull_list: hull_list,
-        kind: format!("hulls(asset x{count})"),
-        hull_count: count,
-        shape_id,
-        calls: ids.calls,
-    })
+    }
+    match children.as_slice() {
+        [] => None,
+        [id] => Some((*id, 1)),
+        _ => {
+            let shape = backend.compound(&children);
+            let count = children.len() as u32;
+            for id in children {
+                backend.release(id);
+            }
+            shape.map(|id| (id, count))
+        }
+    }
 }
 
 fn scale(point: [f32; 3], size: [f32; 3]) -> [f32; 3] {
@@ -194,34 +210,27 @@ fn scale(point: [f32; 3], size: [f32; 3]) -> [f32; 3] {
 fn unique_points(triangles: &[[[f32; 3]; 3]]) -> (Vec<[f32; 3]>, Vec<i32>) {
     let mut points = Vec::new();
     let mut indices = Vec::new();
-    for triangle in triangles {
-        for corner in triangle {
-            let index = points
-                .iter()
-                .position(|kept: &[f32; 3]| same_bits(*kept, *corner));
-            let index = match index {
-                Some(found) => found,
-                None => {
-                    points.push(*corner);
-                    points.len() - 1
-                }
-            };
-            indices.push(i32::try_from(index).unwrap_or(i32::MAX));
-        }
+    let mut seen = std::collections::HashMap::new();
+    for corner in triangles.iter().flatten() {
+        let index = seen.entry(corner.map(f32::to_bits)).or_insert_with(|| {
+            // The mesh decoder admits at most 65,536 vertices.
+            let index = points.len() as i32;
+            points.push(*corner);
+            index
+        });
+        indices.push(*index);
     }
     (points, indices)
-}
-
-fn same_bits(left: [f32; 3], right: [f32; 3]) -> bool {
-    left[0].to_bits() == right[0].to_bits()
-        && left[1].to_bits() == right[1].to_bits()
-        && left[2].to_bits() == right[2].to_bits()
 }
 
 #[derive(Default)]
 struct Ids {
     next: u32,
     calls: Vec<CookCall>,
+    #[cfg(test)]
+    refuse_convex: u32,
+    #[cfg(test)]
+    refuse_compound: bool,
 }
 
 impl Ids {
@@ -229,8 +238,10 @@ impl Ids {
         self.next = self.next.saturating_add(1);
         self.next
     }
+}
 
-    fn box_(&mut self, half: [f32; 3]) -> u32 {
+impl CookBackend for Ids {
+    fn box_shape(&mut self, half: [f32; 3]) -> u32 {
         let id = self.alloc();
         self.calls.push(CookCall {
             line: format!(
@@ -243,17 +254,25 @@ impl Ids {
         id
     }
 
-    fn convex(&mut self, points: &[[f32; 3]]) -> u32 {
+    fn convex(&mut self, points: &[[f32; 3]]) -> Option<u32> {
+        #[cfg(test)]
+        if self.refuse_convex > 0 {
+            self.refuse_convex -= 1;
+            self.calls.push(CookCall {
+                line: "refuse convex".to_owned(),
+            });
+            return None;
+        }
         let id = self.alloc();
         let mut line = format!("call convex {id}");
         for point in points {
             push_point(&mut line, *point);
         }
         self.calls.push(CookCall { line });
-        id
+        Some(id)
     }
 
-    fn mesh(&mut self, points: &[[f32; 3]], indices: &[i32]) -> u32 {
+    fn mesh(&mut self, points: &[[f32; 3]], indices: &[i32]) -> Option<u32> {
         let id = self.alloc();
         let mut line = format!("call mesh {id}");
         for point in points {
@@ -265,10 +284,17 @@ impl Ids {
             line.push_str(&index.to_string());
         }
         self.calls.push(CookCall { line });
-        id
+        Some(id)
     }
 
-    fn compound(&mut self, children: &[u32]) -> u32 {
+    fn compound(&mut self, children: &[u32]) -> Option<u32> {
+        #[cfg(test)]
+        if self.refuse_compound {
+            self.calls.push(CookCall {
+                line: "refuse compound".to_owned(),
+            });
+            return None;
+        }
         let id = self.alloc();
         let mut line = format!("call compound {id}");
         for child in children {
@@ -276,7 +302,7 @@ impl Ids {
             line.push_str(&child.to_string());
         }
         self.calls.push(CookCall { line });
-        id
+        Some(id)
     }
 
     fn release(&mut self, id: u32) {
@@ -360,7 +386,15 @@ mod tests {
             let asset_bytes = hex_bytes(fields.get("asset").expect("asset"));
             let body_physical = fields.get("body_physical").expect("body") == "true";
             let honour = fields.get("honour").expect("honour") == "true";
-            let choice = select_cook(
+            let mut backend = Ids {
+                refuse_convex: fields
+                    .get("refuse_convex")
+                    .map_or(0, |v| v.parse().unwrap()),
+                refuse_compound: fields.get("refuse_compound").is_some(),
+                ..Ids::default()
+            };
+            let choice = select_cook_with_backend(
+                &mut backend,
                 body_physical,
                 fields.get("shape").expect("shape"),
                 fields.get("sculpt").expect("sculpt"),
@@ -402,7 +436,11 @@ mod tests {
                 "{name}"
             );
             let recorded: Vec<&str> = fields.calls.clone();
-            let got: Vec<&str> = choice.calls.iter().map(|call| call.line.as_str()).collect();
+            let got: Vec<&str> = backend
+                .calls
+                .iter()
+                .map(|call| call.line.as_str())
+                .collect();
             assert_eq!(got, recorded, "{name}");
         }
         assert!(saw_cells);
@@ -445,9 +483,8 @@ mod tests {
         let mut map = Vec::new();
         let mut calls = Vec::new();
         for line in lines {
-            if let Some(rest) = line.strip_prefix("call ") {
+            if line.starts_with("call ") || line.starts_with("refuse ") {
                 calls.push(line);
-                let _ = rest;
             } else if let Some((key, value)) = line.split_once(' ') {
                 map.push((key, value));
             } else if !line.is_empty() {
