@@ -35,7 +35,7 @@ use crate::repo_root;
 
 #[cfg(any(target_os = "linux", test))]
 const USER: &str = "11111111-1111-4111-8111-111111111111";
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const OTHER: &str = "22222222-2222-4222-8222-222222222222";
 
 pub fn compare() -> ExitCode {
@@ -191,7 +191,7 @@ pub(crate) fn stored_visual_params() -> Vec<u8> {
     params
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) fn stored_visual_param_text() -> String {
     let mut text = String::new();
     for byte in stored_visual_params() {
