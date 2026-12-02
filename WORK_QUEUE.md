@@ -171,7 +171,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q49 | P2.3b1: the animation state machine | DONE (this PR) |
 | Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (this PR) |
 | Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | READY after Q50 |
-| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | READY after Q50 |
+| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (this PR) |
 | Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | READY after Q379, Q69, Q211, Q212 and Q80b |
 | Q51 | P2.3c1: wearables, then the cached-texture query, and the two-stage `UploadBakedTexture` beside wearables (D38). The three parts stay on this id | READY after Q18a |
 | Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | READY after Q51 and Q48 |
