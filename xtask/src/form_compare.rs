@@ -46,9 +46,9 @@ const PREFS_USER_2: &str = "22222222-2222-4222-8222-222222222222";
 const SESSION: &str = "00000000-0000-4000-8000-000000000002";
 #[cfg(any(target_os = "linux", test))]
 const PRESENCE_USER: &str = "00000000-0000-4000-8000-000000000001";
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const PRESENCE_REGION: &str = "00000000-0000-4000-8000-000000000004";
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const PRESENCE_REGION_2: &str = "00000000-0000-4000-8000-000000000009";
 #[cfg(any(target_os = "linux", test))]
 const SECURE: &str = "00000000-0000-4000-8000-000000000005";
@@ -235,7 +235,7 @@ fn presence_null_forms() -> Vec<String> {
     ]
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn fold_none(body: &str) -> String {
     body.to_string()
 }
