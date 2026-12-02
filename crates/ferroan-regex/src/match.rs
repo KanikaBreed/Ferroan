@@ -21,10 +21,12 @@
 //! The backtrack stack and the list of nodes still to match live on the heap.
 //! A choice stores one continuation index and the length of the capture undo
 //! log, so arming a choice does not copy the pending nodes or the captures.
-//! A long subject or a wide pattern does not grow the native stack. Lookbehind
-//! runs right to left from the current position. Capture slots are one per
-//! declared group, in `group_numbers` order, so a sparse number does not size
-//! the vector. A group number maps to its slot once per search.
+//! A frame is reused once the active continuation, every saved choice and
+//! every saved assertion head leaves it unreachable. A long subject or a wide
+//! pattern does not grow the native stack. Lookbehind runs right to left from
+//! the current position. Capture slots are one per declared group, in
+//! `group_numbers` order, so a sparse number does not size the vector. A group
+//! number maps to its slot once per search.
 
 use std::collections::HashMap;
 
@@ -314,9 +316,18 @@ enum ChoiceKind<'n> {
 const NO_FRAME: usize = usize::MAX;
 
 /// One queued node. `parent` is the frame under it, so a choice keeps an index.
+///
+/// `roots` counts choices and assertion heads saved at this index. `live_children`
+/// counts frames that still name this one as `parent` and have not been reused.
+/// A frame is reused when it has left the active continuation and both counts
+/// are zero.
 struct Frame<'n> {
     todo: Todo<'n>,
     parent: usize,
+    on_stack: bool,
+    roots: u32,
+    live_children: u32,
+    vacant: bool,
 }
 
 /// A capture write. Undoing a choice restores `previous`.
@@ -339,7 +350,14 @@ struct Vm<'n, 'r, 'a> {
     run: &'r mut Run<'a>,
     pos: usize,
     frames: Vec<Frame<'n>>,
+    /// Indices whose storage can be reused.
+    free: Vec<usize>,
+    /// Frames handed out during this attempt, including reused slots.
+    #[cfg(test)]
+    pushed: usize,
     head: usize,
+    /// Assertion heads saved by `first_match`, oldest first.
+    pins: Vec<usize>,
     log: Vec<Crawl>,
     bt: Vec<Choice<'n>>,
 }
@@ -349,12 +367,19 @@ fn drive(run: &mut Run<'_>, root: &Node, from: usize) -> Result<Option<Hit>, Mat
         run,
         pos: from,
         frames: Vec::new(),
+        free: Vec::new(),
+        #[cfg(test)]
+        pushed: 0,
         head: NO_FRAME,
+        pins: Vec::new(),
         log: Vec::new(),
         bt: Vec::new(),
     };
     vm.push_todo(Todo::Node(root));
-    if !vm.loop_todos()? {
+    let matched = vm.loop_todos();
+    #[cfg(test)]
+    record_frames(vm.live_frames(), vm.pushed);
+    if !matched? {
         return Ok(None);
     }
     let end = vm.pos;
@@ -403,6 +428,10 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         };
         self.pos = choice.pos;
         self.run.rtl = choice.rtl;
+        // The saved continuation is active again, so its frames stay allocated
+        // when this choice releases them.
+        self.mark_stack(choice.head);
+        self.release_root(choice.head);
         self.head = choice.head;
         self.undo_log(choice.log_len);
         self.apply(choice.kind);
@@ -410,22 +439,137 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     }
 
     fn push_todo(&mut self, todo: Todo<'n>) {
-        let index = self.frames.len();
-        self.frames.push(Frame {
-            todo,
-            parent: self.head,
-        });
+        #[cfg(test)]
+        {
+            self.pushed = self.pushed.saturating_add(1);
+        }
+        let parent = self.head;
+        let Some(index) = self.free.pop() else {
+            self.frames.push(Frame {
+                todo,
+                parent,
+                on_stack: true,
+                roots: 0,
+                live_children: 0,
+                vacant: false,
+            });
+            let index = self.frames.len().saturating_sub(1);
+            self.attach(parent);
+            self.head = index;
+            return;
+        };
+        if let Some(frame) = self.frames.get_mut(index) {
+            *frame = Frame {
+                todo,
+                parent,
+                on_stack: true,
+                roots: 0,
+                live_children: 0,
+                vacant: false,
+            };
+        }
+        self.attach(parent);
         self.head = index;
+    }
+
+    fn attach(&mut self, parent: usize) {
+        if parent == NO_FRAME {
+            return;
+        }
+        if let Some(frame) = self.frames.get_mut(parent) {
+            frame.live_children = frame.live_children.saturating_add(1);
+        }
     }
 
     fn pop_todo(&mut self) -> Option<Todo<'n>> {
         if self.head == NO_FRAME {
             return None;
         }
-        let frame = self.frames.get(self.head)?;
-        let todo = frame.todo;
-        self.head = frame.parent;
+        let index = self.head;
+        let todo = self.frames.get(index)?.todo;
+        let parent = self.frames.get(index)?.parent;
+        self.head = parent;
+        if let Some(frame) = self.frames.get_mut(index) {
+            frame.on_stack = false;
+        }
+        self.try_free(index);
         Some(todo)
+    }
+
+    fn mark_stack(&mut self, mut index: usize) {
+        while index != NO_FRAME {
+            let Some(frame) = self.frames.get_mut(index) else {
+                return;
+            };
+            frame.on_stack = true;
+            index = frame.parent;
+        }
+    }
+
+    /// Drop one choice or assertion pin that saved `head`.
+    fn release_root(&mut self, head: usize) {
+        if head == NO_FRAME {
+            return;
+        }
+        let Some(frame) = self.frames.get_mut(head) else {
+            return;
+        };
+        if frame.vacant || frame.roots == 0 {
+            return;
+        }
+        frame.roots -= 1;
+        self.try_free(head);
+    }
+
+    /// Reuse `index` and any ancestor the release just left unreachable.
+    ///
+    /// The walk is a loop so a deep continuation does not grow the native stack.
+    fn try_free(&mut self, mut index: usize) {
+        loop {
+            if index == NO_FRAME {
+                return;
+            }
+            let Some(frame) = self.frames.get(index) else {
+                return;
+            };
+            if frame.on_stack || frame.roots > 0 || frame.live_children > 0 || frame.vacant {
+                return;
+            }
+            let parent = frame.parent;
+            if let Some(frame) = self.frames.get_mut(index) {
+                frame.vacant = true;
+            }
+            self.free.push(index);
+            if parent == NO_FRAME {
+                return;
+            }
+            if let Some(frame) = self.frames.get_mut(parent) {
+                frame.live_children = frame.live_children.saturating_sub(1);
+            }
+            index = parent;
+        }
+    }
+
+    #[cfg(test)]
+    fn live_frames(&self) -> usize {
+        self.frames.len().saturating_sub(self.free.len())
+    }
+
+    fn pin_head(&mut self, head: usize) {
+        if head == NO_FRAME {
+            return;
+        }
+        if let Some(frame) = self.frames.get_mut(head) {
+            frame.roots = frame.roots.saturating_add(1);
+        }
+        self.pins.push(head);
+    }
+
+    fn unpin_head(&mut self) {
+        let Some(head) = self.pins.pop() else {
+            return;
+        };
+        self.release_root(head);
     }
 
     fn slot(&self, number: i32) -> Option<usize> {
@@ -460,6 +604,11 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     }
 
     fn push_choice(&mut self, kind: ChoiceKind<'n>) {
+        if self.head != NO_FRAME
+            && let Some(frame) = self.frames.get_mut(self.head)
+        {
+            frame.roots = frame.roots.saturating_add(1);
+        }
         self.bt.push(Choice {
             pos: self.pos,
             head: self.head,
@@ -706,6 +855,9 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     /// choice can still undo them.
     fn first_match(&mut self, child: &'n Node) -> Result<Option<usize>, MatchError> {
         let saved_head = self.head;
+        // The outer continuation stays reachable while the child runs with an
+        // empty head, and while the child's choices are discarded below.
+        self.pin_head(saved_head);
         // The child must not undo a choice that belongs to the caller.
         let saved_bt = std::mem::take(&mut self.bt);
         let saved_pos = self.pos;
@@ -715,8 +867,12 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         self.push_todo(Todo::Node(child));
         let found = self.loop_todos();
         let end = self.pos;
-        self.bt = saved_bt;
+        let child_bt = std::mem::replace(&mut self.bt, saved_bt);
         self.head = saved_head;
+        self.unpin_head();
+        for choice in child_bt {
+            self.release_root(choice.head);
+        }
         self.pos = saved_pos;
         self.run.rtl = saved_rtl;
         match found {
@@ -793,6 +949,37 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static LIVE_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PUSHED_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_frames(live: usize, pushed: usize) {
+    LIVE_FRAMES.set(live);
+    PUSHED_FRAMES.set(pushed);
+}
+
+/// One `Regex.Match` attempt, without `NextMatch`.
+#[cfg(test)]
+fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, bool), MatchError> {
+    let parsed = crate::parse(pattern).map_err(match_parse)?;
+    let units: Vec<u16> = subject.encode_utf16().collect();
+    let slots = slot_len(&parsed)?;
+    let mut run = Run {
+        input: &units,
+        numbers: parsed.group_numbers(),
+        caps: vec![None; slots],
+        slots: slot_map(parsed.group_numbers()),
+        origin: 0,
+        fault: None,
+        rtl: false,
+    };
+    let hit = run.search(parsed.tree(), 0)?;
+    Ok((LIVE_FRAMES.get(), PUSHED_FRAMES.get(), hit.is_some()))
+}
+
 fn same(have: &[u16], need: &[u16], fold: bool) -> bool {
     if fold {
         folded_eq(have, need)
@@ -818,4 +1005,53 @@ fn folded_eq(have: &[u16], need: &[u16]) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod retained {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::{captures, retention_of};
+
+    /// Fixed-length successes used to retain `2n + 3` frames after the
+    /// continuation and the choice list were both empty.
+    #[test]
+    fn a_fixed_length_match_reuses_every_frame() {
+        for length in [8_usize, 16, 32] {
+            let pattern = format!("a{{{length}}}");
+            let subject = "a".repeat(length);
+            let (live, pushed, hit) = retention_of(&pattern, &subject).expect("drive");
+            assert!(hit, "length {length} did not match");
+            assert_eq!(
+                live, 0,
+                "length {length} retained {live} after {pushed} pushes"
+            );
+            assert!(
+                pushed > length,
+                "length {length} pushed only {pushed} frames"
+            );
+            let found = captures(&pattern, &subject, 0).expect("match");
+            let whole = found.first().expect("group");
+            assert_eq!(whole.index, 0);
+            assert_eq!(whole.units.len(), length);
+        }
+    }
+
+    #[test]
+    fn a_lookbehind_keeps_its_capture_and_reuses_frames() {
+        let (live, _, hit) = retention_of("(?<=aaaa)b", "aaaab").expect("drive");
+        assert!(hit);
+        assert_eq!(live, 0);
+        let found = captures("(?<=aaaa)b", "aaaab", 0).expect("match");
+        let whole = found.first().expect("group");
+        assert_eq!(whole.units, vec![u16::from(b'b')]);
+    }
+
+    #[test]
+    fn an_alternation_that_backtracks_still_matches() {
+        let found = captures("(a|b){4}", "abba", 0).expect("match");
+        let whole = found.first().expect("group");
+        assert_eq!(whole.units.len(), 4);
+        assert_eq!(found.len(), 2);
+    }
 }
