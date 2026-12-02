@@ -413,6 +413,8 @@ pub(crate) struct GridServiceDatabases<'a> {
     pub(crate) asset: Option<&'a Path>,
     pub(crate) account: Option<&'a Path>,
     pub(crate) auth: Option<&'a Path>,
+    pub(crate) griduser: Option<&'a Path>,
+    pub(crate) agentprefs: Option<&'a Path>,
 }
 
 /// One `ferroan-robust` for the grid `--rust` services named here.
@@ -434,9 +436,19 @@ pub(crate) fn start_grid_services(
         asset: asset_database,
         account: account_database,
         auth: auth_database,
+        griduser: griduser_database,
+        agentprefs: agentprefs_database,
     } = databases;
-    if asset_database.is_none() && account_database.is_none() && auth_database.is_none() {
-        return Err("ferroan-robust needs an asset, account or auth database".to_string());
+    if asset_database.is_none()
+        && account_database.is_none()
+        && auth_database.is_none()
+        && griduser_database.is_none()
+        && agentprefs_database.is_none()
+    {
+        return Err(
+            "ferroan-robust needs an asset, account, auth, griduser or agentprefs database"
+                .to_string(),
+        );
     }
     let binary = if docker {
         PathBuf::new()
@@ -483,6 +495,34 @@ pub(crate) fn start_grid_services(
              StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
              ConnectionString = \"Data Source={db};Version=3;\"\n    \
              AllowSetPassword = true\n"
+        ));
+    }
+    if let Some(database) = griduser_database {
+        if asset_database.is_some() || account_database.is_some() || auth_database.is_some() {
+            ini.push('\n');
+        }
+        let db = database.display();
+        ini.push_str(&format!(
+            "[GridUserService]\n    \
+             LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:GridUserService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source={db};Version=3;\"\n"
+        ));
+    }
+    if let Some(database) = agentprefs_database {
+        if asset_database.is_some()
+            || account_database.is_some()
+            || auth_database.is_some()
+            || griduser_database.is_some()
+        {
+            ini.push('\n');
+        }
+        let db = database.display();
+        ini.push_str(&format!(
+            "[AgentPreferencesService]\n    \
+             LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:AgentPreferencesService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source={db};Version=3;\"\n"
         ));
     }
     if let Some(metrics) = metrics_port {
