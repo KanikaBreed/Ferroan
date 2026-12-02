@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:2374-2381
+scenario: avatars
+observe: KillObject on leave
+member: avatars
+fixture: fixtures/avatars/avatars.cap
+literal: KillObject on leave

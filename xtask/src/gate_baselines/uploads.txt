@@ -1,0 +1,13 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs:4529-4543
+pin9: Source/OpenSim.Region.ClientStack.LindenCaps/UploadBakedTextureModule.cs:113-148
+pin9: Source/OpenSim.Region.ClientStack.LindenCaps/UploadBakedTextureModule.cs:189-220
+pin9: Source/OpenSim.Region.CoreModules/Avatar/AvatarFactory/AvatarFactoryModule.cs:221-277
+scenario: uploads
+observe: the unbaked appearance, two upload replies, the cached local asset, and the baked texture entry after relog
+member: unbaked
+member: upload-replies
+member: cached-asset
+member: baked-relog
+fixture: fixtures/appearance/avatar-appearance.body
+sha256: 08dfdffb1101edb61995cb0350c6b667b8da2f26941cc14ac003a54c9c666782
+literal: unbaked AvatarAppearance

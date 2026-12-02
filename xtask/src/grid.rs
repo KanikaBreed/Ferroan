@@ -1637,6 +1637,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             "{}\n{comparison}\n{capture}\n{proxy_report}",
             report.lines
         ))
+    } else if crate::gate::ferroan_finish_without_observation(
+        compare,
+        ferroan,
+        report.child.is_some(),
+    ) {
+        Err(
+            "this Ferroan finish has no recorded observation; cargo xtask live gate checks the manifest"
+                .to_string(),
+        )
     } else if ferroan {
         let comparison = login_capture::compare(&root)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
