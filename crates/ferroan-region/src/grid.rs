@@ -311,6 +311,15 @@ pub async fn account_name(uri: &str, scope: Uuid, agent: Uuid) -> Option<(String
     Some((text("FirstName"), text("LastName")))
 }
 
+/// `UserAccountService.GetUserAccount` is not null. An empty service URI, the
+/// zero id, a failed call or a missing account is false. The reply body is
+/// not logged.
+pub async fn user_exists(uri: &str, scope: Uuid, agent: Uuid) -> bool {
+    get_account(uri, scope, agent, std::time::Duration::from_secs(30))
+        .await
+        .is_some()
+}
+
 /// The `result` map of `METHOD=getaccount`. The reply body is not logged.
 async fn get_account(
     uri: &str,

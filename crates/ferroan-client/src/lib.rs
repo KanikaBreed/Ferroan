@@ -61,4 +61,7 @@ pub use source_hop::{
     SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,
 };
 pub use teleport::{IS_FLYING, TeleportRegion, VIA_LOCATION};
-pub use throttle::{CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CircuitThrottle, SCENE_MAX_BPS};
+pub use throttle::{
+    CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CircuitThrottle, LEGACY_REGION_SIZE, SCENE_MAX_BPS,
+    ThrottleShare, child_throttle_factor,
+};

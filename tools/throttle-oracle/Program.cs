@@ -3,8 +3,11 @@
 
 using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Nini.Config;
+using OpenSim.Framework;
 using UUID = OpenMetaverse.UUID;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 using OpenSim.Region.ClientStack.LindenUDP;
@@ -47,28 +50,123 @@ static class Program
             return 1;
         }
 
-        var json = JsonSerializer.Serialize(Build(revision), Options()) + "\n";
-        var path = Path.Combine(fixtures, "rates.json");
+        var rates = JsonSerializer.Serialize(Build(revision), Options()) + "\n";
+        var child = ChildJson(revision);
+        var ratesPath = Path.Combine(fixtures, "rates.json");
+        var childPath = Path.Combine(fixtures, "child.json");
         if (writing)
         {
             Directory.CreateDirectory(fixtures);
-            File.WriteAllText(path, json);
-            Console.WriteLine($"throttle: wrote {path}");
+            File.WriteAllText(ratesPath, rates);
+            File.WriteAllText(childPath, child);
+            Console.WriteLine($"throttle: wrote {ratesPath}");
+            Console.WriteLine($"throttle: wrote {childPath}");
             return 0;
         }
-        if (!File.Exists(path))
+        if (!File.Exists(ratesPath) || !File.Exists(childPath))
         {
-            Console.Error.WriteLine($"throttle: missing {path}");
+            Console.Error.WriteLine("throttle: missing rates.json or child.json");
             return 1;
         }
-        var existing = File.ReadAllText(path);
-        if (existing != json)
+        if (File.ReadAllText(ratesPath) != rates)
         {
             Console.Error.WriteLine("throttle: fixture does not match the pinned buckets");
             return 1;
         }
+        if (File.ReadAllText(childPath) != child)
+        {
+            Console.Error.WriteLine("throttle: child fixture does not match the pinned scale");
+            return 1;
+        }
         Console.WriteLine("throttle: fixture matches");
         return 0;
+    }
+
+    /// <summary>
+    /// ScenePresence.UpdateChildAgent(AgentPosition) lines 5170–5185, then
+    /// LLUDPClient.SetThrottles. The divisor is Constants.RegionSize.
+    /// </summary>
+    static float ChildFactor(float x, float y, float sizeX, float sizeY)
+    {
+        if (x > sizeX)
+            x -= sizeX;
+        if (y > sizeY)
+            y -= sizeY;
+        x = x * x + y * y;
+        float factor = 1.0f - x * 0.3f / Constants.RegionSize / Constants.RegionSize;
+        if (factor < 0.2f)
+            factor = 0.2f;
+        return factor;
+    }
+
+    static string ChildJson(string revision)
+    {
+        var rates = new ThrottleRates(new IniConfigSource());
+        var viewer = ChannelBlob(new[] { 600f, 400f, 80f, 80f, 2050f, 2050f, 740f });
+        var fresh = OneClient(rates);
+        var packedDefaults = fresh.GetThrottlesPacked(1f);
+        fresh.SetThrottles((byte[])viewer.Clone(), 1f);
+        var packedViewer = fresh.GetThrottlesPacked(1f);
+        var rows = new (string name, float x, float y, float sizeX, float sizeY)[]
+        {
+            ("inside", 10f, 10f, 256f, 256f),
+            ("past_edge", 400f, 30f, 256f, 256f),
+            ("varregion_floor", 512f, 0f, 512f, 512f),
+            ("signed", -40f, 15f, 256f, 256f),
+            ("nonstandard", 600f, -20f, 512f, 384f),
+            ("shifted_varregion", 266f, 10f, 512f, 512f),
+        };
+        var positions = new List<PositionSnap>();
+        foreach (var row in rows)
+        {
+            var factor = ChildFactor(row.x, row.y, row.sizeX, row.sizeY);
+            var client = OneClient(rates);
+            client.SetThrottles((byte[])packedViewer.Clone(), factor);
+            positions.Add(new PositionSnap
+            {
+                name = row.name,
+                x = row.x,
+                y = row.y,
+                size_x = row.sizeX,
+                size_y = row.sizeY,
+                factor_bits = unchecked((uint)BitConverter.SingleToInt32Bits(factor)),
+                categories = Shots(client),
+            });
+        }
+        var arrivalClient = OneClient(rates);
+        arrivalClient.SetThrottles((byte[])packedViewer.Clone(), 1f);
+        var document = new ChildDocument
+        {
+            revision = revision,
+            digest = "",
+            packed_defaults = Convert.ToHexString(packedDefaults).ToLowerInvariant(),
+            packed_viewer = Convert.ToHexString(packedViewer).ToLowerInvariant(),
+            positions = positions,
+            arrival = new ArrivalSnap
+            {
+                factor_bits = unchecked((uint)BitConverter.SingleToInt32Bits(1f)),
+                categories = Shots(arrivalClient),
+            },
+        };
+        var payload = JsonSerializer.Serialize(document, Options());
+        document.digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload))).ToLowerInvariant();
+        return JsonSerializer.Serialize(document, Options()) + "\n";
+    }
+
+    static LLUDPClient OneClient(ThrottleRates rates)
+    {
+        var scene = new TokenBucket(null, SceneRate, SceneRate * 10e-3f);
+        return new LLUDPClient(
+            null, rates, scene, 0, UUID.Zero, new IPEndPoint(IPAddress.Loopback, 1), 0, 0);
+    }
+
+    static List<BucketSnap> Shots(LLUDPClient client)
+    {
+        var categories = (TokenBucket[])Categories.GetValue(client);
+        var shots = new List<BucketSnap>();
+        for (var i = 0; i < categories.Length; i++)
+            shots.Add(Shot(categories[i]));
+        return shots;
     }
 
     static JsonSerializerOptions Options() => new() { WriteIndented = true };
@@ -193,6 +291,33 @@ static class Program
         public string blob { get; set; }
         public BucketSnap scene { get; set; }
         public BucketSnap client { get; set; }
+        public List<BucketSnap> categories { get; set; }
+    }
+
+    sealed class ChildDocument
+    {
+        public string revision { get; set; }
+        public string digest { get; set; }
+        public string packed_defaults { get; set; }
+        public string packed_viewer { get; set; }
+        public List<PositionSnap> positions { get; set; }
+        public ArrivalSnap arrival { get; set; }
+    }
+
+    sealed class PositionSnap
+    {
+        public string name { get; set; }
+        public float x { get; set; }
+        public float y { get; set; }
+        public float size_x { get; set; }
+        public float size_y { get; set; }
+        public uint factor_bits { get; set; }
+        public List<BucketSnap> categories { get; set; }
+    }
+
+    sealed class ArrivalSnap
+    {
+        public uint factor_bits { get; set; }
         public List<BucketSnap> categories { get; set; }
     }
 

@@ -56,8 +56,8 @@ pub struct ChildIdentity {
     pub height: f32,
 }
 
-/// A root presence in its own scene coordinates. Viewer throttles are seven
-/// little-endian floats; their calculation belongs to the viewer throttle path.
+/// A root presence in its own scene coordinates. `throttles` is
+/// `GetThrottlesPacked(1)`: seven little-endian floats of the requested drips.
 #[derive(Clone, Debug)]
 pub struct AgentPosition {
     pub agent_id: Uuid,

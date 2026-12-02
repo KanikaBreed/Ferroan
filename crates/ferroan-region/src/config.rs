@@ -136,6 +136,9 @@ pub struct RegionConfig {
     pub presence_server_uri: String,
     pub grid_user_server_uri: String,
     pub groups: crate::groups::GroupsClient,
+    /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
+    /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
+    pub alias: crate::alias::AliasClient,
     pub control_plane: ControlPlaneAccess,
     pub estate_owner: Uuid,
     pub staff_permissions: StaffPermissions,
@@ -226,8 +229,12 @@ pub struct RegionConfig {
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
     pub root_reprioritization_distance: f32,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
-    /// True is warned at startup and is not applied.
+    /// Applied when true and the viewer object cache is off.
     pub objects_culling_by_distance: bool,
+    /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent is true,
+    /// as `LLUDPServer` starts. While this is on, distance culling stays off
+    /// and startup warns when culling was requested. Re-entry probes are later.
+    pub support_viewer_objects_cache: bool,
     /// The region server ini. The frame passes it to `Physics::start`, so
     /// `[Jolt]` keys apply (`PhysicsStepRate = 0` is one step) and a
     /// `[Startup] physics` value other than `Jolt` logs the D110 warning.
@@ -461,6 +468,7 @@ impl RegionConfig {
             region_manager_is_god,
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
+            alias: crate::alias::AliasClient::from_config(server)?,
             grid_home,
             estate_store: estate_connection(server),
             estate_kind: estate_provider(server),
@@ -516,6 +524,12 @@ impl RegionConfig {
                 "InterestManagement",
                 "ObjectsCullingByDistance",
                 false,
+            )?,
+            support_viewer_objects_cache: boolean_or(
+                server,
+                "ClientStack.LindenUDP",
+                "SupportViewerObjectsCache",
+                true,
             )?,
             server: server.clone(),
         })
@@ -1439,6 +1453,7 @@ mod tests {
         assert_eq!(plain.reprioritization_interval_ms, 5000.0);
         assert_eq!(plain.root_reprioritization_distance, 32.0);
         assert!(!plain.objects_culling_by_distance);
+        assert!(plain.support_viewer_objects_cache);
 
         let mut server = server();
         server.set("InterestManagement", "ReprioritizationInterval", "2000.0");
@@ -1462,6 +1477,16 @@ mod tests {
             RegionConfig::from_configs(&server, &regions())
                 .unwrap()
                 .objects_culling_by_distance
+        );
+        server.set(
+            "ClientStack.LindenUDP",
+            "SupportViewerObjectsCache",
+            "false",
+        );
+        assert!(
+            !RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .support_viewer_objects_cache
         );
         server.set("InterestManagement", "ObjectsCullingByDistance", "maybe");
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());

@@ -1,0 +1,465 @@
+{
+  "revision": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "digest": "087091bd26ea579ffb73d708746d54f90ce8590d4ff2683984fbf0a97971846e",
+  "packed_defaults": "00084f4700948e4700c05a4600c05a4600881048008810480010a447",
+  "packed_viewer": "0000fa48aaaaa6485555854755558547aa8ad549aa8ad549aa2a1a49",
+  "positions": [
+    {
+      "name": "inside",
+      "x": 10,
+      "y": 10,
+      "size_x": 256,
+      "size_y": 256,
+      "factor_bits": 1065337856,
+      "categories": [
+        {
+          "requested_drip": 1199162728,
+          "drip": 1199162728,
+          "requested_burst": 1142938240,
+          "burst": 1142938240,
+          "total": 1199162728
+        },
+        {
+          "requested_drip": 1193706394,
+          "drip": 1193706394,
+          "requested_burst": 1138041684,
+          "burst": 1138041684,
+          "total": 1193706394
+        },
+        {
+          "requested_drip": 1174746645,
+          "drip": 1174746645,
+          "requested_burst": 1118470826,
+          "burst": 1118470826,
+          "total": 1174746645
+        },
+        {
+          "requested_drip": 1174746645,
+          "drip": 1174746645,
+          "requested_burst": 1118470826,
+          "burst": 1118470826,
+          "total": 1174746645
+        },
+        {
+          "requested_drip": 1213552798,
+          "drip": 1213552798,
+          "requested_burst": 1158187682,
+          "burst": 1158187682,
+          "total": 1213552798
+        },
+        {
+          "requested_drip": 1213552798,
+          "drip": 1213552798,
+          "requested_burst": 1158187682,
+          "burst": 1158187682,
+          "total": 1213552798
+        },
+        {
+          "requested_drip": 1201276552,
+          "drip": 1201276552,
+          "requested_burst": 1145382676,
+          "burst": 1145382676,
+          "total": 1201276552
+        },
+        {
+          "requested_drip": 0,
+          "drip": 1140457472,
+          "requested_burst": 0,
+          "burst": 0,
+          "total": 0
+        }
+      ]
+    },
+    {
+      "name": "past_edge",
+      "x": 400,
+      "y": 30,
+      "size_x": 256,
+      "size_y": 256,
+      "factor_bits": 1063691571,
+      "categories": [
+        {
+          "requested_drip": 1197555028,
+          "drip": 1197555028,
+          "requested_burst": 1141909312,
+          "burst": 1141909312,
+          "total": 1197555028
+        },
+        {
+          "requested_drip": 1192634594,
+          "drip": 1192634594,
+          "requested_burst": 1136669780,
+          "burst": 1136669780,
+          "total": 1192634594
+        },
+        {
+          "requested_drip": 1173373290,
+          "drip": 1173373290,
+          "requested_burst": 1117373303,
+          "burst": 1117373303,
+          "total": 1173373290
+        },
+        {
+          "requested_drip": 1173373290,
+          "drip": 1173373290,
+          "requested_burst": 1117373303,
+          "burst": 1117373303,
+          "total": 1173373290
+        },
+        {
+          "requested_drip": 1212179554,
+          "drip": 1212179554,
+          "requested_burst": 1156989708,
+          "burst": 1156989708,
+          "total": 1212179554
+        },
+        {
+          "requested_drip": 1212179554,
+          "drip": 1212179554,
+          "requested_burst": 1156989708,
+          "burst": 1156989708,
+          "total": 1212179554
+        },
+        {
+          "requested_drip": 1200285137,
+          "drip": 1200285137,
+          "requested_burst": 1144113665,
+          "burst": 1144113665,
+          "total": 1200285137
+        },
+        {
+          "requested_drip": 0,
+          "drip": 1140457472,
+          "requested_burst": 0,
+          "burst": 0,
+          "total": 0
+        }
+      ]
+    },
+    {
+      "name": "varregion_floor",
+      "x": 512,
+      "y": 0,
+      "size_x": 512,
+      "size_y": 512,
+      "factor_bits": 1045220557,
+      "categories": [
+        {
+          "requested_drip": 1179123712,
+          "drip": 1179123712,
+          "requested_burst": 1124073472,
+          "burst": 1124073472,
+          "total": 1179123712
+        },
+        {
+          "requested_drip": 1174754645,
+          "drip": 1174754645,
+          "requested_burst": 1118481066,
+          "burst": 1118481066,
+          "total": 1174754645
+        },
+        {
+          "requested_drip": 1154831701,
+          "drip": 1154831701,
+          "requested_burst": 1099466888,
+          "burst": 1099466888,
+          "total": 1154831701
+        },
+        {
+          "requested_drip": 1154831701,
+          "drip": 1154831701,
+          "requested_burst": 1099466888,
+          "burst": 1099466888,
+          "total": 1154831701
+        },
+        {
+          "requested_drip": 1193989461,
+          "drip": 1193989461,
+          "requested_burst": 1138404010,
+          "burst": 1138404010,
+          "total": 1193989461
+        },
+        {
+          "requested_drip": 1193989461,
+          "drip": 1193989461,
+          "requested_burst": 1138404010,
+          "burst": 1138404010,
+          "total": 1193989461
+        },
+        {
+          "requested_drip": 1182182058,
+          "drip": 1182182058,
+          "requested_burst": 1126030813,
+          "burst": 1126030813,
+          "total": 1182182058
+        },
+        {
+          "requested_drip": 0,
+          "drip": 1140457472,
+          "requested_burst": 0,
+          "burst": 0,
+          "total": 0
+        }
+      ]
+    },
+    {
+      "name": "signed",
+      "x": -40,
+      "y": 15,
+      "size_x": 256,
+      "size_y": 256,
+      "factor_bits": 1065213056,
+      "categories": [
+        {
+          "requested_drip": 1199040853,
+          "drip": 1199040853,
+          "requested_burst": 1142860240,
+          "burst": 1142860240,
+          "total": 1199040853
+        },
+        {
+          "requested_drip": 1193625144,
+          "drip": 1193625144,
+          "requested_burst": 1137937684,
+          "burst": 1137937684,
+          "total": 1193625144
+        },
+        {
+          "requested_drip": 1174681645,
+          "drip": 1174681645,
+          "requested_burst": 1118387626,
+          "burst": 1118387626,
+          "total": 1174681645
+        },
+        {
+          "requested_drip": 1174681645,
+          "drip": 1174681645,
+          "requested_burst": 1118387626,
+          "burst": 1118387626,
+          "total": 1174681645
+        },
+        {
+          "requested_drip": 1213448696,
+          "drip": 1213448696,
+          "requested_burst": 1158121057,
+          "burst": 1158121057,
+          "total": 1213448696
+        },
+        {
+          "requested_drip": 1213448696,
+          "drip": 1213448696,
+          "requested_burst": 1158121057,
+          "burst": 1158121057,
+          "total": 1213448696
+        },
+        {
+          "requested_drip": 1201201396,
+          "drip": 1201201396,
+          "requested_burst": 1145286477,
+          "burst": 1145286477,
+          "total": 1201201396
+        },
+        {
+          "requested_drip": 0,
+          "drip": 1140457472,
+          "requested_burst": 0,
+          "burst": 0,
+          "total": 0
+        }
+      ]
+    },
+    {
+      "name": "nonstandard",
+      "x": 600,
+      "y": -20,
+      "size_x": 512,
+      "size_y": 384,
+      "factor_bits": 1064727757,
+      "categories": [
+        {
+          "requested_drip": 1198566928,
+          "drip": 1198566928,
+          "requested_burst": 1142556928,
+          "burst": 1142556928,
+          "total": 1198566928
+        },
+        {
+          "requested_drip": 1193309194,
+          "drip": 1193309194,
+          "requested_burst": 1137533268,
+          "burst": 1137533268,
+          "total": 1193309194
+        },
+        {
+          "requested_drip": 1174428885,
+          "drip": 1174428885,
+          "requested_burst": 1118064093,
+          "burst": 1118064093,
+          "total": 1174428885
+        },
+        {
+          "requested_drip": 1174428885,
+          "drip": 1174428885,
+          "requested_burst": 1118064093,
+          "burst": 1118064093,
+          "total": 1174428885
+        },
+        {
+          "requested_drip": 1213043885,
+          "drip": 1213043885,
+          "requested_burst": 1157861978,
+          "burst": 1157861978,
+          "total": 1213043885
+        },
+        {
+          "requested_drip": 1213043885,
+          "drip": 1213043885,
+          "requested_burst": 1157861978,
+          "burst": 1157861978,
+          "total": 1213043885
+        },
+        {
+          "requested_drip": 1200909142,
+          "drip": 1200909142,
+          "requested_burst": 1144912391,
+          "burst": 1144912391,
+          "total": 1200909142
+        },
+        {
+          "requested_drip": 0,
+          "drip": 1140457472,
+          "requested_burst": 0,
+          "burst": 0,
+          "total": 0
+        }
+      ]
+    },
+    {
+      "name": "shifted_varregion",
+      "x": 266,
+      "y": 10,
+      "size_x": 512,
+      "size_y": 512,
+      "factor_bits": 1059911475,
+      "categories": [
+        {
+          "requested_drip": 1193863528,
+          "drip": 1193863528,
+          "requested_burst": 1138242816,
+          "burst": 1138242816,
+          "total": 1193863528
+        },
+        {
+          "requested_drip": 1189164852,
+          "drip": 1189164852,
+          "requested_burst": 1133519700,
+          "burst": 1133519700,
+          "total": 1189164852
+        },
+        {
+          "requested_drip": 1169435690,
+          "drip": 1169435690,
+          "requested_burst": 1114021614,
+          "burst": 1114021614,
+          "total": 1169435690
+        },
+        {
+          "requested_drip": 1169435690,
+          "drip": 1169435690,
+          "requested_burst": 1114021614,
+          "burst": 1114021614,
+          "total": 1169435690
+        },
+        {
+          "requested_drip": 1209026398,
+          "drip": 1209026398,
+          "requested_burst": 1152953669,
+          "burst": 1152953669,
+          "total": 1209026398
+        },
+        {
+          "requested_drip": 1209026398,
+          "drip": 1209026398,
+          "requested_burst": 1152953669,
+          "burst": 1152953669,
+          "total": 1209026398
+        },
+        {
+          "requested_drip": 1196446480,
+          "drip": 1196446480,
+          "requested_burst": 1141199841,
+          "burst": 1141199841,
+          "total": 1196446480
+        },
+        {
+          "requested_drip": 0,
+          "drip": 1140457472,
+          "requested_burst": 0,
+          "burst": 0,
+          "total": 0
+        }
+      ]
+    }
+  ],
+  "arrival": {
+    "factor_bits": 1065353216,
+    "categories": [
+      {
+        "requested_drip": 1199177728,
+        "drip": 1199177728,
+        "requested_burst": 1142947840,
+        "burst": 1142947840,
+        "total": 1199177728
+      },
+      {
+        "requested_drip": 1193716394,
+        "drip": 1193716394,
+        "requested_burst": 1138054484,
+        "burst": 1138054484,
+        "total": 1193716394
+      },
+      {
+        "requested_drip": 1174754645,
+        "drip": 1174754645,
+        "requested_burst": 1118481066,
+        "burst": 1118481066,
+        "total": 1174754645
+      },
+      {
+        "requested_drip": 1174754645,
+        "drip": 1174754645,
+        "requested_burst": 1118481066,
+        "burst": 1118481066,
+        "total": 1174754645
+      },
+      {
+        "requested_drip": 1213565610,
+        "drip": 1213565610,
+        "requested_burst": 1158195882,
+        "burst": 1158195882,
+        "total": 1213565610
+      },
+      {
+        "requested_drip": 1213565610,
+        "drip": 1213565610,
+        "requested_burst": 1158195882,
+        "burst": 1158195882,
+        "total": 1213565610
+      },
+      {
+        "requested_drip": 1201285802,
+        "drip": 1201285802,
+        "requested_burst": 1145394516,
+        "burst": 1145394516,
+        "total": 1201285802
+      },
+      {
+        "requested_drip": 0,
+        "drip": 1140457472,
+        "requested_burst": 0,
+        "burst": 0,
+        "total": 0
+      }
+    ]
+  }
+}

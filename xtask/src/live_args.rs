@@ -95,6 +95,7 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     GroupMemberships,
+    OwnerLookups,
     Build,
     Up {
         ferroan_assets: bool,
@@ -214,6 +215,7 @@ fn execute(command: Command) -> ExitCode {
     match command {
         Command::Build => live::build(),
         Command::GroupMemberships => live::finish(crate::group_memberships::run()),
+        Command::OwnerLookups => live::finish(crate::owner_lookups::run()),
         Command::Up { ferroan_assets } => live::up(ferroan_assets),
         Command::UpGrid { bind } => {
             let Some(bind) = bind else {
@@ -327,6 +329,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
     match args {
         ["build"] => Ok(Command::Build),
         ["group-memberships"] => Ok(Command::GroupMemberships),
+        ["owner-lookups"] => Ok(Command::OwnerLookups),
         ["up"] => Ok(Command::Up {
             ferroan_assets: false,
         }),
@@ -827,6 +830,8 @@ mod tests {
             "prim-arrival",
             "material-override",
             "object-properties",
+            "object-culling",
+            "object-culling-edge",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -852,7 +857,12 @@ mod tests {
                 ferroan.is_ok(),
                 matches!(
                     scenario,
-                    "prim-arrival" | "material-override" | "object-properties" | "child-view"
+                    "prim-arrival"
+                        | "material-override"
+                        | "object-properties"
+                        | "child-view"
+                        | "object-culling"
+                        | "object-culling-edge"
                 )
             );
             assert!(run(&["run", scenario, "grid", "--physics", "basicphysics"]).basic_physics);
@@ -1063,6 +1073,8 @@ mod tests {
             "prim-arrival",
             "material-override",
             "object-properties",
+            "object-culling",
+            "object-culling-edge",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -1126,7 +1138,11 @@ mod tests {
         }
         if matches!(
             scenario,
-            "prim-arrival" | "material-override" | "object-properties"
+            "prim-arrival"
+                | "material-override"
+                | "object-properties"
+                | "object-culling"
+                | "object-culling-edge"
         ) && region
             && !grid
         {
@@ -1185,7 +1201,11 @@ mod tests {
             "prim-capture" | "object-cross" | "seated-cross" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
-            "prim-arrival" | "material-override" | "object-properties"
+            "prim-arrival"
+                | "material-override"
+                | "object-properties"
+                | "object-culling"
+                | "object-culling-edge"
         ) && !region))
             && (!grid || region || !physics)
         {

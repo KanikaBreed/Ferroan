@@ -19,18 +19,32 @@
 //!
 //! [`parse`] splits a format into literal text and holes. [`accept`] applies
 //! the same argument-count check `string.Format` applies while it walks.
-//! Numeric and date specifiers are stored and not applied. Alignment is the
-//! signed width `CompositeFormat` keeps: positive pads on the left, negative
-//! on the right, and the pad length is a count of UTF-16 code units.
+//! [`render`] applies numeric specifiers for a 32-bit integer, a 32-bit float
+//! and a 64-bit float under en-US, including each float's default `ToString`
+//! and a custom numeric pattern. A string ignores its specifier. Dates are a
+//! later row.
+//! Alignment is the signed width `CompositeFormat` keeps: positive pads on
+//! the left, negative on the right, and the pad length is a count of UTF-16
+//! code units.
 
 use std::fmt;
 
+mod number;
 mod parse;
 
 use parse::Walker;
 
 /// Most UTF-16 code units [`parse`] will read. `string.Format` has no cap.
 pub const FORMAT_CHAR_LIMIT: u32 = 65_536;
+
+/// Most digits [`render`] will honour in a standard numeric precision.
+/// .NET accepts a longer run and may build a huge string. Ferroan refuses it.
+pub const FORMAT_PRECISION_LIMIT: u32 = 999;
+
+/// Most UTF-16 code units [`render`] will append. A field width may parse at
+/// a million units; this bound stops that width, and repeated fields, from
+/// building one unbounded result. A result of this length still renders.
+pub const FORMAT_OUTPUT_LIMIT: u32 = 65_536;
 
 /// One piece of a format [`parse`] accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +58,8 @@ pub enum Piece {
         index: i32,
         /// Signed width. Zero means no padding.
         alignment: i32,
-        /// The format specifier text, stored and not applied.
+        /// The format specifier text. [`render`] applies a standard or custom
+        /// numeric specifier. A date pattern is left for a later row.
         format: Option<String>,
     },
 }
@@ -173,10 +188,144 @@ fn drive(format: Option<&str>, arg_count: Option<usize>) -> Result<Parsed, Forma
     })
 }
 
+/// One argument [`render`] can place in a hole.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// Text. A specifier is ignored, as it is for a string.
+    Text(String),
+    /// A 32-bit integer, the width of an LSL integer.
+    Integer(i32),
+    /// A 64-bit float. An LSL float is [`Value::Single`].
+    Float(f64),
+    /// A 32-bit float, the width of an LSL float (`System.Single`).
+    Single(f32),
+}
+
+/// Render `parsed` the way `string.Format` renders these arguments under en-US.
+///
+/// A string is measured in UTF-16 code units and appended. It is not copied
+/// into a temporary before that check. An integer or a float with a standard
+/// numeric specifier is formatted. An empty specifier is the value's default
+/// text. A 32-bit float's default text is `System.Single`'s shortest round
+/// trip. A specifier the type does not support is `Format specifier was invalid.`
+/// A custom numeric pattern is `NumberToStringFormat` under en-US. Dates are
+/// a later row. Alignment is applied after the value is formatted.
+///
+/// # Errors
+///
+/// Returns [`FormatError::ArgIndex`] when a hole index is outside `args`,
+/// [`FormatError::Invalid`] for a bad standard specifier, [`FormatError::Limit`]
+/// when a precision is above [`FORMAT_PRECISION_LIMIT`] or the rendered text
+/// would pass [`FORMAT_OUTPUT_LIMIT`] UTF-16 code units, or
+/// [`FormatError::Internal`] if digit generation cannot finish.
+pub fn render(parsed: &Parsed, args: &[Value]) -> Result<String, FormatError> {
+    let mut out = String::new();
+    let mut units = 0u64;
+    for piece in &parsed.pieces {
+        match piece {
+            Piece::Literal(text) => append_text(&mut out, &mut units, text)?,
+            Piece::Hole {
+                index,
+                alignment,
+                format,
+            } => {
+                let Some(slot) = usize::try_from(*index)
+                    .ok()
+                    .filter(|slot| *slot < args.len())
+                else {
+                    return Err(FormatError::ArgIndex { parsed: None });
+                };
+                let text = number::format_value(&args[slot], format.as_deref())?;
+                append_padded(&mut out, &mut units, text.as_ref(), *alignment)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn output_limit(observed: u64) -> FormatError {
+    ferroan_diag::refuse(
+        ferroan_diag::FORMAT_OUTPUT_CHARS,
+        ferroan_diag::Kind::Hard,
+        u64::from(FORMAT_OUTPUT_LIMIT),
+        observed,
+        "format.render",
+    );
+    FormatError::Limit {
+        id: ferroan_diag::FORMAT_OUTPUT_CHARS,
+    }
+}
+
+fn reserve(units: u64, extra: u64) -> Result<u64, FormatError> {
+    let next = units.saturating_add(extra);
+    if next > u64::from(FORMAT_OUTPUT_LIMIT) {
+        Err(output_limit(next))
+    } else {
+        Ok(next)
+    }
+}
+
+fn append_text(out: &mut String, units: &mut u64, text: &str) -> Result<(), FormatError> {
+    let extra = utf16_len_capped(text, room(*units));
+    let next = reserve(*units, extra)?;
+    out.push_str(text);
+    *units = next;
+    Ok(())
+}
+
+fn append_padded(
+    out: &mut String,
+    units: &mut u64,
+    text: &str,
+    alignment: i32,
+) -> Result<(), FormatError> {
+    let width = u64::from(alignment.unsigned_abs());
+    let text_units = utf16_len_capped(text, room(*units));
+    let added = width.max(text_units);
+    let next = reserve(*units, added)?;
+    if width <= text_units {
+        out.push_str(text);
+        *units = next;
+        return Ok(());
+    }
+    let Ok(spaces) = usize::try_from(width - text_units) else {
+        return Err(FormatError::Internal);
+    };
+    if alignment < 0 {
+        out.push_str(text);
+        out.extend(std::iter::repeat_n(' ', spaces));
+    } else {
+        out.extend(std::iter::repeat_n(' ', spaces));
+        out.push_str(text);
+    }
+    *units = next;
+    Ok(())
+}
+
+fn room(units: u64) -> u64 {
+    u64::from(FORMAT_OUTPUT_LIMIT).saturating_sub(units)
+}
+
 fn utf16_len(text: &str) -> u64 {
     let mut count = 0u64;
     for _ in text.encode_utf16() {
         count = count.saturating_add(1);
+    }
+    count
+}
+
+/// UTF-16 code units in `text`, stopping once the count passes `cap`.
+///
+/// A text argument can be far larger than the output budget. Counting stops
+/// at the first unit that would pass the budget, and the caller refuses
+/// before copying the text into the result.
+fn utf16_len_capped(text: &str, cap: u64) -> u64 {
+    let mut count = 0u64;
+    for _ in text.encode_utf16() {
+        count = count.saturating_add(1);
+        if count > cap {
+            return count;
+        }
     }
     count
 }

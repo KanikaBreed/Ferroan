@@ -76,6 +76,9 @@ struct ReturnInner {
     closed: AtomicBool,
     pose: Mutex<ReturnPose>,
     callback: Mutex<Option<String>>,
+    /// `AgentData.Throttles` for this child generation. Applied at factor 1
+    /// when the circuit publishes its tree. Cleared with the pose.
+    throttle: Mutex<Option<[u8; 28]>>,
     update_notify: Notify,
     root_notify: Notify,
     promote: Mutex<Option<mpsc::Sender<RootArrival>>>,
@@ -106,6 +109,7 @@ impl ReturnSlot {
                 closed: AtomicBool::new(false),
                 pose: Mutex::new(ReturnPose::default()),
                 callback: Mutex::new(None),
+                throttle: Mutex::new(None),
                 update_notify: Notify::new(),
                 root_notify: Notify::new(),
                 promote: Mutex::new(Some(promote)),
@@ -148,6 +152,7 @@ impl ReturnSlot {
         self.inner.view.store(false, Ordering::Release);
         *self.pose_mut() = ReturnPose::default();
         *self.callback_mut() = None;
+        *self.throttle_mut() = None;
     }
 
     /// Same session reused as a view child. Not a hop return.
@@ -200,6 +205,21 @@ impl ReturnSlot {
     /// The stored update, or the defaults before one arrives.
     pub fn pose(&self) -> ReturnPose {
         self.pose_mut().clone()
+    }
+
+    /// Keep a nonempty `AgentData` throttle blob until this generation is re-armed.
+    ///
+    /// `CopyFrom` (`ScenePresence.cs` 5332–5333) applies it at factor 1 once the
+    /// presence exists. `IncomingUpdateChildAgent` waits for that presence
+    /// (`Scene.cs` 4805–4809). A PUT that arrives first stays here, and the
+    /// circuit serve applies it when it publishes the tree.
+    pub fn store_child_throttles(&self, blob: [u8; 28]) {
+        *self.throttle_mut() = Some(blob);
+    }
+
+    /// The stored `AgentData` blob, if this child generation has one.
+    pub fn child_throttles(&self) -> Option<[u8; 28]> {
+        *self.throttle_mut()
     }
 
     /// Take the release URI once. The caller must not log it.
@@ -309,6 +329,13 @@ impl ReturnSlot {
     fn callback_mut(&self) -> std::sync::MutexGuard<'_, Option<String>> {
         self.inner
             .callback
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn throttle_mut(&self) -> std::sync::MutexGuard<'_, Option<[u8; 28]>> {
+        self.inner
+            .throttle
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }

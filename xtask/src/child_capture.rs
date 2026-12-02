@@ -835,9 +835,9 @@ fn replay_trace(dir: &Path, trace: &Value) -> Result<String, String> {
 }
 
 /// Stable child-view properties of a Ferroan home against the Q79a capture.
-/// Times differ. PUT throttles differ until Q85. `start_pos` is the landed
-/// height, within a small tolerance. Every PUT is at or after the movement,
-/// and the admission POST is after the home handshake reply.
+/// Times differ. `start_pos` is the landed height, within a small tolerance.
+/// Every PUT is at or after the movement, and the admission POST is after the
+/// home handshake reply. Throttle bytes are compared with the capture.
 fn compare_ferroan_child_view(live: &Value, reference: &Value) -> Result<(), String> {
     let live_requests = live["requests"]
         .as_array()
@@ -927,14 +927,6 @@ fn compare_post_fields(live: &Value, reference: &Value) -> Result<(), String> {
 }
 
 fn compare_put_fields(live: &Value, reference: &Value) -> Result<(), String> {
-    let mut live = live.clone();
-    let mut reference = reference.clone();
-    if let Some(map) = live.as_object_mut() {
-        map.remove("throttles");
-    }
-    if let Some(map) = reference.as_object_mut() {
-        map.remove("throttles");
-    }
     if live != reference {
         return Err("a child PUT differs from the capture".into());
     }
@@ -1115,7 +1107,10 @@ mod tests {
         compare_ferroan_child_view(&fixture, &fixture).unwrap();
         let mut throttles = fixture.clone();
         throttles["requests"][1]["fields"]["throttles"] = json!([]);
-        compare_ferroan_child_view(&throttles, &fixture).unwrap();
+        assert_eq!(
+            compare_ferroan_child_view(&throttles, &fixture).unwrap_err(),
+            "a child PUT differs from the capture"
+        );
         let mut early = fixture.clone();
         early["requests"][0]["ms"] = json!(0);
         assert_eq!(

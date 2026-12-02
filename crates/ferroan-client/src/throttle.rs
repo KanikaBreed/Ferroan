@@ -27,10 +27,17 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/TokenBucket.cs
 //   Source/OpenSim.Region.ClientStack.LindenUDP/ThrottleRates.cs
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs
-//     (throttle constructor, SetThrottles, RemoveTokens gate)
+//     (throttle constructor, SetThrottles, GetThrottlesPacked, RemoveTokens gate)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (SetChildAgentThrottle)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//     (UpdateChildAgent AgentPosition scale, CopyFrom factor one, CopyTo pack)
+//   Source/OpenSim.Framework/Constants.cs (RegionSize)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs
 //     (scene throttle parent)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   GetThrottlesPacked and the child scale rechecked at
+//   41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -63,6 +70,8 @@ pub const SCENE_MAX_BPS: i32 = 6_250_000;
 pub const CLIENT_MAX_BPS: i32 = 640_000;
 /// `ThrottleRates` clamps a configured client cap to this range.
 pub const CLIENT_MAX_BPS_RANGE: std::ops::RangeInclusive<i32> = 6_250..=1_000_000;
+/// `Constants.RegionSize`. The child-agent scale divides by this fixed edge.
+pub const LEGACY_REGION_SIZE: f32 = 256.0;
 #[cfg(test)]
 const SCENE_RATE: f32 = SCENE_MAX_BPS as f32;
 
@@ -389,6 +398,25 @@ impl ClientThrottle {
         }
     }
 
+    /// `GetThrottlesPacked(1)`. Seven little-endian floats, each requested
+    /// drip times 8, in Resend, Land, Wind, Cloud, Task, Texture, Asset order.
+    pub(crate) fn pack_throttles(&self) -> [u8; 28] {
+        let mut out = [0u8; 28];
+        for index in 0..7 {
+            let bits = (self.categories[index].requested_drip() * 8.0).to_le_bytes();
+            out[index * 4..index * 4 + 4].copy_from_slice(&bits);
+        }
+        out
+    }
+
+    pub(crate) fn requested_drips(&self) -> [f32; 7] {
+        let mut out = [0.0; 7];
+        for (slot, rate) in out.iter_mut().enumerate() {
+            *rate = self.categories[slot].requested_drip();
+        }
+        out
+    }
+
     fn publish_client(&mut self) {
         let total = category_sum(&self.categories, SLOTS);
         self.client.total_drip_request = total;
@@ -548,6 +576,123 @@ fn tokens_after(bucket: Bucket, now: f64, drip_rate: f32, burst: f32) -> f32 {
         tokens = burst;
     }
     tokens
+}
+
+/// Distance scale for one inbound child `AgentPosition`.
+///
+/// `position` is the presence position after the cell offset. A coordinate
+/// above that axis's region size is reduced by the size once. The divisor is
+/// [`LEGACY_REGION_SIZE`], including when the neighbour is another size. The
+/// result is never below 0.2. `ScenePresence.UpdateChildAgent` 5170–5185.
+pub fn child_throttle_factor(position: [f32; 3], size_x: f32, size_y: f32) -> f32 {
+    let mut x = position[0];
+    let mut y = position[1];
+    if x > size_x {
+        x -= size_x;
+    }
+    if y > size_y {
+        y -= size_y;
+    }
+    let squared = x * x + y * y;
+    let mut factor = 1.0 - squared * 0.3 / LEGACY_REGION_SIZE / LEGACY_REGION_SIZE;
+    if factor < 0.2 {
+        factor = 0.2;
+    }
+    factor
+}
+
+/// The circuit's category tree, shared with the simulation service.
+///
+/// An empty share packs no bytes and ignores `set_throttles`. The circuit
+/// publishes the live tree for the agent it is serving.
+#[derive(Clone, Default)]
+pub struct ThrottleShare {
+    inner: Option<Arc<Mutex<ClientThrottle>>>,
+}
+
+impl std::fmt::Debug for ThrottleShare {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(if self.inner.is_some() {
+            "ThrottleShare"
+        } else {
+            "ThrottleShare(empty)"
+        })
+    }
+}
+
+impl ThrottleShare {
+    pub(crate) fn open(scene: Arc<SceneThrottle>, max_rate: f32, now: f64) -> Self {
+        Self {
+            inner: Some(Arc::new(Mutex::new(ClientThrottle::open(
+                scene, max_rate, now,
+            )))),
+        }
+    }
+
+    /// A tree on the stock scene cap. Tests build the viewer blob on this.
+    pub fn stock() -> Self {
+        Self::open(
+            SceneThrottle::configured(CircuitThrottle::default()),
+            CLIENT_MAX_BPS as f32,
+            1.0,
+        )
+    }
+
+    fn lock(&self) -> Option<MutexGuard<'_, ClientThrottle>> {
+        self.inner
+            .as_ref()
+            .map(|inner| inner.lock().unwrap_or_else(|poison| poison.into_inner()))
+    }
+
+    pub fn set_throttles(&self, data: &[u8], factor: f32) {
+        if let Some(mut throttle) = self.lock() {
+            throttle.set_throttles(data, factor);
+        }
+    }
+
+    /// Twenty-eight packed bytes, or nothing when this share is empty.
+    pub fn pack_bytes(&self) -> Vec<u8> {
+        self.lock()
+            .map(|throttle| throttle.pack_throttles().to_vec())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn pack_array(&self) -> Option<[u8; 28]> {
+        self.lock().map(|throttle| throttle.pack_throttles())
+    }
+
+    pub fn requested_drips(&self) -> Option<[f32; 7]> {
+        self.lock().map(|throttle| throttle.requested_drips())
+    }
+
+    pub(crate) fn try_spend(&self, category: usize, amount: usize, now: f64) -> bool {
+        self.lock()
+            .is_some_and(|mut throttle| throttle.try_spend(category, amount, now))
+    }
+
+    pub(crate) fn bytes_can_send(&self, category: usize, ms: i32) -> i32 {
+        self.lock()
+            .map(|throttle| throttle.bytes_can_send(category, ms))
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn wait(&self, category: usize, now: f64) -> Duration {
+        self.lock()
+            .map(|throttle| throttle.wait(category, now))
+            .unwrap_or_else(|| Duration::from_secs(3_600))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> TreeView {
+        self.lock().expect("a test share has a tree").view()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn balance(&self, category: usize) -> f32 {
+        self.lock()
+            .expect("a test share has a tree")
+            .balance(category)
+    }
 }
 
 fn duration_from_secs(secs: f64) -> Duration {
@@ -839,5 +984,104 @@ mod tests {
                 (nibble(bytes[index * 2]) << 4) | nibble(bytes[index * 2 + 1])
             })
             .collect()
+    }
+
+    /// SHA-256 of `fixtures/throttle/child.json` with `digest` still empty, as
+    /// the throttle oracle writes it. A hand edit of the scale table fails here.
+    const CHILD_SCALE_DIGEST: &str =
+        "087091bd26ea579ffb73d708746d54f90ce8590d4ff2683984fbf0a97971846e";
+
+    #[test]
+    fn child_scale_matches_the_csharp_oracle() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/throttle/child.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+        let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            document["revision"].as_str(),
+            Some("41f18f983bb2bfc82e033fed410d361ba57d5aa4")
+        );
+        assert_eq!(document["digest"].as_str(), Some(CHILD_SCALE_DIGEST));
+        let packed_viewer = decode_hex(document["packed_viewer"].as_str().unwrap());
+        let packed_defaults = decode_hex(document["packed_defaults"].as_str().unwrap());
+        let trace: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/child-view/trace.json")).unwrap();
+        let mut puts = 0;
+        for request in trace["requests"].as_array().unwrap() {
+            if request["method"] != "PUT" {
+                continue;
+            }
+            let bytes = json_bytes(&request["fields"]["throttles"]);
+            assert_eq!(bytes, packed_viewer, "child-view PUT throttles");
+            puts += 1;
+        }
+        assert_eq!(puts, 2);
+        let stock = ThrottleShare::stock();
+        assert_eq!(stock.pack_bytes(), packed_defaults);
+        stock.set_throttles(&viewer_group_bits(), 1.0);
+        assert_eq!(stock.pack_bytes(), packed_viewer);
+        let positions = document["positions"].as_array().unwrap();
+        assert_eq!(positions.len(), 6);
+        for row in positions {
+            let name = row["name"].as_str().unwrap();
+            let position = [
+                row["x"].as_f64().unwrap() as f32,
+                row["y"].as_f64().unwrap() as f32,
+                0.0,
+            ];
+            let factor = child_throttle_factor(
+                position,
+                row["size_x"].as_f64().unwrap() as f32,
+                row["size_y"].as_f64().unwrap() as f32,
+            );
+            assert_eq!(
+                factor.to_bits(),
+                row["factor_bits"].as_u64().unwrap() as u32,
+                "{name}"
+            );
+            let share = ThrottleShare::stock();
+            share.set_throttles(&packed_viewer, factor);
+            assert_categories(&share.view(), &row["categories"], name);
+        }
+        let arrival = ThrottleShare::stock();
+        arrival.set_throttles(&packed_viewer, 1.0);
+        assert_eq!(
+            document["arrival"]["factor_bits"].as_u64().unwrap(),
+            1.0f32.to_bits() as u64
+        );
+        assert_categories(
+            &arrival.view(),
+            &document["arrival"]["categories"],
+            "arrival",
+        );
+    }
+
+    fn viewer_group_bits() -> Vec<u8> {
+        let kbps = [600.0f32, 400.0, 80.0, 80.0, 2_050.0, 2_050.0, 740.0];
+        kbps.into_iter()
+            .flat_map(|rate| (rate * 1_024.0).to_le_bytes())
+            .collect()
+    }
+
+    fn json_bytes(value: &serde_json::Value) -> Vec<u8> {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|number| u8::try_from(number.as_u64().unwrap()).unwrap())
+            .collect()
+    }
+
+    fn assert_categories(actual: &TreeView, expected: &serde_json::Value, label: &str) {
+        let categories = expected.as_array().unwrap();
+        assert_eq!(categories.len(), SLOTS, "{label}");
+        for (index, expected) in categories.iter().enumerate() {
+            assert_snap(
+                &actual.categories[index],
+                expected,
+                &format!("{label} category {index}"),
+            );
+        }
     }
 }

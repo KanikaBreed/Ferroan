@@ -1,0 +1,213 @@
+{
+  "revision": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "gatekeeper": "http://127.0.0.1:8002",
+  "scope": "22222222-2222-4222-8222-222222222222",
+  "cases": [
+    {
+      "name": "foreign",
+      "id": "11111111-1111-4111-8111-111111111101",
+      "loads": [
+        "http://hg.example:8002/;Visitor Person"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Visitor.Person",
+        "@hg.example:8002"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "foreign-account",
+      "id": "11111111-1111-4111-8111-111111111102",
+      "loads": [
+        "http://hg.example:8002/;Visitor Person"
+      ],
+      "account": [
+        "Account",
+        "Resident"
+      ],
+      "gridUser": null,
+      "reply": [
+        "Account",
+        "Resident"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 0
+    },
+    {
+      "name": "foreign-grid-user",
+      "id": "11111111-1111-4111-8111-111111111103",
+      "loads": [
+        "http://hg.example:8002/;Visitor Person"
+      ],
+      "account": null,
+      "gridUser": "11111111-1111-4111-8111-111111111103;http://other.example:8002/;Bob Jones",
+      "reply": [
+        "Bob.Jones",
+        "@other.example:8002"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "local",
+      "id": "11111111-1111-4111-8111-111111111104",
+      "loads": [
+        "http://127.0.0.1:8002/;Ann Smith"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Ann",
+        "Smith"
+      ],
+      "accountCalls": 0,
+      "gridCalls": 0
+    },
+    {
+      "name": "bad-url",
+      "id": "11111111-1111-4111-8111-111111111105",
+      "loads": [
+        "not-a-url;Ann Smith"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Ann",
+        "Smith"
+      ],
+      "accountCalls": 0,
+      "gridCalls": 0
+    },
+    {
+      "name": "empty",
+      "id": "11111111-1111-4111-8111-111111111106",
+      "loads": [
+        ""
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": null,
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "one-word",
+      "id": "11111111-1111-4111-8111-111111111107",
+      "loads": [
+        "http://example.com:8002;Ann"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": null,
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "many-words",
+      "id": "11111111-1111-4111-8111-111111111108",
+      "loads": [
+        "http://example.com/;Mary Ann Smith"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Mary.AnnSmith",
+        "@example.com:80"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "blank-last",
+      "id": "11111111-1111-4111-8111-111111111109",
+      "loads": [
+        "http://example.com/;Mary "
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": null,
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "kept-foreign",
+      "id": "11111111-1111-4111-8111-11111111110a",
+      "loads": [
+        "http://hg.example:8002/;Kept Person",
+        "http://hg.example:8002/;Other Name"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Kept.Person",
+        "@hg.example:8002"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "kept-local",
+      "id": "11111111-1111-4111-8111-11111111110b",
+      "loads": [
+        "http://127.0.0.1:8002/;Kept Local",
+        "http://127.0.0.1:8002/;Other Name"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Kept",
+        "Local"
+      ],
+      "accountCalls": 0,
+      "gridCalls": 0
+    },
+    {
+      "name": "ipv6",
+      "id": "11111111-1111-4111-8111-11111111110c",
+      "loads": [
+        "http://[::1]:8002/;Ann Smith"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Ann.Smith",
+        "@::1:8002"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "https-port",
+      "id": "11111111-1111-4111-8111-11111111110d",
+      "loads": [
+        "https://example.com/;Ada Lovelace"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Ada.Lovelace",
+        "@example.com:443"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 1
+    },
+    {
+      "name": "path",
+      "id": "11111111-1111-4111-8111-11111111110e",
+      "loads": [
+        "http://example.com/path;Nia West"
+      ],
+      "account": null,
+      "gridUser": null,
+      "reply": [
+        "Nia.West",
+        "@example.com:80"
+      ],
+      "accountCalls": 1,
+      "gridCalls": 1
+    }
+  ]
+}

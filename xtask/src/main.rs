@@ -27,7 +27,9 @@
 //! runs `verify` and `status-verify`.
 //!
 //! `throttle generate` and `throttle verify` read the pinned category token
-//! buckets and compare `fixtures/throttle/rates.json`. Neither starts a region.
+//! buckets and compare `fixtures/throttle/rates.json`. They also record the
+//! child-agent distance scale in `fixtures/throttle/child.json`. Neither
+//! starts a region.
 //!
 //! `jolt substeps` and `jolt substeps-verify` run the pinned
 //! `SubstepAccumulator` and compare `fixtures/jolt/substeps.json`. `jolt
@@ -61,6 +63,13 @@
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
 //!
+//! `estate cross` has Pin8 store one estate on SQLite and on throwaway MySQL
+//! and PostgreSQL containers, Ferroan read it, Ferroan write a decoy, Pin8
+//! read that decoy, Ferroan write the settings and lists and link the region,
+//! and Pin8 read that store. The MySQL and PostgreSQL phases are the evidence
+//! for those two backends. The command removes the containers. It does not
+//! start a server or the live harness.
+//!
 //! `raw32 verify` rebuilds the RAW32 oracle at the pin and diffs
 //! `fixtures/oar-raw32`. It starts the in-process scene that oracle uses and
 //! does not start the live harness.
@@ -69,6 +78,10 @@
 //! and diffs `fixtures/yengine-tokens` and `fixtures/yengine-slots`. The slot
 //! digest is the global name, type and index. It does not start the live
 //! harness and it is not part of `cargo xtask check`.
+//!
+//! `load-oar-options generate` and `verify` rebuild the console parser oracle
+//! and diff `fixtures/load-oar-options`. The scene is in-process. The command
+//! does not start the live harness.
 //!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
@@ -115,6 +128,7 @@ mod console_forms;
 mod diag_fetch;
 mod docker;
 mod dotnet_ci;
+mod estate;
 mod ferrobot;
 mod ferrobot_build;
 mod fixture_oracle;
@@ -137,6 +151,7 @@ mod nodelay;
 mod oar;
 mod oracle;
 mod oracle_reference;
+mod owner_lookups;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
@@ -221,16 +236,19 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore verify
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
+       cargo xtask load-oar-options generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore cross
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
        cargo xtask oar verify
+       cargo xtask estate cross
        cargo xtask pin3 generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask oar-owners generate|verify
+       cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -238,6 +256,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>]
        cargo xtask live group-memberships
+       cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check
        cargo xtask live memory [--bulk]
        cargo xtask live diag [url...]
@@ -289,8 +308,20 @@ fn main() -> ExitCode {
         ["permissions", "verify"] => access_oracle::run("permissions", "PermissionsOracle", false),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
         ["oar-owners", "verify"] => access_oracle::run("oar-owners", "OarOwnersOracle", false),
+        ["creator-name", "generate"] => {
+            access_oracle::run("creator-name", "CreatorNameOracle", true)
+        }
+        ["creator-name", "verify"] => {
+            access_oracle::run("creator-name", "CreatorNameOracle", false)
+        }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
+        ["load-oar-options", "generate"] => {
+            access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
+        }
+        ["load-oar-options", "verify"] => {
+            access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
+        }
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
@@ -398,6 +429,7 @@ fn main() -> ExitCode {
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
         ["oar", "verify"] => oar::verify(),
+        ["estate", "cross"] => estate::cross(),
         ["docker", "build"] => docker::build(),
         ["docker", "smoke"] => docker::smoke(),
         ["console-client"] => console_client::run(),
@@ -747,6 +779,10 @@ mod tests {
             "       cargo xtask live run material-override grid --region ferroan\n",
             "       cargo xtask live run object-properties grid --region ferroan\n",
             "       cargo xtask live run object-properties grid --physics basicphysics\n",
+            "       cargo xtask live run object-culling grid --region ferroan\n",
+            "       cargo xtask live run object-culling grid --physics basicphysics\n",
+            "       cargo xtask live run object-culling-edge grid --region ferroan\n",
+            "       cargo xtask live run object-culling-edge grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",

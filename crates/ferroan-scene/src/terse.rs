@@ -78,8 +78,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
 
+use uuid::Uuid;
+
 use crate::avatars::{AvatarPacket, AvatarPackets};
-use crate::entity_queue::{EntityUpdateQueue, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE};
+use crate::culling::{self, CullSettings};
+use crate::entity_queue::{
+    CANCEL_KILL, EntityUpdateQueue, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE,
+};
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PropertyDrain, PropertyQueue, family_payload,
     object_block, physics_of,
@@ -87,7 +92,7 @@ use crate::object_properties::{
 
 use crate::prim_update::{PrimUpdateError, StoredPrimUpdate};
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
-use crate::stored_scene::StoredScene;
+use crate::stored_scene::{CullGroup, CullMember, StoredScene};
 
 /// One entry from the viewer's mixed Task queue, resolved at dequeue.
 pub enum ViewerUpdate<'a> {
@@ -432,6 +437,89 @@ pub struct ViewerFeed {
     land_pass: AtomicBool,
     /// `m_killRecord` for the update pass `begin_update_pass` opened.
     pass_kills: Mutex<HashSet<u32>>,
+    /// Draw, cache and handshake this viewer's culling reads. The frame publishes the pose.
+    cull: Mutex<CullRuntime>,
+    /// `LLClientView.GroupsInView`: root local ids inside the range.
+    groups_in_view: Mutex<HashSet<u32>>,
+    /// Pose copied at `begin_update_pass`. `ProcessEntityUpdates` reads it once.
+    pass_cull: Mutex<PassCull>,
+    /// `GroupsNeedFullUpdate` for the pass `begin_update_pass` opened.
+    needs_full: Mutex<NeedsFull>,
+}
+
+/// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
+/// so the first cache-on pass still sends full updates and then clears it.
+#[derive(Clone, Copy)]
+struct CullRuntime {
+    enabled: bool,
+    distance: f32,
+    viewer_cache: bool,
+    handshake: u32,
+    position: [f32; 3],
+    draw: f32,
+    /// This viewer's agent. Re-entry priorities use it as the looker.
+    agent_id: Uuid,
+}
+
+impl Default for CullRuntime {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            distance: 32.0,
+            viewer_cache: true,
+            handshake: 0x7,
+            position: [0.0; 3],
+            draw: 0.0,
+            agent_id: Uuid::nil(),
+        }
+    }
+}
+
+/// One `ProcessEntityUpdates` snapshot. Disabled until `begin_update_pass`.
+#[derive(Clone, Copy)]
+struct PassCull {
+    enabled: bool,
+    viewer_cache: bool,
+    position: [f32; 3],
+    range: f32,
+    agent_id: Uuid,
+}
+
+impl Default for PassCull {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            viewer_cache: true,
+            position: [0.0; 3],
+            range: 0.0,
+            agent_id: Uuid::nil(),
+        }
+    }
+}
+
+/// Roots that re-entered during `ProcessEntityUpdates`. Their `CancelKill`
+/// parts are queued after the pass, in the order the loop first saw them.
+#[derive(Default)]
+struct NeedsFull {
+    order: Vec<u32>,
+    seen: HashSet<u32>,
+}
+
+impl NeedsFull {
+    fn clear(&mut self) {
+        self.order.clear();
+        self.seen.clear();
+    }
+
+    fn contains(&self, root: u32) -> bool {
+        self.seen.contains(&root)
+    }
+
+    fn push(&mut self, root: u32) {
+        if self.seen.insert(root) {
+            self.order.push(root);
+        }
+    }
 }
 
 impl ViewerFeed {
@@ -449,12 +537,222 @@ impl ViewerFeed {
             wake: Arc::new(Notify::new()),
             land_pass: AtomicBool::new(false),
             pass_kills: Mutex::new(HashSet::new()),
+            cull: Mutex::new(CullRuntime::default()),
+            groups_in_view: Mutex::new(HashSet::new()),
+            pass_cull: Mutex::new(PassCull::default()),
+            needs_full: Mutex::new(NeedsFull::default()),
         }
     }
 
-    /// Start of `ProcessEntityUpdates`. The kill record is empty for this pass.
+    fn cull(&self) -> MutexGuard<'_, CullRuntime> {
+        self.cull
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn pass_cull(&self) -> MutexGuard<'_, PassCull> {
+        self.pass_cull
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn groups_in_view(&self) -> MutexGuard<'_, HashSet<u32>> {
+        self.groups_in_view
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn needs_full(&self) -> MutexGuard<'_, NeedsFull> {
+        self.needs_full
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// `ObjectsCullingByDistance` and the cache flag from the region ini.
+    pub(crate) fn configure_culling(&self, settings: CullSettings) {
+        let mut runtime = self.cull();
+        runtime.enabled = settings.enabled;
+        runtime.distance = settings.distance;
+        runtime.viewer_cache = settings.viewer_cache;
+    }
+
+    /// The agent whose priorities a re-entry uses. Attach stores it.
+    pub(crate) fn set_viewer(&self, agent: Uuid) {
+        self.cull().agent_id = agent;
+    }
+
+    /// The pose `ProcessEntityUpdates` and `CheckGroupsInView` measure from.
+    /// A disabled filter keeps the constructor pose.
+    pub(crate) fn publish_pose(&self, position: [f32; 3], draw: f32) {
+        let mut runtime = self.cull();
+        if !runtime.enabled {
+            return;
+        }
+        runtime.position = position;
+        runtime.draw = draw;
+    }
+
+    /// Start of `ProcessEntityUpdates`. The kill record is empty and the pose
+    /// is the one published for this pass.
     pub fn begin_update_pass(&self) {
+        let runtime = self.cull();
+        let snapshot = PassCull {
+            enabled: runtime.enabled,
+            viewer_cache: runtime.viewer_cache,
+            position: runtime.position,
+            range: runtime.draw + runtime.distance + 16.0,
+            agent_id: runtime.agent_id,
+        };
+        drop(runtime);
+        *self.pass_cull() = snapshot;
         self.pass_kills().clear();
+        self.needs_full().clear();
+    }
+
+    /// After the budget loop and `SendKillObject`. Groups collected while
+    /// dequeuing are marked in view and each part is queued `CancelKill`,
+    /// in link order, with this viewer's looker (`LLClientView.cs` 5796–5807).
+    pub fn finish_update_pass(&self) {
+        let pass = *self.pass_cull();
+        if !pass.enabled {
+            self.needs_full().clear();
+            return;
+        }
+        let looker = PriorityViewer {
+            agent_id: pass.agent_id,
+            position: Some(pass.position),
+            sitting_on: None,
+        };
+        // Same order as `take_update_for_viewer`: queue, then view, then needs.
+        let mut queue = self.queue();
+        let mut view = self.groups_in_view();
+        let mut needs = self.needs_full();
+        let mut queued = false;
+        let roots: Vec<u32> = std::mem::take(&mut needs.order);
+        needs.seen.clear();
+        for root in roots {
+            view.insert(root);
+            let Some(group) = self.objects.cull_group(root) else {
+                continue;
+            };
+            for member in &group.members {
+                let priority = best_avatar_responsiveness(&looker, &member_entity(&group, member));
+                queued |= queue.enqueue(priority, member.local_id, CANCEL_KILL);
+            }
+        }
+        needs.seen.clear();
+        drop(needs);
+        drop(view);
+        drop(queue);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `CheckGroupsInView` (`LLClientView.cs` 5857–5973) after `Reprioritize`.
+    /// A root that leaves is a queued `Kill` only. A root that enters is a
+    /// `CancelKill` full update per part, unless the viewer cache would send
+    /// a probe. Sitting avatars and crossing hides are not represented.
+    pub(crate) fn check_groups_in_view(
+        &self,
+        viewer: &PriorityViewer,
+        own_local_id: u32,
+        draw: f32,
+    ) {
+        let (enabled, distance, viewer_cache, handshake) = {
+            let runtime = self.cull();
+            (
+                runtime.enabled,
+                runtime.distance,
+                runtime.viewer_cache,
+                runtime.handshake,
+            )
+        };
+        if !enabled {
+            return;
+        }
+        let position = viewer.position.unwrap_or([0.0; 3]);
+        let range = draw + distance + 16.0;
+        // `sendProbes`: cache on and handshake bit value 2 clear.
+        // Q207 sends `CancelKill | UpdateProbe` here and lifts the startup
+        // warning. Until that wiring, culling stays off while the cache is on,
+        // so this branch does not run.
+        let send_probes = viewer_cache && (handshake & 2) == 0;
+        let objects = Arc::clone(&self.objects);
+        let board = self.board.clone();
+        let current = self.groups_in_view().clone();
+        let mut next = HashSet::new();
+        let mut kills = Vec::new();
+        let mut fulls = Vec::new();
+        let mut child_drops = Vec::new();
+        // The queue stays unlocked for the walk. Bounds were cached at admission.
+        for group in objects.cull_groups() {
+            if group.attachment {
+                continue;
+            }
+            let was = current.contains(&group.root_local_id);
+            let inside = !culling::outside(group.center, position, group.radius, range);
+            if inside {
+                next.insert(group.root_local_id);
+                if !was && !send_probes {
+                    for member in &group.members {
+                        let priority =
+                            best_avatar_responsiveness(viewer, &member_entity(&group, member));
+                        fulls.push((priority, member.local_id));
+                    }
+                }
+            } else if was {
+                let priority = group
+                    .members
+                    .iter()
+                    .find(|member| member.is_root)
+                    .map(|member| {
+                        best_avatar_responsiveness(viewer, &member_entity(&group, member))
+                    })
+                    .unwrap_or((QUEUE_COUNT - 1) as u8);
+                kills.push((priority, group.root_local_id));
+                for member in &group.members {
+                    if !member.is_root {
+                        child_drops.push(member.local_id);
+                    }
+                }
+            }
+        }
+        let queued_any;
+        let clear_handshake;
+        {
+            let mut queue = self.queue();
+            queue.reprioritize(|local_id| {
+                Some(queued_priority(
+                    &objects,
+                    &board,
+                    viewer,
+                    own_local_id,
+                    local_id,
+                ))
+            });
+            *self.groups_in_view() = next;
+            for &(priority, local_id) in &kills {
+                queue.enqueue(priority, local_id, KILL);
+            }
+            if !child_drops.is_empty() {
+                queue.remove(&child_drops);
+            }
+            for &(priority, local_id) in &fulls {
+                queue.enqueue(priority, local_id, CANCEL_KILL);
+            }
+            queued_any = !kills.is_empty() || !fulls.is_empty();
+            clear_handshake = !fulls.is_empty() && !send_probes;
+        }
+        if !child_drops.is_empty() {
+            self.drop_properties(&child_drops);
+        }
+        if clear_handshake {
+            self.cull().handshake &= !2u32;
+        }
+        if queued_any {
+            self.wake.notify_one();
+        }
     }
 
     fn pass_kills(&self) -> MutexGuard<'_, HashSet<u32>> {
@@ -626,6 +924,7 @@ impl ViewerFeed {
         &self,
         supports_object_animations: bool,
     ) -> Option<ViewerUpdate<'_>> {
+        let pass = *self.pass_cull();
         let mut queue = self.queue();
         while let Some(queued) = queue.dequeue() {
             if queued.flags & KILL != 0 {
@@ -637,6 +936,17 @@ impl ViewerFeed {
                     return Some(ViewerUpdate::Kill { local_id });
                 }
                 queue = self.queue();
+                continue;
+            }
+            // Distance test for a part that is not already in view. Kills are
+            // not culled. A group already in view keeps the update it had.
+            // Lock order: queue (held), then view, then needs.
+            let cull = {
+                let view = self.groups_in_view();
+                let mut needs = self.needs_full();
+                cull_dequeued(&self.objects, &pass, &view, &mut needs, &queued)
+            };
+            if cull {
                 continue;
             }
             if let Some((part, update)) = self.objects.get(queued.local_id) {
@@ -711,6 +1021,81 @@ impl ViewerFeed {
         }
         blocks
     }
+}
+
+/// `CheckGroupsInView`'s priority walk. `None` would stop the walk, so an
+/// unknown id stays on the last queue.
+fn queued_priority(
+    objects: &StoredScene,
+    board: &AvatarBoard,
+    viewer: &PriorityViewer,
+    own_local_id: u32,
+    local_id: u32,
+) -> u8 {
+    if own_local_id != 0 && local_id == own_local_id {
+        return 0;
+    }
+    if board.get(local_id).is_some() {
+        return u8::from(local_id != own_local_id);
+    }
+    let Some(group) = objects.cull_group(local_id) else {
+        return (QUEUE_COUNT - 1) as u8;
+    };
+    let Some(member) = group
+        .members
+        .iter()
+        .find(|member| member.local_id == local_id)
+    else {
+        return (QUEUE_COUNT - 1) as u8;
+    };
+    best_avatar_responsiveness(viewer, &member_entity(&group, member))
+}
+
+fn member_entity(group: &CullGroup, member: &CullMember) -> PriorityEntity {
+    PriorityEntity::Prim {
+        id: member.uuid,
+        linkset: group.root_uuid,
+        attachment: group.attachment,
+        physical: group.physical,
+        position: group.group_position,
+    }
+}
+
+/// The update-loop distance test (`LLClientView.cs` 5152–5181).
+///
+/// True when this dequeued update must not be delivered. A group that is
+/// inside and not yet in view is collected. `finish_update_pass` marks it in
+/// view and queues `CancelKill` after the pass. A cache probe is dropped:
+/// Q207 sends `CancelKill | UpdateProbe` and lifts the warning. Culling stays
+/// off while the cache is on, so this branch does not run.
+fn cull_dequeued(
+    objects: &StoredScene,
+    pass: &PassCull,
+    view: &HashSet<u32>,
+    needs: &mut NeedsFull,
+    queued: &QueuedUpdate,
+) -> bool {
+    if !pass.enabled {
+        return false;
+    }
+    let Some(span) = objects.group_span(queued.local_id) else {
+        return false;
+    };
+    // In view, or an attachment, before the bounds test.
+    if span.attachment || view.contains(&span.root_local_id) {
+        return false;
+    }
+    if needs.contains(span.root_local_id) {
+        return true;
+    }
+    if culling::outside(span.center, pass.position, span.radius, pass.range) {
+        return true;
+    }
+    if pass.viewer_cache && queued.flags & UPDATE_PROBE != 0 {
+        return true;
+    }
+    needs.push(span.root_local_id);
+    true
 }
 
 #[cfg(test)]

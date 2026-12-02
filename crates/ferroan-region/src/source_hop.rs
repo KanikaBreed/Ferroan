@@ -31,7 +31,10 @@
 //   Source/OpenSim.Framework/ChildAgentDataUpdate.cs (NewCallbackURI packed as cb_uri)
 //   Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs (GetRegionByPosition)
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs (CloseAgent with force false)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (CopyTo GetThrottlesPacked)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs (GetThrottlesPacked)
 //   OpenSim-NGC/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   GetThrottlesPacked rechecked at 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -946,7 +949,8 @@ fn agent_update(
         // Default draw. A smaller far clamps the destination view inside this
         // region, so it never tells the viewer about the region just left.
         far: f32::from(u16::try_from(REGION_VIEW_METRES).unwrap_or(0)),
-        throttles: Vec::new(),
+        // `CopyTo` (`ScenePresence.cs` 5214): `GetThrottlesPacked(1)`.
+        throttles: request.throttle.pack_bytes(),
         locomotion_state: 0,
         head_rotation: request.pose.head_rotation,
         body_rotation: request.pose.body_rotation,
@@ -1596,13 +1600,103 @@ mod tests {
                 },
                 ..Default::default()
             },
+            throttle: ferroan_client::ThrottleShare::default(),
         };
         let data = super::agent_update(&session, &request, request.position, None);
+        assert!(data.throttles.is_empty());
         assert!(data.always_run);
         assert_eq!(data.animations, [extra]);
         assert_eq!(data.default_animation, Some(walk));
         assert_eq!(data.animation_state, Some(walk));
         assert_eq!(data.motion_state, 6);
+    }
+
+    /// `CopyTo` packs `GetThrottlesPacked(1)`. The bytes are the neighbour
+    /// teleport capture: the viewer 6000 kbps group after the client cap.
+    #[test]
+    fn departure_packs_the_captured_throttles() {
+        let captured = neighbour_throttle_blobs();
+        assert!(captured.len() >= 2, "capture throttles: {}", captured.len());
+        for blob in &captured {
+            assert_eq!(blob, &captured[0]);
+        }
+        let session = session();
+        let share = ferroan_client::ThrottleShare::stock();
+        share.set_throttles(&viewer_throttle_bits(), 1.0);
+        let request = ferroan_client::HopRequest {
+            agent_id: session.agent_id,
+            session_id: session.session_id,
+            region_handle: HANDLE,
+            position: [128.0, 128.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags: ferroan_client::VIA_LOCATION,
+            client_ip: "127.0.0.1".into(),
+            pose: ferroan_client::HopPose::default(),
+            throttle: share,
+        };
+        let data = super::agent_update(&session, &request, request.position, None);
+        assert_eq!(data.throttles, captured[0]);
+    }
+
+    fn viewer_throttle_bits() -> [u8; 28] {
+        let kbps = [600.0f32, 400.0, 80.0, 80.0, 2_050.0, 2_050.0, 740.0];
+        let mut blob = [0u8; 28];
+        for (index, rate) in kbps.into_iter().enumerate() {
+            blob[index * 4..index * 4 + 4].copy_from_slice(&(rate * 1_024.0).to_le_bytes());
+        }
+        blob
+    }
+
+    fn neighbour_throttle_blobs() -> Vec<Vec<u8>> {
+        let mut found = Vec::new();
+        for bytes in [
+            include_bytes!("../../../fixtures/neighbour-teleport/proxy-home.cap").as_slice(),
+            include_bytes!("../../../fixtures/neighbour-teleport/proxy-neighbour.cap").as_slice(),
+        ] {
+            let records = ferroan_capture::read_complete_prefix(bytes).unwrap();
+            for record in records {
+                if record.kind != ferroan_capture::Kind::HttpRequest {
+                    continue;
+                }
+                let Some(split) = record.bytes.windows(4).position(|part| part == b"\r\n\r\n")
+                else {
+                    continue;
+                };
+                let header = String::from_utf8_lossy(&record.bytes[..split]).to_ascii_lowercase();
+                let body = &record.bytes[split + 4..];
+                let plain = if header.contains("x-content-encoding: gzip") {
+                    let mut decoder = GzDecoder::new(body);
+                    let mut plain = Vec::new();
+                    if decoder.read_to_end(&mut plain).is_err() {
+                        continue;
+                    }
+                    plain
+                } else {
+                    body.to_vec()
+                };
+                let Ok(value) = serde_json::from_slice::<Value>(&plain) else {
+                    continue;
+                };
+                let kind = value
+                    .get("message_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if kind != "AgentData" && kind != "AgentPosition" {
+                    continue;
+                }
+                let Some(items) = value.get("throttles").and_then(Value::as_array) else {
+                    continue;
+                };
+                let bytes: Vec<u8> = items
+                    .iter()
+                    .filter_map(|item| item.as_u64().and_then(|number| u8::try_from(number).ok()))
+                    .collect();
+                if bytes.len() == 28 {
+                    found.push(bytes);
+                }
+            }
+        }
+        found
     }
 
     #[tokio::test]

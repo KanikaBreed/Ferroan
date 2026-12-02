@@ -91,8 +91,10 @@ jobs:
           cargo xtask permissions verify
           cargo xtask oar verify
           cargo xtask oar-owners verify
+          cargo xtask creator-name verify
           cargo xtask oar-parcels verify
           cargo xtask raw32 verify
+          cargo xtask load-oar-options verify
       - name: Run the live harness
         run: |
           set -euo pipefail

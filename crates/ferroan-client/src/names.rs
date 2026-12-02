@@ -25,11 +25,13 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs
-//     (HandleUUIDNameRequest, GetUser, AddUser, IsResidentAwaitingAccount)
+//     (HandleUUIDNameRequest, GetUser, AddUser, AddCreatorUser, IsResidentAwaitingAccount)
 //   Source/OpenSim.Region.CoreModules/Framework/ServiceThrottle/ServiceThrottleModule.cs (Enqueue)
 //   Source/OpenSim.Framework.Monitoring/JobEngine.cs (the 5000-job bound, two workers)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (SendNameReply)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+// AddCreatorUser was read again at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// That file matches c401bceecd outside the Jolt module.
 // The per-circuit bound, the cache bound and the reply bound are new Rust.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -45,7 +47,8 @@
 //! service knows gets no reply and is cached as unknown. A resident whose
 //! names came with its arrival and whose account is missing is answered with
 //! those names and stays untried. Entries last 30 minutes after a lookup and
-//! an hour after an arrival. The lookups never run on the circuit or the
+//! an hour after an arrival. A Hypergrid creator is kept with no expiry until
+//! that lookup replaces it. The lookups never run on the circuit or the
 //! frame thread.
 
 use std::collections::HashMap;
@@ -130,7 +133,9 @@ struct Entry {
     tried: bool,
     unknown: bool,
     local: bool,
-    expires: Instant,
+    /// `None` is `NOEXPIRE`: purge removes an entry only when its stamp is
+    /// positive and already past.
+    expires: Option<Instant>,
 }
 
 impl Entry {
@@ -153,7 +158,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         match cache.get(&id) {
-            Some(entry) if entry.expires > now => Some(entry.clone()),
+            Some(entry) if entry.expires.is_none_or(|at| at > now) => Some(entry.clone()),
             Some(_) => {
                 cache.remove(&id);
                 None
@@ -162,19 +167,19 @@ impl Shared {
         }
     }
 
-    fn put(&self, id: Uuid, mut entry: Entry, lasts: Duration) {
+    fn put(&self, id: Uuid, mut entry: Entry, lasts: Option<Duration>) {
         let now = Instant::now();
-        entry.expires = now + lasts;
+        entry.expires = lasts.map(|lasts| now + lasts);
         let mut cache = self
             .cache
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         if !cache.contains_key(&id) && cache.len() >= MAX_NAME_CACHE {
-            cache.retain(|_, kept| kept.expires > now);
+            cache.retain(|_, kept| kept.expires.is_none_or(|at| at > now));
             if cache.len() >= MAX_NAME_CACHE
                 && let Some(victim) = cache
                     .iter()
-                    .min_by_key(|(key, kept)| (kept.expires, **key))
+                    .min_by_key(|(key, kept)| (evict_at(kept.expires, now), **key))
                     .map(|(key, _)| *key)
             {
                 cache.remove(&victim);
@@ -201,7 +206,7 @@ impl Shared {
                 tried: false,
                 unknown: true,
                 local: false,
-                expires: Instant::now(),
+                expires: None,
             },
         };
         match self.source.account(id).await {
@@ -222,9 +227,16 @@ impl Shared {
             }
             entry.tried = true;
         }
-        self.put(id, entry.clone(), LOOKED_UP_FOR);
+        self.put(id, entry.clone(), Some(LOOKED_UP_FOR));
         (!entry.unknown).then_some(entry.name)
     }
+}
+
+/// A permanent entry sorts after every timed one, so a full cache drops a
+/// lookup or an arrival first. The far stamp is only a sort key.
+fn evict_at(expires: Option<Instant>, now: Instant) -> Instant {
+    let permanent = Duration::from_secs(20 * 365 * 24 * 60 * 60);
+    expires.unwrap_or_else(|| now.checked_add(permanent).unwrap_or(now))
 }
 
 struct Job {
@@ -263,9 +275,58 @@ impl RegionNames {
             tried: false,
             unknown: false,
             local: true,
-            expires: Instant::now(),
+            expires: None,
         };
-        self.shared.put(id, entry, ARRIVAL_FOR);
+        self.shared.put(id, entry, Some(ARRIVAL_FOR));
+    }
+
+    /// `AddCreatorUser`. An id already in the cache is left as it was,
+    /// including an unknown entry. The insert does not expire; `GetUser`
+    /// replaces it with the 30-minute lookup entry.
+    pub fn add_creator(&self, id: Uuid, name: UserName, tried: bool, unknown: bool, local: bool) {
+        if self.shared.get(id).is_some() {
+            return;
+        }
+        let entry = Entry {
+            name: name.clamped(),
+            tried,
+            unknown,
+            local,
+            expires: None,
+        };
+        self.shared.put(id, entry, None);
+    }
+
+    /// The name `UUIDNameRequest` sends for one id. A looked-up cache entry
+    /// is answered here. Anything else waits for `GetUser`. `None` is an id
+    /// that stayed unknown, or a lookup the queue refused. Do not call it
+    /// from a name lookup: it waits for that same queue.
+    pub async fn name_for(&self, id: Uuid) -> Option<UserName> {
+        let (circuit, mut replies) = self.circuit();
+        match circuit.request(id) {
+            Requested::Answered(name) => Some(name),
+            Requested::Refused => None,
+            Requested::Queued => {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    match replies.try_recv() {
+                        Ok((_, name)) => return Some(name),
+                        Err(mpsc::error::TryRecvError::Disconnected) => return None,
+                        Err(mpsc::error::TryRecvError::Empty) => {}
+                    }
+                    if circuit.waiting.load(Ordering::Acquire) == 0 {
+                        return match replies.try_recv() {
+                            Ok((_, name)) => Some(name),
+                            Err(_) => None,
+                        };
+                    }
+                    if Instant::now() >= deadline {
+                        return None;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        }
     }
 
     /// One circuit's handle and the receiver its replies arrive on.
@@ -322,9 +383,9 @@ impl RegionNames {
             tried: true,
             unknown: false,
             local: true,
-            expires: Instant::now(),
+            expires: None,
         };
-        self.shared.put(id, entry, LOOKED_UP_FOR);
+        self.shared.put(id, entry, Some(LOOKED_UP_FOR));
     }
 }
 

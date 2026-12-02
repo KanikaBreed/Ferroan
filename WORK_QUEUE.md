@@ -221,7 +221,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q387 | P2.5b3: shared cache, selection and persistence. This row owns the live physical-flag toggle, the cache-miss delivery, and the cache-on distance exit and re-entry | READY after Q68, Q206, Q207, Q209 and Q74 |
 | Q67 | P2.5c: interest list, `KillObject`, `ObjectProperties` | BLOCKED (split into Q208–Q209) |
 | Q208 | P2.5c1: object properties and kills | DONE (this PR) |
-| Q209 | P2.5c2: distance culling | READY after Q208 |
+| Q209 | P2.5c2: distance culling | DONE (this PR) |
 | Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | READY after Q208 and Q64 |
 | Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | READY after Q68 |
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
@@ -240,12 +240,12 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q378 | P2.0e4.0: `load oar` console options. An invalid vector keeps its default and continues. An unresolved `--default-user` aborts the load | READY after Q214 |
 | Q216 | P2.0e4.3: OAR terrain merge | BLOCKED (split into Q216a and Q216b) |
 | Q216a | P2.0e4.3a: OAR terrain merge (`MergeWithBounding`) | DONE (this PR) |
-| Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk | READY after Q214 and Q216a |
-| Q217 | P2.0e4.4: OAR deferred terrain save | DONE (this PR) |
+| Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk. Cropping stays settled on Q216a and D142 | READY after Q214 and Q216a |
+| Q217 | P2.0e4.4: OAR deferred terrain save. Check the baked row at load, the old live row before the check and tick, and the new live row after. Keep the `58016a7e` evidence when reconciling | DONE (this PR) |
 | Q382 | P2.0e4.4b: wire the terrain check and tick into the frame loop | READY after Q217 |
 | Q218 | P2.0e4.5a: OAR owner and group resolution | DONE (this PR) |
-| Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | READY after Q218 |
-| Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75, Q225 and Q377 |
+| Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | DONE (this PR) |
+| Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75 and Q225 |
 | Q220 | P2.0e4.6a: OAR parcels in memory | DONE (this PR) |
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
 | Q222 | P2.0e4.7: OAR region, environment and estate settings | READY after Q225, Q226 and Q227 |
@@ -253,7 +253,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | READY after Q74 |
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (this PR) |
-| Q227 | P2.0e4.w4: estate settings writer on all three databases | READY |
+| Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (this PR) |
 | Q384 | P2.0e4.9: integrated console `load oar` on SQLite, MySQL and PostgreSQL. Replace and merge are two parts of this id, about a day each. Two prepopulated stores per backend. Settings save and handshake while the settings member is read; the telehub save is later, at object placement | READY after Q214, Q378, Q216b, Q217, Q377, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q382, Q74, Q75 and Q383 |
 | Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | READY |
 | Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (this PR) |
@@ -271,7 +271,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q80 | P2.11b: Ferroan accepts the C# neighbour's child and `AgentPosition` | BLOCKED (split into Q80a–Q80b) |
 | Q80a | P2.11b1: keep the C# neighbour's child a child presence | DONE (this PR) |
 | Q80b | P2.11b2: apply `AgentPosition` and prove the mirror of child-view live. Q386 owns the already-open-child teleport rerun | DONE (this PR) |
-| Q85 | P2.11c: child-agent throttles. Before squaring, subtract the region size once on a positive coordinate above that dimension (`ScenePresence.cs` 5170–5187). The denominator is the fixed region-size constant and the floor is 0.2. Prove a nonstandard-sized neighbour and signed coordinates. Factor-one full update is at 5333 | READY after Q80b |
+| Q85 | P2.11c: child-agent throttles. Before squaring, subtract the region size once on a positive coordinate above that dimension (`ScenePresence.cs` 5170–5187). The denominator is the fixed region-size constant and the floor is 0.2. Prove a nonstandard-sized neighbour and signed coordinates. Factor-one full update is at 5333 and stays on the child slot until the circuit publishes its tree | DONE (this PR) |
 | Q385 | P2.12a: the gate runner. Finish registration, result checking and the negative tests. A required scenario that is absent, skipped, pending, failed, or missing its baseline or observation fails. Skip is only for an explicitly optional check. Q81 owns the green run | READY |
 | Q81 | P2.12: the Phase 2 gate report, including the green run. It consumes Q385. The manifest also runs one cross-backend reopen and one viewer-driven edit, disposal, backup and restart after Q74, Q75 and the take, delete and cross leaves. Leaves, each once: Q51, Q52, Q68, Q69, Q71, Q73, Q74, Q75, Q77, Q78, Q80b, Q85, Q206, Q207, Q209, Q210, Q211, Q212, Q213, Q214, Q216b, Q217, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q228, Q377, Q378, Q379, Q380, Q382, Q383, Q384, Q385, Q386, Q387. Q382 is on the unmerged branch `feat/q217-oar-terrain-save`. Q76b is outside this list | READY after that leaf checklist |
 | Q20 | P1.A1: `AssetService` on MySQL and PostgreSQL, and the pilot's gaps | DONE (#132) |
@@ -344,7 +344,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q109 | P3.13a: Capsule, marker and intent | BLOCKED (split into Q109a and Q109b) |
 | Q109a | P3.13a1: Capsule, mass, latch, intent and descriptor | DONE (this PR) |
 | Q109b | P3.13a2: Marker after the bind | READY after Q145 |
-| Q110 | P3.11a: Mesh-asset decode | READY after Q100a |
+| Q110 | P3.11a: Mesh-asset decode | DONE (this PR) |
 | Q111 | P3.2a: Padded heightfield samples | DONE (this PR) |
 | Q183 | P3.63: Free fall until first contact | READY after Q111 and Q177 |
 | Q112 | P3.2b: Box at rest on terrain | READY after Q183 |
@@ -538,8 +538,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q326 | P4.34e: regex replacement | READY after Q325 |
 | Q327 | P4.34f: regex match timeout | READY after Q325 |
 | Q328 | P4.35: composite format items | READY |
-| Q329 | P4.35b: standard numeric formats | READY after Q328 |
-| Q330 | P4.35c: custom numeric formats | READY after Q329 |
+| Q329 | P4.35b: standard numeric formats | DONE (this PR) |
+| Q330 | P4.35c: custom numeric formats | DONE (this PR) |
 | Q331 | P4.30: region instant-message sender | READY |
 | Q332 | P4.31: email module | READY |
 | Q333 | P4.32: outbound HTTP module | READY |
