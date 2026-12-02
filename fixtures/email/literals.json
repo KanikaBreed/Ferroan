@@ -1,0 +1,56 @@
+{
+  "cases": [
+    {
+      "id": "mailboxes",
+      "line": "mailboxes | mbox ok text=a@b.co addr=a@b.co | mbox ok text=A@B.CO addr=A@B.CO | mbox ok text=not-an-email addr=not-an-email | mbox ok text=\u0022Name\u0022 \u003Ca@b.co\u003E addr=a@b.co | mbox ok text=\u0022a b\u0022@c.com addr=\u0022a b\u0022@c.com | mbox ok text=broken addr=broken | mbox bad text=- addr=- | mbox bad text=- addr=- | mbox bad text=- addr=- | mbox bad text=- addr=- | mbox bad text=- addr=- | mbox bad text=- addr=- | mbox bad text=- addr=- | mbox ok text=a@-b.co addr=a@-b.co | mbox ok text=a@b addr=a@b | mbox bad text=- addr=- | mbox bad text=- addr=- | mbox ok text=a@b.co addr=a@b.co | strict bad text=- addr=- | strict ok text=ops@example.test addr=ops@example.test | strict bad text=- addr=-"
+    },
+    {
+      "id": "local-queue",
+      "line": "local-queue | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | send queued owner=407f400000000000 smtp=4059000000000000 prim=4049000000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=1 | next mail time=1700000000 sender=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@lsl.opensim.local subject=hi num=0 message=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nhello queue=null last=no smtp=4059000000000000"
+    },
+    {
+      "id": "bad-consumes",
+      "line": "bad-consumes | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | send mailbox owner=3ff0000000000000 smtp=4059000000000000 prim=- sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=- | send mailbox owner=0000000000000000 smtp=4059000000000000 prim=- sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=- | send owner owner=0000000000000000 smtp=4059000000000000 prim=- sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=null"
+    },
+    {
+      "id": "owner-cap",
+      "line": "owner-cap | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | send queued owner=3ff0000000000000 smtp=4059000000000000 prim=4049000000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=1 | send queued owner=0000000000000000 smtp=4059000000000000 prim=4048800000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=2 | send owner owner=0000000000000000 smtp=4059000000000000 prim=4048800000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=2"
+    },
+    {
+      "id": "emoji-size",
+      "line": "emoji-size | send smtp owner=407f400000000000 smtp=4058c00000000000 prim=- sat=4049000000000000 from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@example.test to=a@b.co addr=a@b.co subject=\uD83D\uDE00 body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\n task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=-"
+    },
+    {
+      "id": "smtp-forward",
+      "line": "smtp-forward | send smtp owner=407f400000000000 smtp=0000000000000000 prim=- sat=4049000000000000 from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@example.test to=a@b.co addr=a@b.co subject=s body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nb task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=- | send smtpday owner=407f300000000000 smtp=bf87b425ed097b42 prim=- sat=4049000000000000 from=- to=- addr=- subject=- body=- task=- xowner=- queue=-"
+    },
+    {
+      "id": "smtp-back",
+      "line": "smtp-back | send smtp owner=407f400000000000 smtp=0000000000000000 prim=- sat=4049000000000000 from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@example.test to=a@b.co addr=a@b.co subject=s body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nb task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=- | send smtp owner=407681c71c71c71c smtp=bfefa12f684bda13 prim=- sat=40418e38e38e38e4 from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@example.test to=a@b.co addr=a@b.co subject=s body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nb task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=-"
+    },
+    {
+      "id": "queue-full",
+      "line": "queue-full | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | send queued owner=407f400000000000 smtp=4059000000000000 prim=4049000000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=1 | send full owner=407f300000000000 smtp=4059000000000000 prim=4048800000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=1"
+    },
+    {
+      "id": "braced-uuid",
+      "line": "braced-uuid | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | send nouuid owner=407f400000000000 smtp=4059000000000000 prim=4049000000000000 sat=- from=- to=- addr=- subject=- body=- task=- xowner=- queue=-"
+    },
+    {
+      "id": "precedence",
+      "line": "precedence | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | ins queue=1 last=yes stored=yes | ins queue=2 last=yes stored=yes | next mail time=11 sender=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@lsl.opensim.local subject=Two num=1 message=second queue=1 last=yes smtp=4059000000000000 | next mail time=10 sender=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@lsl.opensim.local subject=One num=0 message=first queue=null last=no smtp=4059000000000000"
+    },
+    {
+      "id": "expire",
+      "line": "expire | add bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb queue=null | add cccccccc-cccc-cccc-cccc-cccccccccccc queue=null | ins queue=1 last=yes stored=yes | ins queue=1 last=yes stored=yes | next mail time=10 sender=s subject=One num=0 message=b queue=null last=no smtp=4059000000000000 | next none time=- sender=- subject=- num=- message=- queue=null last=yes smtp=4059000000000000"
+    },
+    {
+      "id": "smtp-from",
+      "line": "smtp-from | send smtp owner=407f400000000000 smtp=4058c00000000000 prim=- sat=4049000000000000 from=ops@example.test to=a@b.co addr=a@b.co subject=(OSObjaaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa) hi body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nb task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=-"
+    },
+    {
+      "id": "rate-bits",
+      "line": "rate-bits | send smtp owner=407f400000000000 smtp=4058c00000000000 prim=- sat=3ff0000000000000 from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@example.test to=a@b.co addr=a@b.co subject=s body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nb task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=- | send smtp owner=407f300000000000 smtp=4058800000000000 prim=- sat=0000000000000000 from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@example.test to=a@b.co addr=a@b.co subject=s body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nb task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=- | send smtpaddr owner=407f200000000000 smtp=4058400000000000 prim=- sat=0000000000000000 from=- to=- addr=- subject=- body=- task=- xowner=- queue=- | send smtp owner=407f300000000000 smtp=4056f55555555555 prim=- sat=0000000000000000 from=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa@example.test to=a@b.co addr=a@b.co subject=s body=Object-Name: Box\\nRegion: Here (256, 256)\\nLocal-Position: (1, 2, 3)\\n\\nb task=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa xowner=11111111-1111-1111-1111-111111111111 queue=-"
+    }
+  ]
+}
