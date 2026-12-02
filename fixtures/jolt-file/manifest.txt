@@ -16,6 +16,10 @@ compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleParamCodes.cs
 compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleSettings.cs
 compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleLimits.cs
 compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/HalcyonVehicleLaws.cs
+compile OpenSim.Region.PhysicsModules.Jolt/CapacityReport.cs
+compile OpenSim.Region.PhysicsModules.Jolt/JoltMetrics.cs
+compile OpenSim.Region.PhysicsModules.Jolt/SubstepAccumulator.cs
+compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs
 
 note-dilation
 character
@@ -28,3 +32,4 @@ mesh
 rings
 crossing
 vehicle
+console

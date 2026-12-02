@@ -8,6 +8,9 @@
 //! reads `[Jolt]` and warns once when `[Startup] physics` is not `Jolt`.
 //! P3.1 binds Jolt through `oxijolt-sys` from this crate only. P3.2a pads the
 //! heightfield samples the way `SetTerrain` does, before the native cook.
+//! P3.63 compares the stock drop's pre-contact samples with free flight until
+//! the first land-start. A terrain body the backend cannot allocate is counted
+//! and leaves the terrain missing.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
 //! and reads the pose after the reply. P3.3b replays the dilation window and
 //! the stats
@@ -29,6 +32,10 @@
 //! parameter changes for both behaviour modes. The clamps, the per-axis times,
 //! and flag add and remove are the stored result. No body is stepped. The
 //! replay is P3.20a.
+//! P3.27 records the twelve `jolt` command names, capacity text and metrics
+//! text from fixed counts. Process RSS and the process thread count are
+//! masked. `charframe` keeps a step window. Body queries are later rows. No
+//! command is added to the Ferroan console.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -38,6 +45,7 @@
 mod analytic;
 mod character;
 mod collision;
+mod console_cmds;
 mod crossing;
 mod dilation;
 mod gravity;
@@ -67,6 +75,10 @@ pub use collision::{
     Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
 };
+pub use console_cmds::{
+    JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,
+    RegionMetric, jolt_console_text, metrics_report,
+};
 pub use crossing::{
     BoundsPrim, CrossingError, EdgePrim, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
 };
@@ -88,7 +100,7 @@ pub use native::{
 };
 pub use prim_rings::{CutBox, PrimRings, cut_box_rings};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
-pub use terrain::pad_heightfield;
+pub use terrain::{TerrainOwner, pad_heightfield};
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
 pub use vehicle_params::{VehicleLimits, VehicleParams};
 

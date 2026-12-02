@@ -93,6 +93,15 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
             "compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/HalcyonVehicleLaws.cs\n"
         )
     );
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/CapacityReport.cs\n"));
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltMetrics.cs\n"));
+    assert!(
+        manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/SubstepAccumulator.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs\n")
+    );
     assert!(manifest.lines().any(|line| line == "note-dilation"));
     assert!(manifest.lines().any(|line| line == "character"));
     assert!(manifest.lines().any(|line| line == "stats"));
@@ -104,6 +113,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "rings"));
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
+    assert!(manifest.lines().any(|line| line == "console"));
 
     let calls = std::fs::read_to_string(root.join("note-dilation/calls.txt")).expect("calls");
     assert_eq!(calls, expected_calls());
