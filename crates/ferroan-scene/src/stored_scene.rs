@@ -1296,29 +1296,26 @@ impl StoredScene {
         effect
     }
 
-    /// Flags, extra physics columns, or a permission-mask edit.
-    /// A missing part is left alone. Nothing is stored when no field changes.
+    /// Flags, extra physics columns, a permission-mask edit, or a transfer.
+    /// A missing part is left alone. A permission edit revises the root and
+    /// stamps the cache clock even when no mask changes (`ScheduleFullUpdate`).
     pub(crate) fn apply_flag_edit(
         &self,
         edit: &crate::prim_flags::PrimFlagEdit,
     ) -> crate::prim_flags::FlagEffect {
-        let none = crate::prim_flags::FlagEffect {
-            stored: false,
-            full: false,
-        };
         let local_id = edit.local_id();
         if local_id == 0 || self.hidden(local_id) {
-            return none;
+            return crate::prim_flags::FlagEffect::none();
         }
         let Some(ids) = self.group_local_ids(local_id) else {
-            return none;
+            return crate::prim_flags::FlagEffect::none();
         };
         let Some(views) = ids
             .iter()
             .map(|id| self.view(*id))
             .collect::<Option<Vec<_>>>()
         else {
-            return none;
+            return crate::prim_flags::FlagEffect::none();
         };
         let mut parts: Vec<ObjectPart> = views
             .iter()
@@ -1326,7 +1323,7 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
-        if !effect.stored {
+        if !effect.stored && !effect.root_always {
             return effect;
         }
         let root = ids[0];
@@ -1335,7 +1332,8 @@ impl StoredScene {
         };
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
         for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
-            if part == previous {
+            let revise_root = effect.root_always && part.local_id == root;
+            if part == previous && !revise_root {
                 continue;
             }
             let revised = match view.update.as_ref() {
@@ -1869,6 +1867,8 @@ mod flag_tests {
             extra: None,
         });
         assert!(effect.stored && effect.full);
+        assert!(effect.updated.contains(&root_id) && effect.updated.contains(&child_id));
+        assert!(!effect.physics && !effect.root_always);
         assert_ne!(scene.view(root_id).expect("root").part.flags & 1, 0);
         assert_ne!(scene.view(child_id).expect("child").part.flags & 1, 0);
         assert!(!scene.viewer_cachable(root_id, later));
@@ -1895,8 +1895,11 @@ mod flag_tests {
 
     #[test]
     fn a_denied_permission_edit_leaves_the_masks_and_a_next_owner_edit_sticks() {
-        let (scene, root_id, _) = owned_linkset();
+        let (scene, root_id, child_id) = owned_linkset();
         let before = scene.view(root_id).expect("root").part.clone();
+        let root_crc = wire_crc(&scene, root_id);
+        let child_crc = wire_crc(&scene, child_id);
+        assert_eq!(scene.changed_ticks_for_test(root_id), 0);
         let denied = scene.apply_flag_edit(&PrimFlagEdit::Permissions {
             local_id: root_id,
             field: 2,
@@ -1906,6 +1909,10 @@ mod flag_tests {
             can_change: false,
         });
         assert!(!denied.stored);
+        assert!(denied.root_always && denied.properties && denied.updated.is_empty());
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(1));
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
+        assert_ne!(scene.changed_ticks_for_test(root_id), 0);
         assert_eq!(
             scene.view(root_id).expect("root").part.owner_mask,
             before.owner_mask
@@ -1924,10 +1931,23 @@ mod flag_tests {
             can_change: true,
         });
         assert!(edited.stored && edited.full);
+        assert!(edited.updated.contains(&root_id));
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(2));
         let next = scene.view(root_id).expect("root").part.next_owner_mask;
         assert_ne!(next & PERM_MODIFY, 0);
         assert_eq!(next & PERM_COPY, 0);
         assert_ne!(next & PERM_TRANSFER, 0);
         assert_ne!(next & PERM_MOVE, 0);
+    }
+
+    fn wire_crc(scene: &StoredScene, local_id: u32) -> u32 {
+        scene
+            .view(local_id)
+            .expect("part")
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("update")
+            .wire_crc()
     }
 }

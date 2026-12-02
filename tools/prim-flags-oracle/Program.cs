@@ -126,6 +126,7 @@ public static class Program
         cases.Add(GodBase());
         cases.Add(TighterChild());
         cases.Add(InventoryFold());
+        cases.Add(AfterTransfer());
         return cases;
     }
 
@@ -302,6 +303,48 @@ public static class Program
         parts[1].BaseMask = (uint)Mask.All;
         Attach(group, scene);
         return FinishPermissions("child-tighter-base", scene, group, parts, 4, 1, 0, Owner, false);
+    }
+
+    static JsonObject AfterTransfer()
+    {
+        var (scene, _) = ModuleScene();
+        var (group, parts) = GroupOf(2);
+        Prepare(parts[0], false, false, false, 0);
+        Prepare(parts[1], false, false, false, 0);
+        parts[0].BaseMask = (uint)(Mask.All | Mask.Export);
+        parts[0].OwnerMask = (uint)(Mask.All | Mask.Export);
+        parts[0].NextOwnerMask = (uint)(Mask.Copy | Mask.Transfer | Mask.Move);
+        parts[0].EveryoneMask = (uint)(Mask.Copy | Mask.Export);
+        parts[0].GroupMask = (uint)Mask.Modify;
+        parts[1].BaseMask = (uint)Mask.All;
+        parts[1].OwnerMask = (uint)(Mask.Modify | Mask.Copy | Mask.Transfer | Mask.Move);
+        parts[1].NextOwnerMask = (uint)(Mask.Transfer | Mask.Move);
+        parts[1].EveryoneMask = (uint)Mask.Copy;
+        parts[1].GroupMask = (uint)Mask.Copy;
+        parts[0].Inventory.AddInventoryItem(new TaskInventoryItem
+        {
+            Name = "note",
+            ItemID = UUID.Random(),
+            InvType = (int)InventoryType.Notecard,
+            Type = (int)AssetType.Notecard,
+            CurrentPermissions = (uint)(Mask.All | Mask.Export),
+            BasePermissions = (uint)(Mask.All | Mask.Export),
+            NextPermissions = (uint)(Mask.Move | Mask.Transfer),
+            EveryonePermissions = (uint)Mask.Copy,
+            GroupPermissions = (uint)Mask.Modify,
+            OwnerID = parts[0].OwnerID,
+        }, false);
+        Attach(group, scene);
+        JsonArray before = Snap(parts);
+        group.ApplyNextOwnerPermissions();
+        JsonArray after = Snap(parts);
+        var edit = new JsonObject
+        {
+            ["kind"] = "transfer",
+            ["local_id"] = parts[0].LocalId,
+        };
+        var (ownerFlags, strangerFlags) = Visible(scene, parts[0]);
+        return Row("next-owner-transfer", before, after, edit, null, ownerFlags, strangerFlags);
     }
 
     static JsonObject InventoryFold()

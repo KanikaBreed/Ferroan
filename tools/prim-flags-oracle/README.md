@@ -1,6 +1,6 @@
 # Prim flags oracle
 
-Observations of `UpdatePrimFlags`, `UpdateExtraPhysics` and `UpdatePermissions` at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
+Observations of `UpdatePrimFlags`, `UpdateExtraPhysics`, `UpdatePermissions` and `ApplyNextOwnerPermissions` at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 `cargo xtask prim-flags generate` writes `fixtures/prim-flags`. `cargo xtask prim-flags verify` rebuilds those observations and compares them. The build uses `.scratch/oracle-sources` and `.scratch/prim-flags-oracle/artifacts`.
 

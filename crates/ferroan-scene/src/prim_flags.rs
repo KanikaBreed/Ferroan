@@ -26,10 +26,13 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (UpdatePrimFlags, UpdateExtraPhysics, UpdatePermissions, ApplyMask,
-//      AggregateInnerPerms, the PhysicsShapeType, Density, GravityModifier,
-//      Friction and Restitution setters, VolumeDetectActive)
+//      ApplyNextOwnerPermissions, AggregateInnerPerms, the PhysicsShapeType,
+//      Density, GravityModifier, Friction and Restitution setters,
+//      VolumeDetectActive)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
 //     (UpdateFlags, UpdatePartFlags, UpdatePermissions, AdjustChildPrimPermissions)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.Inventory.cs
+//     (ApplyNextOwnerPermissions)
 //   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs (UpdatePrimFlags)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
 //     (AggregateInnerPerms, ApplyGodPermissions)
@@ -46,10 +49,11 @@
 //! and permission-mask edits.
 //!
 //! The physical flag is stored and changes viewer-cache eligibility. Adding or
-//! removing a physics actor, the complexity alert, and the live cache toggle
-//! stay on later rows. A permission edit that the part refuses still runs the
-//! group's child-mask adjust. Production passes god as the installed
-//! administrator rule, which is false unless that rule says otherwise.
+//! removing a physics actor and the complexity alert stay on the physics row
+//! (D152). The live cache toggle is Q387. A permission edit that the part
+//! refuses still runs the group's child-mask adjust, and the root full update
+//! is still scheduled. Production passes god as the installed administrator
+//! rule, which is false unless that rule says otherwise.
 
 use ferroan_types::{PERM_ALL, PERM_COPY, PERM_EXPORT, PERM_FOLDED_MASK, PERM_MOVE, PERM_TRANSFER};
 
@@ -100,41 +104,79 @@ pub enum PrimFlagEdit {
         /// God, the owner, or `CanEditObjectPermissions`.
         can_change: bool,
     },
+    /// `ApplyNextOwnerPermissions` on an owner change. Not a viewer packet.
+    Transfer { local_id: u32 },
 }
 
 impl PrimFlagEdit {
     pub(crate) fn local_id(&self) -> u32 {
         match *self {
-            Self::Flags { local_id, .. } | Self::Permissions { local_id, .. } => local_id,
+            Self::Flags { local_id, .. }
+            | Self::Permissions { local_id, .. }
+            | Self::Transfer { local_id } => local_id,
         }
     }
 }
 
-/// Whether any stored field changed. A full update is offered only then.
+/// What a flag, permission or transfer edit asks the frame to send.
+///
+/// `full` stays equal to `stored`: a part's bytes changed. `updated` is those
+/// parts. A permission edit also sets `root_always` and `properties`, because
+/// `AdjustChildPrimPermissions` always schedules the root and
+/// `UpdatePermissions` always sends properties to the requester.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlagEffect {
     pub stored: bool,
     pub full: bool,
+    /// Parts whose stored bytes changed. Each one gets a full update.
+    pub updated: Vec<u32>,
+    /// Root local id of the group this edit addressed. Zero when there is no group.
+    pub root: u32,
+    /// Offer the root full update even when its bytes did not change.
+    pub root_always: bool,
+    /// Valid extra physics: queue physics properties for the requester.
+    pub physics: bool,
+    /// Queue the root's object properties for the requester.
+    pub properties: bool,
+}
+
+impl FlagEffect {
+    pub(crate) fn none() -> Self {
+        Self {
+            stored: false,
+            full: false,
+            updated: Vec::new(),
+            root: 0,
+            root_always: false,
+            physics: false,
+            properties: false,
+        }
+    }
 }
 
 /// `parts[0]` is the root. Permission edits always start there. The local id
 /// on a flag edit selects the part whose extra-physics columns change.
 pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> FlagEffect {
     if parts.is_empty() {
-        return FlagEffect {
-            stored: false,
-            full: false,
-        };
+        return FlagEffect::none();
     }
+    let root = parts[0].local_id;
     let before = parts.to_vec();
-    match *edit {
+    let (root_always, physics, properties) = match *edit {
         PrimFlagEdit::Flags {
             local_id,
             use_physics,
             temporary,
             phantom,
             extra,
-        } => apply_flags(parts, local_id, use_physics, temporary, phantom, extra),
+        } => {
+            apply_flags(parts, local_id, use_physics, temporary, phantom, extra);
+            let physics = extra.is_some_and(|extra| {
+                extra.shape_type != PHYS_INVALID
+                    && parts.iter().any(|part| part.local_id == local_id)
+            });
+            (false, physics, false)
+        }
         PrimFlagEdit::Permissions {
             field,
             set,
@@ -142,12 +184,30 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             god,
             can_change,
             ..
-        } => apply_permissions(parts, field, set, mask, god, can_change),
-    }
-    let stored = parts != before;
+        } => {
+            apply_permissions(parts, field, set, mask, god, can_change);
+            (true, false, true)
+        }
+        PrimFlagEdit::Transfer { .. } => {
+            apply_next_owner(parts);
+            (false, false, false)
+        }
+    };
+    let updated: Vec<u32> = parts
+        .iter()
+        .zip(before.iter())
+        .filter(|(part, previous)| part != previous)
+        .map(|(part, _)| part.local_id)
+        .collect();
+    let stored = !updated.is_empty();
     FlagEffect {
         stored,
         full: stored,
+        updated,
+        root,
+        root_always,
+        physics,
+        properties,
     }
 }
 
@@ -370,6 +430,22 @@ fn apply_god_inventory(part: &mut ObjectPart, perms: u32) {
     }
 }
 
+/// `SceneObjectPart.ApplyNextOwnerPermissions` and the inventory fold.
+/// `AggregateInnerPerms` does not change these masks.
+fn apply_next_owner(parts: &mut [ObjectPart]) {
+    for part in parts {
+        part.base_mask &= part.next_owner_mask | PERM_EXPORT;
+        part.owner_mask &= part.next_owner_mask;
+        part.everyone_mask &= part.next_owner_mask | PERM_EXPORT;
+        part.group_mask = 0;
+        for item in &mut part.items {
+            item.current_permissions &= item.next_permissions;
+            item.base_permissions &= item.next_permissions;
+            item.everyone_permissions &= item.next_permissions;
+        }
+    }
+}
+
 fn adjust_children(parts: &mut [ObjectPart]) {
     let mut new_owner = (PERM_ALL | PERM_EXPORT) & 0xffff_fff0;
     for part in parts.iter() {
@@ -438,6 +514,35 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_extra_physics_block_still_requests_properties() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 4;
+        part.physics_shape_type = PHYS_PRIM;
+        let extra = ExtraPhysics {
+            shape_type: PHYS_PRIM,
+            density: part.density,
+            friction: part.friction,
+            restitution: part.restitution,
+            gravity_multiplier: part.gravity_modifier,
+        };
+        let mut parts = [part];
+        let effect = apply_group(
+            &mut parts,
+            &PrimFlagEdit::Flags {
+                local_id: 4,
+                use_physics: false,
+                temporary: false,
+                phantom: false,
+                extra: Some(extra),
+            },
+        );
+        assert!(!effect.stored);
+        assert!(effect.physics);
+        assert!(effect.updated.is_empty());
+        assert_eq!(effect.root, 4);
+    }
+
+    #[test]
     fn an_unchanged_flag_set_is_left_alone() {
         let mut part = crate::xml::blank_part();
         let before = part.clone();
@@ -495,6 +600,26 @@ mod tests {
             "{name}"
         );
         assert_eq!(effect.full, effect.stored, "{name}");
+        match case["edit"]["kind"].as_str() {
+            Some("permissions") => {
+                assert!(effect.root_always && effect.properties, "{name}");
+                assert!(!effect.physics, "{name}");
+            }
+            Some("flags") => {
+                let valid = case["edit"].get("extra").is_some_and(|extra| {
+                    !extra.is_null() && json_u8(&extra["shape_type"]) != PHYS_INVALID
+                });
+                assert_eq!(effect.physics, valid, "{name}");
+                assert!(!effect.root_always && !effect.properties, "{name}");
+            }
+            Some("transfer") => {
+                assert!(
+                    !effect.root_always && !effect.physics && !effect.properties,
+                    "{name}"
+                );
+            }
+            other => panic!("{name} kind {other:?}"),
+        }
         if let Some(cachable) = case.get("viewer_cachable").and_then(|v| v.as_bool()) {
             let root = &parts[0];
             let view = crate::viewer_cache::CacheView {
@@ -602,6 +727,21 @@ mod tests {
                 json_u32(&expected["base"]),
                 "{name} base item"
             );
+            assert_eq!(
+                item.next_permissions,
+                json_u32(&expected["next"]),
+                "{name} next item"
+            );
+            assert_eq!(
+                item.everyone_permissions,
+                json_u32(&expected["everyone"]),
+                "{name} everyone item"
+            );
+            assert_eq!(
+                item.group_permissions,
+                json_u32(&expected["group"]),
+                "{name} group item"
+            );
         }
     }
 
@@ -671,6 +811,9 @@ mod tests {
 
     fn edit_from(value: &serde_json::Value) -> PrimFlagEdit {
         let local_id = json_u32(&value["local_id"]);
+        if value["kind"].as_str() == Some("transfer") {
+            return PrimFlagEdit::Transfer { local_id };
+        }
         if value["kind"].as_str() == Some("permissions") {
             return PrimFlagEdit::Permissions {
                 local_id,

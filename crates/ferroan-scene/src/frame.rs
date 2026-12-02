@@ -3414,20 +3414,24 @@ impl Scene {
     }
 
     /// `CanEditObject`, then the flag or extra-physics update. A missing part
-    /// is left alone. Physics actors and the complexity alert are not run.
+    /// is left alone. Each part whose flags change gets a full update. A valid
+    /// extra-physics block queues physics properties for the editing client.
+    /// Physics actors and the complexity alert are not run (D152).
     fn apply_flag_packet(&self, agent: Uuid, edit: &crate::PrimFlagEdit) {
         let local_id = edit.local_id();
         if local_id == 0 || !self.allows_edit(agent, local_id) {
             return;
         }
         let effect = self.objects.apply_flag_edit(edit);
-        if effect.full {
-            self.offer_edit(&[crate::object_change::Offer::Full(local_id)]);
+        self.offer_flag_effect(&effect);
+        if effect.physics {
+            self.offer_physics(agent, local_id);
         }
     }
 
     /// `HandleObjectPermissionsUpdate` on each block. God is the administrator
-    /// rule. A refused edit leaves the masks unchanged when child adjust is idle.
+    /// rule. Every block offers the root full update and queues object
+    /// properties for the requester, including a refused or unchanged edit.
     fn apply_permission_packet(&self, agent: Uuid, edits: &[crate::PrimFlagEdit]) {
         for edit in edits {
             let crate::PrimFlagEdit::Permissions {
@@ -3455,9 +3459,27 @@ impl Scene {
                     god,
                     can_change,
                 });
-            if effect.full {
-                self.offer_edit(&[crate::object_change::Offer::Full(local_id)]);
+            self.offer_flag_effect(&effect);
+            if effect.properties && effect.root != 0 {
+                self.offer_properties(agent, effect.root);
             }
+        }
+    }
+
+    /// Full updates for parts whose bytes changed, and the root when a
+    /// permission edit schedules it even though its bytes match.
+    fn offer_flag_effect(&self, effect: &crate::prim_flags::FlagEffect) {
+        let mut offers: Vec<crate::object_change::Offer> = effect
+            .updated
+            .iter()
+            .copied()
+            .map(crate::object_change::Offer::Full)
+            .collect();
+        if effect.root_always && effect.root != 0 && !effect.updated.contains(&effect.root) {
+            offers.push(crate::object_change::Offer::Full(effect.root));
+        }
+        if !offers.is_empty() {
+            self.offer_edit(&offers);
         }
     }
 
@@ -3480,6 +3502,17 @@ impl Scene {
                 .is_some_and(|powers| powers & crate::client_flags::OBJECT_MANIPULATE != 0)
         })
         .unwrap_or(false)
+    }
+
+    /// `SendPropertiesToClient` for the root, to the client that sent the edit.
+    fn offer_properties(&self, agent: Uuid, local_id: u32) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
+        viewer.link.feed.enqueue_object(local_id);
     }
 
     /// `SendPartPhysicsProprieties` to the client that sent the edit.

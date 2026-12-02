@@ -181,6 +181,12 @@ impl StoredPrimUpdate {
         block
     }
 
+    /// The cache revision on the wire. `ScheduleFullUpdate` increments it.
+    #[cfg(test)]
+    pub(crate) fn wire_crc(&self) -> u32 {
+        self.block.crc
+    }
+
     /// Rebuild the block after a move, rotation or scale. The owner still
     /// consumes `CreateSelected` once. Each schedule increments the CRC.
     pub fn revise(

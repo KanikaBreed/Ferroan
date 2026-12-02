@@ -1466,5 +1466,109 @@
     "stored": false,
     "owner_flags": 268566836,
     "stranger_flags": 131088
+  },
+  {
+    "name": "next-owner-transfer",
+    "before": [
+      {
+        "local_id": 10,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 0,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 647168,
+        "owner_mask": 647168,
+        "group_mask": 16384,
+        "everyone_mask": 98304,
+        "next_owner_mask": 565248,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": [
+          {
+            "inv_type": 7,
+            "current": 647168,
+            "base": 647168,
+            "next": 532480,
+            "everyone": 32768,
+            "group": 16384
+          }
+        ]
+      },
+      {
+        "local_id": 11,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 0,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 581632,
+        "owner_mask": 581632,
+        "group_mask": 32768,
+        "everyone_mask": 32768,
+        "next_owner_mask": 532480,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": []
+      }
+    ],
+    "after": [
+      {
+        "local_id": 10,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 0,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 630784,
+        "owner_mask": 565248,
+        "group_mask": 0,
+        "everyone_mask": 98304,
+        "next_owner_mask": 565248,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": [
+          {
+            "inv_type": 7,
+            "current": 532480,
+            "base": 532480,
+            "next": 532480,
+            "everyone": 0,
+            "group": 16384
+          }
+        ]
+      },
+      {
+        "local_id": 11,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 0,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 532480,
+        "owner_mask": 532480,
+        "group_mask": 0,
+        "everyone_mask": 0,
+        "next_owner_mask": 532480,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": []
+      }
+    ],
+    "edit": {
+      "kind": "transfer",
+      "local_id": 10
+    },
+    "stored": true,
+    "owner_flags": 131376,
+    "stranger_flags": 131088
   }
 ]
