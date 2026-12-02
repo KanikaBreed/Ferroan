@@ -214,7 +214,12 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     if nul_before_root_end(&xml) {
         return None;
     }
-    if let Some(mut groups) = crate::xml::from_coalesced_xml(&xml) {
+    // `from_coalesced_xml` rejects bytes after the root. Pin9's `LoadXml`
+    // accepts a leftover NUL there, and the single-object reader stops at the
+    // root. Slice this path only. The inventory reader still rejects a second
+    // trailing NUL (`from_coalesced_xml_data`).
+    let coalesced = xml_through_root(&xml).unwrap_or(xml.as_str());
+    if let Some(mut groups) = crate::xml::from_coalesced_xml(coalesced) {
         if groups.is_empty() {
             return None;
         }
@@ -419,10 +424,17 @@ fn nul_before_root_end(xml: &str) -> bool {
     let Some(nul) = xml.find('\0') else {
         return false;
     };
-    !root_closed(&xml.as_bytes()[..nul])
+    root_end(&xml.as_bytes()[..nul]).is_none()
 }
 
-fn root_closed(bytes: &[u8]) -> bool {
+/// The document through the root element. The index is on a char boundary
+/// because the scanner stops on ASCII markup.
+fn xml_through_root(xml: &str) -> Option<&str> {
+    xml.get(..root_end(xml.as_bytes())?)
+}
+
+/// Byte index just past the root element, once that element has closed.
+fn root_end(bytes: &[u8]) -> Option<usize> {
     let mut index = 0;
     let mut depth = 0i32;
     while index < bytes.len() {
@@ -431,57 +443,45 @@ fn root_closed(bytes: &[u8]) -> bool {
             continue;
         }
         if bytes[index..].starts_with(b"<!--") {
-            let Some(end) = find_slice(bytes, index + 4, b"-->") else {
-                return false;
-            };
+            let end = find_slice(bytes, index + 4, b"-->")?;
             index = end + 3;
             continue;
         }
         if bytes[index..].starts_with(b"<![CDATA[") {
-            let Some(end) = find_slice(bytes, index + 9, b"]]>") else {
-                return false;
-            };
+            let end = find_slice(bytes, index + 9, b"]]>")?;
             index = end + 3;
             continue;
         }
         if bytes[index..].starts_with(b"<?") {
-            let Some(end) = find_slice(bytes, index + 2, b"?>") else {
-                return false;
-            };
+            let end = find_slice(bytes, index + 2, b"?>")?;
             index = end + 2;
             continue;
         }
         if bytes[index..].starts_with(b"<!") {
-            let Some(end) = find_byte(bytes, index + 2, b'>') else {
-                return false;
-            };
+            let end = find_byte(bytes, index + 2, b'>')?;
             index = end + 1;
             continue;
         }
         if bytes[index..].starts_with(b"</") {
-            let Some(end) = find_byte(bytes, index + 2, b'>') else {
-                return false;
-            };
+            let end = find_byte(bytes, index + 2, b'>')?;
             depth -= 1;
             index = end + 1;
             if depth == 0 {
-                return true;
+                return Some(index);
             }
             continue;
         }
-        let Some((next, empty)) = finish_tag(bytes, index) else {
-            return false;
-        };
+        let (next, empty) = finish_tag(bytes, index)?;
         if empty {
             if depth == 0 {
-                return true;
+                return Some(next);
             }
         } else {
             depth += 1;
         }
         index = next;
     }
-    false
+    None
 }
 
 fn finish_tag(bytes: &[u8], open: usize) -> Option<(usize, bool)> {
@@ -622,6 +622,22 @@ mod tests {
         assert!(!nul_before_root_end(
             "<SceneObjectGroup><Name>boxed</Name></SceneObjectGroup>"
         ));
+        let trailing = "<CoalescedObject></CoalescedObject>\0";
+        assert!(!nul_before_root_end(trailing));
+        assert_eq!(
+            xml_through_root(trailing),
+            Some("<CoalescedObject></CoalescedObject>")
+        );
+        assert!(crate::xml::from_coalesced_xml(trailing).is_none());
+        assert!(
+            crate::xml::from_coalesced_xml(xml_through_root(trailing).unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        // A slice to the root end still contains an interior NUL. The early
+        // return above is what fails that read.
+        let inside = "<CoalescedObject>\0</CoalescedObject>";
+        assert_eq!(xml_through_root(inside), Some(inside));
     }
 
     #[tokio::test]
@@ -643,6 +659,7 @@ mod tests {
         );
         let estate = Uuid::parse_str(document["estateOwner"].as_str().unwrap()).unwrap();
         let object_xml = document["objectXml"].as_str().unwrap();
+        let coalesced_xml = document["coalescedXml"].as_str().unwrap();
         let cases = document["cases"].as_array().unwrap();
         let modes: Vec<&str> = cases
             .iter()
@@ -659,12 +676,15 @@ mod tests {
                 .map(|file| AssetMember {
                     path: file["path"].as_str().unwrap().to_string(),
                     data: {
-                        let mut data = if file["object"].as_bool().unwrap() {
+                        let embed = file.get("embed").and_then(Value::as_str).unwrap_or("");
+                        let mut data = if embed == "coalesced" {
+                            coalesced_xml.as_bytes().to_vec()
+                        } else if file["object"].as_bool().unwrap() {
                             object_xml.as_bytes().to_vec()
                         } else {
                             file["text"].as_str().unwrap().as_bytes().to_vec()
                         };
-                        if file.get("embed").and_then(Value::as_str) == Some("after-name") {
+                        if embed == "after-name" {
                             let marker = b"<Name>";
                             let at = data
                                 .windows(marker.len())

@@ -44,29 +44,33 @@ static class Program
         try
         {
             string objectXml = ObjectXml();
+            string coalescedXml = CoalescedXml();
             var cases = new object[]
             {
                 Observe("existence-reply", "existence-reply", false, false, "scripted",
-                    [new[] { false, true, false }], MixedFiles(), objectXml, emptyArchive),
+                    [new[] { false, true, false }], MixedFiles(), objectXml, coalescedXml, emptyArchive),
                 Observe("forced-cache", "forced-cache", true, true, "missing",
-                    [], MixedFiles(), objectXml, emptyArchive),
+                    [], MixedFiles(), objectXml, coalescedXml, emptyArchive),
                 Observe("existence-null", "existence-reply", false, false, "null",
-                    [], Pair(), objectXml, emptyArchive),
+                    [], Pair(), objectXml, coalescedXml, emptyArchive),
                 Observe("existence-short", "existence-reply", false, false, "empty",
-                    [], Pair(), objectXml, emptyArchive),
+                    [], Pair(), objectXml, coalescedXml, emptyArchive),
                 Observe("broken-object", "existence-reply", false, false, "missing",
-                    [], [Named("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7_object.xml", "<not-xml")], objectXml, emptyArchive),
+                    [], [Named("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7_object.xml", "<not-xml")], objectXml, coalescedXml, emptyArchive),
                 Observe("trailing-nul", "existence-reply", false, false, "missing",
                     [], [new InputFile("assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9_object.xml", "", true, [0, 0], "")],
-                    objectXml, emptyArchive),
+                    objectXml, coalescedXml, emptyArchive),
                 Observe("embedded-nul", "existence-reply", false, false, "missing",
                     [], [new InputFile("assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab_object.xml", "", true, [], "after-name")],
-                    objectXml, emptyArchive),
+                    objectXml, coalescedXml, emptyArchive),
+                Observe("coalesced-trailing-nul", "existence-reply", false, false, "missing",
+                    [], [new InputFile("assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac_object.xml", "", true, [0, 0], "coalesced")],
+                    objectXml, coalescedXml, emptyArchive),
                 Observe("empty-coalesced", "existence-reply", false, false, "missing",
                     [], [Named("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8_object.xml", "<CoalescedObject></CoalescedObject>")],
-                    objectXml, emptyArchive),
+                    objectXml, coalescedXml, emptyArchive),
                 Observe("batch-33", "existence-reply", false, false, "missing",
-                    [], BatchFiles(), objectXml, emptyArchive),
+                    [], BatchFiles(), objectXml, coalescedXml, emptyArchive),
             };
             count = cases.Length;
             var fixture = new
@@ -75,6 +79,7 @@ static class Program
                 estateOwner = EstateOwner.ToString(),
                 stranger = Stranger.ToString(),
                 objectXml,
+                coalescedXml,
                 cases,
             };
             var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -142,7 +147,7 @@ static class Program
         return files;
     }
 
-    static string ObjectXml()
+    static SceneObjectGroup BoxedGroup()
     {
         var part = new SceneObjectPart(Stranger, PrimitiveBaseShape.CreateBox(), new Vector3(64, 64, 22),
             Quaternion.Identity, Vector3.Zero)
@@ -156,11 +161,20 @@ static class Program
             GroupID = Stranger,
             CreationDate = 1700000000,
         };
-        return SceneObjectSerializer.ToOriginalXmlFormat(new SceneObjectGroup(part));
+        return new SceneObjectGroup(part);
+    }
+
+    static string ObjectXml() => SceneObjectSerializer.ToOriginalXmlFormat(BoxedGroup());
+
+    static string CoalescedXml()
+    {
+        var coa = new CoalescedSceneObjects(UUID.Zero);
+        coa.Add(BoxedGroup());
+        return CoalescedSceneObjectsSerializer.ToXml(coa);
     }
 
     static object Observe(string name, string mode, bool force, bool cache, string reply, bool[][] scripted,
-        InputFile[] files, string objectXml, string emptyArchive)
+        InputFile[] files, string objectXml, string coalescedXml, string emptyArchive)
     {
         _ = new SceneManager();
         var assets = new RecordingAssets(reply, scripted);
@@ -182,7 +196,7 @@ static class Program
         if (force)
             options["forceAssets"] = true;
         var request = new ArchiveReadRequest(scene, emptyArchive, Guid.Empty, options);
-        var (successful, failed, skipped, batches) = Load(request, files, objectXml);
+        var (successful, failed, skipped, batches) = Load(request, files, objectXml, coalescedXml);
 
         var stored = new List<object>();
         foreach (RecordingAssets.Row row in assets.Rows)
@@ -227,7 +241,7 @@ static class Program
         };
     }
 
-    static (int Successful, int Failed, int Skipped, int[] Batches) Load(ArchiveReadRequest request, InputFile[] files, string objectXml)
+    static (int Successful, int Failed, int Skipped, int[] Batches) Load(ArchiveReadRequest request, InputFile[] files, string objectXml, string coalescedXml)
     {
         Type infoType = typeof(ArchiveReadRequest).GetNestedType("assetfileInfo", BindingFlags.Public | BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("assetfileInfo not found");
@@ -255,7 +269,9 @@ static class Program
 
         foreach (InputFile file in files)
         {
-            byte[] data = file.Object ? Encoding.UTF8.GetBytes(objectXml) : Encoding.UTF8.GetBytes(file.Text);
+            byte[] data = file.Embed == "coalesced"
+                ? Encoding.UTF8.GetBytes(coalescedXml)
+                : file.Object ? Encoding.UTF8.GetBytes(objectXml) : Encoding.UTF8.GetBytes(file.Text);
             if (file.Embed == "after-name")
             {
                 string xml = Encoding.UTF8.GetString(data);
