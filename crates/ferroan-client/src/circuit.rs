@@ -2288,6 +2288,23 @@ impl ThrottleBoard {
         }
     }
 
+    /// Publish `share`, after applying a stored child `AgentData` blob at factor 1.
+    ///
+    /// The apply happens before the tree is visible and before the serve reads
+    /// a viewer `AgentThrottle`. `CopyFrom` does this once the presence exists
+    /// (`ScenePresence.cs` 5332–5333, after `Scene.cs` 4805–4809).
+    fn publish_applying(
+        self: &Arc<Self>,
+        agent: Uuid,
+        share: ThrottleShare,
+        slot: Option<&crate::return_hop::ReturnSlot>,
+    ) -> ThrottleLease {
+        if let Some(blob) = slot.and_then(crate::return_hop::ReturnSlot::child_throttles) {
+            share.set_throttles(&blob, 1.0);
+        }
+        self.publish(agent, share)
+    }
+
     fn share(&self, agent: Uuid) -> Option<ThrottleShare> {
         self.slots
             .lock()
@@ -3128,10 +3145,13 @@ async fn serve_socket_reporting(
     mut extra: ServeExtra<'_>,
 ) -> Result<(), CircuitError> {
     let mut state = State::with_scene(handshake, arrival, timing, scene)?;
-    let _throttle_lease = extra
-        .throttles
-        .as_ref()
-        .map(|board| board.publish(expect.agent_id, state.throttle.clone()));
+    let _throttle_lease = extra.throttles.as_ref().map(|board| {
+        board.publish_applying(
+            expect.agent_id,
+            state.throttle.clone(),
+            state.return_slot.as_ref(),
+        )
+    });
     state.udp = udp;
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;

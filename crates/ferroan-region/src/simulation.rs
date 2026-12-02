@@ -1882,7 +1882,14 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     ) {
         return false;
     }
-    // `CopyFrom` (`ScenePresence.cs` 5332–5333) applies a nonempty blob at factor 1.
+    // `CopyFrom` (`ScenePresence.cs` 5332–5333) applies a nonempty blob at
+    // factor 1 once the presence exists (`Scene.cs` 4805–4809). The PUT can
+    // arrive before `UseCircuitCode`, so the blob stays on the slot and the
+    // serve applies it when it publishes the tree. A tree that already exists
+    // is updated now.
+    if let Some(blob) = json_throttle_blob(args.get("throttles")) {
+        slot.store_child_throttles(blob);
+    }
     apply_child_throttles(state, agent, args, [0.0; 3], true);
     if args.get("wait_for_root").and_then(Value::as_bool) == Some(true) {
         slot.wait_root(ROOT_WAIT).await
@@ -6144,6 +6151,95 @@ mod tests {
             &document["arrival"]["categories"],
             "arrival",
         );
+    }
+
+    /// `UpdateAgent` can arrive before `UseCircuitCode`. C# waits for the
+    /// presence (`Scene.cs` 4805–4809) and then applies the blob at factor 1.
+    /// The blob stays on the child slot, and this serve applies it before any
+    /// viewer datagram. A later `AgentThrottle` replaces the live rates.
+    #[tokio::test]
+    async fn an_agent_data_blob_waits_for_the_circuit_tree() {
+        let document: Value =
+            serde_json::from_str(include_str!("../../../fixtures/throttle/child.json")).unwrap();
+        let packed = decode_throttle_hex(document["packed_viewer"].as_str().unwrap());
+        let blob: [u8; 28] = packed.as_slice().try_into().unwrap();
+        let defaults = decode_throttle_hex(document["packed_defaults"].as_str().unwrap());
+        let region = Uuid::from_u128(5);
+        let config = test_config("http://127.0.0.1:9", region);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let state = SimulationState::new(&config, caps, sender);
+        let circuit = CircuitServer::bind().await.unwrap();
+        state.bind_circuit(circuit.clone());
+        let peer = "127.0.0.1:9".parse().unwrap();
+
+        let mut child = synthetic_agent();
+        child.child = true;
+        child.via_login = false;
+        child.teleport_flags = 0;
+        state.accept(child.clone()).unwrap();
+        let accepted = receiver.recv().await.unwrap();
+        assert!(circuit.agent_throttle_drips(child.agent_id).is_none());
+        assert!(accepted.return_slot.child_throttles().is_none());
+
+        let answer = put_raw(
+            &state,
+            peer,
+            child.agent_id,
+            json!({
+                "message_type": "AgentData",
+                "agent_uuid": child.agent_id.to_string(),
+                "session_uuid": child.session_id.to_string(),
+                "position": "<10, 10, 30>",
+                "region_id": region.to_string(),
+                "throttles": packed,
+            }),
+        )
+        .await;
+        assert_eq!(answer, "True");
+        assert!(
+            circuit.agent_throttle_drips(child.agent_id).is_none(),
+            "no tree is published before the serve"
+        );
+        assert_eq!(accepted.return_slot.child_throttles(), Some(blob));
+
+        let mut arrival = config.arrival([10.0, 10.0, 30.0]);
+        arrival.return_slot = Some(accepted.return_slot.clone());
+        let expect = CircuitExpect {
+            agent_id: child.agent_id,
+            session_id: child.session_id,
+            circuit_code: child.circuit_code,
+            region_id: region,
+        };
+        let serving_circuit = circuit.clone();
+        let serving = tokio::spawn(async move {
+            let _ = serving_circuit
+                .serve_one_with_arrival(expect, arrival)
+                .await;
+        });
+        let published = tokio::time::timeout(Duration::from_secs(2), async {
+            while circuit.agent_throttle_drips(child.agent_id).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(published.is_ok(), "the serve did not apply the stored blob");
+        assert_requested_drips(
+            &circuit,
+            child.agent_id,
+            &document["arrival"]["categories"],
+            "early-arrival",
+        );
+        assert_eq!(accepted.return_slot.child_throttles(), Some(blob));
+        assert!(circuit.set_agent_throttles(child.agent_id, &defaults, 1.0));
+        let replaced = circuit.agent_throttle_drips(child.agent_id).unwrap();
+        let arrival_drip = document["arrival"]["categories"][0]["requested_drip"]
+            .as_u64()
+            .unwrap() as u32;
+        assert_ne!(replaced[0].to_bits(), arrival_drip);
+        accepted.return_slot.arm_child();
+        assert!(accepted.return_slot.child_throttles().is_none());
+        serving.abort();
     }
 
     async fn put_position_throttles(
