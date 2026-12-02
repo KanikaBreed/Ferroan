@@ -39,8 +39,17 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
     let mut found = Vec::new();
     collect_cargo(&root, &mut found);
     let own_cargo = manifest.join("Cargo.toml");
+    let link_cargo = root.join("tools/script-link/Cargo.toml");
+    let link_text = fs::read_to_string(&link_cargo).unwrap();
+    assert!(
+        link_text.contains("ferroan-scripting"),
+        "tools/script-link must depend on ferroan-scripting"
+    );
     for path in found {
-        if same_file(&path, &own_cargo) || same_file(&path, &workspace) {
+        if same_file(&path, &own_cargo)
+            || same_file(&path, &workspace)
+            || same_file(&path, &link_cargo)
+        {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();

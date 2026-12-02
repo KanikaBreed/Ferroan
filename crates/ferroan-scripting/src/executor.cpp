@@ -23,6 +23,7 @@
 #include "Luau/Executor.h"
 #include "Luau/Script.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -162,14 +163,36 @@ extern "C" int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, 
             lua_settop(L, 0);
             return 1;
         }
-        int is_integer = 0;
-        int value = lua_tointegerx(L, -1, &is_integer);
-        lua_settop(L, 0);
-        if (is_integer == 0) {
+        // `lua_tointegerx` accepts a numeric string and truncates a fraction
+        // (`lapi.cpp` 468–485). The chunk result has to be an integral number
+        // that fits in int32 before that conversion.
+        int type = lua_type(L, -1);
+        if (type != LUA_TNUMBER && type != LUA_TINTEGER) {
+            lua_settop(L, 0);
             write_cstr(err, err_cap, "chunk did not return an integer");
             return 1;
         }
-        *result = static_cast<int32_t>(value);
+        int is_integer = 0;
+        int64_t wide = 0;
+        if (type == LUA_TINTEGER) {
+            wide = lua_tointeger64(L, -1, &is_integer);
+        } else {
+            int is_number = 0;
+            double number = lua_tonumberx(L, -1, &is_number);
+            if (is_number != 0 && std::isfinite(number) && std::trunc(number) == number &&
+                number >= static_cast<double>(INT32_MIN) &&
+                number <= static_cast<double>(INT32_MAX)) {
+                is_integer = 1;
+                wide = static_cast<int64_t>(number);
+            }
+        }
+        lua_settop(L, 0);
+        if (is_integer == 0 || wide < static_cast<int64_t>(INT32_MIN) ||
+            wide > static_cast<int64_t>(INT32_MAX)) {
+            write_cstr(err, err_cap, "chunk did not return an integer");
+            return 1;
+        }
+        *result = static_cast<int32_t>(wide);
         return 0;
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());

@@ -5,9 +5,8 @@
 //!
 //! One value owns one environment. [`Executor::eval`] runs one Luau chunk and
 //! returns the integer that chunk returns. A second chunk is refused. The
-//! value is not shared across threads: the engine's environment is exclusive
-//! to the thread that opened it. The script thread still only parks. Park and
-//! wake, and the default LSL script, are later rows.
+//! script thread opens that value and is the only thread that calls it.
+//! Park and wake, and the default LSL script, are later rows.
 
 use std::error::Error;
 use std::ffi::CStr;
@@ -57,8 +56,8 @@ pub struct Executor {
 }
 
 impl Executor {
-    /// Open one environment.
-    pub fn open() -> Result<Self, ExecError> {
+    /// Open one environment. The script thread is the caller.
+    pub(crate) fn open() -> Result<Self, ExecError> {
         // SAFETY:
         // Ownership: the pointer is the one `ferroan_executor_open` allocated.
         // This value frees it in `Drop`, and nowhere else stores it.
@@ -168,28 +167,55 @@ unsafe extern "C" {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+
     use super::*;
+    use crate::ScriptThread;
 
     #[test]
-    fn one_chunk_returns_its_integer() {
-        let mut vm = Executor::open().unwrap();
-        assert_eq!(vm.eval(b"return 40 + 2").unwrap(), 42);
-        let again = vm.eval(b"return 1").unwrap_err();
+    fn one_chunk_returns_its_integer_on_the_script_thread() {
+        let worker = ScriptThread::start().unwrap();
+        let (value, ran_on) = worker.eval_thread(b"return 40 + 2").unwrap();
+        assert_eq!(value, 42);
+        assert_eq!(ran_on, worker.id());
+        assert_ne!(ran_on, thread::current().id());
+        let again = worker.eval(b"return 1").unwrap_err();
         assert!(again.to_string().contains("one chunk"));
     }
 
     #[test]
     fn a_chunk_that_does_not_return_an_integer_fails() {
-        let mut vm = Executor::open().unwrap();
-        let error = vm.eval(b"return 'Script running'").unwrap_err();
+        let worker = ScriptThread::start().unwrap();
+        let error = worker.eval(b"return 'Script running'").unwrap_err();
+        assert!(error.to_string().contains("integer"));
+    }
+
+    #[test]
+    fn a_numeric_string_is_not_an_integer() {
+        let worker = ScriptThread::start().unwrap();
+        let error = worker.eval(b"return '42'").unwrap_err();
+        assert!(error.to_string().contains("integer"));
+    }
+
+    #[test]
+    fn a_fraction_is_not_an_integer() {
+        let worker = ScriptThread::start().unwrap();
+        let error = worker.eval(b"return 1.5").unwrap_err();
+        assert!(error.to_string().contains("integer"));
+    }
+
+    #[test]
+    fn an_out_of_range_number_is_not_an_integer() {
+        let worker = ScriptThread::start().unwrap();
+        let error = worker.eval(b"return 2147483648").unwrap_err();
         assert!(error.to_string().contains("integer"));
     }
 
     #[test]
     fn a_chunk_past_the_cap_is_refused() {
-        let mut vm = Executor::open().unwrap();
+        let worker = ScriptThread::start().unwrap();
         let chunk = vec![b'a'; (CHUNK_BYTES as usize) + 1];
-        let error = vm.eval(&chunk).unwrap_err();
+        let error = worker.eval(&chunk).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
     }
 }

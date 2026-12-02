@@ -38,9 +38,8 @@
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
 //! records. [`ScriptThread`] starts one script thread and joins it. That
-//! thread still only parks. [`Executor`] is the C interface over Linden's
-//! executor: one environment, one chunk, an integer, then free. Unsafe is
-//! allowed only in that module.
+//! thread opens [`Executor`] and runs its one chunk. Park and wake are a
+//! later row. Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
