@@ -355,6 +355,9 @@ struct Vm<'n, 'r, 'a> {
     /// Frames handed out during this attempt, including reused slots.
     #[cfg(test)]
     pushed: usize,
+    /// Frames inspected while putting a saved continuation back on the stack.
+    #[cfg(test)]
+    ancestor_visits: usize,
     head: usize,
     /// Assertion heads saved by `first_match`, oldest first.
     pins: Vec<usize>,
@@ -370,6 +373,8 @@ fn drive(run: &mut Run<'_>, root: &Node, from: usize) -> Result<Option<Hit>, Mat
         free: Vec::new(),
         #[cfg(test)]
         pushed: 0,
+        #[cfg(test)]
+        ancestor_visits: 0,
         head: NO_FRAME,
         pins: Vec::new(),
         log: Vec::new(),
@@ -378,7 +383,7 @@ fn drive(run: &mut Run<'_>, root: &Node, from: usize) -> Result<Option<Hit>, Mat
     vm.push_todo(Todo::Node(root));
     let matched = vm.loop_todos();
     #[cfg(test)]
-    record_frames(vm.live_frames(), vm.pushed);
+    record_frames(vm.live_frames(), vm.pushed, vm.ancestor_visits);
     if !matched? {
         return Ok(None);
     }
@@ -428,9 +433,10 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         };
         self.pos = choice.pos;
         self.run.rtl = choice.rtl;
-        // The saved continuation is active again, so its frames stay allocated
-        // when this choice releases them.
-        self.mark_stack(choice.head);
+        // The failed attempt's continuation is not the saved one. Release it
+        // before the saved head becomes active, or its frames stay allocated.
+        self.release_continuation(self.head, choice.head);
+        self.restore_stack(choice.head);
         self.release_root(choice.head);
         self.head = choice.head;
         self.undo_log(choice.log_len);
@@ -496,13 +502,39 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         Some(todo)
     }
 
-    fn mark_stack(&mut self, mut index: usize) {
+    /// Mark `index` active, and stop at the first frame that already is.
+    ///
+    /// Ancestors of an active frame are active too, so a backtrack does not
+    /// walk a suffix whose lifetime did not change.
+    fn restore_stack(&mut self, mut index: usize) {
         while index != NO_FRAME {
+            #[cfg(test)]
+            {
+                self.ancestor_visits = self.ancestor_visits.saturating_add(1);
+            }
             let Some(frame) = self.frames.get_mut(index) else {
                 return;
             };
+            if frame.on_stack {
+                return;
+            }
             frame.on_stack = true;
             index = frame.parent;
+        }
+    }
+
+    /// Take `index` and its ancestors off the stack, stopping before `keep`.
+    fn release_continuation(&mut self, mut index: usize, keep: usize) {
+        while index != NO_FRAME && index != keep {
+            let Some(frame) = self.frames.get(index) else {
+                return;
+            };
+            let parent = frame.parent;
+            if let Some(frame) = self.frames.get_mut(index) {
+                frame.on_stack = false;
+            }
+            self.try_free(index);
+            index = parent;
         }
     }
 
@@ -555,14 +587,18 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         self.frames.len().saturating_sub(self.free.len())
     }
 
-    fn pin_head(&mut self, head: usize) {
+    /// Pin `head` and report whether this call pushed a pin.
+    ///
+    /// An empty head has nothing to keep, and it must not pop an outer pin.
+    fn pin_head(&mut self, head: usize) -> bool {
         if head == NO_FRAME {
-            return;
+            return false;
         }
         if let Some(frame) = self.frames.get_mut(head) {
             frame.roots = frame.roots.saturating_add(1);
         }
         self.pins.push(head);
+        true
     }
 
     fn unpin_head(&mut self) {
@@ -857,7 +893,12 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         let saved_head = self.head;
         // The outer continuation stays reachable while the child runs with an
         // empty head, and while the child's choices are discarded below.
-        self.pin_head(saved_head);
+        // An empty saved head pushes no pin, so this return must not pop one.
+        let pinned = self.pin_head(saved_head);
+        #[cfg(test)]
+        if saved_head == NO_FRAME {
+            INNER_PINS_ENTER.set(self.pins.len());
+        }
         // The child must not undo a choice that belongs to the caller.
         let saved_bt = std::mem::take(&mut self.bt);
         let saved_pos = self.pos;
@@ -868,8 +909,15 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         let found = self.loop_todos();
         let end = self.pos;
         let child_bt = std::mem::replace(&mut self.bt, saved_bt);
+        self.release_continuation(self.head, NO_FRAME);
         self.head = saved_head;
-        self.unpin_head();
+        if pinned {
+            self.unpin_head();
+        }
+        #[cfg(test)]
+        if saved_head == NO_FRAME {
+            INNER_PINS_LEAVE.set(self.pins.len());
+        }
         for choice in child_bt {
             self.release_root(choice.head);
         }
@@ -953,17 +1001,23 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
 thread_local! {
     static LIVE_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PUSHED_FRAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ANCESTOR_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INNER_PINS_ENTER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static INNER_PINS_LEAVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
-fn record_frames(live: usize, pushed: usize) {
+fn record_frames(live: usize, pushed: usize, ancestors: usize) {
     LIVE_FRAMES.set(live);
     PUSHED_FRAMES.set(pushed);
+    ANCESTOR_VISITS.set(ancestors);
 }
 
 /// One `Regex.Match` attempt, without `NextMatch`.
 #[cfg(test)]
-fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, bool), MatchError> {
+fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, usize, bool), MatchError> {
+    INNER_PINS_ENTER.set(0);
+    INNER_PINS_LEAVE.set(0);
     let parsed = crate::parse(pattern).map_err(match_parse)?;
     let units: Vec<u16> = subject.encode_utf16().collect();
     let slots = slot_len(&parsed)?;
@@ -977,7 +1031,12 @@ fn retention_of(pattern: &str, subject: &str) -> Result<(usize, usize, bool), Ma
         rtl: false,
     };
     let hit = run.search(parsed.tree(), 0)?;
-    Ok((LIVE_FRAMES.get(), PUSHED_FRAMES.get(), hit.is_some()))
+    Ok((
+        LIVE_FRAMES.get(),
+        PUSHED_FRAMES.get(),
+        ANCESTOR_VISITS.get(),
+        hit.is_some(),
+    ))
 }
 
 fn same(have: &[u16], need: &[u16], fold: bool) -> bool {
@@ -1020,7 +1079,7 @@ mod retained {
         for length in [8_usize, 16, 32] {
             let pattern = format!("a{{{length}}}");
             let subject = "a".repeat(length);
-            let (live, pushed, hit) = retention_of(&pattern, &subject).expect("drive");
+            let (live, pushed, _, hit) = retention_of(&pattern, &subject).expect("drive");
             assert!(hit, "length {length} did not match");
             assert_eq!(
                 live, 0,
@@ -1039,7 +1098,7 @@ mod retained {
 
     #[test]
     fn a_lookbehind_keeps_its_capture_and_reuses_frames() {
-        let (live, _, hit) = retention_of("(?<=aaaa)b", "aaaab").expect("drive");
+        let (live, _, _, hit) = retention_of("(?<=aaaa)b", "aaaab").expect("drive");
         assert!(hit);
         assert_eq!(live, 0);
         let found = captures("(?<=aaaa)b", "aaaab", 0).expect("match");
@@ -1053,5 +1112,66 @@ mod retained {
         let whole = found.first().expect("group");
         assert_eq!(whole.units.len(), 4);
         assert_eq!(found.len(), 2);
+    }
+
+    /// The first branch fails and the fallback matches. Both lengths used to
+    /// leave `2n + 1` frames live after the head, the choices and the pins
+    /// were empty.
+    #[test]
+    fn a_failed_alternative_reuses_every_frame() {
+        for length in [8_usize, 16, 32] {
+            let pattern = format!("a{{{length}}}|b{{{length}}}");
+            let subject = "b".repeat(length);
+            let (live, _, _, hit) = retention_of(&pattern, &subject).expect("drive");
+            assert!(hit, "length {length} did not match");
+            assert_eq!(live, 0, "length {length} retained {live}");
+            let found = captures(&pattern, &subject, 0).expect("match");
+            let whole = found.first().expect("group");
+            assert_eq!(whole.units.len(), length);
+        }
+    }
+
+    /// Each negative lookahead fails its child and succeeds. The length used
+    /// to be the number of frames still live at the end.
+    #[test]
+    fn a_failing_negative_lookahead_reuses_every_frame() {
+        for length in [8_usize, 16, 32] {
+            let pattern = format!("(?:(?!a)b){{{length}}}");
+            let subject = "b".repeat(length);
+            let (live, _, _, hit) = retention_of(&pattern, &subject).expect("drive");
+            assert!(hit, "length {length} did not match");
+            assert_eq!(live, 0, "length {length} retained {live}");
+        }
+    }
+
+    /// The inner assertion saves an empty head, so it must not pop the pin the
+    /// outer assertion still holds.
+    #[test]
+    fn a_nested_lookahead_keeps_the_outer_pin() {
+        let (live, _, _, hit) = retention_of("(?=(?=a))a", "a").expect("drive");
+        assert!(hit);
+        assert_eq!(live, 0);
+        assert_eq!(super::INNER_PINS_ENTER.get(), 1);
+        assert_eq!(super::INNER_PINS_LEAVE.get(), 1);
+        let found = captures("(?=(?=a))a", "a", 0).expect("match");
+        let whole = found.first().expect("group");
+        assert_eq!(whole.units, vec![u16::from(b'a')]);
+    }
+
+    /// Each fallback used to walk every ancestor of the saved continuation.
+    /// Eight choices walked 36, sixteen walked 136, and thirty-two walked 528.
+    #[test]
+    fn backtracking_does_not_walk_the_saved_suffix() {
+        for length in [8_usize, 16, 32] {
+            let pattern = format!("(a|b){{{length}}}");
+            let subject = "b".repeat(length);
+            let (live, _, visits, hit) = retention_of(&pattern, &subject).expect("drive");
+            assert!(hit, "length {length} did not match");
+            assert_eq!(live, 0, "length {length} retained {live}");
+            assert!(
+                visits <= length,
+                "length {length} inspected {visits} ancestors"
+            );
+        }
     }
 }
