@@ -21,6 +21,9 @@
 //! speed past 0.2 m/s. P3.11a decodes a mesh asset. Triangles come from the
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
 //! P3.27 records the twelve `jolt` command names, capacity text and metrics
+//! text from fixed counts. Process RSS and the process thread count are
+//! masked. `charframe` keeps a step window. Body queries are later rows. No
+//! command is added to the Ferroan console.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
