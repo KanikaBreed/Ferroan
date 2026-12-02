@@ -19,10 +19,14 @@
 //! later row.
 //!
 //! The backtrack stack and the list of nodes still to match live on the heap.
+//! A choice stores one continuation index and the length of the capture undo
+//! log, so arming a choice does not copy the pending nodes or the captures.
 //! A long subject or a wide pattern does not grow the native stack. Lookbehind
 //! runs right to left from the current position. Capture slots are one per
 //! declared group, in `group_numbers` order, so a sparse number does not size
-//! the vector.
+//! the vector. A group number maps to its slot once per search.
+
+use std::collections::HashMap;
 
 use crate::class::{self, contains};
 use crate::parse;
@@ -100,6 +104,7 @@ pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Captur
             input: &units,
             numbers: parsed.group_numbers(),
             caps: vec![None; slots],
+            slots: HashMap::new(),
             origin: anchor,
             fault: None,
             rtl: false,
@@ -161,8 +166,13 @@ fn slot_len(parsed: &Parsed) -> Result<usize, MatchError> {
     Ok(parsed.group_numbers().len())
 }
 
-fn slot_index(numbers: &[i32], number: i32) -> Option<usize> {
-    numbers.iter().position(|&slot| slot == number)
+/// First slot for each group number. Built once per search.
+fn slot_map(numbers: &[i32]) -> HashMap<i32, usize> {
+    let mut map = HashMap::with_capacity(numbers.len());
+    for (index, number) in numbers.iter().enumerate() {
+        map.entry(*number).or_insert(index);
+    }
+    map
 }
 
 type Slots = Vec<Option<(usize, usize)>>;
@@ -174,11 +184,12 @@ struct Hit {
 }
 
 fn push_groups(out: &mut Vec<Capture>, parsed: &Parsed, hit: &Hit, units: &[u16]) {
+    let slots = slot_map(parsed.group_numbers());
     for group in parsed.enumerated_groups() {
         let EnumeratedGroup::Slot { number, .. } = group else {
             continue;
         };
-        let Some(slot) = slot_index(parsed.group_numbers(), *number) else {
+        let Some(slot) = slots.get(number).copied() else {
             continue;
         };
         let Some(Some((start, end))) = hit.caps.get(slot).copied() else {
@@ -201,6 +212,8 @@ struct Run<'a> {
     input: &'a [u16],
     numbers: &'a [i32],
     caps: Slots,
+    /// Group number to slot, built once per search.
+    slots: HashMap<i32, usize>,
     origin: usize,
     fault: Option<MatchError>,
     /// Lookbehind consumes toward the start of the subject.
@@ -209,6 +222,7 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn search(&mut self, root: &Node, from: usize) -> Result<Option<Hit>, MatchError> {
+        self.slots = slot_map(self.numbers);
         let mut pos = from;
         loop {
             self.caps.fill(None);
@@ -296,13 +310,27 @@ enum ChoiceKind<'n> {
     },
 }
 
+/// No continuation frame.
+const NO_FRAME: usize = usize::MAX;
+
+/// One queued node. `parent` is the frame under it, so a choice keeps an index.
+struct Frame<'n> {
+    todo: Todo<'n>,
+    parent: usize,
+}
+
+/// A capture write. Undoing a choice restores `previous`.
+struct Crawl {
+    slot: usize,
+    previous: Option<(usize, usize)>,
+}
+
 struct Choice<'n> {
     pos: usize,
-    caps: Slots,
-    /// Work still queued when this choice was armed. A later choice may pop
-    /// those frames before this one is undone, so the length alone cannot
-    /// rebuild them.
-    todos: Vec<Todo<'n>>,
+    /// Continuation at the moment the choice was armed.
+    head: usize,
+    /// Capture-log length at that moment.
+    log_len: usize,
     rtl: bool,
     kind: ChoiceKind<'n>,
 }
@@ -310,7 +338,9 @@ struct Choice<'n> {
 struct Vm<'n, 'r, 'a> {
     run: &'r mut Run<'a>,
     pos: usize,
-    todos: Vec<Todo<'n>>,
+    frames: Vec<Frame<'n>>,
+    head: usize,
+    log: Vec<Crawl>,
     bt: Vec<Choice<'n>>,
 }
 
@@ -318,9 +348,12 @@ fn drive(run: &mut Run<'_>, root: &Node, from: usize) -> Result<Option<Hit>, Mat
     let mut vm = Vm {
         run,
         pos: from,
-        todos: vec![Todo::Node(root)],
+        frames: Vec::new(),
+        head: NO_FRAME,
+        log: Vec::new(),
         bt: Vec::new(),
     };
+    vm.push_todo(Todo::Node(root));
     if !vm.loop_todos()? {
         return Ok(None);
     }
@@ -342,7 +375,7 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
                 };
                 return Err(error);
             }
-            let Some(todo) = self.todos.pop() else {
+            let Some(todo) = self.pop_todo() else {
                 return Ok(true);
             };
             let ok = match todo {
@@ -369,11 +402,45 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
             return Ok(false);
         };
         self.pos = choice.pos;
-        self.run.caps = choice.caps;
         self.run.rtl = choice.rtl;
-        self.todos = choice.todos;
+        self.head = choice.head;
+        self.undo_log(choice.log_len);
         self.apply(choice.kind);
         Ok(true)
+    }
+
+    fn push_todo(&mut self, todo: Todo<'n>) {
+        let index = self.frames.len();
+        self.frames.push(Frame {
+            todo,
+            parent: self.head,
+        });
+        self.head = index;
+    }
+
+    fn pop_todo(&mut self) -> Option<Todo<'n>> {
+        if self.head == NO_FRAME {
+            return None;
+        }
+        let frame = self.frames.get(self.head)?;
+        let todo = frame.todo;
+        self.head = frame.parent;
+        Some(todo)
+    }
+
+    fn slot(&self, number: i32) -> Option<usize> {
+        self.run.slots.get(&number).copied()
+    }
+
+    fn undo_log(&mut self, len: usize) {
+        while self.log.len() > len {
+            let Some(entry) = self.log.pop() else {
+                break;
+            };
+            if let Some(cell) = self.run.caps.get_mut(entry.slot) {
+                *cell = entry.previous;
+            }
+        }
     }
 
     fn apply(&mut self, kind: ChoiceKind<'n>) {
@@ -395,8 +462,8 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     fn push_choice(&mut self, kind: ChoiceKind<'n>) {
         self.bt.push(Choice {
             pos: self.pos,
-            caps: self.run.caps.clone(),
-            todos: self.todos.clone(),
+            head: self.head,
+            log_len: self.log.len(),
             rtl: self.run.rtl,
             kind,
         });
@@ -412,17 +479,17 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
                 index: index.saturating_add(1),
             });
         }
-        self.todos.push(Todo::Node(node));
+        self.push_todo(Todo::Node(node));
     }
 
     fn schedule(&mut self, child: &'n Node, bound: Bound, count: usize, start: usize) {
-        self.todos.push(Todo::Quant {
+        self.push_todo(Todo::Quant {
             child,
             bound,
             count,
             start,
         });
-        self.todos.push(Todo::Node(child));
+        self.push_todo(Todo::Node(child));
     }
 
     fn close_capture(&mut self, slot: usize, start: usize) {
@@ -432,9 +499,18 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         } else {
             (end, start)
         };
-        if let Some(cell) = self.run.caps.get_mut(slot) {
-            *cell = Some((lo, hi));
-        }
+        self.write_cap(slot, Some((lo, hi)));
+    }
+
+    fn write_cap(&mut self, slot: usize, value: Option<(usize, usize)>) {
+        let Some(cell) = self.run.caps.get_mut(slot) else {
+            return;
+        };
+        self.log.push(Crawl {
+            slot,
+            previous: *cell,
+        });
+        *cell = value;
     }
 
     fn fault(&mut self) -> Result<bool, MatchError> {
@@ -453,7 +529,7 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
             Node::Backref { slot, ignore_case } => self.backref(*slot, *ignore_case),
             Node::Concat(children) => {
                 for child in children.iter().rev() {
-                    self.todos.push(Todo::Node(child));
+                    self.push_todo(Todo::Node(child));
                 }
                 Ok(true)
             }
@@ -478,14 +554,14 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
                 Ok(self.open_quant(child, bound, 0, self.pos))
             }
             Node::Capture { number, child } => {
-                let Some(slot) = slot_index(self.run.numbers, *number) else {
+                let Some(slot) = self.slot(*number) else {
                     return Ok(false);
                 };
-                self.todos.push(Todo::CaptureEnd {
+                self.push_todo(Todo::CaptureEnd {
                     slot,
                     start: self.pos,
                 });
-                self.todos.push(Todo::Node(child));
+                self.push_todo(Todo::Node(child));
                 Ok(true)
             }
             Node::Hold(child) => self.condition(child),
@@ -503,15 +579,16 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
             }
             Node::Atomic(child) => self.atomic(child),
             Node::Cond { slot, yes, no } => {
-                let defined = slot_index(self.run.numbers, *slot)
+                let defined = self
+                    .slot(*slot)
                     .and_then(|index| self.run.caps.get(index).copied())
                     .flatten()
                     .is_some();
                 if defined {
-                    self.todos.push(Todo::Node(yes));
+                    self.push_todo(Todo::Node(yes));
                     Ok(true)
                 } else if let Some(no) = no {
-                    self.todos.push(Todo::Node(no));
+                    self.push_todo(Todo::Node(no));
                     Ok(true)
                 } else {
                     Ok(false)
@@ -556,7 +633,7 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     }
 
     fn backref(&mut self, slot: i32, fold: bool) -> Result<bool, MatchError> {
-        let Some(index) = slot_index(self.run.numbers, slot) else {
+        let Some(index) = self.slot(slot) else {
             return Ok(false);
         };
         let Some(Some((start, end))) = self.run.caps.get(index).copied() else {
@@ -623,28 +700,33 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
     }
 
     /// First success of `child`, then the child is not tried again.
-    fn first_match(&mut self, child: &'n Node) -> Result<Option<(usize, Slots)>, MatchError> {
-        let saved_todos = std::mem::take(&mut self.todos);
+    ///
+    /// The child's leftover choices are dropped. A failure undoes the captures
+    /// the child wrote. A success leaves those writes in the log, so an outer
+    /// choice can still undo them.
+    fn first_match(&mut self, child: &'n Node) -> Result<Option<usize>, MatchError> {
+        let saved_head = self.head;
+        // The child must not undo a choice that belongs to the caller.
         let saved_bt = std::mem::take(&mut self.bt);
         let saved_pos = self.pos;
-        let saved_caps = self.run.caps.clone();
+        let saved_log = self.log.len();
         let saved_rtl = self.run.rtl;
-        self.todos.push(Todo::Node(child));
+        self.head = NO_FRAME;
+        self.push_todo(Todo::Node(child));
         let found = self.loop_todos();
         let end = self.pos;
-        let caps = self.run.caps.clone();
-        self.todos = saved_todos;
         self.bt = saved_bt;
+        self.head = saved_head;
         self.pos = saved_pos;
         self.run.rtl = saved_rtl;
         match found {
-            Ok(true) => Ok(Some((end, caps))),
+            Ok(true) => Ok(Some(end)),
             Ok(false) => {
-                self.run.caps = saved_caps;
+                self.undo_log(saved_log);
                 Ok(None)
             }
             Err(error) => {
-                self.run.caps = saved_caps;
+                self.undo_log(saved_log);
                 Err(error)
             }
         }
@@ -652,62 +734,39 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
 
     fn look_ahead(&mut self, negative: bool, child: &'n Node) -> Result<bool, MatchError> {
         let outer = self.run.rtl;
-        let saved = self.run.caps.clone();
+        let saved_log = self.log.len();
         self.run.rtl = false;
         let hit = self.first_match(child);
         self.run.rtl = outer;
         let hit = hit?;
         if negative {
-            self.run.caps = saved;
+            self.undo_log(saved_log);
             return Ok(hit.is_none());
         }
-        match hit {
-            Some((_, caps)) => {
-                self.run.caps = caps;
-                Ok(true)
-            }
-            None => {
-                self.run.caps = saved;
-                Ok(false)
-            }
-        }
+        Ok(hit.is_some())
     }
 
     fn look_behind(&mut self, negative: bool, child: &'n Node) -> Result<bool, MatchError> {
         let outer = self.run.rtl;
-        let saved = self.run.caps.clone();
+        let saved_log = self.log.len();
         self.run.rtl = true;
         let hit = self.first_match(child);
         self.run.rtl = outer;
         let hit = hit?;
         if negative {
-            self.run.caps = saved;
+            self.undo_log(saved_log);
             return Ok(hit.is_none());
         }
-        match hit {
-            Some((_, caps)) => {
-                self.run.caps = caps;
-                Ok(true)
-            }
-            None => {
-                self.run.caps = saved;
-                Ok(false)
-            }
-        }
+        Ok(hit.is_some())
     }
 
     fn atomic(&mut self, child: &'n Node) -> Result<bool, MatchError> {
-        let saved = self.run.caps.clone();
         match self.first_match(child)? {
-            Some((end, caps)) => {
-                self.run.caps = caps;
+            Some(end) => {
                 self.pos = end;
                 Ok(true)
             }
-            None => {
-                self.run.caps = saved;
-                Ok(false)
-            }
+            None => Ok(false),
         }
     }
 
@@ -718,18 +777,15 @@ impl<'n, 'r, 'a> Vm<'n, 'r, 'a> {
         let Some(test) = parts.first() else {
             return self.fault();
         };
-        let saved = self.run.caps.clone();
         let hit = self.first_match(test)?;
-        if let Some((_, caps)) = hit {
-            self.run.caps = caps;
+        if hit.is_some() {
             if let Some(yes) = parts.get(1) {
-                self.todos.push(Todo::Node(yes));
+                self.push_todo(Todo::Node(yes));
             }
             return Ok(true);
         }
-        self.run.caps = saved;
         if let Some(no) = parts.get(2) {
-            self.todos.push(Todo::Node(no));
+            self.push_todo(Todo::Node(no));
             Ok(true)
         } else {
             Ok(false)
