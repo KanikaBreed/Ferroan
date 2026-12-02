@@ -2618,6 +2618,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A queued animation whose root no longer has the mesh-flags entry still
+    /// sends the full update and skips `ObjectAnimation` (`LLClientView.cs`
+    /// 5698–5700). `offer_full_anim` does not repeat the schedule-time check.
+    #[tokio::test]
+    async fn a_queued_animation_without_the_root_mesh_entry_sends_no_packet() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-object-anim-stale-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0b22);
+        let mut armed = false;
+        for group in &mut groups {
+            let root = &mut group.parts[0];
+            if root.shape.extra_params.contains(&0x70) {
+                continue;
+            }
+            root.animations = Some(vec![StoredAnimation {
+                id: known,
+                name: "turn".into(),
+                sequence: 41,
+            }]);
+            armed = true;
+            break;
+        }
+        assert!(armed, "plain root");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let part = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .expect("queued animation")
+            .clone();
+        assert!(
+            !part.shape.extra_params.contains(&0x70),
+            "root still has the mesh-flags entry"
+        );
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: part.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+        };
+        feed.offer_full_anim(4, part.local_id);
+        let sent = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(sent.animations.is_empty());
+        assert!(!sent.full.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     async fn elapse(duration: Duration) {
         tokio::time::pause();
         tokio::time::advance(duration).await;

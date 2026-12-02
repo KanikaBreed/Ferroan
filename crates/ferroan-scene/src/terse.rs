@@ -1011,9 +1011,11 @@ impl ViewerFeed {
         self.take_update_for_viewer(false)
     }
 
-    /// Select a separate animation update only when this viewer supports it
-    /// and the queued part still has an animation collection. The queue lock
-    /// is dropped before the part is read.
+    /// Select a separate animation update only when this viewer supports it,
+    /// the queued part still has an animation collection, and the stored root
+    /// still has the mesh-flags entry. A root that lost the entry keeps the
+    /// full update and skips the animation packet (`LLClientView.cs`
+    /// 5698–5700). The queue lock is dropped before the part is read.
     pub fn take_update_for_viewer(&self, supports_object_animations: bool) -> Option<ViewerUpdate> {
         let pass = *self.pass_cull();
         loop {
@@ -1053,6 +1055,7 @@ impl ViewerFeed {
                 }
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
+                    && self.objects.root_has_mesh_flags(queued.local_id)
                 {
                     view.part.animations.clone()
                 } else {
@@ -1333,13 +1336,20 @@ mod tests {
             name: "turn".into(),
             sequence: 9,
         };
+        let mesh = vec![1, 0x70, 0, 4, 0, 0, 0, 1, 0, 0, 0];
         for (group, collection) in
             groups
                 .iter_mut()
                 .zip([None, Some(vec![]), Some(vec![animation.clone()])])
         {
             group.parts[0].animations = collection;
+            group.parts[0].shape.extra_params = mesh.clone();
         }
+        // Queued after the root lost the mesh-flags entry. The full update
+        // still leaves; the animation packet does not.
+        assert!(groups.len() > 3, "stale-root fixture");
+        groups[3].parts[0].animations = Some(vec![animation.clone()]);
+        groups[3].parts[0].shape.extra_params = vec![0];
         let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
         let groups = frame.stored_groups();
         let feed = frame.new_feed();
@@ -1357,6 +1367,7 @@ mod tests {
             ),
             (2, FULL_UPDATE_WITH_ANIM, false, None),
             (2, FULL_UPDATE, true, None),
+            (3, FULL_UPDATE_WITH_ANIM, true, None),
         ] {
             let id = groups[index].parts[0].local_id;
             assert!(feed.queue().enqueue(4, id, flags));

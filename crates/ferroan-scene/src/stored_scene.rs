@@ -1003,6 +1003,17 @@ impl StoredScene {
             .is_some_and(|(root, _)| crate::xml::shape_update_entries(&root.shape.extra_params).0)
     }
 
+    /// Mesh-flags entry on the stored root right now. `ProcessEntityUpdates`
+    /// checks this again immediately before `ObjectAnimation`
+    /// (`LLClientView.cs` 5698–5700).
+    pub(crate) fn root_has_mesh_flags(&self, local_id: u32) -> bool {
+        let Some(root_id) = self.root_local(local_id) else {
+            return false;
+        };
+        self.parts_of(root_id)
+            .is_some_and(|(root, _)| crate::xml::shape_update_entries(&root.shape.extra_params).0)
+    }
+
     fn root_local(&self, local_id: u32) -> Option<u32> {
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
