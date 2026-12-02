@@ -8173,16 +8173,24 @@ mod tests {
         };
         let ray = frame.queue_script_ray().unwrap();
         let body = frame.queue_body(placed).unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (ray_tx, ray_rx) = std::sync::mpsc::channel();
+        let (body_tx, body_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send((ray.blocking_wait(), body.blocking_wait()));
+            let _ = ray_tx.send(ray.blocking_wait());
+        });
+        std::thread::spawn(move || {
+            let _ = body_tx.send(body.blocking_wait());
         });
         std::thread::sleep(Duration::from_millis(300));
         let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
         assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 1);
         assert!(
-            rx.recv_timeout(Duration::from_millis(50)).is_err(),
-            "queued work answered while physics was off"
+            ray_rx.try_recv().is_err(),
+            "ray answered while physics was off"
+        );
+        assert!(
+            body_rx.try_recv().is_err(),
+            "body answered while physics was off"
         );
         assert_eq!(
             frame
@@ -8200,14 +8208,28 @@ mod tests {
                 .blocking_wait()
                 .unwrap()
         );
-        let (ray_answer, body_answer) = rx
+        let ray_answer = ray_rx
             .recv_timeout(Duration::from_secs(2))
-            .expect("replies after re-enable");
-        let ray_answer = ray_answer.expect("ray").expect("ray answer");
+            .expect("ray after re-enable")
+            .expect("ray")
+            .expect("ray answer");
+        let body_answer = body_rx
+            .recv_timeout(Duration::from_millis(200))
+            .expect("body on the same heartbeat")
+            .expect("body")
+            .expect("body answer");
+        let resumed = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(
+            resumed.total_steps,
+            frozen.total_steps + i64::from(resumed.last_count),
+            "replies waited past the first resumed heartbeat"
+        );
         assert!(!ray_answer.hit);
-        let view = body_answer.expect("body").expect("body answer");
-        assert!(view.position[2] < 30.5, "z {}", view.position[2]);
-        let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 1);
+        assert!(
+            body_answer.position[2] < 30.5,
+            "z {}",
+            body_answer.position[2]
+        );
         assert!(resumed.total_steps > frozen.total_steps);
         assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 0);
     }
