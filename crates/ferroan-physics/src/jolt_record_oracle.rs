@@ -232,7 +232,9 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(targets.contains("native stepped\n"));
     assert!(targets.contains("phase cancel steps 1\n"));
     assert!(targets.contains("phase mode SecondLife steps 2\n"));
-    assert_eq!(value(&targets, "samples "), "16");
+    assert!(targets.contains("phase spin 00000000 00000000 3F800000 steps 3\n"));
+    assert!(targets.contains("phase move 43020000 43000000 42200000 tau 3E4CCCCD steps 90\n"));
+    assert_eq!(value(&targets, "samples "), "117");
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");

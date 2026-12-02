@@ -62,11 +62,11 @@ use oxijolt_sys::{
     JPH_BodyInterface_GetAngularVelocity, JPH_BodyInterface_GetGravityFactor,
     JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetPosition,
     JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
-    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetGravityFactor,
-    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
-    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead,
-    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
-    JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetAngularVelocity,
+    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetLinearVelocity,
+    JPH_BodyInterface_SetMotionQuality, JPH_BodyLockInterface_LockRead,
+    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
+    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
     JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
@@ -83,13 +83,17 @@ use oxijolt_sys::{
     JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
     JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
     JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
-    JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsSystem,
-    JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy, JPH_PhysicsSystem_GetBodyInterface,
+    JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
+    JPH_PhysicsStepListener_Create, JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
+    JPH_PhysicsStepListener_SetProcs, JPH_PhysicsStepListenerContext, JPH_PhysicsSystem,
+    JPH_PhysicsSystem_AddStepListener, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
+    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_GetBodyInterfaceNoLock,
     JPH_PhysicsSystem_GetBodyLockInterface, JPH_PhysicsSystem_GetNarrowPhaseQuery,
-    JPH_PhysicsSystem_GetPhysicsSettings, JPH_PhysicsSystem_SetContactListener,
-    JPH_PhysicsSystem_SetGravity, JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2,
-    JPH_PhysicsSystemSettings, JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RayCastResult,
-    JPH_RayCastSettings, JPH_RotatedTranslatedShapeSettings_Create2,
+    JPH_PhysicsSystem_GetPhysicsSettings, JPH_PhysicsSystem_RemoveStepListener,
+    JPH_PhysicsSystem_SetContactListener, JPH_PhysicsSystem_SetGravity,
+    JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2,
+    JPH_PhysicsSystem_WereBodiesInContact, JPH_PhysicsSystemSettings, JPH_PhysicsUpdateError_None,
+    JPH_Quat, JPH_RayCastResult, JPH_RayCastSettings, JPH_RotatedTranslatedShapeSettings_Create2,
     JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
     JPH_Shape_GetVolume, JPH_ShapeSettings_Destroy, JPH_SphereShape_Create, JPH_SubShapeIDPair,
     JPH_SubShapeIDPair_GetBody1ID, JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator,
@@ -530,10 +534,11 @@ pub(crate) struct BoxBody {
     pub damping: f32,
 }
 
-/// Pose, linear velocity and whether the body is in the active set.
+/// Pose, linear and angular velocity, and whether the body is in the active set.
 pub(crate) struct BodyPose {
     pub position: [f32; 3],
     pub velocity: [f32; 3],
+    pub angular: [f32; 3],
     pub active: bool,
 }
 
@@ -2379,11 +2384,82 @@ impl FlagWorld {
     }
 
     /// Position, linear velocity and the active flag. An invalid id is still.
+
+    /// The no-lock body interface. Valid for the life of this system.
+    ///
+    /// A step listener must use this interface. The locking interface can
+    /// deadlock inside `Update`.
+    pub(crate) fn nolock(&self) -> BodyHandle {
+        let bodies = {
+            // SAFETY:
+            // Ownership: the interface belongs to the system. The handle does not
+            // destroy it.
+            // Lifetime: the system lives until `Drop`.
+            // Threading: the pointer is read from the physics thread. The listener
+            // uses it only while `step_with_listener` is on the stack.
+            // Bounds: one system pointer.
+            unsafe { JPH_PhysicsSystem_GetBodyInterfaceNoLock(self.system) }
+        };
+        BodyHandle { bodies }
+    }
+
+    /// Contact query for the listener. It reads the previous collision step.
+    pub(crate) fn contacts(&self) -> ContactQuery {
+        ContactQuery {
+            system: self.system,
+        }
+    }
+
+    /// One backend update of `collision_steps` slices. `on_slice` runs before
+    /// each slice, on this thread or a Jolt worker, and must use [`Self::nolock`].
+    pub(crate) fn step_with_listener(
+        &mut self,
+        dt: f32,
+        collision_steps: i32,
+        on_slice: &mut dyn FnMut(f32),
+    ) -> bool {
+        if !dt.is_finite() || dt <= 0.0 {
+            return false;
+        }
+        let slices = if collision_steps > 0 {
+            collision_steps
+        } else {
+            1
+        };
+        install_step_procs();
+        let mut hook = SliceHook { callback: on_slice };
+        // SAFETY:
+        // Ownership: the listener is created here and `ListenerGuard` destroys
+        // it, including when `on_slice` unwinds. The procs live for the process.
+        // Lifetime: `hook` and `on_slice` stay on this stack until `Update2`
+        // returns. The listener stores only the hook pointer.
+        // Threading: `Update2` may call the listener on a job-pool worker. The
+        // callback must not take the locking body interface.
+        // Bounds: `slices` is at least 1. `dt` is finite and positive.
+        unsafe {
+            let listener = JPH_PhysicsStepListener_Create(
+                &mut hook as *mut SliceHook<'_> as *mut std::os::raw::c_void,
+            );
+            if listener.is_null() {
+                return false;
+            }
+            let _guard = ListenerGuard {
+                system: self.system,
+                listener,
+            };
+            JPH_PhysicsSystem_AddStepListener(self.system, listener);
+            JPH_PhysicsSystem_Update2(self.system, dt, slices, self.temp, self.jobs)
+                == JPH_PhysicsUpdateError_None
+        }
+    }
+
+    /// Position, linear and angular velocity, and the active flag. An invalid id is still.
     pub(crate) fn pose(&self, id: u32) -> BodyPose {
         if id == INVALID_BODY {
             return BodyPose {
                 position: [0.0; 3],
                 velocity: [0.0; 3],
+                angular: [0.0; 3],
                 active: false,
             };
         }
@@ -2403,12 +2479,19 @@ impl FlagWorld {
                 y: 0.0,
                 z: 0.0,
             };
+            let mut angular = JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
             JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
             JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+            JPH_BodyInterface_GetAngularVelocity(self.bodies, id, &mut angular);
             let active = JPH_BodyInterface_IsActive(self.bodies, id);
             BodyPose {
                 position: [position.x, position.y, position.z],
                 velocity: [velocity.x, velocity.y, velocity.z],
+                angular: [angular.x, angular.y, angular.z],
                 active,
             }
         }
@@ -2449,6 +2532,28 @@ impl FlagWorld {
         true
     }
 
+    /// Replaces angular velocity. A non-finite component is refused.
+    pub(crate) fn set_angular_velocity(&mut self, id: u32, angular: [f32; 3]) -> bool {
+        if id == INVALID_BODY || !angular.iter().all(|component| component.is_finite()) {
+            return false;
+        }
+        let mut angular = JPH_Vec3 {
+            x: angular[0],
+            y: angular[1],
+            z: angular[2],
+        };
+        // SAFETY:
+        // Ownership: the write does not take the body. The vector is a local
+        // and the call copies it.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. Each component is finite.
+        unsafe {
+            JPH_BodyInterface_SetAngularVelocity(self.bodies, id, &mut angular);
+        }
+        true
+    }
+
     /// Replaces the gravity factor. A non-finite value is refused.
     pub(crate) fn set_gravity_factor(&mut self, id: u32, factor: f32) -> bool {
         if id == INVALID_BODY || !factor.is_finite() {
@@ -2464,6 +2569,210 @@ impl FlagWorld {
         }
         true
     }
+}
+
+/// No-lock body reads and writes for a step listener.
+#[derive(Clone, Copy)]
+pub(crate) struct BodyHandle {
+    bodies: *mut JPH_BodyInterface,
+}
+
+impl BodyHandle {
+    /// Position, linear and angular velocity, and whether the body is active.
+    pub(crate) fn pose(self, id: u32) -> BodyPose {
+        if id == INVALID_BODY || self.bodies.is_null() {
+            return BodyPose {
+                position: [0.0; 3],
+                velocity: [0.0; 3],
+                angular: [0.0; 3],
+                active: false,
+            };
+        }
+        // SAFETY:
+        // Ownership: the reads do not take the body.
+        // Lifetime: the interface belongs to the system that issued `id`.
+        // Threading: this is the no-lock interface, used from a step listener.
+        // Bounds: the id is one that system issued.
+        unsafe {
+            let mut position = JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            let mut velocity = JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            let mut angular = JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
+            JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+            JPH_BodyInterface_GetAngularVelocity(self.bodies, id, &mut angular);
+            let active = JPH_BodyInterface_IsActive(self.bodies, id);
+            BodyPose {
+                position: [position.x, position.y, position.z],
+                velocity: [velocity.x, velocity.y, velocity.z],
+                angular: [angular.x, angular.y, angular.z],
+                active,
+            }
+        }
+    }
+
+    /// Replaces linear velocity. A non-finite component is refused.
+    pub(crate) fn set_linear_velocity(self, id: u32, velocity: [f32; 3]) -> bool {
+        if id == INVALID_BODY
+            || self.bodies.is_null()
+            || !velocity.iter().all(|part| part.is_finite())
+        {
+            return false;
+        }
+        let velocity = JPH_Vec3 {
+            x: velocity[0],
+            y: velocity[1],
+            z: velocity[2],
+        };
+        // SAFETY: as [`Self::pose`]. The call copies the local vector.
+        unsafe {
+            JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &velocity);
+        }
+        true
+    }
+
+    /// Replaces angular velocity. A non-finite component is refused.
+    pub(crate) fn set_angular_velocity(self, id: u32, angular: [f32; 3]) -> bool {
+        if id == INVALID_BODY
+            || self.bodies.is_null()
+            || !angular.iter().all(|part| part.is_finite())
+        {
+            return false;
+        }
+        let mut angular = JPH_Vec3 {
+            x: angular[0],
+            y: angular[1],
+            z: angular[2],
+        };
+        // SAFETY: as [`Self::pose`]. The call copies the local vector.
+        unsafe {
+            JPH_BodyInterface_SetAngularVelocity(self.bodies, id, &mut angular);
+        }
+        true
+    }
+
+    /// Replaces the gravity factor. A non-finite value is refused.
+    pub(crate) fn set_gravity_factor(self, id: u32, factor: f32) -> bool {
+        if id == INVALID_BODY || self.bodies.is_null() || !factor.is_finite() {
+            return false;
+        }
+        // SAFETY: as [`Self::pose`].
+        unsafe {
+            JPH_BodyInterface_SetGravityFactor(self.bodies, id, factor);
+        }
+        true
+    }
+}
+
+/// Previous-step contact query. Safe to call from a step listener.
+#[derive(Clone, Copy)]
+pub(crate) struct ContactQuery {
+    system: *mut JPH_PhysicsSystem,
+}
+
+impl ContactQuery {
+    /// True when the last finished collision step left these bodies in contact.
+    pub(crate) fn in_contact(self, left: u32, right: u32) -> bool {
+        if left == INVALID_BODY || right == INVALID_BODY || self.system.is_null() {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the query does not take either body.
+        // Lifetime: `system` lives until `FlagWorld`'s `Drop`.
+        // Threading: the contact cache is the previous step's. No body lock.
+        // Bounds: both ids were issued by this system.
+        unsafe { JPH_PhysicsSystem_WereBodiesInContact(self.system, left, right) }
+    }
+}
+
+struct SliceHook<'a> {
+    callback: &'a mut dyn FnMut(f32),
+}
+
+struct ListenerGuard {
+    system: *mut JPH_PhysicsSystem,
+    listener: *mut JPH_PhysicsStepListener,
+}
+
+impl Drop for ListenerGuard {
+    fn drop(&mut self) {
+        // SAFETY:
+        // Ownership: this guard is the one remove and the one destroy.
+        // Lifetime: both pointers were issued for this update.
+        // Threading: `Update2` has returned or is unwinding on this thread.
+        // Bounds: one listener.
+        unsafe {
+            JPH_PhysicsSystem_RemoveStepListener(self.system, self.listener);
+            JPH_PhysicsStepListener_Destroy(self.listener);
+        }
+    }
+}
+
+static STEP_PROCS: JPH_PhysicsStepListener_Procs = JPH_PhysicsStepListener_Procs {
+    OnStep: Some(drive_step_listener),
+};
+
+fn install_step_procs() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        // SAFETY:
+        // Ownership: `STEP_PROCS` is a process-lifetime static. SetProcs stores
+        // the pointer and does not free it.
+        // Lifetime: the static outlives every listener.
+        // Threading: `Once` runs this on the first caller. Later calls do not.
+        // Bounds: one proc table.
+        unsafe { JPH_PhysicsStepListener_SetProcs(&STEP_PROCS) }
+    });
+}
+
+/// Jolt calls this before each collision slice.
+///
+/// # Safety
+///
+/// `user` is the `SliceHook` pointer passed to `JPH_PhysicsStepListener_Create`
+/// for the update that is running, or null. `context` is Jolt's step context
+/// for this call, or null. Both are valid only until this function returns.
+/// The hook stays on `step_with_listener`'s stack until `Update2` returns.
+unsafe extern "C" fn drive_step_listener(
+    user: *mut std::os::raw::c_void,
+    context: *const JPH_PhysicsStepListenerContext,
+) {
+    if user.is_null() || context.is_null() {
+        return;
+    }
+    let dt = {
+        // SAFETY:
+        // Ownership: `context` is Jolt's step context. This reads one field.
+        // Lifetime: the pointer is valid for this call.
+        // Threading: Jolt calls this before a collision slice, on this thread
+        // or a worker.
+        // Bounds: the null check is above. `deltaTime` is one `f32`.
+        unsafe { (*context).deltaTime }
+    };
+    if !dt.is_finite() || dt <= 0.0 {
+        return;
+    }
+    let hook = {
+        // SAFETY:
+        // Ownership: `user` is the `SliceHook` created in `step_with_listener`.
+        // Lifetime: that hook stays on the update's stack until `Update2`
+        // returns. The `'static` cast lasts only for this call.
+        // Threading: the same update that installed the listener.
+        // Bounds: one hook pointer, checked non-null above.
+        unsafe { &mut *(user as *mut SliceHook<'static>) }
+    };
+    (hook.callback)(dt);
 }
 
 impl Drop for FlagWorld {

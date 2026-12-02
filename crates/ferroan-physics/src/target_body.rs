@@ -49,8 +49,10 @@
 //!
 //! `JoltPrim.StepTargets` (`JoltPrim.Targets.cs` 182–321) decides whether a
 //! controller acts and restores gravity when it lets go (`LetGo` 384–407).
-//! `BasicForcesStepProvider.StepHalcyon` (247–317) and `StepMoveToSpring`
-//! (384–415) then run once per collision slice. The Second Life spring is
+//! `BasicForcesStepProvider.StepHalcyon` (247–317), `StepMoveToSpring`
+//! (384–415) and `StepHoverSpring` (417–441) then run once per collision
+//! slice. An InWorldz grab damps spin (`BasicForcesStepProvider.cs` 255–260,
+//! `HalcyonBasicForces.GrabAngularKept` 68). The Second Life spring is
 //! `VehicleSpring.MoveOver` (`VehicleSpring.cs` 69–81). The ground height is
 //! an argument. An off-grid terrain sample is not read. This is not vehicle
 //! hover.
@@ -82,8 +84,17 @@ pub enum TargetCommand {
     Grab,
     /// The drag ended. Hover can act again.
     Release,
+    /// `PIDHoverActive` false. The move is left as it was.
+    CancelHover,
     /// `[Jolt] BasicForcesBehaviour = SecondLife`.
     SecondLife,
+    /// `[Jolt] BasicForcesBehaviour = InWorldz`.
+    InWorldz,
+    /// An InWorldz drag that starts from a script-set spin.
+    SpinGrab {
+        /// Angular velocity, radians per second, written before the heartbeat.
+        angular: [f32; 3],
+    },
 }
 
 /// Numbers the step reads and does not sample.
@@ -110,6 +121,8 @@ pub struct TargetPose {
     pub position: [f32; 3],
     /// Linear velocity, metres per second.
     pub velocity: [f32; 3],
+    /// Angular velocity, radians per second.
+    pub angular: [f32; 3],
     /// The backend reports the body active.
     pub awake: bool,
 }
@@ -119,6 +132,8 @@ pub struct TargetPose {
 pub struct TargetWrite {
     /// Replace linear velocity when the controller changed it.
     pub velocity: Option<[f32; 3]>,
+    /// Replace angular velocity when a grab damped it.
+    pub angular: Option<[f32; 3]>,
     /// Replace the gravity factor.
     pub gravity: Option<f32>,
     /// Wake a body the controller is taking hold of, or has just released.
@@ -223,7 +238,16 @@ impl TargetDrive {
                 self.grab = true;
             }
             TargetCommand::Release => self.grab = false,
+            TargetCommand::CancelHover => self.hover_on = false,
             TargetCommand::SecondLife => self.inworldz = false,
+            TargetCommand::InWorldz => self.inworldz = true,
+            TargetCommand::SpinGrab { angular } => {
+                if !angular.iter().all(|component| component.is_finite()) {
+                    return false;
+                }
+                self.move_on = true;
+                self.grab = true;
+            }
         }
         self.changed = true;
         true
@@ -328,6 +352,8 @@ impl TargetDrive {
             self.step_halcyon(pose, step_seconds, &mut write);
         } else if self.plan_move {
             self.step_move_spring(pose, step_seconds, &mut write);
+        } else if self.plan_hover {
+            self.step_hover_spring(pose, step_seconds, &mut write);
         }
         write
     }
@@ -372,6 +398,10 @@ impl TargetDrive {
         let vel = pose.velocity;
         let mut dv = [0.0; 3];
         let mut gravity_on = true;
+        if self.plan_grab && !is_zero(pose.angular) {
+            // DoGrabTarget: keep `(1 - 0.9) ^ (h / 0.015)` of the spin. A zero spin is left alone.
+            write.angular = Some(scale(pose.angular, grab_angular_kept(step_seconds)));
+        }
         if self.plan_move {
             let distance = sub(self.move_target, pose.position);
             gravity_on = false;
@@ -475,6 +505,40 @@ impl TargetDrive {
         }
         write.velocity = Some(velocity);
     }
+
+    /// Second Life hover on level ground. The supplied ground does not rise, and
+    /// script acceleration on this row is zero, so `StepHoverSpring` keeps the
+    /// horizontal velocity and replaces Z.
+    fn step_hover_spring(&mut self, pose: TargetPose, step_seconds: f32, write: &mut TargetWrite) {
+        self.set_gravity(false, write);
+        let target = self.settings.ground + self.hover_height;
+        let error = f64::from(pose.position[2] - target);
+        let rate = f64::from(pose.velocity[2] + self.hover_carry);
+        let (move_z, carry_z) = move_over(
+            error,
+            rate,
+            f64::from(self.plan_hover_tau),
+            f64::from(step_seconds),
+        );
+        let damp = damping_q(self.settings.linear_damping, step_seconds);
+        let mut vertical = (move_z as f32) / damp;
+        self.hover_carry = (move_z + carry_z) as f32 - vertical * damp;
+        if vertical.abs() > self.settings.max_linear_speed {
+            vertical = vertical.copysign(self.settings.max_linear_speed);
+            self.hover_carry = 0.0;
+        }
+        write.velocity = Some([pose.velocity[0], pose.velocity[1], vertical]);
+    }
+}
+
+/// Halcyon takes this share of a dragged body's spin away in one 15 ms step
+/// (`GrabAngularDamping`, `HalcyonBasicForces.cs` 64).
+const GRAB_ANGULAR_DAMPING: f32 = 0.9;
+
+/// Share of angular velocity an InWorldz grab keeps over one slice
+/// (`GrabAngularKept`, `HalcyonBasicForces.cs` 68). `1 - 0.9` is not the `f32` literal `0.1`.
+fn grab_angular_kept(step_seconds: f32) -> f32 {
+    (1.0 - GRAB_ANGULAR_DAMPING).powf(step_seconds / STEP_SECONDS)
 }
 
 fn move_over(error: f64, rate: f64, tau: f64, step_seconds: f64) -> (f64, f64) {
@@ -550,14 +614,14 @@ fn is_zero(value: [f32; 3]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{TargetCommand, TargetDrive, TargetPose, TargetSettings, TargetWrite};
+    use super::{TargetCommand, TargetSettings};
     use crate::targets::HoverMeasure;
-    use crate::{FlagBody, PlacedBody, StepOwner};
+    use crate::{FlagBody, Physics, PlacedBody};
 
     const MAX_PHASES: usize = 32;
-    const MAX_STEPS: u32 = 8;
+    const MAX_STEPS: u32 = 96;
     const MAX_SLICES: u32 = 16;
-    const MAX_SAMPLES: usize = 64;
+    const MAX_SAMPLES: usize = 128;
 
     #[test]
     fn a_body_follows_the_pinned_target_trajectory() {
@@ -573,7 +637,7 @@ mod tests {
         assert!(text.contains("native stepped\n"));
         assert!(text.contains("hover_measure Ground\n"));
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.len() <= 400, "targets fixture has too many lines");
+        assert!(lines.len() <= 1600, "targets fixture has too many lines");
 
         let heartbeat = hex1(word(&text, "heartbeat "));
         let collision_steps: u32 = word(&text, "collision_steps ").parse().expect("steps");
@@ -591,10 +655,19 @@ mod tests {
         let scripted: u32 = phases.iter().map(|phase| phase.steps).sum();
         assert_eq!(scripted as usize, samples.len());
 
-        let _owner = crate::thread::OwnerGuard::enter();
-        let mut owner = StepOwner::new(gravity, damping, heartbeat, collision_steps, 16);
-        owner
-            .insert(PlacedBody {
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nGravity = {z}\nCollisionSteps = {collision_steps}\nPrimLinearDamping = {damping}\nPhysicsStepRate = 0\n",
+            z = gravity[2],
+        );
+        let config = ferroan_config::Config::parse(&ini).expect("ini");
+        let physics = Physics::start(&config, heartbeat).expect("physics");
+        assert_eq!(
+            physics.effective_rate(),
+            0.0,
+            "rate 0 is one step per heartbeat"
+        );
+        physics
+            .create_placed(PlacedBody {
                 flags: FlagBody {
                     physical: true,
                     phantom: false,
@@ -606,45 +679,40 @@ mod tests {
                 half,
             })
             .expect("insert");
-        let mut drive = TargetDrive::new(TargetSettings {
-            ground,
-            water,
-            script_gravity,
-            max_linear_speed: max_linear,
-            linear_damping: damping,
-            measure: HoverMeasure::Ground,
-        });
-        let slice = heartbeat / collision_steps as f32;
+        assert!(
+            physics
+                .arm_target(TargetSettings {
+                    ground,
+                    water,
+                    script_gravity,
+                    max_linear_speed: max_linear,
+                    linear_damping: damping,
+                    measure: HoverMeasure::Ground,
+                })
+                .expect("arm"),
+            "arm"
+        );
         let mut index = 0usize;
+        let mut settle_target = None;
         for phase in &phases {
+            if let Some(TargetCommand::Move { target, .. }) = phase.command {
+                settle_target = Some(target);
+            }
             for step in 0..phase.steps {
                 if step == 0
                     && let Some(command) = phase.command
                 {
-                    assert!(drive.apply(command), "apply {}", phase.name);
+                    assert!(
+                        physics.command_target(command).expect("command"),
+                        "apply {}",
+                        phase.name
+                    );
                 }
-                owner.begin_target_step();
-                let pose = pose_of(&owner);
-                let prepared = drive.prepare(pose);
-                apply_write(&mut owner, prepared);
-                owner.refresh_poses();
-                if drive.armed() {
-                    for _ in 0..collision_steps {
-                        let pose = pose_of(&owner);
-                        if pose.awake {
-                            let written = drive.on_slice(pose, slice);
-                            apply_write(&mut owner, written);
-                        }
-                        owner.integrate_slice(slice);
-                    }
-                } else {
-                    for _ in 0..collision_steps {
-                        owner.integrate_slice(slice);
-                    }
-                }
-                let got = pose_of(&owner);
-                let gravity_factor = owner.gravity_factor(0).expect("gravity");
-                let flags = drive.flags();
+                let stepped = physics.heartbeat(f64::from(heartbeat)).expect("heartbeat");
+                assert_eq!(stepped.count, 1, "one backend step");
+                let got = &physics.placed_views().expect("views")[0];
+                let gravity_factor = physics.placed_gravity(0).expect("gravity").expect("factor");
+                let flags = physics.target_flags().expect("flags");
                 let want = &samples[index];
                 assert_eq!(want.phase, phase.name, "sample {index} phase");
                 assert_eq!(
@@ -690,6 +758,27 @@ mod tests {
                     want.velocity[2]
                 );
                 assert_eq!(
+                    got.angular[0].to_bits(),
+                    want.angular[0].to_bits(),
+                    "sample {index} wx {} vs {}",
+                    got.angular[0],
+                    want.angular[0]
+                );
+                assert_eq!(
+                    got.angular[1].to_bits(),
+                    want.angular[1].to_bits(),
+                    "sample {index} wy {} vs {}",
+                    got.angular[1],
+                    want.angular[1]
+                );
+                assert_eq!(
+                    got.angular[2].to_bits(),
+                    want.angular[2].to_bits(),
+                    "sample {index} wz {} vs {}",
+                    got.angular[2],
+                    want.angular[2]
+                );
+                assert_eq!(
                     gravity_factor.to_bits(),
                     want.gravity.to_bits(),
                     "sample {index} gravity {gravity_factor} vs {}",
@@ -702,6 +791,28 @@ mod tests {
                 index += 1;
             }
         }
+        let last = samples.last().expect("last sample");
+        let target = settle_target.expect("settle target");
+        let speed = (last.velocity[0] * last.velocity[0]
+            + last.velocity[1] * last.velocity[1]
+            + last.velocity[2] * last.velocity[2])
+            .sqrt();
+        assert!(speed < 0.01, "settled speed {speed}");
+        let dx = last.position[0] - target[0];
+        let dy = last.position[1] - target[1];
+        let dz = last.position[2] - target[2];
+        let away = (dx * dx + dy * dy + dz * dz).sqrt();
+        assert!(away < 0.05, "settled distance {away}");
+        let spin: Vec<&Sample> = samples
+            .iter()
+            .filter(|sample| sample.phase == "spin")
+            .collect();
+        assert!(spin.len() >= 2, "grab spin samples");
+        assert_ne!(spin[0].angular[2], 0.0, "grab starts with spin");
+        let first_spin = spin[0].angular[2].abs();
+        let later_spin = spin[spin.len() - 1].angular[2].abs();
+        assert!(later_spin < first_spin, "grab damps spin");
+        drop(physics);
     }
 
     struct Phase {
@@ -714,32 +825,12 @@ mod tests {
         phase: String,
         position: [f32; 3],
         velocity: [f32; 3],
+        angular: [f32; 3],
         gravity: f32,
         move_on: bool,
         hover: bool,
         grab: bool,
         inworldz: bool,
-    }
-
-    fn pose_of(owner: &StepOwner) -> TargetPose {
-        let view = &owner.views()[0];
-        TargetPose {
-            position: view.position,
-            velocity: view.velocity,
-            awake: view.awake,
-        }
-    }
-
-    fn apply_write(owner: &mut StepOwner, write: TargetWrite) {
-        if let Some(factor) = write.gravity {
-            assert!(owner.set_gravity_factor(0, factor));
-        }
-        if let Some(velocity) = write.velocity {
-            assert!(owner.set_linear_velocity(0, velocity));
-        }
-        if write.wake {
-            assert!(owner.activate_stored(0));
-        }
     }
 
     fn phases_of(lines: &[&str]) -> Vec<Phase> {
@@ -777,6 +868,20 @@ mod tests {
         }
         if body == "release" {
             return ("release", Some(TargetCommand::Release));
+        }
+        if body == "cancel-hover" {
+            return ("cancel-hover", Some(TargetCommand::CancelHover));
+        }
+        if body == "mode InWorldz" {
+            return ("mode", Some(TargetCommand::InWorldz));
+        }
+        if let Some(rest) = body.strip_prefix("spin ") {
+            return (
+                "spin",
+                Some(TargetCommand::SpinGrab {
+                    angular: hex3(rest),
+                }),
+            );
         }
         if let Some(rest) = body.strip_prefix("move ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
@@ -825,15 +930,17 @@ mod tests {
                 .to_string();
             let position = hex3(field(lines[index + 1], "position "));
             let velocity = hex3(field(lines[index + 2], "velocity "));
-            let gravity = hex1(field(lines[index + 3], "gravity "));
-            let move_on = field(lines[index + 4], "move ") == "1";
-            let hover = field(lines[index + 5], "hover ") == "1";
-            let grab = field(lines[index + 6], "grab ") == "1";
-            let inworldz = field(lines[index + 7], "inworldz ") == "1";
+            let angular = hex3(field(lines[index + 3], "angular "));
+            let gravity = hex1(field(lines[index + 4], "gravity "));
+            let move_on = field(lines[index + 5], "move ") == "1";
+            let hover = field(lines[index + 6], "hover ") == "1";
+            let grab = field(lines[index + 7], "grab ") == "1";
+            let inworldz = field(lines[index + 8], "inworldz ") == "1";
             samples.push(Sample {
                 phase,
                 position,
                 velocity,
+                angular,
                 gravity,
                 move_on,
                 hover,
@@ -841,7 +948,7 @@ mod tests {
                 inworldz,
             });
             assert!(samples.len() <= MAX_SAMPLES, "too many samples");
-            index += 8;
+            index += 9;
         }
         samples
     }

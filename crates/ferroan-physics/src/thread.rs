@@ -206,6 +206,21 @@ enum Job {
     ReadPlaced {
         reply: Sender<Result<Vec<crate::body_flags::StepView>, Refusal>>,
     },
+    PlacedGravity {
+        index: usize,
+        reply: Sender<Result<Option<f32>, Refusal>>,
+    },
+    ArmTarget {
+        settings: crate::target_body::TargetSettings,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    CommandTarget {
+        command: crate::target_body::TargetCommand,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    TargetFlags {
+        reply: Sender<Result<crate::target_body::TargetFlags, Refusal>>,
+    },
     RemoveBody {
         reply: Sender<Result<BodyReply, Refusal>>,
     },
@@ -285,6 +300,8 @@ struct Engine {
     effective_rate: f32,
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
+    /// Move, hover and grab for body 0. Absent, a heartbeat stays one batched step.
+    target: Option<crate::target_body::TargetDrive>,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -419,6 +436,40 @@ impl Physics {
     /// Views of the bodies [`Self::create_placed`] stored, in insert order.
     pub fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
         self.share.placed_views()
+    }
+
+    /// Gravity factor of one stored body.
+    pub fn placed_gravity(&self, index: usize) -> Result<Option<f32>, Refusal> {
+        self.share
+            .call(move |reply| Job::PlacedGravity { index, reply })
+    }
+
+    /// Attach the move, hover and grab controller to body 0.
+    ///
+    /// A non-finite setting is refused and stores nothing. Heartbeats after
+    /// this run the controller between collision slices.
+    pub fn arm_target(
+        &self,
+        settings: crate::target_body::TargetSettings,
+    ) -> Result<bool, Refusal> {
+        self.share.call(|reply| Job::ArmTarget { settings, reply })
+    }
+
+    /// Store one script request on the armed controller.
+    ///
+    /// False means there is no controller, or the request was not finite.
+    /// A spin grab also writes that angular velocity before the reply.
+    pub fn command_target(
+        &self,
+        command: crate::target_body::TargetCommand,
+    ) -> Result<bool, Refusal> {
+        self.share
+            .call(|reply| Job::CommandTarget { command, reply })
+    }
+
+    /// The controller's plan after the last heartbeat.
+    pub fn target_flags(&self) -> Result<crate::target_body::TargetFlags, Refusal> {
+        self.share.call(|reply| Job::TargetFlags { reply })
     }
 
     /// Drop the most recently stored body and free its slot.
@@ -607,6 +658,7 @@ impl Engine {
                 u32::try_from(loaded.config.collision_steps).unwrap_or(0),
                 body_budget(loaded.config.max_bodies),
             ),
+            target: None,
         }
     }
 
@@ -815,6 +867,14 @@ impl Share {
     }
 }
 
+fn target_settings_finite(settings: &crate::target_body::TargetSettings) -> bool {
+    settings.ground.is_finite()
+        && settings.water.is_finite()
+        && settings.script_gravity.is_finite()
+        && settings.max_linear_speed.is_finite()
+        && settings.linear_damping.is_finite()
+}
+
 fn run(mut engine: Engine, heartbeats: Receiver<Job>, requests: Receiver<Job>, wake: Receiver<()>) {
     enter_owner();
     loop {
@@ -863,7 +923,22 @@ fn dispatch(engine: &mut Engine, job: Job) {
             // and DrainPendingActivation do. A zero step still drains.
             let bodies = accept_held(engine, held);
             let step = engine.take_steps(frame_seconds);
-            engine.owner.simulate(step.count, engine.step_seconds());
+            let owner_dt = engine.step_seconds();
+            if engine.target.is_some() {
+                let mut drive = engine.target.take();
+                if let Some(drive) = drive.as_mut() {
+                    if step.count <= 0 {
+                        engine.owner.simulate(0, owner_dt);
+                    } else {
+                        for _ in 0..step.count {
+                            engine.owner.drive_heartbeat(drive, owner_dt);
+                        }
+                    }
+                }
+                engine.target = drive;
+            } else {
+                engine.owner.simulate(step.count, owner_dt);
+            }
             let dt = engine
                 .accumulator
                 .as_ref()
@@ -918,6 +993,48 @@ fn dispatch(engine: &mut Engine, job: Job) {
         Job::ReadPlaced { reply } => {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(engine.owner.views()));
+        }
+        Job::PlacedGravity { index, reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.gravity_factor(index)));
+        }
+        Job::ArmTarget { settings, reply } => {
+            debug_assert!(on_physics_thread());
+            if !target_settings_finite(&settings) {
+                let _ = reply.send(Ok(false));
+                return;
+            }
+            engine.target = Some(crate::target_body::TargetDrive::new(settings));
+            let _ = reply.send(Ok(true));
+        }
+        Job::CommandTarget { command, reply } => {
+            debug_assert!(on_physics_thread());
+            let Some(drive) = engine.target.as_mut() else {
+                let _ = reply.send(Ok(false));
+                return;
+            };
+            let spin = match &command {
+                crate::target_body::TargetCommand::SpinGrab { angular } => Some(*angular),
+                _ => None,
+            };
+            let applied = drive.apply(command);
+            if applied && let Some(angular) = spin {
+                let _ = engine.owner.set_angular_velocity(0, angular);
+            }
+            let _ = reply.send(Ok(applied));
+        }
+        Job::TargetFlags { reply } => {
+            debug_assert!(on_physics_thread());
+            let flags = match engine.target.as_ref() {
+                Some(drive) => drive.flags(),
+                None => crate::target_body::TargetFlags {
+                    move_on: false,
+                    hover: false,
+                    grab: false,
+                    inworldz: true,
+                },
+            };
+            let _ = reply.send(Ok(flags));
         }
         Job::Scene(work) => work(engine),
         Job::Native { reply } => {

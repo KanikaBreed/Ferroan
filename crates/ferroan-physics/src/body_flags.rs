@@ -191,6 +191,8 @@ pub struct StepView {
     pub position: [f32; 3],
     /// Linear velocity.
     pub velocity: [f32; 3],
+    /// Angular velocity, radians per second.
+    pub angular: [f32; 3],
     /// Awake after the last wake or step.
     pub awake: bool,
     /// Still waiting for `DrainPendingActivation`.
@@ -213,6 +215,7 @@ struct Live {
     id: u32,
     position: [f32; 3],
     velocity: [f32; 3],
+    angular: [f32; 3],
     awake: bool,
     pending: bool,
     score: f32,
@@ -225,6 +228,7 @@ impl Live {
         StepView {
             position: self.position,
             velocity: self.velocity,
+            angular: self.angular,
             awake: self.awake,
             pending: self.pending,
             score: self.score,
@@ -342,6 +346,7 @@ impl StepOwner {
             id,
             position: placed.position,
             velocity: [0.0; 3],
+            angular: [0.0; 3],
             awake: false,
             pending: created.activation_pending,
             score: 0.0,
@@ -443,6 +448,21 @@ impl StepOwner {
         wrote
     }
 
+    /// Replace one body's angular velocity. The index must already be stored.
+    pub fn set_angular_velocity(&mut self, index: usize, angular: [f32; 3]) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        let wrote = match self.world.as_mut() {
+            Some(world) => world.set_angular_velocity(id, angular),
+            None => false,
+        };
+        if wrote && let Some(body) = self.bodies.get_mut(index) {
+            body.angular = angular;
+        }
+        wrote
+    }
+
     /// Replace one body's gravity factor.
     pub fn set_gravity_factor(&mut self, index: usize, factor: f32) -> bool {
         let Some(id) = self.bodies.get(index).map(|body| body.id) else {
@@ -526,8 +546,190 @@ impl StepOwner {
         for (body, pose) in self.bodies.iter_mut().zip(poses) {
             body.position = pose.position;
             body.velocity = pose.velocity;
+            body.angular = pose.angular;
             body.awake = pose.active;
         }
+    }
+
+    /// One heartbeat of a body the worker is driving.
+    ///
+    /// An armed drive runs one backend update of every collision slice. The
+    /// controller is a step listener, as `BasicForcesStepProvider.OnStep` is,
+    /// so Jolt tests sleep only on the last slice. An unarmed drive keeps one
+    /// update per slice and no listener. A scene with no drive keeps
+    /// [`Self::simulate`].
+    pub(crate) fn drive_heartbeat(
+        &mut self,
+        drive: &mut crate::target_body::TargetDrive,
+        duration: f32,
+    ) {
+        if self.bodies.is_empty() || !duration.is_finite() || duration <= 0.0 {
+            let steps = if duration.is_finite() && duration > 0.0 {
+                1
+            } else {
+                0
+            };
+            self.simulate(steps, duration);
+            return;
+        }
+        self.begin_target_step();
+        let prepared = drive.prepare(self.target_pose(0));
+        let _ = self.apply_target_write(0, prepared);
+        self.refresh_poses();
+        let slices = self.collision_steps.max(1);
+        let slice = duration / slices as f32;
+        let watch = self.sensor_detection && self.bodies.iter().any(|body| body.created.sensor);
+        let mut pairs = std::collections::BTreeSet::new();
+        let armed = drive.armed();
+        if armed {
+            let id = self.bodies[0].id;
+            let sensors: Vec<(usize, u32)> = self
+                .bodies
+                .iter()
+                .enumerate()
+                .filter(|(_, body)| body.created.sensor)
+                .map(|(index, body)| (index, body.id))
+                .collect();
+            let indexed: Vec<(usize, u32)> = self
+                .bodies
+                .iter()
+                .enumerate()
+                .map(|(index, body)| (index, body.id))
+                .collect();
+            let (handle, contacts) = match self.world.as_ref() {
+                Some(world) => (world.nolock(), world.contacts()),
+                None => {
+                    self.apply_pair_scores(&pairs);
+                    return;
+                }
+            };
+            let mut seen = false;
+            if let Some(world) = self.world.as_mut() {
+                let steps = i32::try_from(slices).unwrap_or(i32::MAX);
+                let _ = world.step_with_listener(duration, steps, &mut |step_seconds| {
+                    if watch && seen {
+                        pairs.extend(Self::sensor_pairs_of(&sensors, &indexed, contacts));
+                    }
+                    seen = true;
+                    let pose = handle.pose(id);
+                    if !pose.active || !drive.armed() {
+                        return;
+                    }
+                    let written = drive.on_slice(
+                        crate::target_body::TargetPose {
+                            position: pose.position,
+                            velocity: pose.velocity,
+                            angular: pose.angular,
+                            awake: true,
+                        },
+                        step_seconds,
+                    );
+                    if let Some(velocity) = written.velocity {
+                        let _ = handle.set_linear_velocity(id, velocity);
+                    }
+                    if let Some(angular) = written.angular {
+                        let _ = handle.set_angular_velocity(id, angular);
+                    }
+                    if let Some(factor) = written.gravity {
+                        let _ = handle.set_gravity_factor(id, factor);
+                    }
+                });
+            }
+            if watch {
+                pairs.extend(Self::sensor_pairs_of(&sensors, &indexed, contacts));
+            }
+            self.refresh_poses();
+        } else {
+            for _ in 0..slices {
+                self.integrate_slice(slice);
+                if watch {
+                    pairs.extend(self.sensor_pairs());
+                }
+            }
+        }
+        self.apply_pair_scores(&pairs);
+    }
+
+    fn target_pose(&self, index: usize) -> crate::target_body::TargetPose {
+        let body = &self.bodies[index];
+        crate::target_body::TargetPose {
+            position: body.position,
+            velocity: body.velocity,
+            angular: body.angular,
+            awake: body.awake,
+        }
+    }
+
+    fn apply_target_write(&mut self, index: usize, write: crate::target_body::TargetWrite) -> bool {
+        if let Some(factor) = write.gravity
+            && !self.set_gravity_factor(index, factor)
+        {
+            return false;
+        }
+        if let Some(velocity) = write.velocity
+            && !self.set_linear_velocity(index, velocity)
+        {
+            return false;
+        }
+        if let Some(angular) = write.angular
+            && !self.set_angular_velocity(index, angular)
+        {
+            return false;
+        }
+        !write.wake || self.activate_stored(index)
+    }
+
+    /// Pairs that touch a sensor, from a contact query the listener can hold.
+    fn sensor_pairs_of(
+        sensors: &[(usize, u32)],
+        bodies: &[(usize, u32)],
+        contacts: crate::native::ContactQuery,
+    ) -> std::collections::BTreeSet<(usize, usize)> {
+        let mut pairs = std::collections::BTreeSet::new();
+        for &(sensor_index, sensor_id) in sensors {
+            for &(other_index, other_id) in bodies {
+                if other_index == sensor_index {
+                    continue;
+                }
+                if contacts.in_contact(sensor_id, other_id) {
+                    let pair = if sensor_index < other_index {
+                        (sensor_index, other_index)
+                    } else {
+                        (other_index, sensor_index)
+                    };
+                    pairs.insert(pair);
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Pairs that touch a sensor on the step that just finished.
+    ///
+    /// The walk starts at each sensor. A scene with no sensor does not call
+    /// this. The same pair in a later step of this heartbeat is one score.
+    fn sensor_pairs(&self) -> std::collections::BTreeSet<(usize, usize)> {
+        let mut pairs = std::collections::BTreeSet::new();
+        let Some(world) = self.world.as_ref() else {
+            return pairs;
+        };
+        let contacts = world.contacts();
+        let count = self.bodies.len();
+        for i in 0..count {
+            if !self.bodies[i].created.sensor {
+                continue;
+            }
+            for j in 0..count {
+                if j == i {
+                    continue;
+                }
+                if contacts.in_contact(self.bodies[i].id, self.bodies[j].id) {
+                    let pair = if i < j { (i, j) } else { (j, i) };
+                    pairs.insert(pair);
+                }
+            }
+        }
+        pairs
     }
 
     /// Distinct pairs named by this step's reports.

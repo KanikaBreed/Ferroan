@@ -16,7 +16,8 @@
 // It also writes scene-settings.txt: [Jolt] Gravity 0 and -3.5 on one
 // 45 Hz drop, and a MaxBodies 2 table that holds the terrain and one box.
 // It also writes targets.txt: one physical box, stepped through a move, a
-// cancel, hover and repel at two heights, a grab and the Second Life spring.
+// cancel, hover and repel at two heights, a grab, a grab that starts with
+// spin, a hover-only Second Life interval, and a move held until the box rests.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -194,7 +195,6 @@ static partial class RecordOracle
 
     static string CaptureTargetTrajectory()
     {
-        const int Steps = 16;
         var phases = new (string Name, int Count, Action<PhysicsActor, PhysicsScene> Apply, string Detail)[]
         {
             ("wake", 1, (_, _) => { }, ""),
@@ -215,12 +215,34 @@ static partial class RecordOracle
                 actor.Grabbed = true;
             }, ""),
             ("release", 1, (actor, _) => actor.Grabbed = false, ""),
+            ("spin", 3, (actor, _) =>
+            {
+                actor.RotationalVelocity = new Vector3(0f, 0f, 1f);
+                actor.PIDActive = true;
+                actor.Grabbed = true;
+            }, F(0f) + " " + F(0f) + " " + F(1f)),
             ("mode", 2, (_, scene) => SetBasicForces(scene, "SecondLife"), "SecondLife"),
+            ("cancel", 1, (actor, _) => actor.PIDActive = false, ""),
+            ("hover", 4, (actor, _) => ArmHover(actor, 15f, false), F(15f) + " tau " + F(0.5f) + " repel 0"),
+            ("mode", 1, (_, scene) => SetBasicForces(scene, "InWorldz"), "InWorldz"),
+            ("cancel-hover", 1, (actor, _) => actor.PIDHoverActive = false, ""),
+            // Spin left the body grabbed. Release so the last move is the
+            // InWorldz spring, which stops inside 0.05 m, not the grab drag.
+            ("release", 1, (actor, _) => actor.Grabbed = false, ""),
+            ("move", 90, (actor, _) =>
+            {
+                // Tau 0.2. The approach creeps inside 0.05 m, so the hold runs
+                // until the speed is under the 0.01 m/s settle.
+                // Tau 0.5 is still the first move; that one is cancelled while moving.
+                actor.PIDTau = 0.2f;
+                actor.PIDTarget = new Vector3(130f, 128f, 40f);
+                actor.PIDActive = true;
+            }, F(130f) + " " + F(128f) + " " + F(40f) + " tau " + F(0.2f)),
         };
         int counted = 0;
         foreach (var phase in phases)
             counted += phase.Count;
-        if (counted != Steps)
+        if (counted < 1 || counted > 128)
             throw new InvalidOperationException("target phases were " + counted.ToString(CultureInfo.InvariantCulture));
 
         PhysicsActor actor = null;
@@ -233,7 +255,7 @@ static partial class RecordOracle
         {
             Name = "targets",
             Description = "One physical box under move, hover, repel, grab and the Second Life spring.",
-            DefaultDuration = _ => (Steps + 1) / 45f,
+            DefaultDuration = _ => (counted + 1) / 45f,
             Setup = run =>
             {
                 object scene = run.PhysicsScene;
@@ -270,9 +292,9 @@ static partial class RecordOracle
                 if (actor == null)
                     throw new InvalidOperationException("target prim was not created");
                 int done = run.Heartbeats;
-                if (done > 0 && done <= Steps)
+                if (done > 0 && done <= counted)
                     shots.Add(FormatShot(actor, done - 1, PhaseName(phases, done - 1)));
-                if (done < Steps)
+                if (done < counted)
                     ApplyPhase(phases, actor, run.PhysicsScene, done);
             },
         };
@@ -280,13 +302,13 @@ static partial class RecordOracle
         {
             RateHz = 45,
             PhysicsRateHz = 0,
-            Duration = (Steps + 1) / 45f,
+            Duration = (counted + 1) / 45f,
             WarmUpStep = false,
         };
         RunResult result = Harness.Run(scenario, options);
         if (result.PhysicsRateHz != 0)
             throw new InvalidOperationException("target physics rate was " + result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture));
-        if (shots.Count != Steps)
+        if (shots.Count != counted)
             throw new InvalidOperationException("target samples were " + shots.Count.ToString(CultureInfo.InvariantCulture));
         if (collisionSteps < 1 || collisionSteps > 16)
             throw new InvalidOperationException("target collision steps were " + collisionSteps.ToString(CultureInfo.InvariantCulture));
@@ -302,6 +324,9 @@ static partial class RecordOracle
         text.Append("source JoltPrim.Targets.cs 384-407\n");
         text.Append("source BasicForcesStepProvider.cs 247-317\n");
         text.Append("source BasicForcesStepProvider.cs 384-415\n");
+        text.Append("source BasicForcesStepProvider.cs 417-441\n");
+        text.Append("source BasicForcesStepProvider.cs 255-260\n");
+        text.Append("source HalcyonBasicForces.cs 64-68\n");
         text.Append("source VehicleSpring.cs 69-81\n");
         text.Append("heartbeat ").Append(F(heartbeat)).Append('\n');
         text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
@@ -390,6 +415,7 @@ static partial class RecordOracle
         text.Append("sample ").Append(index.ToString(CultureInfo.InvariantCulture)).Append(" phase ").Append(phase).Append('\n');
         text.Append("position ").Append(F(actor.Position.X)).Append(' ').Append(F(actor.Position.Y)).Append(' ').Append(F(actor.Position.Z)).Append('\n');
         text.Append("velocity ").Append(F(actor.Velocity.X)).Append(' ').Append(F(actor.Velocity.Y)).Append(' ').Append(F(actor.Velocity.Z)).Append('\n');
+        text.Append("angular ").Append(F(actor.RotationalVelocity.X)).Append(' ').Append(F(actor.RotationalVelocity.Y)).Append(' ').Append(F(actor.RotationalVelocity.Z)).Append('\n');
         text.Append("gravity ").Append(F(GravityFactorOf(actor))).Append('\n');
         AppendPlan(text, actor);
         return text.ToString();
