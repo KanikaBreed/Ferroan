@@ -15,6 +15,7 @@ pub mod control_plane;
 pub mod fetch_caps;
 pub mod grid;
 pub mod groups;
+pub mod instant_message;
 pub mod inventory;
 pub mod land_properties;
 pub mod library;
