@@ -49,7 +49,7 @@ static class SculptOracle
         text.Append("cubic false\n");
         text.Append("pattern x*17+y*3 y*13+40 x*5+y*7+9\n");
         text.Append("byte_order little-endian\n");
-        text.Append("cases 7\n");
+        text.Append("cases 8\n");
         var size = new Vector3(2f, 3f, 4f);
         AppendMesh(text, "small-plane", 8, 8, SculptMesh.SculptType.plane, false, false, size);
         AppendMesh(text, "small-invert", 8, 8, SculptMesh.SculptType.plane, false, true, size);
@@ -57,6 +57,9 @@ static class SculptOracle
         AppendMesh(text, "stride-sphere", 64, 64, SculptMesh.SculptType.sphere, false, false, size);
         AppendMesh(text, "resize-torus", 128, 128, SculptMesh.SculptType.torus, false, false, size);
         AppendMesh(text, "resize-plane", 256, 256, SculptMesh.SculptType.plane, false, false, size);
+        // 257 is not an integer multiple of the 64-pixel draw. Nearest must
+        // follow Skia's pixel-centre floor, not the integer-scale shortcut.
+        AppendMesh(text, "fraction-plane", 257, 257, SculptMesh.SculptType.plane, false, false, size);
         AppendMissing(text, size);
         return text.ToString();
     }

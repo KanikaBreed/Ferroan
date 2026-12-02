@@ -11,7 +11,7 @@ mipmap none
 cubic false
 pattern x*17+y*3 y*13+40 x*5+y*7+9
 byte_order little-endian
-cases 7
+cases 8
 case small-plane
 width 8
 height 8
@@ -90,6 +90,19 @@ edge 32 3F21A1A4 BF606060 BFFDFDFE
 edge_prev 3DC8C8D0 BF606060 3FDBDBDE
 face 0 33 34
 digest BB294F9BF37627E0991730338442B5CBED67995747EBD03272FB0476893B046D
+case fraction-plane
+width 257
+height 257
+kind plane
+mirror false
+invert false
+vertex_count 1089
+face_count 2048
+first BF2FAFB0 BF393938 BFBDBDBE
+edge 32 3F49C9CC BF393938 BFE5E5E6
+edge_prev 3E828284 BF393938 3FF3F3F6
+face 0 33 34
+digest 466A35995E18A7EE87AA73091AC602AFA52548CBFFF32E5CDB06F1092CAD4449
 case missing
 mesh null
 kind bbox(fallback)
