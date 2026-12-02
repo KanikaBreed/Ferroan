@@ -15,9 +15,11 @@
 //! The template marks `ChatFromViewer` Zerocoded. The sender keeps that flag
 //! only when the coded form is not larger (`LLUDPServer.SendPacketData`,
 //! `build_raw`). Either result is a valid client request. The checker accepts
-//! both and does not compare that flag with the Pin9 capture. `ChatFromSimulator`
-//! is Unencoded, and `LLClientView.ChatFromSimulatorHeader` is `MSG_RELIABLE`
-//! only. That server packet stays reliable, unencoded, and field-for-field.
+//! both and does not compare that flag with the Pin9 capture, and the pass
+//! line leaves the client encoding out. `ChatFromSimulator` is Unencoded, and
+//! `LLClientView.ChatFromSimulatorHeader` is `MSG_RELIABLE` only. That server
+//! packet stays reliable, unencoded, and field-for-field, and the pass line
+//! keeps that server encoding.
 
 #[cfg(test)]
 use ferroan_capture::write_capture;
@@ -292,7 +294,6 @@ fn pass_line(oracle: &Oracle) -> String {
         && viewer.type_ == oracle.ferrobot_viewer.type_
         && viewer.range_m == oracle.ferrobot_viewer.range_m
         && viewer.reliable == oracle.ferrobot_viewer.reliable
-        && viewer.zerocoded == oracle.ferrobot_viewer.zerocoded
         && simulator == &oracle.ferrobot_simulator;
     if !same {
         return format!(
@@ -309,18 +310,13 @@ fn pass_line(oracle: &Oracle) -> String {
             oracle.ferrobot_simulator.range_m
         );
     }
-    let viewer_code = if viewer.zerocoded {
-        "zero-coded"
-    } else {
-        "not zero-coded"
-    };
     let simulator_code = if simulator.zerocoded {
         "zero-coded"
     } else {
         "not zero-coded"
     };
     format!(
-        "ferrobot chat bytes: ChatFromViewer channel {channel} type {type_} ({name}, {range} m, {reliable}, {viewer_code}) both ways and ChatFromSimulator type {chat_type} ({sim_name}, {sim_range} m, source {source}, audible {audible}, {sim_reliable}, {simulator_code}) both ways match the Pin9 C# ferrobot capture",
+        "ferrobot chat bytes: ChatFromViewer channel {channel} type {type_} ({name}, {range} m, {reliable}) both ways and ChatFromSimulator type {chat_type} ({sim_name}, {sim_range} m, source {source}, audible {audible}, {sim_reliable}, {simulator_code}) both ways match the Pin9 C# ferrobot capture",
         channel = viewer.channel,
         type_ = viewer.type_,
         name = type_name(viewer.type_),
@@ -815,7 +811,7 @@ mod tests {
         let line = pass_line(&oracle);
         assert_eq!(
             line,
-            "ferrobot chat bytes: ChatFromViewer channel 0 type 1 (say, 20 m, reliable, not zero-coded) both ways and ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways match the Pin9 C# ferrobot capture"
+            "ferrobot chat bytes: ChatFromViewer channel 0 type 1 (say, 20 m, reliable) both ways and ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways match the Pin9 C# ferrobot capture"
         );
         for viewer in [oracle.companion_viewer, oracle.ferrobot_viewer] {
             assert_eq!(viewer.channel, 0);
@@ -835,6 +831,42 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_coded_direct_companion_request_leaves_the_client_encoding_off_the_pass_line() {
+        let bytes = std::fs::read(crate::repo_root().join(FIXTURE)).unwrap();
+        let records = read_complete_prefix(&bytes).unwrap();
+        let oracle = load_oracle().unwrap();
+        let mut sent = oracle.companion_viewer;
+        assert!(!sent.zerocoded);
+        sent.zerocoded = true;
+        let heard = records
+            .iter()
+            .find_map(|record| {
+                let packet = parse_packet(&record.bytes).ok()?;
+                let heard = heard_simulator(&packet).ok()??;
+                heard.message.starts_with(FERROBOT_PREFIX).then_some(heard)
+            })
+            .unwrap();
+        let line = compare_exchange(
+            &records,
+            &CompanionExchange {
+                sent,
+                heard: vec![heard],
+            },
+            true,
+            &oracle,
+        )
+        .unwrap();
+        let viewer = line.split(" and ChatFromSimulator").next().unwrap();
+        assert!(!viewer.contains("zero-coded"), "{line}");
+        assert!(
+            line.contains(
+                "ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways"
+            ),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn say_is_twenty_metres_and_a_typing_type_has_no_range() {
         assert_eq!(range_metres(0).unwrap(), 10);
         assert_eq!(range_metres(1).unwrap(), 20);
@@ -849,7 +881,7 @@ mod tests {
         let line = compare_exchange(&records, &companion_heard(&records), false, &oracle).unwrap();
         assert_eq!(
             line,
-            "ferrobot chat bytes: ChatFromViewer channel 0 type 1 (say, 20 m, reliable, zero-coded) both ways and ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways match the Pin9 C# ferrobot capture"
+            "ferrobot chat bytes: ChatFromViewer channel 0 type 1 (say, 20 m, reliable) both ways and ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways match the Pin9 C# ferrobot capture"
         );
         const { assert!(ChatFromViewer::ZEROCODED) };
         const { assert!(!ChatFromSimulator::ZEROCODED) };

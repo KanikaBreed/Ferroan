@@ -56,7 +56,7 @@ Login requires the signed `SimName` response and captured circuit, handshake/rep
 | --- | --- | --- |
 | Arrival | `ferrobot login: pass` | Same |
 | Connected session | `ferrobot connected: pass (120 s; pings and event-queue polls)` | Same |
-| Local chat | `ferrobot chat receive: pass`, `ferrobot chat send: pass`, `ferrobot chat bytes: ChatFromViewer channel 0 type 1 (say, 20 m, reliable, not zero-coded) both ways and ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways match the Pin9 C# ferrobot capture` | Same |
+| Local chat | `ferrobot chat receive: pass`, `ferrobot chat send: pass`, `ferrobot chat bytes: ChatFromViewer channel 0 type 1 (say, 20 m, reliable) both ways and ChatFromSimulator type 1 (say, 20 m, source 1, audible 1, reliable, not zero-coded) both ways match the Pin9 C# ferrobot capture` | Same |
 | IM | `ferrobot IM: pass` | `ferrobot IM: pending (region IM support)` |
 | SIGTERM logout | `ferrobot logout: pass (SIGTERM; LogoutReply)` | Same |
 
