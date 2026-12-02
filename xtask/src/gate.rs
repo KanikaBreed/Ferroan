@@ -6,9 +6,10 @@
 //! `cargo xtask live gate` prints every required obligation with its C# baseline,
 //! its Ferroan result, and pass, skip, fail or pending. A required obligation
 //! that is absent, skipped, pending, failed, or missing its baseline or its
-//! observation fails the command. A pass or a fail keeps the shipped baseline
+//! observation fails the command. A pass or a fail reports the shipped baseline
 //! for that row, `xtask/src/gate_baselines/<name>.txt`, even when the submitted
-//! citation omits the fixture or the digest. It is the measured value in the
+//! citation names another file or omits the fixture or the digest. It is the
+//! measured value in the
 //! C# evidence and the Ferroan evidence for that obligation and side, and those
 //! values must agree. An archive row records the cache mode as metadata and
 //! compares the restored asset separately. Skip is reserved for an explicitly
@@ -1410,13 +1411,25 @@ fn refuse(configured: usize, observed: usize, route: &str) -> String {
 }
 
 fn format_line(entry: &Entry, verdict: Verdict) -> String {
+    let baseline = reported_baseline(entry);
     format!(
         "{}\tbaseline={}\tferroan={}\t{}",
         entry.name,
-        shown(&entry.baseline),
+        shown(&baseline),
         shown(&entry.observation),
         verdict.label()
     )
+}
+
+/// The report names the citation the comparison used. A required row is tied to
+/// the shipped file, so a substituted Pin9 list in the submitted copy is not
+/// what a pass claims to have checked.
+fn reported_baseline(entry: &Entry) -> String {
+    if entry.baseline.is_empty() || !is_required(&entry.name) {
+        entry.baseline.clone()
+    } else {
+        shipped_baseline_path(&entry.name)
+    }
 }
 
 fn shown(value: &str) -> &str {
@@ -2059,19 +2072,67 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("login "))
             .unwrap();
-        let mut fields = login.split_whitespace();
-        let _ = fields.next();
-        let _ = fields.next();
-        let _ = fields.next();
-        let baseline = fields.next().unwrap();
-        let observation = fields.next().unwrap();
+        let observation = login.split_whitespace().nth(4).unwrap();
         assert!(
             failure.report.contains(&format!(
-                "login\tbaseline={baseline}\tferroan={observation}\tfail"
+                "login\tbaseline=xtask/src/gate_baselines/login.txt\tferroan={observation}\tfail"
             )),
             "{}",
             failure.report
         );
+    }
+
+    #[test]
+    fn a_substituted_pin9_citation_reports_the_shipped_baseline() {
+        let pass = passing("unknown-pin9");
+        let shipped =
+            std::fs::read_to_string(pass.root.join("xtask/src/gate_baselines/uploads.txt"))
+                .unwrap();
+        let rewritten = shipped
+            .lines()
+            .map(|line| {
+                if line.starts_with("pin9:") {
+                    "pin9: Unknown.cs:1-2".to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let copy_rel = rel_from_root(&pass.root, &pass.scratch.join("uploads-unknown.txt"));
+        std::fs::write(pass.root.join(&copy_rel), format!("{rewritten}\n")).unwrap();
+        let text = pass
+            .text
+            .lines()
+            .map(|line| {
+                if let Some(rest) = line.strip_prefix("uploads required pass ") {
+                    let mut parts = rest.split_whitespace();
+                    let _baseline = parts.next().unwrap();
+                    let index_rel = parts.next().unwrap();
+                    format!("uploads required pass {copy_rel} {index_rel}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let report = evaluate(&text, &pass.root).unwrap_or_else(|failure| {
+            panic!(
+                "substituted pin9 citation should still pass: {}",
+                failure.faults
+            )
+        });
+        let line = report
+            .lines()
+            .find(|line| line.starts_with("uploads\t"))
+            .unwrap();
+        assert!(
+            line.contains("baseline=xtask/src/gate_baselines/uploads.txt\t"),
+            "{line}"
+        );
+        assert!(line.ends_with("\tpass"), "{line}");
+        assert!(!line.contains(&copy_rel), "{line}");
+        assert!(!report.contains("Unknown.cs"), "{report}");
     }
 
     #[test]
