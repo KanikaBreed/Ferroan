@@ -14,9 +14,10 @@
 //!
 //! The template marks `ChatFromViewer` Zerocoded. The sender keeps that flag
 //! only when the coded form is not larger (`LLUDPServer.SendPacketData`,
-//! `build_raw`). The say in this exchange is mostly non-zero, so both viewers
-//! send it reliable and not zero-coded. `ChatFromSimulator` is Unencoded, and
-//! `LLClientView.ChatFromSimulatorHeader` is `MSG_RELIABLE` only.
+//! `build_raw`). Either result is a valid client request. The checker accepts
+//! both and does not compare that flag with the Pin9 capture. `ChatFromSimulator`
+//! is Unencoded, and `LLClientView.ChatFromSimulatorHeader` is `MSG_RELIABLE`
+//! only. That server packet stays reliable, unencoded, and field-for-field.
 
 #[cfg(test)]
 use ferroan_capture::write_capture;
@@ -88,8 +89,47 @@ pub(crate) fn range_metres(chat_type: u8) -> Result<u32, String> {
     }
 }
 
-/// The companion's `ChatFromViewer`, framed the way the circuit sends it.
+/// How many companion chat outcomes the harness retains, and their text bytes.
 ///
+/// The two outcomes are the region's echo of the companion's say and
+/// Ferrobot's say. A resend of either replaces nothing. Any other local chat
+/// is not kept. Past either number the harness refuses `bot.ferrobot-chat`.
+pub(crate) const KEPT_CHAT_MESSAGES: usize = 2;
+pub(crate) const KEPT_CHAT_BYTES: usize = 512;
+
+/// Keep one copy of each required say. Other messages are left out.
+pub(crate) fn keep_heard(
+    kept: &mut Vec<Heard>,
+    item: Heard,
+    outgoing: &str,
+    incoming: &str,
+) -> Result<(), String> {
+    if item.message != outgoing && item.message != incoming {
+        return Ok(());
+    }
+    if kept.iter().any(|heard| heard.message == item.message) {
+        return Ok(());
+    }
+    let next_count = kept.len().saturating_add(1);
+    let next_bytes = kept.iter().fold(item.message.len(), |total, heard| {
+        total.saturating_add(heard.message.len())
+    });
+    if next_count > KEPT_CHAT_MESSAGES || next_bytes > KEPT_CHAT_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_FERROBOT_CHAT,
+            ferroan_diag::Kind::Hard,
+            u64::try_from(KEPT_CHAT_BYTES).unwrap_or(u64::MAX),
+            u64::try_from(next_bytes).unwrap_or(u64::MAX),
+            "ferrobot",
+        );
+        return Err(format!(
+            "companion local chat exceeded bot.ferrobot-chat ({next_count} messages, {next_bytes} bytes)"
+        ));
+    }
+    kept.push(item);
+    Ok(())
+}
+
 /// Reliable. Zero-coded only when coding this body does not grow it.
 pub(crate) fn viewer_sent(chat: &ChatFromViewer) -> Result<ViewerShape, String> {
     let mut bytes = Vec::new();
@@ -174,7 +214,7 @@ fn compare_exchange(
     oracle: &Oracle,
 ) -> Result<String, String> {
     let hits = collect(records)?;
-    if companion.sent != oracle.companion_viewer {
+    if !client_request_matches(companion.sent, oracle.companion_viewer) {
         return Err(format!(
             "the companion ChatFromViewer {sent:?} differs from the Pin9 capture {want:?}",
             sent = companion.sent,
@@ -182,7 +222,7 @@ fn compare_exchange(
         ));
     }
     if !companion_direct {
-        expect_shape(
+        expect_viewer(
             "companion ChatFromViewer",
             &hits.companion_viewer,
             oracle.companion_viewer,
@@ -196,7 +236,7 @@ fn compare_exchange(
         // A direct companion is absent from the relay. A copy that is here
         // still has to match.
         if !hits.companion_viewer.is_empty() {
-            expect_shape(
+            expect_viewer(
                 "companion ChatFromViewer",
                 &hits.companion_viewer,
                 oracle.companion_viewer,
@@ -215,7 +255,7 @@ fn compare_exchange(
         &hits.companion_simulator,
         oracle.companion_simulator,
     )?;
-    expect_shape(
+    expect_viewer(
         "Ferrobot ChatFromViewer",
         &hits.ferrobot_viewer,
         oracle.ferrobot_viewer,
@@ -482,6 +522,27 @@ fn first_datagram<T>(name: &str, hits: &[Hit<T>]) -> Result<Record, String> {
         .ok_or_else(|| format!("the capture has no {name}"))
 }
 
+/// Channel, type, distance and reliability. Either client zero-coding is allowed.
+fn client_request_matches(sent: ViewerShape, want: ViewerShape) -> bool {
+    sent.channel == want.channel
+        && sent.type_ == want.type_
+        && sent.range_m == want.range_m
+        && sent.reliable == want.reliable
+}
+
+fn expect_viewer(name: &str, hits: &[Hit<ViewerShape>], want: ViewerShape) -> Result<(), String> {
+    let Some(hit) = hits.first() else {
+        return Err(format!("the capture has no {name}"));
+    };
+    if !client_request_matches(hit.shape, want) {
+        return Err(format!(
+            "{name} {got:?} differs from the Pin9 capture {want:?}",
+            got = hit.shape
+        ));
+    }
+    Ok(())
+}
+
 fn expect_shape<T: Copy + PartialEq + std::fmt::Debug>(
     name: &str,
     hits: &[Hit<T>],
@@ -664,18 +725,88 @@ mod tests {
         }
     }
 
+    fn sample_simulator() -> SimulatorShape {
+        SimulatorShape {
+            chat_type: 1,
+            range_m: 20,
+            source_type: 1,
+            audible: 1,
+            reliable: true,
+            zerocoded: false,
+        }
+    }
+
     #[test]
-    fn a_say_with_real_ids_is_reliable_and_not_zero_coded() {
-        let mut chat = say_chat(COMPANION_PREFIX);
-        chat.agent_data.agent_id = uuid::Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
-        chat.agent_data.session_id =
-            uuid::Uuid::from_u128(0x9999_aaaa_bbbb_cccc_dddd_eeee_ffff_0101);
-        let shape = viewer_sent(&chat).unwrap();
-        assert_eq!(shape.channel, 0);
+    fn both_client_encodings_are_valid_says() {
+        let plain = viewer_sent(&say_chat(COMPANION_PREFIX)).unwrap();
+        assert_eq!(plain.channel, 0);
+        assert_eq!(plain.type_, 1);
+        assert_eq!(plain.range_m, 20);
+        assert!(plain.reliable);
+        assert!(plain.zerocoded);
+
+        let mut sparse = ChatFromViewer::default();
+        sparse.agent_data.agent_id = uuid::Uuid::from_bytes([0x11; 16]);
+        sparse.agent_data.session_id = uuid::Uuid::from_bytes([0x22; 16]);
+        sparse.chat_data.type_ = 1;
+        sparse.chat_data.channel = 0x0101_0101;
+        let mut message = Vec::new();
+        for _ in 0..24 {
+            message.push(0x01);
+            message.push(0x00);
+        }
+        sparse.chat_data.message = message;
+        let shape = viewer_sent(&sparse).unwrap();
+        assert_eq!(shape.channel, 0x0101_0101);
         assert_eq!(shape.type_, 1);
         assert_eq!(shape.range_m, 20);
         assert!(shape.reliable);
         assert!(!shape.zerocoded);
+    }
+
+    #[test]
+    fn the_companion_keeps_the_two_required_says() {
+        let outgoing = text(COMPANION_PREFIX);
+        let incoming = text(FERROBOT_PREFIX);
+        let shape = sample_simulator();
+        let echo = Heard {
+            message: outgoing.clone(),
+            shape,
+        };
+        let reply = Heard {
+            message: incoming.clone(),
+            shape,
+        };
+        let other = Heard {
+            message: format!("{FERROBOT_PREFIX}dddddddd-dddd-4ddd-8ddd-dddddddddddd"),
+            shape,
+        };
+        let mut kept = Vec::new();
+        keep_heard(&mut kept, echo.clone(), &outgoing, &incoming).unwrap();
+        keep_heard(&mut kept, echo, &outgoing, &incoming).unwrap();
+        keep_heard(&mut kept, other, &outgoing, &incoming).unwrap();
+        keep_heard(&mut kept, reply, &outgoing, &incoming).unwrap();
+        assert_eq!(kept.len(), KEPT_CHAT_MESSAGES);
+        assert_eq!(kept[0].message, outgoing);
+        assert_eq!(kept[1].message, incoming);
+    }
+
+    #[test]
+    fn an_oversized_companion_say_is_refused() {
+        let outgoing = "x".repeat(KEPT_CHAT_BYTES + 1);
+        let mut kept = Vec::new();
+        let error = keep_heard(
+            &mut kept,
+            Heard {
+                message: outgoing.clone(),
+                shape: sample_simulator(),
+            },
+            &outgoing,
+            "no",
+        )
+        .unwrap_err();
+        assert!(error.contains("bot.ferrobot-chat"), "{error}");
+        assert!(kept.is_empty());
     }
 
     #[test]
