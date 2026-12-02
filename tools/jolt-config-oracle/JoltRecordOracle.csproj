@@ -30,6 +30,7 @@
     <Compile Remove="CharacterOracle.cs" />
     <Compile Remove="RecordingBackend.cs" />
     <Compile Remove="CollisionOracle.cs" />
+    <Compile Remove="MeshOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>

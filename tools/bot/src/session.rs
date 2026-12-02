@@ -125,6 +125,9 @@ pub struct Session {
     extra_seed: Vec<String>,
     handshake_sent: bool,
     handshake_sequence: Option<u32>,
+    /// A border cross proves arrival with `AgentMovementComplete` alone.
+    /// Pin9 does not send a second `RegionHandshake` when `CrossingFlags` is set.
+    accept_crossing_arrival: bool,
     generation: u64,
     arrived_generation: Option<u64>,
     generation_floor: Option<u32>,
@@ -159,6 +162,7 @@ impl Session {
             extra_seed: Vec::new(),
             handshake_sent: false,
             handshake_sequence: None,
+            accept_crossing_arrival: false,
             generation: 0,
             arrived_generation: None,
             generation_floor: None,
@@ -317,6 +321,42 @@ impl Session {
         self.coarse.clear();
         self.send_movement_followup().await?;
         self.run_until_ready(http, seed, timeout).await
+    }
+
+    /// Promote a connected child after a border cross.
+    ///
+    /// `ScenePresence.CompleteMovement` sends `RegionHandshake` only when
+    /// `m_gotCrossUpdate` is false. A border cross sets that from
+    /// `CrossingFlags` and then sends `AgentMovementComplete` by itself.
+    /// Waiting for another handshake never returns. A teleport still uses
+    /// [`Self::resume_as_root`], which requires the new handshake.
+    pub async fn complete_border_cross(
+        &mut self,
+        http: &reqwest::Client,
+        seed: &str,
+        timeout: Duration,
+    ) -> Result<(), SessionError> {
+        let mut buf = [0u8; ferroan_protocol::packet::MAX_DATAGRAM];
+        for index in 0..=MAX_INBOX {
+            match self.circuit.try_recv_from(&mut buf) {
+                Ok(_) if index == MAX_INBOX => return Err(SessionError::PriorCircuitBacklog),
+                Ok((len, from)) => self.receive_datagram(&buf[..len], from).await?,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.arrived_generation = None;
+        self.generation_floor = self.latest_sequence;
+        self.inbox.clear();
+        self.coarse.clear();
+        self.accept_crossing_arrival = true;
+        self.send_movement_followup().await?;
+        let result = self.run_until_ready(http, seed, timeout).await;
+        if result.is_err() {
+            self.accept_crossing_arrival = false;
+        }
+        result
     }
 
     /// `LogoutRequest`, then wait for `LogoutReply`.
@@ -587,13 +627,27 @@ impl Session {
             // The pinned region sends the handshake before arrival. If UDP
             // reorders them, leave arrival unacked until its reliable resend.
             // The new handshake's sequence also excludes a delayed old visit.
-            if !self
+            if self.accept_crossing_arrival {
+                if self
+                    .generation_floor
+                    .is_some_and(|floor| newer(sequence, floor))
+                {
+                    self.accept_crossing_arrival = false;
+                    self.arrived_generation = Some(self.generation);
+                } else {
+                    // Movement from the earlier visit on this circuit. Ack it
+                    // so the region stops resending, and do not count it.
+                    self.accept(flags, sequence);
+                    return;
+                }
+            } else if !self
                 .handshake_sequence
                 .is_some_and(|handshake| newer(sequence, handshake))
             {
                 return;
+            } else {
+                self.arrived_generation = Some(self.generation);
             }
-            self.arrived_generation = Some(self.generation);
         }
         self.accept(flags, sequence);
         if packet.id == CoarseLocationUpdate::ID {
@@ -1156,5 +1210,70 @@ mod tests {
                 >= 2,
             "expected a second handshake reply in {seen:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn complete_border_cross_accepts_movement_without_a_second_handshake() {
+        let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let sim_addr = sim.local_addr().unwrap();
+        let hit = std::sync::Arc::new(AtomicBool::new(false));
+        let seed = serve_seed(hit).await;
+        let region = tokio::spawn(fake_region(sim, true));
+        let http = crate::login::http_client().unwrap();
+        let mut session = Session::connect(sim_addr, agent()).await.unwrap();
+        session
+            .run_until_ready(&http, &seed, Duration::from_secs(8))
+            .await
+            .unwrap();
+        assert_eq!(session.region_id(), Some(Uuid::from_u128(9)));
+        let again = std::sync::Arc::new(AtomicBool::new(false));
+        let seed_again = serve_seed(again.clone()).await;
+        session
+            .complete_border_cross(&http, &seed_again, Duration::from_secs(8))
+            .await
+            .unwrap();
+        assert!(again.load(Ordering::SeqCst));
+        assert_eq!(session.region_id(), Some(Uuid::from_u128(9)));
+        assert!(!session.accept_crossing_arrival);
+        session.logout(Duration::from_secs(8)).await.unwrap();
+        let seen = region.await.unwrap();
+        assert!(
+            seen.iter()
+                .filter(|got| got.as_str() == "CompleteAgentMovement")
+                .count()
+                >= 2,
+            "CompleteAgentMovement count in {seen:?}"
+        );
+        assert_eq!(
+            seen.iter()
+                .filter(|got| got.as_str() == "RegionHandshakeReply")
+                .count(),
+            1,
+            "a border cross must not answer a second handshake in {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn crossing_arrival_ignores_movement_from_before_the_hop() {
+        let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = sim.local_addr().unwrap();
+        let mut session = Session::connect(peer, agent()).await.unwrap();
+        session.movement_sent = true;
+        session.handshake_sent = true;
+        session.handshake_sequence = Some(1);
+        session.generation = 1;
+        session.generation_floor = Some(10);
+        session.latest_sequence = Some(10);
+        session.accept_crossing_arrival = true;
+        let mut stale = Vec::new();
+        build_packet(&arrival(), 5, true, false, &[], &mut stale);
+        session.receive_datagram(&stale, peer).await.unwrap();
+        assert!(session.arrived_generation.is_none());
+        assert!(session.accept_crossing_arrival);
+        let mut fresh = Vec::new();
+        build_packet(&arrival(), 11, true, false, &[], &mut fresh);
+        session.receive_datagram(&fresh, peer).await.unwrap();
+        assert_eq!(session.arrived_generation, Some(1));
+        assert!(!session.accept_crossing_arrival);
     }
 }

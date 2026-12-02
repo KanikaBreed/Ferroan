@@ -85,7 +85,7 @@ fn exchange(records: &[Record], dest: &str) -> Result<(String, String), String> 
     exchange.ok_or_else(|| format!("{dest} received no object POST"))
 }
 
-fn project<M: Msg>(packet: &IncomingPacket, msg: &M) -> Vec<u8> {
+pub(in crate::grid) fn project<M: Msg>(packet: &IncomingPacket, msg: &M) -> Vec<u8> {
     let mut body = Writer::new();
     M::ID.encode(&mut body.buf);
     msg.encode_body(&mut body);

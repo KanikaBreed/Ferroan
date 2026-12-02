@@ -6,7 +6,7 @@ YEngine's token stream, the object-file header and the global slot map, from Tra
 
 `assign_global_slots` walks those tokens the way `MMRScriptCodeGen` walks `variablesStack`. A top-level `type name;` or `type name = ...;` takes the next slot of that type. A function, a property and a `constant` do not. A declaration inside braces does not. `string` and `key` share `iarStrings`. `quaternion` is already the token `rotation`, so it uses `iarRotations`. A script-defined static field would use the same slot call, and this corpus has none.
 
-The script thread, Linden's SLua engine, and the `ll`, `os` and `bot` functions are not in this crate. There is no unsafe code and no native library.
+`ScriptThread::start` starts one thread named `ferroan-script` and returns once that thread is parked. `stop` joins it, and so does drop. No other crate depends on this one. Linden's SLua engine, and the `ll`, `os` and `bot` functions, are not in this crate. There is no unsafe code and no native library.
 
 Bounds are `yengine.source-chars`, `yengine.name-chars`, `yengine.string-chars`, `yengine.object-bytes` and `yengine.header-string` in [LIMITS.md](../../docs/LIMITS.md). The notices are in [NOTICE.md](../../NOTICE.md).
 

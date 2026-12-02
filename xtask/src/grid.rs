@@ -85,6 +85,8 @@ mod login_capture;
 pub(crate) mod login_probe;
 #[path = "material_override.rs"]
 mod material_override;
+#[path = "object_culling.rs"]
+mod object_culling;
 #[path = "object_properties.rs"]
 mod object_properties;
 #[cfg(target_os = "linux")]
@@ -161,6 +163,10 @@ pub fn parcel_properties_fixtures(directory: &Path) -> std::process::ExitCode {
 
 pub fn object_cross_fixtures(directory: &Path) -> std::process::ExitCode {
     live::finish(login_capture::object_cross::extract(directory))
+}
+
+pub fn seated_cross_fixtures(directory: &Path) -> std::process::ExitCode {
+    live::finish(login_capture::seated_cross::extract(directory))
 }
 
 pub fn login_fixtures(directory: &Path) -> std::process::ExitCode {
@@ -1049,6 +1055,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         patch_materials: row.patch_materials,
         basic_physics: spec.basic_physics && !ferroan,
         groups_uri: groups_uri.clone(),
+        objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
     };
     if row.runner == ferroan_bot::register::Runner::Handoff {
         if docker {
@@ -1104,6 +1111,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             parcel_seed: None,
             groups_uri: None,
             basic_physics: spec.basic_physics && row.name != "child-mirror",
+            objects_culling: false,
         },
         &grid.passwords,
         docker,
@@ -1339,6 +1347,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else if compare == ferroan_bot::register::Compare::ObjectCross {
         let capture = login_capture::object_cross::extract(&root)?;
         Ok(format!("{}\n{capture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::SeatedCross {
+        let capture = login_capture::seated_cross::extract(&root)?;
+        Ok(format!("{}\n{capture}", report.lines))
     } else if let Some(observation) = report.child {
         let line = child_capture::finish(&root, &observation, ferroan, row.name == "child-mirror")?;
         Ok(format!("{}\n{line}", report.lines))
@@ -1347,6 +1358,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::ObjectProperties {
         let fixture = object_properties::extract(&root, ferroan)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::ObjectCulling {
+        let fixture = object_culling::extract(&root, ferroan)?;
+        Ok(format!("{}\n{fixture}", report.lines))
+    } else if compare == ferroan_bot::register::Compare::ObjectCullingEdge {
+        let fixture = object_culling::extract_edge(&root, ferroan)?;
         Ok(format!("{}\n{fixture}", report.lines))
     } else if compare == ferroan_bot::register::Compare::PrimArrival {
         let fixture =
@@ -2240,6 +2257,8 @@ struct RegionStart {
     /// Groups Remote Service Connector target. Absent keeps the local connector.
     groups_uri: Option<String>,
     patch_materials: bool,
+    /// `[InterestManagement] ObjectsCullingByDistance`. The capture turns it on.
+    objects_culling: bool,
 }
 
 /// More than one ordinary grid region needs: the memory run's store, build
@@ -2410,6 +2429,9 @@ fn start_region_with(
         basic_physics: spec.basic_physics,
     };
     let mut ini = region_server_ini(&region)?;
+    if spec.objects_culling {
+        ini.push_str("\n[InterestManagement]\n    ObjectsCullingByDistance = true\n");
+    }
     if spec.login_only || spec.ferroan {
         // Scene.RegisterRegionWithGrid skips map generation in this supported
         // configuration. Q6 checks login, before Ferroan has terrain/maps.

@@ -78,7 +78,7 @@ use crate::names::{CircuitNames, RegionNames, Requested, UserName};
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
-    CircuitThrottle, ClientThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock,
+    CircuitThrottle, LAND, RESEND, SceneThrottle, TASK, ThrottleClock, ThrottleShare,
 };
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
@@ -662,7 +662,7 @@ struct State {
     /// This demotion already started a promotion. Cleared once the agent is root.
     return_started: bool,
     /// Scene parent plus this circuit's category buckets.
-    throttle: ClientThrottle,
+    throttle: ThrottleShare,
     throttle_clock: ThrottleClock,
     /// Entity updates the region queues for this viewer.
     feed: Option<EntityFeed>,
@@ -699,7 +699,7 @@ impl State {
         let now = Instant::now();
         let throttle_clock = ThrottleClock::start();
         let client_max = scene.client_max();
-        let throttle = ClientThrottle::open(scene, client_max, throttle_clock.now_secs());
+        let throttle = ThrottleShare::open(scene, client_max, throttle_clock.now_secs());
         // Held until CompleteMovement or SendInitialData. UseCircuitCode must
         // not drain terrain ahead of the overlay.
         let mut staged_land = Vec::with_capacity(arrival.land.len());
@@ -1918,6 +1918,7 @@ impl State {
             flags,
             client_ip: to.ip().to_string(),
             pose: HopPose::default(),
+            throttle: self.throttle.clone(),
         };
         self.in_transit = true;
         self.note_slot_transit(true);
@@ -2255,6 +2256,87 @@ struct SharedUdp {
     fan: Mutex<Fan>,
 }
 
+struct PublishedThrottle {
+    generation: u64,
+    share: ThrottleShare,
+}
+
+/// Category trees the simulation service can pack and scale while a circuit runs.
+struct ThrottleBoard {
+    slots: Mutex<HashMap<Uuid, PublishedThrottle>>,
+    generation: AtomicU64,
+}
+
+impl ThrottleBoard {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            slots: Mutex::new(HashMap::new()),
+            generation: AtomicU64::new(1),
+        })
+    }
+
+    fn publish(self: &Arc<Self>, agent: Uuid, share: ThrottleShare) -> ThrottleLease {
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(agent, PublishedThrottle { generation, share });
+        ThrottleLease {
+            board: Arc::clone(self),
+            agent,
+            generation,
+        }
+    }
+
+    /// Publish `share`, after applying a stored child `AgentData` blob at factor 1.
+    ///
+    /// The apply happens before the tree is visible and before the serve reads
+    /// a viewer `AgentThrottle`. `CopyFrom` does this once the presence exists
+    /// (`ScenePresence.cs` 5332–5333, after `Scene.cs` 4805–4809).
+    fn publish_applying(
+        self: &Arc<Self>,
+        agent: Uuid,
+        share: ThrottleShare,
+        slot: Option<&crate::return_hop::ReturnSlot>,
+    ) -> ThrottleLease {
+        if let Some(blob) = slot.and_then(crate::return_hop::ReturnSlot::child_throttles) {
+            share.set_throttles(&blob, 1.0);
+        }
+        self.publish(agent, share)
+    }
+
+    fn share(&self, agent: Uuid) -> Option<ThrottleShare> {
+        self.slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .map(|slot| slot.share.clone())
+    }
+}
+
+/// Removes this generation's published tree when the circuit, or the test, ends.
+pub struct ThrottleLease {
+    board: Arc<ThrottleBoard>,
+    agent: Uuid,
+    generation: u64,
+}
+
+impl Drop for ThrottleLease {
+    fn drop(&mut self) {
+        let mut slots = self
+            .board
+            .slots
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slots
+            .get(&self.agent)
+            .is_some_and(|slot| slot.generation == self.generation)
+        {
+            slots.remove(&self.agent);
+        }
+    }
+}
+
 struct CircuitInner {
     shared: Arc<SharedUdp>,
     handshake: Mutex<HandshakeConfig>,
@@ -2263,13 +2345,15 @@ struct CircuitInner {
     next_id: AtomicU64,
     /// One parent bucket for every circuit on this listener.
     scene_throttle: Mutex<Arc<SceneThrottle>>,
+    /// Live category trees, keyed by the agent the circuit is serving.
+    throttles: Arc<ThrottleBoard>,
     /// Shared by every serve on this socket. Empty until [`CircuitServer::enable_chat`].
     chat: Mutex<Option<RegionChat>>,
     /// Login metadata awaiting its serve. It cannot receive chat.
     waiting_chat: Mutex<HashMap<Uuid, (RegionChat, String)>>,
     /// Login posts its landed pose here and reads that record back.
     login_scene: Mutex<Option<LoginScene>>,
-    /// Name lookups for `UUIDNameRequest`. Empty until [`CircuitServer::enable_names`].
+    /// Name lookups for `UUIDNameRequest`. Empty until the region installs its cache.
     names: Mutex<Option<RegionNames>>,
 }
 
@@ -2588,6 +2672,7 @@ impl CircuitServer {
                 reader: Mutex::new(None),
                 next_id: AtomicU64::new(1),
                 scene_throttle: Mutex::new(SceneThrottle::configured(CircuitThrottle::default())),
+                throttles: ThrottleBoard::new(),
                 chat: Mutex::new(None),
                 waiting_chat: Mutex::new(HashMap::new()),
                 login_scene: Mutex::new(None),
@@ -2659,17 +2744,24 @@ impl CircuitServer {
             .insert(agent, (chat, name));
     }
 
-    /// Answer `UUIDNameRequest` on every later serve, from `source`. Call it
-    /// on the tokio runtime: it starts the region's lookup queue.
-    pub fn enable_names(&self, source: Arc<dyn crate::NameSource>) {
-        let mut names = self
+    /// Keep `names` when this circuit has none yet, so creator inserts and
+    /// `UUIDNameRequest` share one cache. A second install is left unused.
+    pub fn install_names(&self, names: RegionNames) {
+        let mut slot = self
             .inner
             .names
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        if names.is_none() {
-            *names = Some(RegionNames::start(source));
+        if slot.is_none() {
+            *slot = Some(names);
         }
+    }
+
+    /// Answer `UUIDNameRequest` on every later serve, from `source`. Call it
+    /// on the tokio runtime: it starts the region's lookup queue. A cache
+    /// already installed is left as it was.
+    pub fn enable_names(&self, source: Arc<dyn crate::NameSource>) {
+        self.install_names(RegionNames::start(source));
     }
 
     /// `Scene.CacheUserName` for a resident of this grid: the arrival's names.
@@ -2725,6 +2817,40 @@ impl CircuitServer {
             .unwrap_or_else(|poison| poison.into_inner()) = SceneThrottle::configured(caps);
         self
     }
+    /// `GetThrottlesPacked(1)` for the agent whose circuit is serving.
+    pub fn pack_agent_throttles(&self, agent: Uuid) -> Option<[u8; 28]> {
+        self.inner.throttles.share(agent)?.pack_array()
+    }
+
+    /// `SetThrottles` on that circuit. False when no tree is published.
+    /// A short or non-numeric blob leaves the rates unchanged.
+    pub fn set_agent_throttles(&self, agent: Uuid, data: &[u8], factor: f32) -> bool {
+        let Some(share) = self.inner.throttles.share(agent) else {
+            return false;
+        };
+        share.set_throttles(data, factor);
+        true
+    }
+
+    /// The seven requested drips, Resend through Asset.
+    pub fn agent_throttle_drips(&self, agent: Uuid) -> Option<[f32; 7]> {
+        self.inner.throttles.share(agent)?.requested_drips()
+    }
+
+    /// Publish a stock tree for `agent` until the lease drops.
+    /// A circuit serve of the same agent replaces it.
+    pub fn open_agent_throttle(&self, agent: Uuid) -> ThrottleLease {
+        let scene = Arc::clone(
+            &self
+                .inner
+                .scene_throttle
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        );
+        let share = ThrottleShare::open(Arc::clone(&scene), scene.client_max(), 1.0);
+        self.inner.throttles.publish(agent, share)
+    }
+
     pub fn local_addr(&self) -> Result<SocketAddr, CircuitError> {
         Ok(self.inner.shared.socket.local_addr()?)
     }
@@ -2943,6 +3069,7 @@ impl CircuitServer {
                 chat,
                 login_scene,
                 names,
+                throttles: Some(Arc::clone(&self.inner.throttles)),
             },
         )
         .await
@@ -2958,6 +3085,7 @@ struct ServeExtra<'a> {
     chat: Option<(RegionChat, String)>,
     login_scene: Option<LoginScene>,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
+    throttles: Option<Arc<ThrottleBoard>>,
 }
 
 #[cfg(test)]
@@ -2984,6 +3112,7 @@ async fn serve_socket(
             chat: None,
             login_scene: None,
             names: None,
+            throttles: None,
         },
     )
     .await
@@ -3016,6 +3145,13 @@ async fn serve_socket_reporting(
     mut extra: ServeExtra<'_>,
 ) -> Result<(), CircuitError> {
     let mut state = State::with_scene(handshake, arrival, timing, scene)?;
+    let _throttle_lease = extra.throttles.as_ref().map(|board| {
+        board.publish_applying(
+            expect.agent_id,
+            state.throttle.clone(),
+            state.return_slot.as_ref(),
+        )
+    });
     state.udp = udp;
     state.root_arrival = extra.root_arrival;
     state.connection_opened = extra.connected;

@@ -6,6 +6,8 @@ compile OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
 compile OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs
 compile OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs
+compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs
+compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs
 
 note-dilation
 character
@@ -14,3 +16,4 @@ analytic
 heightfield
 gravity
 collision
+mesh

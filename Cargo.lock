@@ -502,6 +502,8 @@ version = "0.1.0"
 dependencies = [
  "ferroan-config",
  "ferroan-diag",
+ "ferroan-llsd",
+ "flate2",
  "oxijolt-sys",
  "serde_json",
  "sha2",

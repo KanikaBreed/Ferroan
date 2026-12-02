@@ -201,6 +201,8 @@ pub struct HopRequest {
     pub client_ip: String,
     /// Last camera center and body rotations. Axes are computed later.
     pub pose: HopPose,
+    /// The root circuit's category tree. `CopyTo` packs it at factor one.
+    pub throttle: crate::throttle::ThrottleShare,
 }
 
 pub(crate) enum HopCommand {

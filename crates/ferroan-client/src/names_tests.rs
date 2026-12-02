@@ -325,3 +325,77 @@ async fn a_lookup_of_a_tried_entry_reads_the_cache() {
     );
     assert_eq!(fake.calls("account"), 0);
 }
+
+#[tokio::test]
+async fn a_creator_name_is_kept_until_its_lookup() {
+    let id = Uuid::from_u128(42);
+    let fake = Arc::new(Fake::default());
+    let region = RegionNames::start(fake.clone());
+    region.add_creator(
+        id,
+        UserName::new("Visitor.Person", "@hg.example:8002"),
+        false,
+        false,
+        false,
+    );
+    region.add_creator(id, UserName::new("Other", "Name"), true, false, true);
+    assert_eq!(
+        region.name_for(id).await,
+        Some(UserName::new("Visitor.Person", "@hg.example:8002"))
+    );
+    assert_eq!((fake.calls("account"), fake.calls("grid_user")), (1, 1));
+    assert_eq!(
+        region.name_for(id).await,
+        Some(UserName::new("Visitor.Person", "@hg.example:8002"))
+    );
+    assert_eq!(fake.calls("account"), 1);
+}
+
+#[tokio::test]
+async fn a_tried_creator_is_answered_without_a_lookup() {
+    let id = Uuid::from_u128(43);
+    let fake = Arc::new(Fake::with_account(id, "Account", "Resident"));
+    let region = RegionNames::start(fake.clone());
+    region.add_creator(id, UserName::new("Ann", "Smith"), true, false, true);
+    assert_eq!(
+        region.name_for(id).await,
+        Some(UserName::new("Ann", "Smith"))
+    );
+    assert_eq!(fake.calls("account"), 0);
+}
+
+#[tokio::test]
+async fn an_account_replaces_a_foreign_creator_name() {
+    let id = Uuid::from_u128(44);
+    let fake = Arc::new(Fake::with_account(id, "Account", "Resident"));
+    let region = RegionNames::start(fake.clone());
+    region.add_creator(
+        id,
+        UserName::new("Visitor.Person", "@hg.example:8002"),
+        false,
+        false,
+        false,
+    );
+    assert_eq!(
+        region.name_for(id).await,
+        Some(UserName::new("Account", "Resident"))
+    );
+    assert_eq!((fake.calls("account"), fake.calls("grid_user")), (1, 0));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_permanent_creator_is_kept_when_a_timed_entry_is_dropped() {
+    let id = Uuid::from_u128(45);
+    let region = RegionNames::start(Arc::new(Fake::default()));
+    region.add_creator(id, UserName::new("Kept", "Name"), true, false, true);
+    for n in 0..MAX_NAME_CACHE {
+        region.add_arrival(Uuid::from_u128(1_000 + n as u128), "First", "Last");
+    }
+    let cache = region.shared.cache.lock().unwrap();
+    assert_eq!(cache.len(), MAX_NAME_CACHE);
+    assert_eq!(
+        cache.get(&id).map(|entry| entry.name.clone()),
+        Some(UserName::new("Kept", "Name"))
+    );
+    assert!(cache.get(&id).unwrap().expires.is_none());
+}

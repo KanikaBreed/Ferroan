@@ -95,6 +95,7 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
     GroupMemberships,
+    OwnerLookups,
     Build,
     Up {
         ferroan_assets: bool,
@@ -131,6 +132,7 @@ enum Fixture {
     ParcelTiming,
     ParcelProperties,
     ObjectCross,
+    SeatedCross,
     Caps,
     Login,
     RootArrival,
@@ -213,6 +215,7 @@ fn execute(command: Command) -> ExitCode {
     match command {
         Command::Build => live::build(),
         Command::GroupMemberships => live::finish(crate::group_memberships::run()),
+        Command::OwnerLookups => live::finish(crate::owner_lookups::run()),
         Command::Up { ferroan_assets } => live::up(ferroan_assets),
         Command::UpGrid { bind } => {
             let Some(bind) = bind else {
@@ -311,6 +314,7 @@ fn fixture(kind: Fixture, path: &str) -> ExitCode {
         Fixture::ParcelTiming => grid::parcel_timing_fixtures(path),
         Fixture::ParcelProperties => grid::parcel_properties_fixtures(path),
         Fixture::ObjectCross => grid::object_cross_fixtures(path),
+        Fixture::SeatedCross => grid::seated_cross_fixtures(path),
         Fixture::Caps => live::finish(crate::caps_fixtures::generate(path)),
         Fixture::Login => grid::login_fixtures(path),
         Fixture::RootArrival => grid::root_arrival_fixtures(path),
@@ -325,6 +329,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
     match args {
         ["build"] => Ok(Command::Build),
         ["group-memberships"] => Ok(Command::GroupMemberships),
+        ["owner-lookups"] => Ok(Command::OwnerLookups),
         ["up"] => Ok(Command::Up {
             ferroan_assets: false,
         }),
@@ -674,6 +679,7 @@ fn fixture_kind(name: &str) -> Option<Fixture> {
         "parcel-timing-fixtures" => Fixture::ParcelTiming,
         "parcel-properties-fixtures" => Fixture::ParcelProperties,
         "object-cross-fixtures" => Fixture::ObjectCross,
+        "seated-cross-fixtures" => Fixture::SeatedCross,
         "caps-fixtures" => Fixture::Caps,
         "login-fixtures" => Fixture::Login,
         "root-arrival-fixtures" => Fixture::RootArrival,
@@ -824,7 +830,10 @@ mod tests {
             "prim-arrival",
             "material-override",
             "object-properties",
+            "object-culling",
+            "object-culling-edge",
             "object-cross",
+            "seated-cross",
             "child-view",
             "child-mirror",
             "store-handoff",
@@ -848,7 +857,12 @@ mod tests {
                 ferroan.is_ok(),
                 matches!(
                     scenario,
-                    "prim-arrival" | "material-override" | "object-properties" | "child-view"
+                    "prim-arrival"
+                        | "material-override"
+                        | "object-properties"
+                        | "child-view"
+                        | "object-culling"
+                        | "object-culling-edge"
                 )
             );
             assert!(run(&["run", scenario, "grid", "--physics", "basicphysics"]).basic_physics);
@@ -1059,7 +1073,10 @@ mod tests {
             "prim-arrival",
             "material-override",
             "object-properties",
+            "object-culling",
+            "object-culling-edge",
             "object-cross",
+            "seated-cross",
             "child-view",
             "child-mirror",
             "store-handoff",
@@ -1121,7 +1138,11 @@ mod tests {
         }
         if matches!(
             scenario,
-            "prim-arrival" | "material-override" | "object-properties"
+            "prim-arrival"
+                | "material-override"
+                | "object-properties"
+                | "object-culling"
+                | "object-culling-edge"
         ) && region
             && !grid
         {
@@ -1177,10 +1198,14 @@ mod tests {
             }
         } else if (matches!(
             scenario,
-            "prim-capture" | "object-cross" | "store-handoff" | "prim-load"
+            "prim-capture" | "object-cross" | "seated-cross" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
-            "prim-arrival" | "material-override" | "object-properties"
+            "prim-arrival"
+                | "material-override"
+                | "object-properties"
+                | "object-culling"
+                | "object-culling-edge"
         ) && !region))
             && (!grid || region || !physics)
         {

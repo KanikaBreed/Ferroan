@@ -569,6 +569,12 @@ impl Body {
         self.motion.flying = data.control_flags & CONTROL_FLY != 0;
     }
 
+    /// Replace the draw `apply_return` stored. A culling hop uses
+    /// `kept_far` after the setter's 32 m floor.
+    pub(crate) fn set_draw_distance(&mut self, far: f32) {
+        self.motion.draw_distance = far;
+    }
+
     pub(crate) fn apply(&mut self, update: &MotionUpdate, pose: &mut Presence) -> Applied {
         if update.child || update.in_transit || update.sequence <= self.filter.sequence {
             return Applied {
@@ -976,7 +982,7 @@ fn axes_to_rotation(fwd: [f32; 3], left: [f32; 3], up: [f32; 3]) -> [f32; 4] {
     }
 }
 
-fn rotate_by_quat(v: [f32; 3], q: [f32; 4]) -> [f32; 3] {
+pub(crate) fn rotate_by_quat(v: [f32; 3], q: [f32; 4]) -> [f32; 3] {
     let (x, y, z, w) = (q[0], q[1], q[2], q[3]);
     [
         w * w * v[0] + 2.0 * y * w * v[2] - 2.0 * z * w * v[1]

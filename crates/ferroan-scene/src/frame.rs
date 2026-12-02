@@ -62,6 +62,7 @@ use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
+use crate::culling::CullSettings;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
@@ -576,6 +577,12 @@ enum Request {
         fly_slow: bool,
         reply: oneshot::Sender<()>,
     },
+    /// Parsed interest settings. Culling is on only when the ini asks for it
+    /// and the viewer object cache is off.
+    Interest {
+        settings: CullSettings,
+        reply: oneshot::Sender<()>,
+    },
     ParcelRegion {
         region: crate::parcels::ParcelRegion,
         reply: oneshot::Sender<()>,
@@ -689,6 +696,8 @@ struct Scene {
     objects: Arc<StoredScene>,
     /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
     fly_slow: bool,
+    /// `[InterestManagement]`. Off unless the ini turns culling on.
+    interest: CullSettings,
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -784,6 +793,14 @@ impl TerrainFrame {
             || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
+        // Disabled until `set_interest`. The region passes the parsed ini
+        // there, so this constructor does not read the keys again.
+        let interest = crate::culling::settings(
+            false,
+            true,
+            crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
+            crate::culling::MIN_REPRIORITIZATION_DISTANCE,
+        );
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -798,6 +815,7 @@ impl TerrainFrame {
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
+            interest,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -890,6 +908,29 @@ impl TerrainFrame {
     pub fn set_fly_slow(&self, fly_slow: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::FlySlow { fly_slow, reply })?;
+        Ok(answer)
+    }
+
+    /// `[InterestManagement]` and the viewer-object cache, already parsed.
+    /// The region calls this once at startup, before logins. Culling stays
+    /// off while `SupportViewerObjectsCache` is on.
+    pub fn set_interest(
+        &self,
+        objects_culling: bool,
+        viewer_cache: bool,
+        interval_ms: f32,
+        distance: f32,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Interest {
+            settings: crate::culling::settings(
+                objects_culling,
+                viewer_cache,
+                interval_ms,
+                distance,
+            ),
+            reply,
+        })?;
         Ok(answer)
     }
 
@@ -1366,6 +1407,7 @@ fn answer(
     physics_pose: Pose,
 ) -> bool {
     let fly_slow = scene.fly_slow;
+    let culling_on = scene.interest.enabled;
     #[cfg(not(test))]
     let _ = physics_pose;
     let presences = &mut scene.presences;
@@ -1425,6 +1467,8 @@ fn answer(
                 Some(viewer) => viewer.local_id,
                 None => scene.local_ids.allocate(),
             };
+            link.feed.configure_culling(scene.interest);
+            link.feed.set_viewer(agent);
             scene.viewers.insert(
                 agent,
                 Viewer {
@@ -1452,6 +1496,12 @@ fn answer(
                 // treats it as a root. Another generation's pose replaces it.
                 let _ = reply.send(avatar.pose);
             } else {
+                let mut pose = pose;
+                // `ScenePresence` constructor: a login `StartFar` is not above 32,
+                // so culling stores `DefaultDrawDistance` (16) instead of 255.
+                if culling_on {
+                    pose.draw_distance = crate::culling::DEFAULT_CULLING_DRAW_DISTANCE;
+                }
                 let mut avatar = Avatar::new(agent, pose, fly_slow);
                 // Chat can read this pose immediately. The actor waits until
                 // the arrival packet samples it, or a tick would change the
@@ -1465,7 +1515,7 @@ fn answer(
         }
         Request::ViewChild {
             agent,
-            pose,
+            mut pose,
             owner,
             reply,
         } => {
@@ -1488,7 +1538,15 @@ fn answer(
                     }
                 }
             }
+            // `ScenePresence` constructor (`ScenePresence.cs` 1190–1197) while
+            // culling is on. A `far` above 32 is kept. Anything else, including
+            // a missing CreateAgent key stored as −1, is the 16 m default.
+            // A hop uses the setter in `Complete`, not this rule.
+            if culling_on {
+                pose.draw_distance = crate::culling::kept_far(pose.draw_distance);
+            }
             let mut avatar = Avatar::new(agent, pose, fly_slow);
+            avatar.body.set_draw_distance(pose.draw_distance);
             avatar.body.set_child(true);
             avatar.body.set_actor(false);
             avatar.owner = owner;
@@ -1502,13 +1560,19 @@ fn answer(
             reply,
         } => {
             let (interval_ms, distance) = scene.watch.reprioritize();
+            let settings = scene.interest;
             let stored = place_child_position(
                 presences,
                 &scene.viewers,
                 agent,
                 update,
-                interval_ms,
-                distance,
+                InterestGate {
+                    interval_ms,
+                    distance,
+                    culling: settings.enabled,
+                    region_x: settings.region_x,
+                    region_y: settings.region_y,
+                },
             );
             let _ = reply.send(stored);
         }
@@ -1583,7 +1647,7 @@ fn answer(
             let look_at = flatten_look(request.look_at);
             let avatar = presences
                 .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(position), fly_slow));
+                .or_insert_with(|| Avatar::new(agent, fresh(position, culling_on), fly_slow));
             let mut flags = request.flags;
             if avatar.body.flying() {
                 flags |= TELEPORT_IS_FLYING;
@@ -1609,10 +1673,15 @@ fn answer(
             });
         }
         Request::Complete { agent, hop, reply } => {
+            let landed = hop.position;
             let avatar = presences
                 .entry(agent)
-                .or_insert_with(|| Avatar::new(agent, fresh(hop.position), fly_slow));
+                .or_insert_with(|| Avatar::new(agent, fresh(landed, culling_on), fly_slow));
             avatar.pose.position = hop.position;
+            // `CopyFrom` sets `DrawDistance = cAgent.Far` through the setter,
+            // which floors at 32 (`ScenePresence.cs` 5323 and 721).
+            // `apply_return` is that setter. The constructor's 16 m default
+            // does not replace it.
             avatar.body.apply_return(&hop.data, &mut avatar.pose);
             // CompleteMovement's RotateToLookAt replaces the copied body rotation.
             avatar
@@ -1666,6 +1735,10 @@ fn answer(
             }
             let _ = reply.send(());
         }
+        Request::Interest { settings, reply } => {
+            scene.interest = settings;
+            let _ = reply.send(());
+        }
         Request::ParcelProperties {
             agent,
             query,
@@ -1711,8 +1784,7 @@ fn place_child_position(
     viewers: &HashMap<Uuid, Viewer>,
     agent: Uuid,
     update: ChildViewUpdate,
-    interval_ms: f32,
-    distance: f32,
+    gate: InterestGate,
 ) -> Option<ChildViewStored> {
     let applied = {
         let avatar = presences.get_mut(&agent)?;
@@ -1731,7 +1803,7 @@ fn place_child_position(
     if !applied {
         return None;
     }
-    let reprioritized = reprioritize_interest(presences, viewers, agent, interval_ms, distance);
+    let reprioritized = reprioritize_interest(presences, viewers, agent, gate);
     let avatar = presences.get(&agent)?;
     Some(ChildViewStored {
         applied: true,
@@ -1741,8 +1813,16 @@ fn place_child_position(
     })
 }
 
-/// The sample `checkRePrioritization` reads. Culling is a scene flag.
-/// Production passes it false.
+/// The interval, distance and culling flag one `checkRePrioritization` uses.
+struct InterestGate {
+    interval_ms: f32,
+    distance: f32,
+    culling: bool,
+    region_x: u32,
+    region_y: u32,
+}
+
+/// The sample `checkRePrioritization` reads. Culling is the scene flag.
 struct InterestSample {
     now_ms: i64,
     deleted: bool,
@@ -1768,41 +1848,34 @@ fn reprioritize_due(sample: &InterestSample) -> bool {
     if sample.deleted || !sample.active || sample.busy {
         return false;
     }
-    let limit = sample.distance;
-    let mut by_draw = sample.culling;
-    if by_draw {
-        let mut min_region = sample.region_x;
-        if min_region > sample.region_y {
-            min_region = sample.region_y;
-        }
-        min_region *= 0.5;
-        if sample.draw > min_region && sample.last_draw > min_region {
-            by_draw = false;
-        } else {
-            by_draw = (sample.draw - sample.last_draw).abs() > 0.5 * limit;
-        }
-    }
-    let elapsed = child_elapsed_ms(sample.now_ms, sample.last_ms);
-    // C# compares the int tick delta with the float interval.
-    if !by_draw && (elapsed as f32) < sample.interval_ms {
-        return false;
-    }
-    if !by_draw && length_sq(sample.position, sample.last_position) < limit * limit {
-        return false;
-    }
-    true
+    let by_draw = sample.culling
+        && crate::culling::draw_change_forces(
+            sample.draw,
+            sample.last_draw,
+            sample.distance,
+            sample.region_x as u32,
+            sample.region_y as u32,
+        );
+    let elapsed = child_elapsed_ms(sample.now_ms, sample.last_ms) as f32;
+    crate::culling::reprioritize_due(
+        by_draw,
+        elapsed,
+        sample.interval_ms,
+        length_sq(sample.position, sample.last_position),
+        sample.distance,
+    )
 }
 
-/// Run the check and, when it fires, reprioritize this viewer's queue.
-/// `CheckGroupsInView` returns immediately while culling is off, so this
-/// only reassigns queue priorities. The call is synchronous: the frame
-/// thread is the C# fire-and-forget, and the busy flag does not span a request.
+/// Run `checkRePrioritization` and, when it fires, `ReprioritizeUpdates`.
+/// With culling on that is `CheckGroupsInView`, which also reassigns queue
+/// priorities. With culling off only the queue is reassigned. The call is
+/// synchronous: the frame thread is the C# fire-and-forget, and the busy
+/// flag does not span a request. The stamp is `Avatar.interest`.
 fn reprioritize_interest(
     presences: &mut HashMap<Uuid, Avatar>,
     viewers: &HashMap<Uuid, Viewer>,
     agent: Uuid,
-    interval_ms: f32,
-    distance: f32,
+    gate: InterestGate,
 ) -> bool {
     let Some(avatar) = presences.get(&agent) else {
         return false;
@@ -1815,16 +1888,16 @@ fn reprioritize_interest(
         deleted: false,
         active,
         busy: avatar.interest.busy,
-        culling: false,
-        region_x: 256.0,
-        region_y: 256.0,
+        culling: gate.culling,
+        region_x: gate.region_x as f32,
+        region_y: gate.region_y as f32,
         position: avatar.pose.position,
         draw: avatar.pose.draw_distance,
         last_ms: avatar.interest.last_ms,
         last_position: avatar.interest.last_position,
         last_draw: avatar.interest.last_draw,
-        interval_ms,
-        distance,
+        interval_ms: gate.interval_ms,
+        distance: gate.distance,
     };
     if !reprioritize_due(&sample) {
         return false;
@@ -1836,19 +1909,24 @@ fn reprioritize_interest(
         avatar.interest.last_position = position;
         avatar.interest.last_draw = draw;
     }
-    let avatars = viewers
-        .iter()
-        .map(|(id, viewer)| (viewer.local_id, *id))
-        .collect();
     if let Some(viewer) = viewers.get(&agent) {
-        viewer.link.feed.reprioritize(
-            &PriorityViewer {
-                agent_id: agent,
-                position: Some(position),
-                sitting_on: None,
-            },
-            &avatars,
-        );
+        let looker = PriorityViewer {
+            agent_id: agent,
+            position: Some(position),
+            sitting_on: None,
+        };
+        if gate.culling {
+            viewer
+                .link
+                .feed
+                .check_groups_in_view(&looker, viewer.local_id, draw);
+        } else {
+            let avatars = viewers
+                .iter()
+                .map(|(id, viewer)| (viewer.local_id, *id))
+                .collect();
+            viewer.link.feed.reprioritize(&looker, &avatars);
+        }
     }
     if let Some(avatar) = presences.get_mut(&agent) {
         avatar.interest.last_ms = scene_now_ms();
@@ -1879,13 +1957,17 @@ fn hold_for_arrival(avatar: &mut Avatar) {
     avatar.body.set_actor(false);
 }
 
-fn fresh(position: [f32; 3]) -> Presence {
+fn fresh(position: [f32; 3], culling_on: bool) -> Presence {
     Presence {
         position,
         rotation: [0.0, 0.0, 0.0, 1.0],
         velocity: [0.0, 0.0, 0.0],
         control_flags: 0,
-        draw_distance: 255.0,
+        draw_distance: if culling_on {
+            crate::culling::DEFAULT_CULLING_DRAW_DISTANCE
+        } else {
+            255.0
+        },
     }
 }
 
@@ -2425,6 +2507,59 @@ fn update_presences(scene: &mut Scene) {
             viewer.link.feed.offer_terse(priority, local_id);
         }
     }
+    consider_culling(scene);
+}
+
+/// `checkRePrioritization` for every open viewer. The pose is published even
+/// when the time and distance gates say to wait, so the update loop measures
+/// from where the avatar is. The stamp moves only when the check runs.
+fn consider_culling(scene: &mut Scene) {
+    if !scene.interest.enabled {
+        return;
+    }
+    let settings = scene.interest;
+    let agents: Vec<Uuid> = scene.viewers.keys().copied().collect();
+    for agent in agents {
+        let publish = {
+            let Some(viewer) = scene.viewers.get(&agent) else {
+                continue;
+            };
+            if !viewer.link.circuit_open.load(Ordering::Acquire) {
+                continue;
+            }
+            let Some(avatar) = scene.presences.get(&agent) else {
+                continue;
+            };
+            // `ScenePresence.Update` returns for a child before the movement
+            // check. InTransit is not represented. A child `AgentPosition`
+            // runs the same check from `place_child_position`.
+            if avatar.body.is_child() {
+                continue;
+            }
+            Some((
+                Arc::clone(&viewer.link.feed),
+                avatar.pose.position,
+                avatar.pose.draw_distance,
+            ))
+        };
+        let Some((feed, position, draw)) = publish else {
+            continue;
+        };
+        feed.publish_pose(position, draw);
+        // Busy stays set until `SendInitialData`. That is the stamp.
+        reprioritize_interest(
+            &mut scene.presences,
+            &scene.viewers,
+            agent,
+            InterestGate {
+                interval_ms: settings.interval_ms,
+                distance: settings.distance,
+                culling: true,
+                region_x: settings.region_x,
+                region_y: settings.region_y,
+            },
+        );
+    }
 }
 
 impl Scene {
@@ -2674,24 +2809,62 @@ impl Scene {
                 );
             }
         }
-        if let (Some(viewer), Some(avatar)) = (self.viewers.get(&agent), self.presences.get(&agent))
-        {
-            viewer.link.feed.offer_stored_parts(&PriorityViewer {
-                agent_id: agent,
-                position: Some(avatar.pose.position),
-                sitting_on: None,
-            });
-        }
-        // Objects culling is off, so this is the else branch at 4387–4391:
-        // remember the pose and store now + 15 s. The tick subtract wraps
-        // that future stamp, so the delay does not hold (TB155, D113).
-        if let Some(avatar) = self.presences.get_mut(&agent) {
-            avatar.interest.last_position = avatar.pose.position;
-            avatar.interest.last_draw = avatar.pose.draw_distance;
-            avatar.interest.last_ms = scene_now_ms().saturating_add(REPRIORITIZE_INITIAL_DELAY_MS);
-            avatar.interest.busy = false;
+        // Culling on: `CheckGroupsInView` and stamp now (`ScenePresence.cs`
+        // 4349–4357). Culling off offers every part and stores now + 15 s
+        // (4387–4391). The tick subtract wraps that future stamp, so the
+        // delay does not hold (TB155, D113).
+        if self.interest.enabled {
+            self.cull_initial_objects(agent);
+        } else {
+            if let (Some(viewer), Some(avatar)) =
+                (self.viewers.get(&agent), self.presences.get(&agent))
+            {
+                viewer.link.feed.offer_stored_parts(&PriorityViewer {
+                    agent_id: agent,
+                    position: Some(avatar.pose.position),
+                    sitting_on: None,
+                });
+            }
+            if let Some(avatar) = self.presences.get_mut(&agent) {
+                avatar.interest.last_position = avatar.pose.position;
+                avatar.interest.last_draw = avatar.pose.draw_distance;
+                avatar.interest.last_ms =
+                    scene_now_ms().saturating_add(REPRIORITIZE_INITIAL_DELAY_MS);
+                avatar.interest.busy = false;
+            }
         }
         schedule_arrival(self, agent, scene_now_ms());
+    }
+
+    /// `SendInitialData` when `ObjectsCullingByDistance` is on (`ScenePresence.cs`
+    /// 4349–4358): stamp the pose, then `ReprioritizeUpdates`.
+    fn cull_initial_objects(&mut self, agent: Uuid) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        let position = avatar.pose.position;
+        let draw = avatar.pose.draw_distance;
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
+        let feed = Arc::clone(&viewer.link.feed);
+        let own = viewer.local_id;
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.interest.busy = true;
+            avatar.interest.last_position = position;
+            avatar.interest.last_draw = draw;
+        }
+        let looker = PriorityViewer {
+            agent_id: agent,
+            position: Some(position),
+            sitting_on: None,
+        };
+        feed.publish_pose(position, draw);
+        feed.check_groups_in_view(&looker, own, draw);
+        if let Some(avatar) = self.presences.get_mut(&agent) {
+            avatar.interest.last_ms = scene_now_ms();
+            avatar.interest.busy = false;
+        }
     }
 
     /// `SendCoarseLocations`: the root avatars in scene order, the same list
@@ -2979,6 +3152,7 @@ mod tests {
     use super::*;
     use crate::height::Heightmap;
     use crate::motion::{CONTROL_AT_POS, CONTROL_FLY};
+    use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
     use uuid::Uuid;
 
@@ -2994,6 +3168,387 @@ mod tests {
             control_flags: 0,
             draw_distance: 255.0,
         }
+    }
+
+    fn object_scene(
+        groups: Vec<crate::ObjectGroup>,
+        interest: crate::culling::CullSettings,
+    ) -> Scene {
+        let mut next = 1u32;
+        let objects = Arc::new(crate::stored_scene::StoredScene::admit(
+            Arc::new(groups),
+            None,
+            crate::stored_scene::PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        ));
+        Scene {
+            presences: HashMap::new(),
+            viewers: HashMap::new(),
+            board: AvatarBoard::default(),
+            local_ids: Arc::default(),
+            watch: Arc::new(ChildWatch::new()),
+            parcels: None,
+            parcel_out: None,
+            parcel_region: crate::parcels::ParcelRegion::default(),
+            groups: Arc::clone(&objects.groups),
+            admitted_counts: None,
+            parcel_seq: HashMap::new(),
+            objects,
+            fly_slow: false,
+            interest,
+        }
+    }
+
+    fn cube(uuid: u128, position: [f32; 3]) -> crate::ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(uuid);
+        part.group_position = position;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    fn open_stored_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
+        let feed = Arc::new(ViewerFeed::with_objects(
+            scene.board.clone(),
+            Arc::clone(&scene.objects),
+        ));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(true)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(&agent.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+        };
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::Attach { agent, link, reply },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        feed
+    }
+
+    fn full_ids(feed: &ViewerFeed) -> Vec<u32> {
+        feed.begin_update_pass();
+        let mut ids = Vec::new();
+        while let Some(update) = feed.take_update() {
+            if let ViewerUpdate::Full { part, .. } = update {
+                ids.push(part.local_id);
+            }
+        }
+        feed.finish_update_pass();
+        while let Some(update) = feed.take_update() {
+            if let ViewerUpdate::Full { part, .. } = update {
+                ids.push(part.local_id);
+            }
+        }
+        ids
+    }
+
+    #[test]
+    fn a_culling_login_starts_at_16_and_omits_a_group_between_64_and_303() {
+        let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+        let mut scene = object_scene(
+            vec![cube(1, [128.0, 128.0, 25.0]), cube(2, [228.0, 128.0, 25.0])],
+            interest,
+        );
+        let agent = Uuid::from_u128(7);
+        let feed = open_stored_viewer(&mut scene, agent);
+        consider_culling(&mut scene);
+        assert!(feed.take_update().is_none());
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Pose {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let pose = stored.blocking_wait().unwrap();
+        assert_eq!(pose.draw_distance, 16.0);
+        assert_eq!(scene.presences[&agent].body.view().draw_distance, 16.0);
+        // `MakeRootAgent` has run, so `Update` no longer returns for a child.
+        // The movement check still waits for the `SendInitialData` stamp.
+        scene
+            .presences
+            .get_mut(&agent)
+            .unwrap()
+            .body
+            .set_actor(true);
+        consider_culling(&mut scene);
+        assert!(
+            feed.take_update().is_none(),
+            "the movement check waits for the SendInitialData stamp"
+        );
+        scene.send_initial_data(agent);
+        let near = scene.objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let mid = scene.objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        let offered = full_ids(&feed);
+        assert_eq!(offered, vec![near]);
+        assert!(!offered.contains(&mid));
+
+        // The first `AgentUpdate` after arrival raises the draw. 100 m is
+        // outside 16 + 32 + 16 and inside 255 + 32 + 16.
+        scene.presences.get_mut(&agent).unwrap().pose.draw_distance = 255.0;
+        scene
+            .presences
+            .get_mut(&agent)
+            .unwrap()
+            .body
+            .set_draw_distance(255.0);
+        consider_culling(&mut scene);
+        assert_eq!(full_ids(&feed), vec![mid]);
+    }
+
+    /// A view child uses the constructor, not the hop setter. An absent
+    /// CreateAgent `far` is −1 and becomes 16. A far above 32 is kept, so a
+    /// group 100 m away is inside 128 + 32 + 16 and outside 16 + 32 + 16.
+    #[test]
+    fn a_culling_view_child_uses_the_constructor_far() {
+        let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+        let mut scene = object_scene(
+            vec![cube(1, [128.0, 128.0, 25.0]), cube(2, [228.0, 128.0, 25.0])],
+            interest,
+        );
+        let child = Uuid::from_u128(11);
+        let feed = open_stored_viewer(&mut scene, child);
+        let mut pose = pose_at([128.0, 128.0, 25.0]);
+        pose.draw_distance = -1.0;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose,
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 16.0);
+        scene.send_initial_data(child);
+        let near = scene.objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let mid = scene.objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        assert_eq!(full_ids(&feed), vec![near]);
+
+        for (raw, expected) in [(8.0, 16.0), (32.0, 16.0), (128.0, 128.0)] {
+            let mut pose = pose_at([128.0, 128.0, 25.0]);
+            pose.draw_distance = raw;
+            let (reply, stored) = pending();
+            assert!(answer(
+                Request::ViewChild {
+                    agent: child,
+                    pose,
+                    owner: Uuid::nil(),
+                    reply,
+                },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+            ));
+            assert_eq!(stored.blocking_wait().unwrap().draw_distance, expected);
+        }
+        scene.send_initial_data(child);
+        let offered = full_ids(&feed);
+        assert!(
+            offered.contains(&mid),
+            "a 128 m constructor far must offer the group at 100 m, offered {offered:?}"
+        );
+    }
+
+    /// A child `AgentPosition` runs the same check. With culling on, a draw
+    /// change calls `CheckGroupsInView` (`ScenePresence.cs` 5191,
+    /// `LLClientView.cs` 5849–5852). The culling-on initial stamp is now, so
+    /// a 40 m move inside the interval does not fire.
+    #[test]
+    fn a_child_position_culls_when_the_draw_brings_a_group_into_range() {
+        let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+        let mut scene = object_scene(
+            vec![cube(1, [128.0, 128.0, 25.0]), cube(2, [228.0, 128.0, 25.0])],
+            interest,
+        );
+        let child = Uuid::from_u128(11);
+        let feed = open_stored_viewer(&mut scene, child);
+        let mut pose = pose_at([128.0, 128.0, 25.0]);
+        pose.draw_distance = -1.0;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose,
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 16.0);
+        scene.send_initial_data(child);
+        let near = scene.objects.root_of_uuid(Uuid::from_u128(1)).unwrap();
+        let mid = scene.objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
+        assert_eq!(full_ids(&feed), vec![near]);
+
+        let camera = [128.0, 128.0, 26.0];
+        // Far 16 is clamped to 32 by the setter. That step is exactly half
+        // the reprioritization distance, so the draw arm does not fire, and
+        // 40 m is inside the interval stamped at `SendInitialData`.
+        let shifted = child_move(&mut scene, child, [168.0, 128.0, 25.0], camera, 16.0).unwrap();
+        assert!(!shifted.reprioritized);
+        assert_eq!(shifted.pose.draw_distance, 32.0);
+        assert!(feed.take_update().is_none());
+
+        let opened = child_move(&mut scene, child, [168.0, 128.0, 25.0], camera, 128.0).unwrap();
+        assert!(opened.reprioritized);
+        assert_eq!(opened.pose.draw_distance, 128.0);
+        assert_eq!(full_ids(&feed), vec![mid]);
+    }
+
+    #[test]
+    fn a_culling_hop_floors_far_at_32_and_a_child_is_not_reprioritized() {
+        let mut scene = bare_scene();
+        scene.interest = crate::culling::settings(true, false, 5000.0, 32.0);
+        let agent = Uuid::from_u128(4);
+        let mut hop = standing_return([20.0, 30.0, 40.0]);
+        hop.data.far = 8.0;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Complete { agent, hop, reply },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 32.0);
+        let mut kept = standing_return([20.0, 30.0, 40.0]);
+        kept.data.far = 200.0;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Complete {
+                agent,
+                hop: kept,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 200.0);
+        let mut edge = standing_return([20.0, 30.0, 40.0]);
+        edge.data.far = 32.0;
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Complete {
+                agent,
+                hop: edge,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(stored.blocking_wait().unwrap().draw_distance, 32.0);
+
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Teleport {
+                agent: Uuid::from_u128(5),
+                request: local([40.0, 50.0, 30.0], [1.0, 0.0, 0.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        let missing = stored.blocking_wait().unwrap();
+        assert_eq!(missing.pose.draw_distance, 16.0);
+        scene.presences.get_mut(&agent).unwrap().pose.draw_distance = 64.0;
+        scene
+            .presences
+            .get_mut(&agent)
+            .unwrap()
+            .body
+            .set_draw_distance(64.0);
+        let (reply, stored) = pending();
+        assert!(answer(
+            Request::Teleport {
+                agent,
+                request: local([48.0, 50.0, 30.0], [1.0, 0.0, 0.0]),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        assert_eq!(stored.blocking_wait().unwrap().pose.draw_distance, 64.0);
+
+        let mut objects = object_scene(
+            vec![cube(1, [128.0, 128.0, 25.0])],
+            crate::culling::settings(true, false, 5000.0, 32.0),
+        );
+        let child = Uuid::from_u128(9);
+        let feed = open_stored_viewer(&mut objects, child);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Pose {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: Uuid::nil(),
+                reply,
+            },
+            &mut objects,
+            None,
+            &[],
+            0,
+            no_physics(),
+        ));
+        objects
+            .presences
+            .get_mut(&child)
+            .unwrap()
+            .body
+            .set_child(true);
+        // The stamp is clear, so a root would be checked. A child is not.
+        objects.presences.get_mut(&child).unwrap().interest.busy = false;
+        objects.presences.get_mut(&child).unwrap().pose.position = [10.0, 10.0, 25.0];
+        consider_culling(&mut objects);
+        assert!(feed.take_update().is_none());
     }
 
     fn login(frame: &TerrainFrame, agent: Uuid, pose: Presence) -> Presence {
@@ -3704,6 +4259,14 @@ mod tests {
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
+            interest: crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
         }
     }
 

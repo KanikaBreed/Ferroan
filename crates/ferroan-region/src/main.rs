@@ -188,9 +188,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             "ferroan-region: [InterestManagement] UpdatePrioritizationScheme is {scheme}; entity updates use BestAvatarResponsiveness"
         );
     }
-    if config.objects_culling_by_distance {
+    if config.objects_culling_by_distance && config.support_viewer_objects_cache {
         tracing::warn!(
-            "ferroan-region: [InterestManagement] ObjectsCullingByDistance is true; entity updates keep culling off"
+            "ferroan-region: [ClientStack.LindenUDP] SupportViewerObjectsCache is true; distance culling stays off until a re-entry can send CancelKill | UpdateProbe"
         );
     }
     let terrain = load_terrain(&config).await?;
@@ -616,6 +616,17 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    frame
+        .set_interest(
+            config.objects_culling_by_distance,
+            config.support_viewer_objects_cache,
+            config.reprioritization_interval_ms,
+            config.root_reprioritization_distance,
+        )
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     Ok(Some(Arc::new(frame)))
 }
 
@@ -751,6 +762,9 @@ struct DispatchCtx {
     /// Tests wait until a dequeued agent has passed same-agent cleanup.
     started: Arc<StartGate>,
     hop: HopEnv,
+    /// Account, group and alias lookups, and the creator-name cache the
+    /// circuit's `UUIDNameRequest` answers from.
+    owners: ferroan_region::owners::RegionOwners,
 }
 
 fn motion_of(update: ferroan_client::AgentMotionUpdate) -> ferroan_scene::MotionUpdate {
@@ -972,12 +986,15 @@ async fn dispatch_circuits(
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
-    circuit.enable_names(ferroan_region::names::GridNames::new(
+    // Creator names are inserted into this same cache.
+    let names = ferroan_client::RegionNames::start(ferroan_region::names::GridNames::new(
         &config.user_account_server_uri,
         config.scope_id,
         &config.grid_user_server_uri,
         config.grid_home.clone(),
     ));
+    circuit.install_names(names.clone());
+    let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         circuit.set_login_scene(Arc::new(move |agent, call| scene_call(&frame, agent, call)));
@@ -993,7 +1010,12 @@ async fn dispatch_circuits(
         stop: stop.clone(),
         started,
         hop,
+        owners,
     };
+    tracing::debug!(
+        alias = ctx.owners.alias_enabled(),
+        "owner lookups follow the region's account, groups and alias connectors"
+    );
     dispatch(agents, stop, DISPATCH_CAPACITY, |mut agent, stopping| {
         let ctx = ctx.clone();
         async move {
@@ -1276,7 +1298,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 control_flags: 0,
-                draw_distance: 0.0,
+                draw_distance: agent.start_far,
             };
             let seated = match frame.seat_view_child(expect.agent_id, posted, agent.generation()) {
                 Ok(pending) => pending.wait().await,
@@ -1533,6 +1555,8 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 None => break,
             }
         }
+        // `CancelKill` for groups that re-entered during this pass.
+        self.feed.finish_update_pass();
     }
 
     fn take_land_pass(&self) -> bool {

@@ -77,9 +77,12 @@ pub enum Bot {
     Roots,
     Uploads,
     ObjectCross,
+    SeatedCross,
     PrimArrival,
     MaterialOverride,
     ObjectProperties,
+    ObjectCulling,
+    ObjectCullingEdge,
     Stored(Stored),
     Avatars,
     Animations,
@@ -107,10 +110,13 @@ pub enum Compare {
     ParcelTiming,
     ParcelProperties,
     ObjectCross,
+    SeatedCross,
     PrimCapture,
     PrimArrival,
     MaterialOverride,
     ObjectProperties,
+    ObjectCulling,
+    ObjectCullingEdge,
     Report,
     Ferrobot,
     /// Ferroan prints the proxy report. C# finishes the capture.
@@ -333,6 +339,11 @@ const HELP_OBJECT_CROSS: &str = concat!(
     "       cargo xtask live object-cross-fixtures <capture-dir>\n",
 );
 
+const HELP_SEATED_CROSS: &str = concat!(
+    "       cargo xtask live run seated-cross grid --physics basicphysics\n",
+    "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
+);
+
 const HELP_PARCEL_TIMING: &str = concat!(
     "       cargo xtask live run parcel-timing grid --physics basicphysics\n",
     "       cargo xtask live run parcel-timing grid --region ferroan\n",
@@ -376,6 +387,16 @@ const HELP_MATERIAL: &str = concat!(
 const HELP_OBJECT_PROPERTIES: &str = concat!(
     "       cargo xtask live run object-properties grid --region ferroan\n",
     "       cargo xtask live run object-properties grid --physics basicphysics\n",
+);
+
+const HELP_OBJECT_CULLING: &str = concat!(
+    "       cargo xtask live run object-culling grid --region ferroan\n",
+    "       cargo xtask live run object-culling grid --physics basicphysics\n",
+);
+
+const HELP_OBJECT_CULLING_EDGE: &str = concat!(
+    "       cargo xtask live run object-culling-edge grid --region ferroan\n",
+    "       cargo xtask live run object-culling-edge grid --physics basicphysics\n",
 );
 
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
@@ -625,6 +646,24 @@ pub const SCENARIOS: &[Scenario] = &[
     .home(Store::Prim)
     .help(105, HELP_OBJECT_PROPERTIES),
     row(
+        "object-culling",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(24),
+        Bot::ObjectCulling,
+        Compare::ObjectCulling,
+    )
+    .home(Store::Prim)
+    .help(106, HELP_OBJECT_CULLING),
+    row(
+        "object-culling-edge",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(25),
+        Bot::ObjectCullingEdge,
+        Compare::ObjectCullingEdge,
+    )
+    .home(Store::Prim)
+    .help(107, HELP_OBJECT_CULLING_EDGE),
+    row(
         "object-cross",
         Flags::Pin8,
         Ferroan::Deny,
@@ -635,6 +674,17 @@ pub const SCENARIOS: &[Scenario] = &[
     .neighbour(Store::EmptyPrim)
     .settle_second()
     .help(10, HELP_OBJECT_CROSS),
+    row(
+        "seated-cross",
+        Flags::Pin8,
+        Ferroan::Deny,
+        Bot::SeatedCross,
+        Compare::SeatedCross,
+    )
+    .home(Store::Prim)
+    .neighbour(Store::EmptyPrim)
+    .settle_second()
+    .help(11, HELP_SEATED_CROSS),
     row(
         "child-view",
         Flags::ChildView,
@@ -938,7 +988,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations and object-properties scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling and object-culling-edge scenarios"
         );
     }
 }
