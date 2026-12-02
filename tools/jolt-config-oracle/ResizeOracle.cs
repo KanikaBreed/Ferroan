@@ -43,6 +43,8 @@ static partial class RecordOracle
         PhysicsActor small = null;
         PhysicsActor wide = null;
         PhysicsActor turned = null;
+        PhysicsActor linkRoot = null;
+        PhysicsActor linkChild = null;
 
         void ActorLine(string name, int step)
         {
@@ -51,6 +53,7 @@ static partial class RecordOracle
                 "small" => small,
                 "wide" => wide,
                 "turned" => turned,
+                "root" => linkRoot,
                 _ => throw new InvalidOperationException(name),
             };
             if (actor == null)
@@ -64,9 +67,18 @@ static partial class RecordOracle
                 + " held " + OnOff((bool)Member(actor, "_sizeHeld"))
                 + " physical " + OnOff(actor.IsPhysical)
                 + " motion " + ResizeMotion(actor)
+                + " handle " + ToggleHandle(actor).ToString(CultureInfo.InvariantCulture)
                 + " sx " + F(size.X) + " sy " + F(size.Y) + " sz " + F(size.Z)
                 + " px " + F(pos.X) + " py " + F(pos.Y) + " pz " + F(pos.Z)
                 + " vx " + F(vel.X) + " vy " + F(vel.Y) + " vz " + F(vel.Z));
+        }
+
+        void LinkLine(int step)
+        {
+            ActorLine("root", step);
+            // ActorLine writes "actor root". The link witness keeps that text and a link prefix.
+            string last = lines[lines.Count - 1];
+            lines[lines.Count - 1] = "link " + last;
         }
 
         var scenario = new Scenario
@@ -142,18 +154,41 @@ static partial class RecordOracle
                     + " qx " + F(yaw.X) + " qy " + F(yaw.Y) + " qz " + F(yaw.Z) + " qw " + F(yaw.W)
                     + " ex " + F(extent.X) + " ey " + F(extent.Y) + " ez " + F(extent.Z)
                     + " verdict " + verdict);
+
+                // Each part fits. The child's yaw makes the pair too large on two axes.
+                var linkSize = new Vector3(130f, 10f, 10f);
+                var linkAt = new Vector3(20f, 20f, 200f);
+                Quaternion yaw90 = Quaternion.CreateFromAxisAngle(0f, 0f, 1f, MathF.PI / 2f);
+                linkRoot = run.AddPart(box, linkSize, linkAt, Quaternion.Identity, true, 7705);
+                linkChild = run.AddPart(box, linkSize, linkAt, yaw90, true, 7706, linkRoot);
+                lines.Add("link alone root " + ExtentVerdict(linkAt, Quaternion.Identity, linkSize));
+                lines.Add("link alone child " + ExtentVerdict(linkAt, yaw90, linkSize));
+                lines.Add("link combined " + ExtentVerdictPair(linkAt, Quaternion.Identity, linkSize, linkAt, yaw90, linkSize));
+                lines.Add(
+                    "link child qx " + F(yaw90.X) + " qy " + F(yaw90.Y)
+                    + " qz " + F(yaw90.Z) + " qw " + F(yaw90.W)
+                    + " sx " + F(linkSize.X) + " sy " + F(linkSize.Y) + " sz " + F(linkSize.Z));
+                LinkLine(0);
             },
             Input = run =>
             {
                 if (run.Heartbeats == 1)
+                {
                     ActorLine("small", 1);
-                else if (run.Heartbeats == 2 && small != null)
+                    LinkLine(1);
+                }
+                else if (run.Heartbeats == 2 && small != null && linkChild != null)
                 {
                     small.Size = new Vector3(1f, 1f, 1f);
                     ActorLine("small", 2);
+                    linkChild.Size = new Vector3(10f, 10f, 10f);
+                    LinkLine(2);
                 }
                 else if (run.Heartbeats == ResizeFell)
+                {
                     ActorLine("small", ResizeFell);
+                    LinkLine(ResizeFell);
+                }
             },
         };
         RunResult result = Harness.Run(scenario, new HarnessOptions
@@ -239,6 +274,52 @@ static partial class RecordOracle
             throw new InvalidOperationException("rotated extent was " + include);
         if (Token(ResizeNeed(lines, "cost none "), "none") != F(0f))
             throw new InvalidOperationException("NONE cost was not 0");
+        if (Token(ResizeNeed(lines, "link alone root "), "root") != "Ok")
+            throw new InvalidOperationException("link root did not fit alone");
+        if (Token(ResizeNeed(lines, "link alone child "), "child") != "Ok")
+            throw new InvalidOperationException("link child did not fit alone");
+        if (Token(ResizeNeed(lines, "link combined "), "combined") != "TooLarge")
+            throw new InvalidOperationException("linked extent was not too large");
+        string link0 = ResizeNeed(lines, "link actor root step 0 ");
+        string link1 = ResizeNeed(lines, "link actor root step 1 ");
+        string link2 = ResizeNeed(lines, "link actor root step 2 ");
+        string link3 = ResizeNeed(lines, "link actor root step 3 ");
+        if (Token(link0, "held") != "1" || Token(link0, "physical") != "1" || Token(link0, "motion") != "Kinematic")
+            throw new InvalidOperationException("linked pair was not held " + link0);
+        if (Token(link1, "held") != "1" || Token(link1, "handle") != Token(link2, "handle"))
+            throw new InvalidOperationException("the fitting resize did not keep the held body " + link2);
+        if (Token(link2, "held") != "0" || Token(link2, "physical") != "1" || Token(link2, "motion") != "Dynamic")
+            throw new InvalidOperationException("a fitting child resize did not release " + link2);
+        if (Bits(Token(link3, "pz")) >= Bits(Token(link2, "pz")))
+            throw new InvalidOperationException("released linkset did not fall " + link3);
+    }
+
+    static string ExtentVerdict(Vector3 position, Quaternion rotation, Vector3 size)
+    {
+        var min = new Num.Vector3(float.PositiveInfinity);
+        var max = new Num.Vector3(float.NegativeInfinity);
+        var turn = new Num.Quaternion(rotation.X, rotation.Y, rotation.Z, rotation.W);
+        HalcyonPhysicalLimits.Include(
+            new Num.Vector3(position.X, position.Y, position.Z), turn, new Num.Vector3(size.X, size.Y, size.Z), ref min, ref max);
+        Num.Vector3 extent = max - min;
+        return HalcyonPhysicalLimits.Check(extent.X, extent.Y, extent.Z).ToString();
+    }
+
+    static string ExtentVerdictPair(
+        Vector3 aPos, Quaternion aRot, Vector3 aSize, Vector3 bPos, Quaternion bRot, Vector3 bSize)
+    {
+        var min = new Num.Vector3(float.PositiveInfinity);
+        var max = new Num.Vector3(float.NegativeInfinity);
+        void One(Vector3 position, Quaternion rotation, Vector3 size)
+        {
+            var turn = new Num.Quaternion(rotation.X, rotation.Y, rotation.Z, rotation.W);
+            HalcyonPhysicalLimits.Include(
+                new Num.Vector3(position.X, position.Y, position.Z), turn, new Num.Vector3(size.X, size.Y, size.Z), ref min, ref max);
+        }
+        One(aPos, aRot, aSize);
+        One(bPos, bRot, bSize);
+        Num.Vector3 extent = max - min;
+        return HalcyonPhysicalLimits.Check(extent.X, extent.Y, extent.Z).ToString();
     }
 
     static string ResizeNeed(List<string> lines, string prefix)

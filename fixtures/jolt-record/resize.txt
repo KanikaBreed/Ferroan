@@ -30,10 +30,18 @@ cost none 00000000
 mass box2 42A00000
 mass sphere 42278D36
 nan sx 40000000 sy 40000000 sz 40000000
-actor small step 0 held 1 physical 1 motion Kinematic sx 3C03126F sy 3C03126F sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
-actor wide step 0 held 1 physical 1 motion Kinematic sx 43010000 sy 43010000 sz 3F800000 px 43340000 py 43340000 pz 41A00000 vx 00000000 vy 00000000 vz 00000000
-actor turned step 0 held 1 physical 1 motion Kinematic sx 42C80000 sy 42C80000 sz 42C80000 px 43000000 py 42200000 pz 42F00000 vx 00000000 vy 00000000 vz 00000000
+actor small step 0 held 1 physical 1 motion Kinematic handle 16777218 sx 3C03126F sy 3C03126F sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+actor wide step 0 held 1 physical 1 motion Kinematic handle 16777219 sx 43010000 sy 43010000 sz 3F800000 px 43340000 py 43340000 pz 41A00000 vx 00000000 vy 00000000 vz 00000000
+actor turned step 0 held 1 physical 1 motion Kinematic handle 16777220 sx 42C80000 sy 42C80000 sz 42C80000 px 43000000 py 42200000 pz 42F00000 vx 00000000 vy 00000000 vz 00000000
 include px 43000000 py 42200000 pz 42F00000 sx 42C80000 sy 42C80000 sz 42C80000 qx 00000000 qy 00000000 qz 3EC3EF16 qw 3F6C835E ex 430D6BDC ey 430D6BDD ez 42C80000 verdict TooLarge
-actor small step 1 held 1 physical 1 motion Kinematic sx 3C03126F sy 3C03126F sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
-actor small step 2 held 0 physical 1 motion Dynamic sx 3F800000 sy 3F800000 sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
-actor small step 3 held 0 physical 1 motion Dynamic sx 3F800000 sy 3F800000 sz 3F800000 px 42200000 py 42A00000 pz 4347F3E9 vx 00000000 vy 00000000 vz BF63FC4E
+link alone root Ok
+link alone child Ok
+link combined TooLarge
+link child qx 00000000 qy 00000000 qz 3F3504F3 qw 3F3504F3 sx 43020000 sy 41200000 sz 41200000
+link actor root step 0 held 1 physical 1 motion Kinematic handle 16777221 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+actor small step 1 held 1 physical 1 motion Kinematic handle 16777218 sx 3C03126F sy 3C03126F sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+link actor root step 1 held 1 physical 1 motion Kinematic handle 33554438 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+actor small step 2 held 0 physical 1 motion Dynamic handle 16777218 sx 3F800000 sy 3F800000 sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+link actor root step 2 held 0 physical 1 motion Dynamic handle 33554438 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+actor small step 3 held 0 physical 1 motion Dynamic handle 16777218 sx 3F800000 sy 3F800000 sz 3F800000 px 42200000 py 42A00000 pz 4347F3E9 vx 00000000 vy 00000000 vz BF63FC4E
+link actor root step 3 held 0 physical 1 motion Dynamic handle 33554437 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 4347F3E9 vx 00000000 vy 00000000 vz BF63FC4E
