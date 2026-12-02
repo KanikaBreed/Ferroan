@@ -383,12 +383,17 @@ impl StepOwner {
         self.targets.iter().any(Option::is_some)
     }
 
-    /// Attach a controller to one stored body. A missing index stores nothing.
+    /// Attach a controller to one stored body.
+    ///
+    /// A missing index or a non-finite setting leaves the existing controller in place.
     pub(crate) fn arm_at(
         &mut self,
         index: usize,
         settings: crate::target_body::TargetSettings,
     ) -> bool {
+        if !crate::target_body::settings_admitted(&settings) {
+            return false;
+        }
         let Some(slot) = self.targets.get_mut(index) else {
             return false;
         };

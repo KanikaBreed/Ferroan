@@ -447,8 +447,8 @@ impl Physics {
 
     /// Attach the move, hover and grab controller to one stored body.
     ///
-    /// A non-finite setting, or an index that is not stored, is refused and
-    /// stores nothing. Heartbeats after this run that body's controller.
+    /// A missing body or non-finite setting returns false. A refused request
+    /// leaves any existing controller attached.
     pub fn arm_target(
         &self,
         index: usize,
@@ -877,14 +877,6 @@ impl Share {
     }
 }
 
-fn target_settings_finite(settings: &crate::target_body::TargetSettings) -> bool {
-    settings.ground.is_finite()
-        && settings.water.is_finite()
-        && settings.script_gravity.is_finite()
-        && settings.max_linear_speed.is_finite()
-        && settings.linear_damping.is_finite()
-}
-
 fn run(mut engine: Engine, heartbeats: Receiver<Job>, requests: Receiver<Job>, wake: Receiver<()>) {
     enter_owner();
     loop {
@@ -1012,7 +1004,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
             reply,
         } => {
             debug_assert!(on_physics_thread());
-            let armed = target_settings_finite(&settings) && engine.owner.arm_at(index, settings);
+            let armed = engine.owner.arm_at(index, settings);
             let _ = reply.send(Ok(armed));
         }
         Job::CommandTarget {

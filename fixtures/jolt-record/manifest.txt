@@ -14,3 +14,4 @@ scene-rays
 scene-settings
 targets
 hover-ground
+hover-ground-east

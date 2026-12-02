@@ -6,7 +6,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
-//   (SetTerrain 3552-3613)
+//   (TerrainHeightAt 197-209, SetTerrain 3552-3613)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (SetTerrain invalid body id 4573-4582)
@@ -22,8 +22,7 @@
 //! stored field is `max(width, height) + 1` on a side, so a 256 m region
 //! becomes 257 samples and the far edge is a copy of the last real sample.
 //! A non-square map repeats the last row or column until that square is
-//! full. This is the array the method keeps. It is not the cooked surface
-//! and it is not `TerrainHeightAt`.
+//! full. Ground hover samples this padded field with `TerrainHeightAt`.
 //!
 //! A side past [`REGION_EDGE_M`] is `terrain.edge`. The square is not
 //! reserved. Reservation of an accepted square is fallible.
@@ -85,6 +84,81 @@ pub fn pad_heightfield(width: i32, height: i32, samples: &[f32]) -> Option<Vec<f
         return None;
     }
     Some(field)
+}
+
+/// Ground supplied to a target controller. Clones share the padded region map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroundSpan(Option<std::sync::Arc<Heightfield>>);
+
+#[derive(Debug, PartialEq)]
+struct Heightfield {
+    stride: usize,
+    samples: Vec<f32>,
+}
+
+/// Reason a region map cannot supply hover heights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroundMapError {
+    /// The extent, sample count or allocation failed the region padding checks.
+    InvalidField,
+    /// The region contains a height the spring cannot use.
+    NonFiniteHeight,
+}
+
+impl std::fmt::Display for GroundMapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidField => "could not pad the supplied region heightmap",
+            Self::NonFiniteHeight => "region heightmap contains a non-finite height",
+        })
+    }
+}
+
+impl std::error::Error for GroundMapError {}
+
+impl GroundSpan {
+    /// Use the constant ground height in the target settings.
+    #[must_use]
+    pub const fn flat() -> Self {
+        Self(None)
+    }
+
+    /// Build a shareable hover surface from the region's row-major heights.
+    pub fn from_heightmap(
+        width: i32,
+        height: i32,
+        heights: &[f32],
+    ) -> Result<Self, GroundMapError> {
+        let samples =
+            pad_heightfield(width, height, heights).ok_or(GroundMapError::InvalidField)?;
+        if !samples.iter().all(|sample| sample.is_finite()) {
+            return Err(GroundMapError::NonFiniteHeight);
+        }
+        // Successful padding bounds both sides by REGION_EDGE_M.
+        let stride = width.max(height) as usize + 1;
+        Ok(Self(Some(std::sync::Arc::new(Heightfield {
+            stride,
+            samples,
+        }))))
+    }
+
+    pub(crate) fn height_at(&self, x: f32, y: f32, flat: f32) -> f32 {
+        let Some(field) = &self.0 else { return flat };
+        let m = field.stride;
+        let edge = m as f32 - 1.001;
+        let x = x.clamp(0.0, edge);
+        let y = y.clamp(0.0, edge);
+        let x0 = x as usize;
+        let y0 = y as usize;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let i = y0 * m + x0;
+        let f = &field.samples;
+        f[i] * (1.0 - fx) * (1.0 - fy)
+            + f[i + 1] * fx * (1.0 - fy)
+            + f[i + m] * (1.0 - fx) * fy
+            + f[i + m + 1] * fx * fy
+    }
 }
 
 /// The body table `SetTerrain` consults.
@@ -190,6 +264,15 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{REGION_EDGE_M, TerrainOwner, pad_heightfield};
+
+    #[test]
+    fn hover_interpolates_four_cells_and_repeats_the_rectangular_edge() {
+        let ground = super::GroundSpan::from_heightmap(3, 2, &[0.0, 4.0, 8.0, 8.0, 20.0, 32.0])
+            .expect("region heightmap");
+        assert_eq!(ground.height_at(0.25, 0.5, 0.0), 6.0);
+        assert_eq!(ground.height_at(1.5, 2.0, 0.0), 26.0);
+        assert_eq!(ground.height_at(-1.0, 0.5, 0.0), 4.0);
+    }
 
     #[test]
     fn padded_samples_match_set_terrain() {

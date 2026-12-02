@@ -173,7 +173,7 @@ pub use targets::{
     MIN_HOVER_DAMPING_VELOCITY, SCRIPT_HOVER_DAMPING, STEP_SECONDS, height_above, hover,
     move_to_velocity,
 };
-pub use terrain::{TerrainOwner, pad_heightfield};
+pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield};
 pub use thread::{
     BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step,
 };

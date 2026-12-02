@@ -55,12 +55,14 @@
 //! slice. An InWorldz grab damps spin (`BasicForcesStepProvider.cs` 255–260,
 //! `HalcyonBasicForces.GrabAngularKept` 68). The Second Life spring is
 //! `VehicleSpring.MoveOver` (`VehicleSpring.cs` 69–81). A flat span keeps one
-//! ground height. A course span samples `TerrainHeightAt` at the current
-//! position and at the position the slice will reach. Script acceleration on
+//! ground height. A region span holds the padded heightfield from `SetTerrain`.
+//! The spring samples it at the current and projected positions with
+//! `TerrainHeightAt`. Script acceleration on
 //! this row is zero, so the hover divides `(rise + move)` by the damping.
-//! This is not vehicle hover.
+//! A rejected map leaves the current controller in place. This is not vehicle hover.
 
 use crate::targets::{self, HoverMeasure, STEP_SECONDS};
+use crate::terrain::GroundSpan;
 
 /// A move or hover request, applied before the heartbeat that should see it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,37 +104,8 @@ pub enum TargetCommand {
     },
 }
 
-/// Where a ground hover reads its surface.
-///
-/// `Flat` is one stored height, so a projected sample does not rise.
-/// `Course` is the harness ramp, bilinear-sampled the way
-/// `JoltScene.TerrainHeightAt` reads the field `SetTerrain` cooked.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum GroundSpan {
-    /// `TargetSettings.ground` at every position.
-    Flat,
-    /// Level ground, then a rise from `bottom_y` to `top_y`.
-    ///
-    /// `slope_tan` is `tan(degrees * π / 180)` in the bits the pin computed.
-    /// `side` is the region width in metres. The cooked field is `side + 1`
-    /// samples and the last row repeats. A side outside `2..=4096` samples as
-    /// `level`.
-    Course {
-        /// Height off the ramp, metres.
-        level: f32,
-        /// Ramp starts at this Y, metres.
-        bottom_y: f32,
-        /// Ramp ends at this Y, metres. Past it the height stays.
-        top_y: f32,
-        /// Rise per metre of Y, from the pin's `MathF.Tan`.
-        slope_tan: f32,
-        /// Region side, metres. The harness course is 256.
-        side: u32,
-    },
-}
-
 /// Numbers the step reads. A flat span does not sample terrain.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TargetSettings {
     /// Supplied ground, metres. A flat span uses this everywhere.
     pub ground: f32,
@@ -645,67 +618,15 @@ fn hover_target(settings: &TargetSettings, x: f32, y: f32, height: f32) -> f32 {
 
 /// Ground at one region position. A flat span ignores the coordinates.
 fn ground_at(settings: &TargetSettings, x: f32, y: f32) -> f32 {
-    match settings.span {
-        GroundSpan::Flat => settings.ground,
-        GroundSpan::Course {
-            level,
-            bottom_y,
-            top_y,
-            slope_tan,
-            side,
-        } => terrain_height_at(x, y, side, level, bottom_y, top_y, slope_tan),
-    }
+    settings.span.height_at(x, y, settings.ground)
 }
 
-/// `JoltScene.TerrainHeightAt` over the harness course field.
-///
-/// The cooked side is `side + 1`. A side outside `2..=4096` returns `level`
-/// and does not build the field.
-fn terrain_height_at(
-    x: f32,
-    y: f32,
-    side: u32,
-    level: f32,
-    bottom_y: f32,
-    top_y: f32,
-    slope_tan: f32,
-) -> f32 {
-    if !(2..=4096).contains(&side) {
-        return level;
-    }
-    let m = side + 1;
-    let edge = m as f32 - 1.001;
-    let x = if x.is_finite() {
-        x.clamp(0.0, edge)
-    } else {
-        0.0
-    };
-    let y = if y.is_finite() {
-        y.clamp(0.0, edge)
-    } else {
-        0.0
-    };
-    let x0 = x as i32;
-    let y0 = y as i32;
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
-    let sample = |_ix: i32, iy: i32| -> f32 {
-        let sy = iy.clamp(0, side as i32 - 1);
-        course_height(sy as f32, level, bottom_y, top_y, slope_tan)
-    };
-    let h00 = sample(x0, y0);
-    let h10 = sample(x0 + 1, y0);
-    let h01 = sample(x0, y0 + 1);
-    let h11 = sample(x0 + 1, y0 + 1);
-    h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
-}
-
-/// One integer sample of the harness course (`Course.HeightAt`).
-fn course_height(y: f32, level: f32, bottom_y: f32, top_y: f32, slope_tan: f32) -> f32 {
-    if y <= bottom_y {
-        return level;
-    }
-    level + (y.min(top_y) - bottom_y) * slope_tan
+pub(crate) fn settings_admitted(settings: &TargetSettings) -> bool {
+    settings.ground.is_finite()
+        && settings.water.is_finite()
+        && settings.script_gravity.is_finite()
+        && settings.max_linear_speed.is_finite()
+        && settings.linear_damping.is_finite()
 }
 
 /// Halcyon takes this share of a dragged body's spin away in one 15 ms step
@@ -803,7 +724,7 @@ mod tests {
     fn settings(measure: HoverMeasure, cap: f32) -> TargetSettings {
         TargetSettings {
             ground: 10.0,
-            span: super::GroundSpan::Flat,
+            span: super::GroundSpan::flat(),
             water: 30.0,
             script_gravity: 1.0,
             max_linear_speed: cap,
@@ -829,14 +750,26 @@ mod tests {
 
     #[test]
     fn a_moving_ground_hover_samples_two_heights() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fixtures/jolt-record/hover-ground.txt"
-        );
-        let text = std::fs::read_to_string(path).expect("hover-ground fixture");
-        assert!(text.len() < 8_192, "hover-ground fixture is too large");
+        drive_recorded_course("hover-ground.txt", false);
+    }
+
+    #[test]
+    fn an_eastbound_ground_hover_samples_the_transposed_ramp() {
+        drive_recorded_course("hover-ground-east.txt", true);
+    }
+
+    fn drive_recorded_course(name: &str, east: bool) {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record")
+            .join(name);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("missing {name}"));
+        assert!(text.len() < 8_192, "{name} is too large");
         assert!(text.starts_with("format 1\n"));
-        assert!(text.contains("scenario hover-ground\n"));
+        let scenario = name.strip_suffix(".txt").unwrap_or(name);
+        assert!(text.contains(&format!("scenario {scenario}\n")));
+        if east {
+            assert!(text.contains("axis x\n"), "{name} does not name the X ramp");
+        }
         let now = hex1(word(&text, "ground_now "));
         let next = hex1(word(&text, "ground_next "));
         assert_ne!(
@@ -844,7 +777,7 @@ mod tests {
             next.to_bits(),
             "the two surfaces are the same height"
         );
-        let side: u32 = word(&text, "side ").parse().expect("side");
+        let side: i32 = word(&text, "side ").parse().expect("side");
         assert!(
             (2..=4096).contains(&side),
             "hover-ground side {side} is outside the region edge"
@@ -869,15 +802,17 @@ mod tests {
         let water = hex1(word(&text, "water "));
         let hover_height = hex1(word(&text, "hover_height "));
         let hover_tau = hex1(word(&text, "hover_tau "));
+        let mut heights = Vec::new();
+        for y in 0..side {
+            for x in 0..side {
+                let along = if east { x } else { y } as f32;
+                let rise = (along.min(top_y) - bottom_y).max(0.0);
+                heights.push(level + rise * slope_tan);
+            }
+        }
         let settings = super::TargetSettings {
             ground: now,
-            span: super::GroundSpan::Course {
-                level,
-                bottom_y,
-                top_y,
-                slope_tan,
-                side,
-            },
+            span: super::GroundSpan::from_heightmap(side, side, &heights).expect("course terrain"),
             water,
             script_gravity,
             max_linear_speed: max_linear,
@@ -1185,7 +1120,7 @@ mod tests {
                     0,
                     TargetSettings {
                         ground,
-                        span: super::GroundSpan::Flat,
+                        span: super::GroundSpan::flat(),
                         water,
                         script_gravity,
                         max_linear_speed: max_linear,

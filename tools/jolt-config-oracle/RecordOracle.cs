@@ -151,6 +151,7 @@ static partial class RecordOracle
         manifest.Append("scene-settings").Append('\n');
         manifest.Append("targets").Append('\n');
         manifest.Append("hover-ground").Append('\n');
+        manifest.Append("hover-ground-east").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -177,9 +178,12 @@ static partial class RecordOracle
         string targets = TargetTrajectoryText();
         RejectMachinePaths(targets, reference);
         File.WriteAllText(Path.Combine(directory, "targets.txt"), targets);
-        string hoverGround = HoverGroundText();
+        string hoverGround = HoverGroundText(false);
         RejectMachinePaths(hoverGround, reference);
         File.WriteAllText(Path.Combine(directory, "hover-ground.txt"), hoverGround);
+        string hoverEast = HoverGroundText(true);
+        RejectMachinePaths(hoverEast, reference);
+        File.WriteAllText(Path.Combine(directory, "hover-ground-east.txt"), hoverEast);
     }
 
 
@@ -376,7 +380,7 @@ static partial class RecordOracle
     // One Second Life ground hover over the harness ramp. CollisionSteps is 1,
     // so the spring samples the ground once at the body and once a slice ahead.
     // The two heights differ. The body starts clear of the surface.
-    static string HoverGroundText()
+    static string HoverGroundText(bool alongX)
     {
         const float slope = 15f;
         PhysicsActor actor = null;
@@ -396,12 +400,24 @@ static partial class RecordOracle
         bool captured = false;
         var scenario = new Scenario
         {
-            Name = "hover-ground",
-            Description = "One ground hover over the harness ramp, one collision step.",
+            Name = alongX ? "hover-ground-east" : "hover-ground",
+            Description = alongX
+                ? "One ground hover over the transposed harness ramp, one collision step."
+                : "One ground hover over the harness ramp, one collision step.",
             DefaultDuration = _ => 2f / 45f,
             UsesSlope = true,
             Slopes = new[] { slope },
-            World = s => (Course.Heightmap(s), Course.Water),
+            World = s =>
+            {
+                float[] map = Course.Heightmap(s);
+                if (!alongX)
+                    return (map, Course.Water);
+                var turned = new float[map.Length];
+                for (int row = 0; row < Course.Size; row++)
+                    for (int column = 0; column < Course.Size; column++)
+                        turned[row * Course.Size + column] = map[column * Course.Size + row];
+                return (turned, Course.Water);
+            },
             Setup = run =>
             {
                 object scene = run.PhysicsScene;
@@ -415,15 +431,18 @@ static partial class RecordOracle
                 collisionSteps = (int)Member(scene, "CollisionSteps");
                 water = (float)Member(scene, "WaterLevel");
                 heartbeat = (float)run.Dt;
-                float y = 50f;
-                float ground = TerrainAt(scene, 128f, y);
+                float along = 50f;
+                float across = 128f;
+                float x = alongX ? along : across;
+                float y = alongX ? across : along;
+                float ground = TerrainAt(scene, x, y);
                 PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
-                actor = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(128f, y, ground + 8f), Quaternion.Identity, true, 7201);
+                actor = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(x, y, ground + 8f), Quaternion.Identity, true, 7201);
                 if (actor == null)
                     throw new InvalidOperationException("hover-ground prim was not created");
                 run.Actor = actor;
                 run.ActorSize = new Vector3(1f, 1f, 1f);
-                actor.Velocity = new Vector3(0f, 4f, 0f);
+                actor.Velocity = alongX ? new Vector3(4f, 0f, 0f) : new Vector3(0f, 4f, 0f);
                 actor.PIDHoverType = PIDHoverType.Ground;
                 actor.PIDHoverRepel = false;
                 actor.PIDHoverTau = hoverTau;
@@ -485,7 +504,7 @@ static partial class RecordOracle
         var text = new StringBuilder();
         text.Append("format 1\n");
         text.Append("channel harness\n");
-        text.Append("scenario hover-ground\n");
+        text.Append("scenario ").Append(alongX ? "hover-ground-east" : "hover-ground").Append('\n');
         text.Append("baseline ").Append(Baseline).Append('\n');
         text.Append("source JoltScene.cs 197-209\n");
         text.Append("source JoltPrim.Targets.cs 366-380\n");
@@ -503,6 +522,8 @@ static partial class RecordOracle
         text.Append("top_y ").Append(F(Course.RampTopY)).Append('\n');
         text.Append("slope_tan ").Append(F(slopeTan)).Append('\n');
         text.Append("side ").Append(Course.Size.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        if (alongX)
+            text.Append("axis x\n");
         text.Append("hover_height ").Append(F(hoverHeight)).Append('\n');
         text.Append("hover_tau ").Append(F(hoverTau)).Append('\n');
         text.Append("start ").Append(F(startX)).Append(' ').Append(F(startY)).Append(' ').Append(F(startZ)).Append('\n');
