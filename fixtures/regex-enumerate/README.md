@@ -12,4 +12,4 @@ Regenerate from this repository:
 dotnet run --project tools/regex-oracle -- --enumerate fixtures/regex-enumerate/cases.json fixtures/regex-enumerate/digest.json fixtures/regex-enumerate/literals.json
 ```
 
-[tools/regex-oracle](../../tools/regex-oracle/Program.cs) is new Ferroan code. It does not build Tranquillity. `cargo test -p ferroan-regex` checks the committed digest, the declared slots and the captured rows against [ferroan-regex](../../crates/ferroan-regex/README.md). The matcher that would reproduce `Value` is a later row.
+[tools/regex-oracle](../../tools/regex-oracle/Program.cs) is new Ferroan code. It does not build Tranquillity. `cargo test -p ferroan-regex` checks the committed digest, the declared slots and the captured rows against [ferroan-regex](../../crates/ferroan-regex/README.md). The captured `Value` of a match is checked in [fixtures/regex-match](../regex-match/README.md).
