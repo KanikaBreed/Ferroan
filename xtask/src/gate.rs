@@ -1926,8 +1926,8 @@ mod tests {
     #[test]
     fn registration_accepts_build_and_all_only() {
         use ferroan_bot::register::{Ferroan, get};
-        assert!(matches!(get("build").unwrap().ferroan, Ferroan::Allow(24)));
-        assert!(matches!(get("all").unwrap().ferroan, Ferroan::Allow(25)));
+        assert!(matches!(get("build").unwrap().ferroan, Ferroan::Allow(26)));
+        assert!(matches!(get("all").unwrap().ferroan, Ferroan::Allow(27)));
         assert!(matches!(
             get("store-handoff").unwrap().ferroan,
             Ferroan::Deny
