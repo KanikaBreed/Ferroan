@@ -272,5 +272,49 @@
     {"op": "start", "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "local": 7, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "url": "http://example.test/a"},
     {"op": "stop", "local": 7, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "at": 1000},
     {"op": "stop", "local": 7, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "at": 1001}
+  ]},
+  {"id": "uri-v4", "steps": [
+    {"op": "module"},
+    {"op": "allow", "url": "http://2130706433/"},
+    {"op": "allow", "url": "http://0x7f000001/"},
+    {"op": "allow", "url": "http://0x7f.0.0.1/"},
+    {"op": "allow", "url": "http://0177.0.0.1/"},
+    {"op": "allow", "url": "http://127.1/"},
+    {"op": "allow", "url": "http://017700000001/"},
+    {"op": "allow", "url": "http://0251.0376.0251.0376/"},
+    {"op": "allow", "url": "http://169.254.43518/"},
+    {"op": "allow", "url": "http://0300.0250.0.1/"},
+    {"op": "allow", "url": "http://012.0.0.1/"},
+    {"op": "allow", "url": "http://010.0.0.1/"},
+    {"op": "connect", "url": "http://012.0.0.1/"},
+    {"op": "connect", "url": "http://010.0.0.1/"}
+  ]},
+  {"id": "uri-shape", "steps": [
+    {"op": "module"},
+    {"op": "allow", "url": "http://%31%32%37.0.0.1/"},
+    {"op": "allow", "url": "http://127.0.0.%31/"},
+    {"op": "allow", "url": "http://example.com%40127.0.0.1/"},
+    {"op": "allow", "url": "http://127.0.0.1%00.example.com/"},
+    {"op": "allow", "url": "http://10.0.0.1;foo/"},
+    {"op": "allow", "url": "http://10.0.0.1&x/"},
+    {"op": "allow", "url": "http://127.0.0.1../"},
+    {"op": "allow", "url": "http://a@b@127.0.0.1/"},
+    {"op": "allow", "url": "http://user@name@10.0.0.1:81/x"},
+    {"op": "allow", "url": "http://[::ffff:8.8.8.8]/"},
+    {"op": "allow", "url": "http://[::1]/"},
+    {"op": "allow", "url": "http://[::ffff:10.0.0.1]/"},
+    {"op": "allow", "url": "http://[0:0:0:0:0:ffff:10.0.0.1]/"},
+    {"op": "allow", "url": "http://8.8.8.8:/"},
+    {"op": "allow", "url": " http://8.8.8.8/"}
+  ]},
+  {"id": "redirect-v4", "steps": [
+    {"op": "module"},
+    {"op": "start", "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "local": 4, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "url": "http://example.test/a"},
+    {"op": "respond", "status": 302, "location": "http://2130706433/"}
+  ]},
+  {"id": "redirect-v6", "steps": [
+    {"op": "module"},
+    {"op": "start", "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "local": 4, "item": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "url": "http://example.test/a"},
+    {"op": "respond", "status": 302, "location": "http://[::1]/"}
   ]}
 ]

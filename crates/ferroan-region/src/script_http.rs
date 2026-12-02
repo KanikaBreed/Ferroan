@@ -36,7 +36,9 @@
 //! The script call stays on a later row. This module is the client that call
 //! uses: parameter flags, the prim and owner throttles, the request that would
 //! be sent, and redirect decisions. Name lookup is injected. Nothing is opened
-//! on the network. The IPv4 range test follows `OutboundUrlFilter` and
+//! on the network. The host is the host `System.Uri` would check: an IPv4
+//! address is stored as dotted decimal, and an IPv6 literal is stored as
+//! `Uri.Host`. The IPv4 range test follows `OutboundUrlFilter` and
 //! `LukeSkywalker.IPNetwork` on the fixture strings.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -125,29 +127,115 @@ impl Dns {
         if let Some(ip) = parse_v4(host) {
             return Ok(vec![IpAnswer::V4(ip)]);
         }
+        if let Some(bytes) = parse_ipv6_literal(host) {
+            // D155: an unspecified address is not treated as a resolver failure.
+            // The pin's catch allows it; this filter refuses it.
+            if let Some(ip) = mapped_v4(&bytes) {
+                return Ok(vec![IpAnswer::Mapped(ip)]);
+            }
+            return Ok(vec![IpAnswer::V6]);
+        }
         self.hosts.get(host).cloned().ok_or(())
     }
 }
 
-/// Dotted IPv4, or `None` when the text is not four decimal octets.
+/// An IPv4 address `System.Uri` would accept: one to four parts, each decimal,
+/// octal (a leading `0`) or hex (`0x`). The last part fills the remaining bytes.
+/// `None` when the whole string is not that address.
 pub fn parse_v4(text: &str) -> Option<u32> {
-    let mut parts = text.split('.');
-    let mut out = 0u32;
-    for _ in 0..4 {
-        let part = parts.next()?;
-        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let octet: u32 = part.parse().ok()?;
-        if octet > 255 {
-            return None;
-        }
-        out = (out << 8) | octet;
-    }
-    if parts.next().is_some() {
+    let bytes = text.as_bytes();
+    let mut end = bytes.len();
+    let value = parse_non_canonical(bytes, 0, &mut end)?;
+    if end != bytes.len() {
         return None;
     }
-    Some(out)
+    Some(value)
+}
+
+/// `IPv4AddressHelper.ParseNonCanonical` for a `notImplicitFile` URI.
+fn parse_non_canonical(name: &[u8], start: usize, end: &mut usize) -> Option<u32> {
+    const DECIMAL: i32 = 10;
+    const OCTAL: i32 = 8;
+    const HEX: i32 = 16;
+    const MAX: i64 = u32::MAX as i64;
+    let limit = *end;
+    let mut parts = [0i64; 3];
+    let mut current_value: i64 = 0;
+    let mut at_least_one = false;
+    let mut dot_count = 0usize;
+    let mut current = start;
+    let mut ch = 0u8;
+    while current < limit {
+        ch = name[current];
+        current_value = 0;
+        let mut number_base = DECIMAL;
+        if ch == b'0' {
+            current += 1;
+            at_least_one = true;
+            if current < limit {
+                ch = name[current];
+                if ch == b'x' || ch == b'X' {
+                    number_base = HEX;
+                    current += 1;
+                    at_least_one = false;
+                } else {
+                    number_base = OCTAL;
+                }
+            }
+        }
+        while current < limit {
+            ch = name[current];
+            let digit = hex_value(ch);
+            if digit >= number_base {
+                break;
+            }
+            current_value = current_value * i64::from(number_base) + i64::from(digit);
+            if current_value > MAX {
+                return None;
+            }
+            at_least_one = true;
+            current += 1;
+        }
+        if current < limit && ch == b'.' {
+            if dot_count >= 3 || !at_least_one || current_value > 0xFF {
+                return None;
+            }
+            parts[dot_count] = current_value;
+            dot_count += 1;
+            at_least_one = false;
+            current += 1;
+            continue;
+        }
+        break;
+    }
+    if !at_least_one {
+        return None;
+    }
+    if current < limit {
+        if !matches!(ch, b'/' | b'\\' | b':' | b'?' | b'#') {
+            return None;
+        }
+        *end = current;
+    }
+    let value = match dot_count {
+        0 => current_value,
+        1 if current_value <= 0x00FF_FFFF => (parts[0] << 24) | current_value,
+        2 if current_value <= 0xFFFF => (parts[0] << 24) | (parts[1] << 16) | current_value,
+        3 if current_value <= 0xFF => {
+            (parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | current_value
+        }
+        _ => return None,
+    };
+    u32::try_from(value).ok()
+}
+
+fn hex_value(byte: u8) -> i32 {
+    match byte {
+        b'0'..=b'9' => i32::from(byte - b'0'),
+        b'a'..=b'f' => i32::from(byte - b'a') + 10,
+        b'A'..=b'F' => i32::from(byte - b'A') + 10,
+        _ => 0xFF,
+    }
 }
 
 pub fn format_v4(ip: u32) -> String {
@@ -158,6 +246,134 @@ pub fn format_v4(ip: u32) -> String {
         (ip >> 8) & 255,
         ip & 255
     )
+}
+
+/// The 16 bytes of an IPv6 literal, with or without the brackets `Uri.Host` keeps.
+fn parse_ipv6_literal(text: &str) -> Option<[u8; 16]> {
+    let inner = text
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(text);
+    if inner.is_empty() || inner.contains('%') {
+        return None;
+    }
+    let (left, right, compressed) = if let Some((head, tail)) = inner.split_once("::") {
+        if tail.contains("::") {
+            return None;
+        }
+        (head, tail, true)
+    } else {
+        (inner, "", false)
+    };
+    let left_groups = parse_ipv6_side(left, right.is_empty())?;
+    let right_groups = parse_ipv6_side(right, true)?;
+    let total = left_groups.len() + right_groups.len();
+    let zeros = if compressed {
+        if total > 7 {
+            return None;
+        }
+        8 - total
+    } else if total == 8 {
+        0
+    } else {
+        return None;
+    };
+    let mut bytes = [0u8; 16];
+    let mut index = 0usize;
+    for group in left_groups
+        .into_iter()
+        .chain(std::iter::repeat_n(0u16, zeros))
+        .chain(right_groups)
+    {
+        let pair = group.to_be_bytes();
+        bytes[index] = pair[0];
+        bytes[index + 1] = pair[1];
+        index += 2;
+    }
+    Some(bytes)
+}
+
+fn parse_ipv6_side(text: &str, allow_v4: bool) -> Option<Vec<u16>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let bits: Vec<&str> = text.split(':').collect();
+    if bits.iter().any(|bit| bit.is_empty()) {
+        return None;
+    }
+    let mut groups = Vec::new();
+    for (index, bit) in bits.iter().enumerate() {
+        let last = index + 1 == bits.len();
+        if last && allow_v4 && bit.contains('.') {
+            let ip = parse_v4(bit)?;
+            groups.push((ip >> 16) as u16);
+            groups.push((ip & 0xFFFF) as u16);
+        } else if bit.len() > 4 || !bit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        } else {
+            groups.push(u16::from_str_radix(bit, 16).ok()?);
+        }
+    }
+    Some(groups)
+}
+
+fn mapped_v4(bytes: &[u8; 16]) -> Option<u32> {
+    if bytes[0..10].iter().all(|byte| *byte == 0) && bytes[10] == 0xff && bytes[11] == 0xff {
+        Some(u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]))
+    } else {
+        None
+    }
+}
+
+/// `Uri.Host` for an IPv6 address: brackets, compressed zeros, and a mapped
+/// address as `::ffff:a.b.c.d`.
+fn format_ipv6_host(bytes: &[u8; 16]) -> String {
+    if let Some(ip) = mapped_v4(bytes) {
+        return format!("[::ffff:{}]", format_v4(ip));
+    }
+    let mut groups = [0u16; 8];
+    for index in 0..8 {
+        groups[index] = u16::from_be_bytes([bytes[index * 2], bytes[index * 2 + 1]]);
+    }
+    let mut best_at = 0usize;
+    let mut best_len = 0usize;
+    let mut index = 0usize;
+    while index < 8 {
+        if groups[index] == 0 {
+            let start = index;
+            while index < 8 && groups[index] == 0 {
+                index += 1;
+            }
+            let len = index - start;
+            if len > best_len {
+                best_at = start;
+                best_len = len;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    if best_len < 2 {
+        best_len = 0;
+    }
+    let mut body = String::new();
+    let mut index = 0usize;
+    while index < 8 {
+        if best_len >= 2 && index == best_at {
+            body.push_str("::");
+            index += best_len;
+            continue;
+        }
+        if !body.is_empty() && !body.ends_with("::") {
+            body.push(':');
+        }
+        body.push_str(&format!("{:x}", groups[index]));
+        index += 1;
+    }
+    if body.is_empty() {
+        body.push_str("::");
+    }
+    format!("[{body}]")
 }
 
 /// `::ffff:a.b.c.d`, a dotted IPv4 address, or any other IPv6 text.
@@ -1134,6 +1350,9 @@ struct UrlParts {
 }
 
 fn parse_http_url(input: &str) -> Option<UrlParts> {
+    // `new Uri` trims. The authority ends at `/`, `?` or `#`. A `\` in the host
+    // is not a URI. A second `@` is not userinfo. A `\` in the path becomes `/`.
+    let input = input.trim();
     let (scheme, rest) = input.split_once("://")?;
     if scheme.is_empty() || !scheme.bytes().all(|b| b.is_ascii_alphabetic()) {
         return None;
@@ -1142,13 +1361,10 @@ fn parse_http_url(input: &str) -> Option<UrlParts> {
     if scheme != "http" && scheme != "https" || rest.is_empty() {
         return None;
     }
-    // `System.Uri` ends the authority at `/`, `?` or `#` and drops userinfo from
-    // `Uri.Host`. A `\` in the host is not a URI (`new Uri` throws). A `\` in
-    // the path becomes `/`.
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let mut authority = &rest[..end];
     let tail = &rest[end..];
-    if authority.contains('\\') {
+    if authority.contains('\\') || authority.matches('@').count() > 1 {
         return None;
     }
     let mut userinfo = String::new();
@@ -1156,23 +1372,76 @@ fn parse_http_url(input: &str) -> Option<UrlParts> {
         userinfo = authority[..index].to_owned();
         authority = &authority[index + 1..];
     }
-    if authority.is_empty() || authority.starts_with('[') {
+    if authority.is_empty() {
         return None;
     }
-    let (host, port) = split_host_port(authority, &scheme)?;
-    if host.is_empty() || host.chars().any(char::is_whitespace) {
-        return None;
-    }
+    let (host, port) = if authority.starts_with('[') {
+        split_ipv6(authority, &scheme)?
+    } else {
+        split_host_port(authority, &scheme)?
+    };
+    let host = canonical_host(&host)?;
     let mut parts = UrlParts {
         scheme,
         userinfo,
-        host: host.to_ascii_lowercase(),
+        host,
         port,
         path: normalize_tail(tail),
         absolute: String::new(),
     };
     parts.absolute = absolute_of(&parts);
     Some(parts)
+}
+
+/// Dotted decimal for an IPv4 literal, `Uri.Host` for an IPv6 literal, or the
+/// lower-case name. A shape `Uri` rejects is `None`.
+fn canonical_host(host: &str) -> Option<String> {
+    if host.starts_with('[') {
+        return parse_ipv6_literal(host).map(|bytes| format_ipv6_host(&bytes));
+    }
+    if let Some(ip) = parse_v4(host) {
+        return Some(format_v4(ip));
+    }
+    if !is_dns_host(host) {
+        return None;
+    }
+    Some(host.to_ascii_lowercase())
+}
+
+fn is_dns_host(host: &str) -> bool {
+    if host.is_empty() || host.contains("..") || host.starts_with('.') {
+        return false;
+    }
+    let body = host.strip_suffix('.').unwrap_or(host);
+    !body.is_empty()
+        && body
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+fn split_ipv6(authority: &str, scheme: &str) -> Option<(String, u16)> {
+    let close = authority.find(']')?;
+    if close == 0 {
+        return None;
+    }
+    let host = authority[..=close].to_owned();
+    let rest = &authority[close + 1..];
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    if rest.is_empty() {
+        return Some((host, default_port));
+    }
+    let port_text = rest.strip_prefix(':')?;
+    if port_text.is_empty() {
+        return Some((host, default_port));
+    }
+    if !port_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let port: u32 = port_text.parse().ok()?;
+    if port > 65_535 {
+        return None;
+    }
+    Some((host, port as u16))
 }
 
 fn normalize_tail(tail: &str) -> String {
@@ -1188,11 +1457,15 @@ fn normalize_tail(tail: &str) -> String {
 
 fn split_host_port(authority: &str, scheme: &str) -> Option<(String, u16)> {
     if let Some((host, port_text)) = authority.rsplit_once(':') {
-        if port_text.is_empty()
-            || !port_text.bytes().all(|b| b.is_ascii_digit())
-            || host.is_empty()
-            || host.contains(':')
-        {
+        if host.is_empty() || host.contains(':') {
+            return None;
+        }
+        // `http://8.8.8.8:/` is the default port. `Uri.AbsoluteUri` omits it.
+        if port_text.is_empty() {
+            let port = if scheme == "https" { 443 } else { 80 };
+            return Some((host.to_owned(), port));
+        }
+        if !port_text.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         let port: u32 = port_text.parse().ok()?;

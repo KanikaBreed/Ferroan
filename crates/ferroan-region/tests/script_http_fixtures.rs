@@ -146,10 +146,10 @@ impl World {
 
     fn allow(&mut self, step: &Value) -> String {
         let module = self.module.as_mut().unwrap();
-        let allowed = module
-            .check_allowed(step["url"].as_str().unwrap(), &self.dns)
-            .unwrap();
-        format!("allow={}", yes(allowed))
+        match module.check_allowed(step["url"].as_str().unwrap(), &self.dns) {
+            Some(allowed) => format!("allow={}", yes(allowed)),
+            None => "allow=invalid".to_owned(),
+        }
     }
 
     fn connect(&mut self, step: &Value) -> String {

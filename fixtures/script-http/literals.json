@@ -186,5 +186,21 @@
   {
     "id": "stop-throttle",
     "line": "stop-throttle | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | ret=yes prim=40000000 owner=40000000 | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | stop=removed=no pending=0 | stop=removed=yes pending=0"
+  },
+  {
+    "id": "uri-v4",
+    "line": "uri-v4 | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=yes | connect=refused:Request to 10.0.0.1 disallowed by filter | connect=8.0.0.1"
+  },
+  {
+    "id": "uri-shape",
+    "line": "uri-shape | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=yes | allow=no | allow=no | allow=no | allow=yes | allow=yes"
+  },
+  {
+    "id": "redirect-v4",
+    "line": "redirect-v4 | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://127.0.0.1/ completes=1"
+  },
+  {
+    "id": "redirect-v6",
+    "line": "redirect-v6 | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://[::1]/ completes=1"
   }
 ]

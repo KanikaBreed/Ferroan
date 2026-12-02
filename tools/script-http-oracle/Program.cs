@@ -197,8 +197,15 @@ static class World
 
         string Allow(JsonElement step)
         {
-            var uri = new Uri(step.GetProperty("url").GetString());
-            return "allow=" + Yes(Module.Filter.CheckAllowed(uri, Module.Now, Dns));
+            try
+            {
+                var uri = new Uri(step.GetProperty("url").GetString());
+                return "allow=" + Yes(Module.Filter.CheckAllowed(uri, Module.Now, Dns));
+            }
+            catch (UriFormatException)
+            {
+                return "allow=invalid";
+            }
         }
 
         string Connect(JsonElement step)
@@ -637,8 +644,16 @@ sealed class NameMap
 
     public IPAddress[] Resolve(string host)
     {
-        if (IPAddress.TryParse(host, out IPAddress literal) && literal.AddressFamily == AddressFamily.InterNetwork)
+        string text = host;
+        if (text.Length >= 2 && text[0] == '[' && text[text.Length - 1] == ']')
+            text = text.Substring(1, text.Length - 2);
+        if (IPAddress.TryParse(text, out IPAddress literal))
+        {
+            // Dns.GetHostAddresses throws for the unspecified address. CheckAllowed then allows it (TB246).
+            if (literal.Equals(IPAddress.Any) || literal.Equals(IPAddress.IPv6Any))
+                throw new InvalidOperationException("unspecified");
             return new[] { literal };
+        }
         if (!Hosts.TryGetValue(host, out string[] raw))
             throw new InvalidOperationException("dns");
         return raw.Select(IPAddress.Parse).ToArray();
