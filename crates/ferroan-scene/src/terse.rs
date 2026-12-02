@@ -1331,6 +1331,7 @@ mod tests {
         let animation = ObjectAnimation {
             id: Uuid::from_u128(1),
             name: "turn".into(),
+            sequence: 9,
         };
         for (group, collection) in
             groups
