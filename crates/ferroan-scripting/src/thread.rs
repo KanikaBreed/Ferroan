@@ -250,22 +250,24 @@ struct Entry {
     id: u64,
     ready_on: u64,
     wake: Wake,
+    pending_event: bool,
 }
 
 struct Host {
     running: Vec<u64>,
     sleeping: Vec<Entry>,
-    /// Ids whose timer, touch or minimum-delay wake has expired. They are not
-    /// on the run queue and not on the sleep heap. An event or a later plain
-    /// wake is what makes one runnable. The sleep-heap cap bounds this list:
-    /// each id left that heap, and a further expiry is refused while this
-    /// list is full.
+    /// Non-plain wakes reserve a waiting slot at admission. Expiry can
+    /// therefore always remove a due entry from the sleep heap.
     waiting: Vec<u64>,
 }
 
 impl Host {
     fn enqueue(&mut self, id: u64) -> Result<(), ScheduleError> {
-        if self.running.contains(&id) || self.sleeping.iter().any(|entry| entry.id == id) {
+        if let Some(entry) = self.sleeping.iter_mut().find(|entry| entry.id == id) {
+            entry.pending_event = true;
+            return Ok(());
+        }
+        if self.running.contains(&id) {
             return Ok(());
         }
         if self.running.len() >= RUN_QUEUE {
@@ -286,6 +288,25 @@ impl Host {
     }
 
     fn sleep(&mut self, id: u64, ready_on: u64, wake: Wake) -> Result<(), ScheduleError> {
+        if wake != Wake::None {
+            // Count other reservations, since replacing a wake reuses its slot.
+            let reserved = self.waiting.iter().filter(|&&other| other != id).count()
+                + self
+                    .sleeping
+                    .iter()
+                    .filter(|e| e.id != id && e.wake != Wake::None)
+                    .count();
+            if reserved >= SLEEP_HEAP {
+                refuse(
+                    SCRIPT_SLEEP_HEAP,
+                    Kind::Hard,
+                    count(SLEEP_HEAP),
+                    count(reserved + 1),
+                    "script sleep",
+                );
+                return Err(ScheduleError::Heap);
+            }
+        }
         if let Some(entry) = self.sleeping.iter_mut().find(|entry| entry.id == id) {
             entry.ready_on = ready_on;
             entry.wake = wake;
@@ -305,7 +326,12 @@ impl Host {
         }
         self.running.retain(|running| *running != id);
         self.waiting.retain(|waiting| *waiting != id);
-        self.sleeping.push(Entry { id, ready_on, wake });
+        self.sleeping.push(Entry {
+            id,
+            ready_on,
+            wake,
+            pending_event: false,
+        });
         Ok(())
     }
 
@@ -315,24 +341,7 @@ impl Host {
                 break;
             }
             let entry = self.sleeping.remove(index);
-            if entry.wake != Wake::None {
-                if self.running.contains(&entry.id) || self.waiting.contains(&entry.id) {
-                    continue;
-                }
-                // The script left the heap and is not runnable. The same cap
-                // bounds the ids that can be waiting, because each one was a
-                // sleep entry. Putting it back keeps the loop from spinning.
-                if self.waiting.len() >= SLEEP_HEAP {
-                    self.sleeping.push(entry);
-                    refuse(
-                        SCRIPT_SLEEP_HEAP,
-                        Kind::Hard,
-                        count(SLEEP_HEAP),
-                        count(self.waiting.len()).saturating_add(1),
-                        "script sleep",
-                    );
-                    return Err(ScheduleError::Heap);
-                }
+            if entry.wake != Wake::None && !entry.pending_event {
                 self.waiting.push(entry.id);
                 continue;
             }
@@ -1271,6 +1280,50 @@ mod tests {
             Err(ScheduleError::Parked)
         ));
         thread.stop().unwrap();
+    }
+
+    #[test]
+    fn an_event_queued_during_minimum_delay_runs_at_expiry() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"local t = 0 for i = 1, 800 do t += i end";
+        assert_eq!(
+            thread.begin_script(3, source, 0.001, 0.005).unwrap().status,
+            1
+        );
+        thread.sleep(3, 10, Wake::MinDelay).unwrap();
+        thread.enqueue(3).unwrap();
+        assert!(thread.tick(9).unwrap().running.is_empty());
+        assert!(matches!(
+            thread.resume_script(3),
+            Err(ScheduleError::Parked)
+        ));
+        assert_eq!(thread.tick(10).unwrap().running, vec![3]);
+        thread.resume_script(3).unwrap();
+    }
+
+    #[test]
+    fn expired_minimum_delays_leave_room_for_a_plain_wake() {
+        let mut thread = ScriptThread::start().unwrap();
+        for id in 0..SLEEP_HEAP as u64 {
+            thread.sleep(id, 1, Wake::MinDelay).unwrap();
+        }
+        assert!(thread.tick(1).unwrap().sleeping.is_empty());
+        let id = SLEEP_HEAP as u64;
+        assert!(matches!(
+            thread.sleep(id, 2, Wake::MinDelay),
+            Err(ScheduleError::Heap)
+        ));
+        let source = b"local t = 0 for i = 1, 800 do t += i end";
+        assert_eq!(
+            thread
+                .begin_script(id, source, 0.001, 0.005)
+                .unwrap()
+                .status,
+            1
+        );
+        thread.sleep(id, 3, Wake::None).unwrap();
+        assert_eq!(thread.tick(3).unwrap().running, vec![id]);
+        thread.resume_script(id).unwrap();
     }
 
     #[test]
