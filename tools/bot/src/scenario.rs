@@ -98,6 +98,8 @@ pub struct Neighbour {
     pub y: u32,
     pub home_x: u32,
     pub home_y: u32,
+    /// Expected resting avatar centre at the one-way hop destination.
+    pub hop_landing_z: f32,
 }
 
 /// What `live run` knows about the region. Passwords stay out of `Debug`.
@@ -1391,6 +1393,7 @@ async fn teleport_neighbour(http: &reqwest::Client, harness: &Harness) -> Result
         session,
         region_handle(neighbour.x, neighbour.y),
         &mut parked,
+        None,
     )
     .await
     {
@@ -1409,6 +1412,7 @@ async fn teleport_neighbour(http: &reqwest::Client, harness: &Harness) -> Result
         away,
         region_handle(neighbour.home_x, neighbour.home_y),
         &mut parked,
+        None,
     )
     .await?;
     if home.region_id() != Some(harness.region_id) {
@@ -1439,11 +1443,13 @@ async fn teleport_hop(http: &reqwest::Client, harness: &Harness) -> Result<Strin
         .ok_or("neighbour hop needs a grid-mode harness")?;
     let (session, _) = enter(http, harness, &harness.owner, "last").await?;
     let mut parked: Vec<Session> = Vec::new();
+    let mut landing = HopLanding::new(neighbour.hop_landing_z);
     let away = cross_to(
         http,
         session,
         region_handle(neighbour.x, neighbour.y),
         &mut parked,
+        Some(&mut landing),
     )
     .await?;
     if away.region_id() != Some(neighbour.region_id) {
@@ -1454,7 +1460,7 @@ async fn teleport_hop(http: &reqwest::Client, harness: &Harness) -> Result<Strin
         ));
     }
     let mut away = away;
-    wait_for_hop_landing(&mut away, &mut parked).await?;
+    wait_for_hop_landing(&mut away, &mut parked, landing).await?;
     leave(harness, &mut away, &harness.owner).await?;
     drop(parked);
     Ok(format!(
@@ -1463,111 +1469,66 @@ async fn teleport_hop(http: &reqwest::Client, harness: &Harness) -> Result<Strin
     ))
 }
 
-/// Vertical change that still counts as motion. Smaller than the 1 mm gap
-/// seen when two servers sample the same landing, so a visible change keeps
-/// the bot from logging out. Pin9 itself stops sending a slow move of 0.05 m
-/// (`ScenePresence.POSITION_SMALLTOLERANCE`); that remainder is the griduser
-/// compare's Z tolerance, not this wait.
+/// Pin9 may suppress a slow position change within 5 cm of the last send
+/// (ScenePresence.cs 4060, 4122–4126). Allow that distance around the
+/// expected resting centre when looking for the landing on the wire.
+const HOP_LANDING_TOLERANCE: f32 = 0.05;
 const HOP_STILL_MOTION: f32 = 0.0005;
-/// Quiet frames of [`STEP`] after the last vertical change, or with no height
-/// once a height has been seen. Also the post-grace silence that counts when
-/// the region has already stopped sending.
-const HOP_STILL_FRAMES: u32 = 4;
-/// Hard stop, in milliseconds. Past this the avatar is still falling and
-/// logout would store that mid-fall position. `bot.hop-still`.
+const HOP_QUIET: Duration = Duration::from_millis(400);
 const HOP_STILL_LIMIT_MS: u64 = 5_000;
 const HOP_STILL_LIMIT: Duration = Duration::from_millis(HOP_STILL_LIMIT_MS);
 
-/// Height samples for one hop landing. The caller starts this only after
-/// `wait_for_arrival`'s one-second grace, which already drained the inbox.
-#[derive(Default)]
-struct HopStill {
-    last: Option<f32>,
-    /// Height at the start of this frame. `None` until the first sample.
-    opened: Option<f32>,
-    quiet: u32,
-    empty: u32,
-    saw: bool,
-    moved: bool,
-    sampled: bool,
+struct HopLanding {
+    expected_z: f32,
+    local_id: Option<u32>,
+    last_z: Option<f32>,
+    /// Height and time at the start of the current quiet interval.
+    quiet_from: Option<(f32, Instant)>,
 }
 
-impl HopStill {
-    fn begin(&mut self) {
-        self.opened = self.last;
-        self.moved = false;
-        self.sampled = false;
+impl HopLanding {
+    fn new(expected_z: f32) -> Self {
+        Self {
+            expected_z,
+            local_id: None,
+            last_z: None,
+            quiet_from: None,
+        }
     }
 
-    fn sample(&mut self, z: f32) {
-        if let Some(previous) = self.last {
-            let delta = (z - previous).abs();
-            if !delta.is_finite() || delta > HOP_STILL_MOTION {
-                self.moved = true;
+    fn observe(&mut self, packet: &ferroan_protocol::IncomingPacket, owner: Uuid, now: Instant) {
+        for object in world::objects_in(packet) {
+            if object.full_id == owner && object.pcode == world::PCODE_AVATAR {
+                if self.local_id != Some(object.local_id) {
+                    self.quiet_from = None;
+                }
+                self.local_id = Some(object.local_id);
+                self.sample(object.position[2], now);
             }
         }
-        self.last = Some(z);
-        self.sampled = true;
-        self.saw = true;
-    }
-
-    /// One frame has been driven. Four frames with no height at all count as
-    /// landed, because this wait starts after the arrival grace. Once a height
-    /// has been seen, a later empty frame is a quiet frame, and a vertical
-    /// change above [`HOP_STILL_MOTION`] clears that count. The first height
-    /// is only a baseline.
-    fn end(&mut self) -> bool {
-        if !self.sampled {
-            if self.saw {
-                self.quiet = self.quiet.saturating_add(1);
-            } else {
-                self.empty = self.empty.saturating_add(1);
-                return self.empty >= HOP_STILL_FRAMES;
+        for (id, avatar, position) in world::terse_in(packet) {
+            if avatar && self.local_id == Some(id) {
+                self.sample(position.z, now);
             }
-        } else if self.opened.is_none() || self.moved {
-            self.quiet = 0;
-            self.empty = 0;
-        } else {
-            self.quiet = self.quiet.saturating_add(1);
-            self.empty = 0;
         }
-        self.saw && self.quiet >= HOP_STILL_FRAMES
     }
-}
 
-/// `z` of this avatar from `AgentMovementComplete`, its full update, or a
-/// terse update for the local id learned from that full update. The first
-/// avatar-flagged terse stands in when the full update was already drained.
-fn hop_avatar_z(
-    packet: &ferroan_protocol::IncomingPacket,
-    agent: Uuid,
-    local_id: &mut Option<u32>,
-) -> Option<f32> {
-    if let Some(position) = world::movement_position(packet) {
-        return Some(position.z);
-    }
-    let mut height = None;
-    for object in world::objects_in(packet) {
-        if object.full_id == agent && object.pcode == world::PCODE_AVATAR {
-            *local_id = Some(object.local_id);
-            height = Some(object.position[2]);
+    fn sample(&mut self, z: f32, now: Instant) {
+        self.last_z = Some(z);
+        if !z.is_finite() || (z - self.expected_z).abs() > HOP_LANDING_TOLERANCE {
+            self.quiet_from = None;
+        } else if !self
+            .quiet_from
+            .is_some_and(|(start_z, _)| (z - start_z).abs() <= HOP_STILL_MOTION)
+        {
+            self.quiet_from = Some((z, now));
         }
     }
-    if height.is_some() {
-        return height;
+
+    fn settled(&self, now: Instant) -> bool {
+        self.quiet_from
+            .is_some_and(|(_, since)| now.duration_since(since) >= HOP_QUIET)
     }
-    for (id, avatar, position) in world::terse_in(packet) {
-        if !avatar {
-            continue;
-        }
-        if local_id.is_none() {
-            *local_id = Some(id);
-        }
-        if *local_id == Some(id) {
-            height = Some(position.z);
-        }
-    }
-    height
 }
 
 /// Drive the destination until the avatar has landed, then the caller logs out.
@@ -1580,40 +1541,43 @@ fn hop_avatar_z(
 /// sends no slow move of `POSITION_SMALLTOLERANCE` 0.05 m or less (4060,
 /// 4122–4126), so this wait can only see the motion the region still sends.
 /// The child circuit stays up for the same reason the hop parked it.
-async fn wait_for_hop_landing(away: &mut Session, parked: &mut Vec<Session>) -> Result<(), String> {
+async fn wait_for_hop_landing(
+    away: &mut Session,
+    parked: &mut Vec<Session>,
+    mut landing: HopLanding,
+) -> Result<(), String> {
     let agent = away.agent().agent_id;
-    let mut still = HopStill::default();
-    let mut local_id = None;
     let started = Instant::now();
     loop {
-        if started.elapsed() >= HOP_STILL_LIMIT {
-            let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            ferroan_diag::refuse(
-                ferroan_diag::BOT_HOP_STILL,
-                ferroan_diag::Kind::Hard,
-                HOP_STILL_LIMIT_MS,
-                elapsed,
-                "bot",
-            );
-            return Err(
-                "hop avatar still moving after bot.hop-still; logout would store a mid-fall position"
-                    .to_string(),
-            );
-        }
-        still.begin();
-        away.drive(STEP).await.map_err(|error| error.to_string())?;
-        drive_parked(parked).await;
         while let Some(packet) = away.poll_inbox() {
             if let Some(reason) = world::teleport_failure(&packet) {
                 return Err(format!("teleport failed: {reason}"));
             }
-            if let Some(z) = hop_avatar_z(&packet, agent, &mut local_id) {
-                still.sample(z);
-            }
+            landing.observe(&packet, agent, Instant::now());
         }
-        if still.end() {
+        let now = Instant::now();
+        let elapsed = now.duration_since(started);
+        if elapsed >= HOP_STILL_LIMIT {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_HOP_STILL,
+                ferroan_diag::Kind::Hard,
+                HOP_STILL_LIMIT_MS,
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                "bot",
+            );
+            return Err(format!(
+                "no confirmed owner landing before bot.hop-still (local ID {:?}, last Z {:?}, expected {})",
+                landing.local_id, landing.last_z, landing.expected_z
+            ));
+        }
+        if landing.settled(now) {
             return Ok(());
         }
+        let (destination, ()) = tokio::join!(
+            away.drive(STEP.min(HOP_STILL_LIMIT - elapsed)),
+            drive_parked(parked)
+        );
+        destination.map_err(|error| error.to_string())?;
     }
 }
 
@@ -1632,6 +1596,7 @@ async fn cross_to(
     mut from: Session,
     handle: u64,
     parked: &mut Vec<Session>,
+    landing: Option<&mut HopLanding>,
 ) -> Result<Session, String> {
     let eq_url = from.caps().get("EventQueueGet").cloned();
     let request = world::teleport_to(from.agent(), handle, ARRIVE_AT);
@@ -1721,7 +1686,7 @@ async fn cross_to(
     // Tranquillity V2 is still inside `UpdateAgent` until the destination
     // has made this avatar root.
     // Starting the return hop before `AgentMovementComplete` aborts it.
-    wait_for_arrival(&mut from, &mut next, deadline).await?;
+    wait_for_arrival(&mut from, &mut next, deadline, landing).await?;
     parked.push(from);
     Ok(next)
 }
@@ -1745,12 +1710,16 @@ async fn wait_for_arrival(
     from: &mut Session,
     next: &mut Session,
     deadline: std::time::Instant,
+    mut landing: Option<&mut HopLanding>,
 ) -> Result<(), String> {
     let mut source_open = true;
     loop {
         let failed = take_failure(from, source_open);
         let mut arrived = false;
         while let Some(packet) = next.poll_inbox() {
+            if let Some(landing) = landing.as_deref_mut() {
+                landing.observe(&packet, next.agent().agent_id, Instant::now());
+            }
             if packet.id == ferroan_protocol::msgs::AgentMovementComplete::ID {
                 arrived = true;
             }
@@ -2616,64 +2585,62 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    fn hop_frame(still: &mut HopStill, samples: &[f32]) -> bool {
-        still.begin();
-        for z in samples {
-            still.sample(*z);
-        }
-        still.end()
+    #[test]
+    fn hop_requires_an_owner_sample_at_landing_height_before_silence_counts() {
+        let start = Instant::now();
+        let later = start + HOP_QUIET;
+        let mut landing = HopLanding::new(26.032);
+        assert!(!landing.settled(later));
+        landing.sample(30.0, start);
+        landing.sample(29.0, later);
+        assert!(!landing.settled(later + HOP_STILL_LIMIT));
+        landing.sample(26.031, later);
+        landing.sample(26.032, later + STEP);
+        landing.sample(26.0322, later + 2 * STEP);
+        assert!(!landing.settled(later + HOP_QUIET));
+        assert!(landing.settled(later + STEP + HOP_QUIET));
+        landing.sample(28.0, later + 2 * HOP_QUIET);
+        assert!(!landing.settled(later + HOP_STILL_LIMIT));
     }
 
     #[test]
-    fn hop_landing_waits_for_quiet_frames_and_ignores_sub_millimetre_noise() {
-        assert_eq!(HOP_STILL_FRAMES, 4);
-        assert_eq!(HOP_STILL_MOTION.to_bits(), 0.0005f32.to_bits());
-        assert_eq!(HOP_STILL_LIMIT_MS, 5_000);
-
-        let mut silent = HopStill::default();
-        for _ in 1..HOP_STILL_FRAMES {
-            assert!(!hop_frame(&mut silent, &[]));
-        }
-        assert!(hop_frame(&mut silent, &[]));
-
-        let mut baseline = HopStill::default();
-        assert!(!hop_frame(&mut baseline, &[26.04]));
-        for _ in 1..HOP_STILL_FRAMES {
-            assert!(!hop_frame(&mut baseline, &[]));
-        }
-        assert!(hop_frame(&mut baseline, &[]));
-
-        let mut falling = HopStill::default();
-        assert!(!hop_frame(&mut falling, &[30.0]));
-        assert!(!hop_frame(&mut falling, &[26.04]));
-        for _ in 1..HOP_STILL_FRAMES {
-            assert!(!hop_frame(&mut falling, &[26.04]));
-        }
-        assert!(hop_frame(&mut falling, &[26.04]));
-
-        let mut creeping = HopStill::default();
-        assert!(!hop_frame(&mut creeping, &[26.031271]));
-        assert!(!hop_frame(&mut creeping, &[26.032368]));
-        for _ in 1..HOP_STILL_FRAMES {
-            assert!(
-                !hop_frame(&mut creeping, &[]),
-                "a visible 1 mm change starts the quiet count again"
-            );
-        }
-        assert!(hop_frame(&mut creeping, &[]));
-
-        let mut noise = HopStill::default();
-        assert!(!hop_frame(&mut noise, &[26.031271]));
-        for _ in 1..HOP_STILL_FRAMES {
-            assert!(!hop_frame(
-                &mut noise,
-                &[26.031271 + (HOP_STILL_MOTION / 2.0)]
-            ));
-        }
-        assert!(hop_frame(
-            &mut noise,
-            &[26.031271 + (HOP_STILL_MOTION / 2.0)]
-        ));
+    fn hop_ignores_another_avatars_terse_before_and_after_owner_identification() {
+        use ferroan_capture::{Kind, read_capture};
+        use ferroan_protocol::parse_packet;
+        let owner = Uuid::from_u128(0x4f0c8d2e_7a51_4b8e_9c3d_2e6f1a0b7c55);
+        let packets: Vec<_> = read_capture(include_bytes!("../../../fixtures/avatars/avatars.cap"))
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == Kind::UdpOut)
+            .map(|r| parse_packet(&r.bytes).unwrap())
+            .collect();
+        let (full, own) = packets
+            .iter()
+            .find_map(|p| {
+                world::objects_in(p)
+                    .into_iter()
+                    .find(|o| o.full_id == owner)
+                    .map(|o| (p, o))
+            })
+            .unwrap();
+        let other = packets
+            .iter()
+            .find(|p| {
+                let blocks = world::terse_in(p);
+                blocks.iter().any(|(_, avatar, _)| *avatar)
+                    && blocks.iter().all(|(id, _, _)| *id != own.local_id)
+            })
+            .unwrap();
+        let now = Instant::now();
+        let mut landing = HopLanding::new(own.position[2]);
+        landing.observe(other, owner, now);
+        assert!(landing.local_id.is_none());
+        assert!(!landing.settled(now + HOP_QUIET));
+        landing.observe(full, owner, now);
+        assert_eq!(landing.local_id, Some(own.local_id));
+        landing.observe(other, owner, now + STEP);
+        assert_eq!(landing.last_z, Some(own.position[2]));
+        assert!(landing.settled(now + HOP_QUIET));
     }
 
     #[test]
