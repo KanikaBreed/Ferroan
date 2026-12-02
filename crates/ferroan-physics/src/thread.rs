@@ -1950,6 +1950,38 @@ mod tests {
         assert_eq!(views[0].position[2].to_bits(), 42.0f32.to_bits());
     }
 
+    /// The replacement reuses the index before another heartbeat. The empty
+    /// heartbeat is not what clears the cache: removal already did.
+    #[test]
+    fn replacing_the_stock_box_before_the_next_heartbeat_is_not_that_box() {
+        let physics = Physics::for_stock_drop(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(first.stock_box.is_some());
+        assert!(physics.remove_body().expect("remove").changed);
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [14.0, 31.0, 42.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("insert").changed);
+        assert!(physics.sample().expect("sample").stock_box.is_none());
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].position[0].to_bits(), 14.0f32.to_bits());
+        assert_eq!(views[0].position[1].to_bits(), 31.0f32.to_bits());
+        assert_eq!(views[0].position[2].to_bits(), 42.0f32.to_bits());
+        let reused = physics
+            .frame_tick(f64::from(1.0f32 / 11.0))
+            .expect("reused");
+        assert!(reused.stock_box.is_none());
+    }
+
     /// Samples before `land-start` are the pose read after the backend step.
     /// The pose is empty before the first reply. The contact sample is not
     /// continued free flight.
