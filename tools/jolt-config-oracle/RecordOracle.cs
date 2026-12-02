@@ -161,6 +161,20 @@ static partial class RecordOracle
         string second = CaptureBodyFlags();
         if (!string.Equals(first, second, StringComparison.Ordinal))
             throw new InvalidOperationException("body flags differed between two reads");
+        string leave = LeavingText();
+        return first + leave;
+    }
+
+    // One heartbeat. The second box starts at 37.76 m, touching the detector, and leaves during the six slices.
+    const float LeavingCentre = 37.76f;
+    const float LeavingDuration = 2f / 11f;
+
+    static string LeavingText()
+    {
+        string first = CaptureLeaving();
+        string second = CaptureLeaving();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("leaving contact differed between two reads");
         return first;
     }
 
@@ -234,7 +248,7 @@ static partial class RecordOracle
             },
             Input = run =>
             {
-                if (run.Heartbeats == 1 || run.Heartbeats == 9)
+                if (run.Heartbeats == 1 || run.Heartbeats == 2 || run.Heartbeats == 9)
                     Snapshot(run.Heartbeats);
             },
         };
@@ -270,10 +284,11 @@ static partial class RecordOracle
         text.Append("source_score JoltScene.cs 3135-3154\n");
         text.Append("source_pairs JoltScene.cs 3295-3309\n");
         text.Append("source_count CollisionFrameTracker.cs 113-120\n");
+        text.Append("source_persist JoltPhysicsBackend.cs 1628-1635\n");
         text.Append("rate_hz 11\n");
         text.Append("physics_rate_hz 0\n");
         text.Append("samples ").Append(result.Samples.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
-        text.Append("beats 0 1 9\n");
+        text.Append("beats 0 1 2 9\n");
         text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
         text.Append("gravity ").Append(F(gravityX)).Append(' ').Append(F(gravityY)).Append(' ').Append(F(gravityZ)).Append('\n');
         text.Append("linear_damping ").Append(F(linearDamping)).Append('\n');
@@ -283,6 +298,83 @@ static partial class RecordOracle
         text.Append("subscribed_required 0\n");
         text.Append("reads 2\n");
         text.Append('\n');
+        foreach (FlagSnap snap in snaps)
+            text.Append(snap.Line()).Append('\n');
+        return text.ToString();
+    }
+
+    static string CaptureLeaving()
+    {
+        var snaps = new List<FlagSnap>();
+        var events = new Dictionary<PhysicsActor, int>();
+        PhysicsActor detect = null;
+        PhysicsActor overlap = null;
+        PhysicsActor overlapB = null;
+
+        void Watch(PhysicsActor actor)
+        {
+            events[actor] = 0;
+            actor.OnCollisionUpdate += _ => events[actor] = events[actor] + 1;
+        }
+
+        var scenario = new Scenario
+        {
+            Name = "body-flags-leave",
+            Description = "Second box starts at 37.76 m, touching the detector, and leaves during the six collision steps.",
+            DefaultDuration = _ => LeavingDuration,
+            Setup = run =>
+            {
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(40f, 40f, 30f), Quaternion.Identity, false, 5101);
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 40f, 30.5f), Quaternion.Identity, true, 5102);
+                run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(120f, 40f, 27.75f), Quaternion.Identity, false, 5103);
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(120f, 40f, 30f), Quaternion.Identity, true, 5104);
+                run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(160f, 40f, 27.75f), Quaternion.Identity, false, 5105);
+                PhysicsActor phantom = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(160f, 40f, 30f), Quaternion.Identity, true, 5106);
+                phantom.Phantom = true;
+                detect = run.AddPart(box, new Vector3(4f, 4f, 4f), new Vector3(40f, 120f, 40f), Quaternion.Identity, false, 5107);
+                detect.Phantom = true;
+                detect.SetVolumeDetect(1);
+                overlap = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(40f, 120f, 40f), Quaternion.Identity, true, 5108);
+                overlapB = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(41f, 120f, LeavingCentre), Quaternion.Identity, true, 5110);
+                PhysicsActor held = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 120f, 30.5f), Quaternion.Identity, true, 5109);
+                held.Selected = true;
+                Watch(detect);
+                Watch(overlap);
+                Watch(overlapB);
+                run.Actor = detect;
+                run.ActorSize = detect.Size;
+            },
+            Input = run =>
+            {
+                if (run.Heartbeats != 1 || detect == null || overlap == null || overlapB == null)
+                    return;
+                snaps.Add(FlagSnap.Read("leave-detect", 1, detect, events[detect]));
+                snaps.Add(FlagSnap.Read("leave-overlap", 1, overlap, events[overlap]));
+                snaps.Add(FlagSnap.Read("leave-overlap-b", 1, overlapB, events[overlapB]));
+            },
+        };
+        RunResult result = Harness.Run(scenario, new HarnessOptions
+        {
+            PhysicsRateHz = 0,
+            Duration = LeavingDuration,
+            WarmUpStep = false,
+        });
+        if (result.Samples.Count < 2)
+            throw new InvalidOperationException("leaving samples were " + result.Samples.Count.ToString(CultureInfo.InvariantCulture));
+        FlagSnap detectSnap = Need(snaps, "leave-detect", 1);
+        FlagSnap overlapSnap = Need(snaps, "leave-overlap", 1);
+        FlagSnap overlapBSnap = Need(snaps, "leave-overlap-b", 1);
+        if (detectSnap.Score != 2f || overlapSnap.Score != 1f || overlapBSnap.Score != 1f
+            || detectSnap.Events != 0 || overlapSnap.Events != 0 || overlapBSnap.Events != 0)
+            throw new InvalidOperationException(
+                "leaving score " + F(detectSnap.Score) + " " + F(overlapSnap.Score) + " " + F(overlapBSnap.Score)
+                + " events " + detectSnap.Events.ToString(CultureInfo.InvariantCulture));
+        if (MathF.Abs(overlapBSnap.Pos.Z - 37.71276f) > 0.00005f)
+            throw new InvalidOperationException("leaving overlap z " + overlapBSnap.Pos.Z.ToString("R", CultureInfo.InvariantCulture));
+        var text = new StringBuilder();
+        text.Append("leaving 1\n");
+        text.Append("leaving_z ").Append(F(LeavingCentre)).Append('\n');
         foreach (FlagSnap snap in snaps)
             text.Append(snap.Line()).Append('\n');
         return text.ToString();
@@ -331,6 +423,16 @@ static partial class RecordOracle
                 + " events " + detect1.Events.ToString(CultureInfo.InvariantCulture)
                 + " " + overlap1.Events.ToString(CultureInfo.InvariantCulture)
                 + " " + overlapB1.Events.ToString(CultureInfo.InvariantCulture));
+
+        FlagSnap detect2 = Need(snaps, "detect", 2);
+        FlagSnap overlap2 = Need(snaps, "overlap", 2);
+        FlagSnap overlapB2 = Need(snaps, "overlap-b", 2);
+        if (detect2.Score != 0f || overlap2.Score != 0f || overlapB2.Score != 0f
+            || detect2.Events != 0 || overlap2.Events != 0 || overlapB2.Events != 0)
+            throw new InvalidOperationException(
+                "continuing score " + F(detect2.Score) + " " + F(overlap2.Score) + " " + F(overlapB2.Score));
+        if (MathF.Abs(overlapB2.Pos.Z - 39.82465f) > 0.00005f)
+            throw new InvalidOperationException("continuing overlap z " + overlapB2.Pos.Z.ToString("R", CultureInfo.InvariantCulture));
 
         FlagSnap held0 = Need(snaps, "held", 0);
         FlagSnap held1 = Need(snaps, "held", 1);

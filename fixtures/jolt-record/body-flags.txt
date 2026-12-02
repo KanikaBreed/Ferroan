@@ -10,10 +10,11 @@ source_wake JoltPrim.cs 664-668
 source_score JoltScene.cs 3135-3154
 source_pairs JoltScene.cs 3295-3309
 source_count CollisionFrameTracker.cs 113-120
+source_persist JoltPhysicsBackend.cs 1628-1635
 rate_hz 11
 physics_rate_hz 0
 samples 11
-beats 0 1 9
+beats 0 1 2 9
 collision_steps 6
 gravity 00000000 00000000 C11CE80A
 linear_damping 3CA3D70A
@@ -43,6 +44,16 @@ state detect beat 1 local 5107 physical 0 phantom 1 volume 1 selected 0 layer Se
 state overlap beat 1 local 5108 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 3F800000 events 0 pos 42200000 42F00000 421FCFA1 vel 00000000 00000000 BF63FC4E
 state overlap-b beat 1 local 5110 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 3F800000 events 0 pos 42240000 42F00000 421FCFA1 vel 00000000 00000000 BF63FC4E
 state held beat 1 local 5109 physical 1 phantom 0 volume 0 selected 1 layer Dynamic motion Kinematic sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42A00000 42F00000 41F40000 vel 00000000 00000000 00000000
+state stay beat 2 local 5101 physical 0 phantom 0 volume 0 selected 0 layer Static motion Static sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42200000 42200000 41F00000 vel 00000000 00000000 00000000
+state fall beat 2 local 5102 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 42A00000 42200000 41F298E0 vel 00000000 00000000 BFE3C749
+state slab-solid beat 2 local 5103 physical 0 phantom 0 volume 0 selected 0 layer Static motion Static sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42F00000 42200000 41DE0000 vel 00000000 00000000 00000000
+state solid beat 2 local 5104 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 42F00000 42200000 41EE98E0 vel 00000000 00000000 BFE3C749
+state slab-phantom beat 2 local 5105 physical 0 phantom 0 volume 0 selected 0 layer Static motion Static sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 43200000 42200000 41DE0000 vel 00000000 00000000 00000000
+state phantom beat 2 local 5106 physical 1 phantom 1 volume 0 selected 0 layer Phantom motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 43200000 42200000 41EE98E0 vel 00000000 00000000 BFE3C749
+state detect beat 2 local 5107 physical 0 phantom 1 volume 1 selected 0 layer Sensor motion Static sensor 1 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42200000 42F00000 42200000 vel 00000000 00000000 00000000
+state overlap beat 2 local 5108 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 42200000 42F00000 421F4C71 vel 00000000 00000000 BFE3C749
+state overlap-b beat 2 local 5110 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 42240000 42F00000 421F4C71 vel 00000000 00000000 BFE3C749
+state held beat 2 local 5109 physical 1 phantom 0 volume 0 selected 1 layer Dynamic motion Kinematic sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42A00000 42F00000 41F40000 vel 00000000 00000000 00000000
 state stay beat 9 local 5101 physical 0 phantom 0 volume 0 selected 0 layer Static motion Static sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42200000 42200000 41F00000 vel 00000000 00000000 00000000
 state fall beat 9 local 5102 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 42A00000 42200000 41D967C1 vel 00000000 00000000 C0FEA0BF
 state slab-solid beat 9 local 5103 physical 0 phantom 0 volume 0 selected 0 layer Static motion Static sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42F00000 42200000 41DE0000 vel 00000000 00000000 00000000
@@ -53,3 +64,8 @@ state detect beat 9 local 5107 physical 0 phantom 1 volume 1 selected 0 layer Se
 state overlap beat 9 local 5108 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 42200000 42F00000 4212B3E4 vel 00000000 00000000 C0FEA0BF
 state overlap-b beat 9 local 5110 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 00000000 events 0 pos 42240000 42F00000 4212B3E4 vel 00000000 00000000 C0FEA0BF
 state held beat 9 local 5109 physical 1 phantom 0 volume 0 selected 1 layer Dynamic motion Kinematic sensor 0 pending 0 awake 0 subscribed 0 wants 0 score 00000000 events 0 pos 42A00000 42F00000 41F40000 vel 00000000 00000000 00000000
+leaving 1
+leaving_z 42170A3D
+state leave-detect beat 1 local 5107 physical 0 phantom 1 volume 1 selected 0 layer Sensor motion Static sensor 1 pending 0 awake 0 subscribed 0 wants 0 score 40000000 events 0 pos 42200000 42F00000 42200000 vel 00000000 00000000 00000000
+state leave-overlap beat 1 local 5108 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 3F800000 events 0 pos 42200000 42F00000 421FCFA1 vel 00000000 00000000 BF63FC4E
+state leave-overlap-b beat 1 local 5110 physical 1 phantom 0 volume 0 selected 0 layer Dynamic motion Dynamic sensor 0 pending 0 awake 1 subscribed 0 wants 0 score 3F800000 events 0 pos 42240000 42F00000 4216D9DE vel 00000000 00000000 BF63FC4E

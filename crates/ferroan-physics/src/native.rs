@@ -3,10 +3,13 @@
 //
 // `FlagWorld` is ported from
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
-//   (ShouldCollide and the layer tables in Initialize)
+//   (ShouldCollide and the layer tables in Initialize,
+//    contact added 1425-1439, the continuing-contact gate 1628-1635,
+//    one Update2 of the collision slices 5150-5174)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
-//   (Simulate and SimulateSubsteps)
+//   (Simulate and SimulateSubsteps, contact gather 3135-3154,
+//    distinct pairs 3295-3309)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // That portion remains available under MPL-2.0 (Copyright (c) 2026 Legion Builds).
 // The C# source is not copied.
@@ -20,27 +23,34 @@
 //! is the region's ten-layer matrix, used by the create-time body step.
 
 use std::error::Error;
+use std::ffi::c_void;
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::panic::AssertUnwindSafe;
+use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 
 use oxijolt_sys::{
-    JPH_Activation_DontActivate, JPH_BodyCreationSettings_Create3,
+    JPH_Activation_DontActivate, JPH_Body, JPH_Body_GetID, JPH_BodyCreationSettings_Create3,
     JPH_BodyCreationSettings_Destroy, JPH_BodyCreationSettings_SetIsSensor,
     JPH_BodyCreationSettings_SetLinearDamping, JPH_BodyInterface, JPH_BodyInterface_ActivateBody,
     JPH_BodyInterface_CreateAndAddBody, JPH_BodyInterface_GetLinearVelocity,
     JPH_BodyInterface_GetPosition, JPH_BodyInterface_IsActive,
     JPH_BodyInterface_RemoveAndDestroyBody, JPH_BoxShape_Create,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
-    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_Init, JPH_JobSystem,
-    JPH_JobSystem_Destroy, JPH_JobSystemThreadPool_Create, JPH_MotionType_Dynamic,
-    JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_ObjectLayerPairFilter_Destroy,
+    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CollideShapeResult,
+    JPH_ContactListener, JPH_ContactListener_Create, JPH_ContactListener_Destroy,
+    JPH_ContactListener_Procs, JPH_ContactListener_SetProcs, JPH_ContactManifold,
+    JPH_ContactSettings, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
+    JPH_JobSystemThreadPool_Create, JPH_MotionType_Dynamic, JPH_MotionType_Kinematic,
+    JPH_MotionType_Static, JPH_ObjectLayerPairFilter_Destroy,
     JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
     JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
     JPH_PhysicsSystem, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
-    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_SetGravity, JPH_PhysicsSystem_Update2,
-    JPH_PhysicsSystem_WereBodiesInContact, JPH_PhysicsSystemSettings, JPH_PhysicsUpdateError_None,
-    JPH_Quat, JPH_Shape, JPH_Shape_Destroy, JPH_TempAllocator, JPH_TempAllocator_Create,
-    JPH_TempAllocator_Destroy, JPH_Vec3, JobSystemThreadPoolConfig,
+    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_SetContactListener,
+    JPH_PhysicsSystem_SetGravity, JPH_PhysicsSystem_Update2, JPH_PhysicsSystemSettings,
+    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RVec3, JPH_Shape, JPH_Shape_Destroy,
+    JPH_SubShapeIDPair, JPH_SubShapeIDPair_GetBody1ID, JPH_SubShapeIDPair_GetBody2ID,
+    JPH_TempAllocator, JPH_TempAllocator_Create, JPH_TempAllocator_Destroy, JPH_ValidateResult,
+    JPH_ValidateResult_AcceptAllContactsForThisBodyPair, JPH_Vec3, JobSystemThreadPoolConfig,
 };
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
@@ -294,27 +304,154 @@ pub(crate) struct BodyPose {
     pub active: bool,
 }
 
+/// One contact report from the step that just returned.
+///
+/// `Begin` is a contact Jolt added during the update. `Persist` is a contact
+/// that was already touching. `End` is a contact that separated. Scoring skips
+/// `End` and skips `Persist` unless a body wants events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReportedContact {
+    /// Newly added. Counted without a subscription.
+    Begin { a: u32, b: u32 },
+    /// Still touching. Counted only when a body wants events.
+    Persist { a: u32, b: u32 },
+    /// Separated. Not a score.
+    End { a: u32, b: u32 },
+}
+
+/// `JoltScene._contactBufMax` before region init. Same cap as `physics.contacts`.
+const CONTACT_CAP: usize = 2048;
+
+const PHASE_BEGIN: u8 = 0;
+const PHASE_PERSIST: u8 = 1;
+const PHASE_END: u8 = 2;
+
+struct StoredContact {
+    a: u32,
+    b: u32,
+    phase: u8,
+}
+
+struct ContactInner {
+    reports: Vec<StoredContact>,
+    dropped: u32,
+    wants: std::collections::BTreeMap<u32, bool>,
+}
+
+/// Reports collected while `Update2` runs. Job workers push. The physics thread drains.
+struct ContactLog {
+    inner: Mutex<ContactInner>,
+}
+
+impl ContactLog {
+    fn new() -> Self {
+        let mut reports = Vec::new();
+        reports.reserve_exact(CONTACT_CAP);
+        Self {
+            inner: Mutex::new(ContactInner {
+                reports,
+                dropped: 0,
+                wants: std::collections::BTreeMap::new(),
+            }),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, ContactInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn watch(&self, id: u32, wants: bool) {
+        self.lock().wants.insert(id, wants);
+    }
+
+    fn forget(&self, id: u32) {
+        self.lock().wants.remove(&id);
+    }
+
+    fn push(&self, a: u32, b: u32, phase: u8) {
+        let mut guard = self.lock();
+        if phase == PHASE_PERSIST {
+            let left = guard.wants.get(&a).copied().unwrap_or(false);
+            let right = guard.wants.get(&b).copied().unwrap_or(false);
+            if !left && !right {
+                return;
+            }
+        }
+        if guard.reports.len() >= CONTACT_CAP {
+            guard.dropped = guard.dropped.saturating_add(1);
+            return;
+        }
+        guard.reports.push(StoredContact { a, b, phase });
+    }
+
+    fn drain(&self) -> Vec<ReportedContact> {
+        let (reports, dropped) = {
+            let mut guard = self.lock();
+            let reports = std::mem::take(&mut guard.reports);
+            let dropped = guard.dropped;
+            guard.dropped = 0;
+            guard.reports.reserve_exact(CONTACT_CAP);
+            (reports, dropped)
+        };
+        if dropped > 0 {
+            let observed = (CONTACT_CAP as u64).saturating_add(u64::from(dropped));
+            ferroan_diag::drop_bound(
+                ferroan_diag::PHYSICS_CONTACTS,
+                ferroan_diag::Kind::Hard,
+                CONTACT_CAP as u64,
+                observed,
+                "physics.contacts",
+            );
+        }
+        reports
+            .into_iter()
+            .map(|report| match report.phase {
+                PHASE_PERSIST => ReportedContact::Persist {
+                    a: report.a,
+                    b: report.b,
+                },
+                PHASE_END => ReportedContact::End {
+                    a: report.a,
+                    b: report.b,
+                },
+                _ => ReportedContact::Begin {
+                    a: report.a,
+                    b: report.b,
+                },
+            })
+            .collect()
+    }
+}
+
 /// The region's physics system for the create-time body step.
 ///
 /// Ported from `JoltPhysicsBackend` `ShouldCollide` and the layer tables in
-/// `Initialize`, and from `JoltScene.Simulate` / `SimulateSubsteps`, at
-/// Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. The C# source is
-/// not copied. This type owns the system, the job pool and the scratch
-/// allocator. The caller is the physics thread.
+/// `Initialize`, the contact callbacks, and from `JoltScene.Simulate` /
+/// `SimulateSubsteps`, at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
+/// The C# source is not copied. This type owns the system, the job pool, the
+/// scratch allocator and the contact listener. The caller is the physics thread.
 pub(crate) struct FlagWorld {
     system: *mut JPH_PhysicsSystem,
     bodies: *mut JPH_BodyInterface,
     temp: *mut JPH_TempAllocator,
     jobs: *mut JPH_JobSystem,
+    listener: *mut JPH_ContactListener,
+    /// Heap address passed to the listener. Moving this value does not move it.
+    contacts: Box<ContactLog>,
 }
 
 // SAFETY:
-// Ownership: the four pointers belong to this value. Moving the value moves
-// that ownership. Nothing else holds them.
-// Lifetime: they stay valid until `Drop`.
+// Ownership: the five pointers belong to this value. The contact log is a
+// `Box` whose heap address the listener holds. Moving the value moves that
+// ownership and does not move the log. Nothing else holds the pointers.
+// Lifetime: they stay valid until `Drop`, which clears the listener before
+// destroying the system.
 // Threading: the value is created on the physics thread and used only there
-// after the engine has moved onto that thread. It is not shared. `Send` lets
-// the still-unopened owner move with the engine. It is not `Sync`.
+// after the engine has moved onto that thread. Job workers touch the log
+// only during `step`, through the listener. The value is not shared.
+// `Send` lets the still-unopened owner move with the engine. It is not `Sync`.
 // Bounds: no index is taken here.
 unsafe impl Send for FlagWorld {}
 
@@ -340,7 +477,9 @@ impl FlagWorld {
         // Bounds: ten object layers and three broad-phase layers. Every map
         // and enable uses a layer in `0..10` and a broad-phase layer in `0..3`.
         // `max_bodies` is non-zero. Pair and contact caps are clamped. The job
-        // pool asks for two threads, not a forced single thread.
+        // pool asks for two threads, not a forced single thread. The listener
+        // user data is the heap address of the contact log, which holds at
+        // most `CONTACT_CAP` reports.
         unsafe { open_world(max_bodies, gravity_z) }
     }
 
@@ -373,6 +512,16 @@ impl FlagWorld {
         unsafe {
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, id);
         }
+        self.contacts.forget(id);
+    }
+
+    /// Records whether this body wants contact events. A continuing contact
+    /// is kept only when one side does.
+    pub(crate) fn watch_contact(&mut self, id: u32, wants: bool) {
+        if id == INVALID_BODY {
+            return;
+        }
+        self.contacts.watch(id, wants);
     }
 
     /// Wakes one dynamic body. An invalid id does nothing.
@@ -401,17 +550,27 @@ impl FlagWorld {
         } else {
             1
         };
+        // Reports left from a removal are discarded before this update.
+        let _ = self.contacts.drain();
         // SAFETY:
         // Ownership: the system, scratch allocator and job pool belong to this
         // value. The step does not take them.
-        // Lifetime: all three live until `Drop`.
+        // Lifetime: all three live until `Drop`. The contact log outlives this
+        // call. Workers push into it only while `Update2` runs.
         // Threading: the caller is the physics thread. The job pool's workers
-        // run only inside this call.
-        // Bounds: `slices` is at least 1. `dt` is finite and positive.
+        // run only inside this call, and this thread does not hold the log lock.
+        // Bounds: `slices` is at least 1. `dt` is finite and positive. The log
+        // keeps at most `CONTACT_CAP` reports.
         unsafe {
             JPH_PhysicsSystem_Update2(self.system, dt, slices, self.temp, self.jobs)
                 == JPH_PhysicsUpdateError_None
         }
+    }
+
+    /// Contact reports from the update that just returned, in arrival order.
+    /// A report past [`CONTACT_CAP`] was already dropped.
+    pub(crate) fn drain_contacts(&mut self) -> Vec<ReportedContact> {
+        self.contacts.drain()
     }
 
     /// Position, linear velocity and the active flag. An invalid id is still.
@@ -449,36 +608,155 @@ impl FlagWorld {
             }
         }
     }
-
-    /// True when the last step left these two bodies in contact.
-    pub(crate) fn in_contact(&self, left: u32, right: u32) -> bool {
-        if left == INVALID_BODY || right == INVALID_BODY {
-            return false;
-        }
-        // SAFETY:
-        // Ownership: the query does not take either body.
-        // Lifetime: `system` lives until `Drop`.
-        // Threading: the caller is the physics thread.
-        // Bounds: both ids were issued by this system.
-        unsafe { JPH_PhysicsSystem_WereBodiesInContact(self.system, left, right) }
-    }
 }
 
 impl Drop for FlagWorld {
     fn drop(&mut self) {
         let _guard = system_lock();
         // SAFETY:
-        // Ownership: the three pointers were created in `open` and this is
-        // the one destroy. The system destroys its bodies and the layer tables.
-        // The body interface is not destroyed on its own.
-        // Lifetime: the pointers are not used after these calls.
-        // Threading: `system_lock` is held.
+        // Ownership: the pointers were created in `open` and this is the one
+        // destroy. The listener is cleared before the system, so a destroy
+        // does not call back into the log. The system destroys its bodies
+        // and the layer tables. The body interface is not destroyed on its own.
+        // Lifetime: the pointers are not used after these calls. The log is
+        // dropped after them.
+        // Threading: `system_lock` is held. Workers are idle.
         // Bounds: each call takes one pointer.
         unsafe {
+            JPH_PhysicsSystem_SetContactListener(self.system, std::ptr::null_mut());
+            JPH_ContactListener_Destroy(self.listener);
             JPH_PhysicsSystem_Destroy(self.system);
             JPH_JobSystem_Destroy(self.jobs);
             JPH_TempAllocator_Destroy(self.temp);
         }
+    }
+}
+
+/// joltc contact procs. One process-wide table. Each listener carries its own log.
+static CONTACT_PROCS: JPH_ContactListener_Procs = JPH_ContactListener_Procs {
+    OnContactValidate: Some(on_contact_validate),
+    OnContactAdded: Some(on_contact_added),
+    OnContactPersisted: Some(on_contact_persisted),
+    OnContactRemoved: Some(on_contact_removed),
+};
+
+static CONTACT_PROCS_ONCE: Once = Once::new();
+
+fn install_contact_procs() {
+    CONTACT_PROCS_ONCE.call_once(|| {
+        // SAFETY:
+        // Ownership: `CONTACT_PROCS` is a static of function pointers. joltc copies it.
+        // Lifetime: the static outlives every listener.
+        // Threading: `Once` runs this on one thread before any listener is created.
+        // Bounds: four procedure slots, all filled.
+        unsafe { JPH_ContactListener_SetProcs(&CONTACT_PROCS) }
+    });
+}
+
+/// Accept every contact. The default does not change which pairs the solver keeps.
+///
+/// # Safety
+/// Joltc calls this with the listener's user data. The arguments are not read.
+unsafe extern "C" fn on_contact_validate(
+    _user: *mut c_void,
+    _body1: *const JPH_Body,
+    _body2: *const JPH_Body,
+    _base_offset: *const JPH_RVec3,
+    _collision_result: *const JPH_CollideShapeResult,
+) -> JPH_ValidateResult {
+    JPH_ValidateResult_AcceptAllContactsForThisBodyPair
+}
+
+/// A contact added during `Update2`.
+///
+/// # Safety
+/// `user` is the heap address of the `ContactLog` stored in the `FlagWorld`
+/// that created this listener. `body1` and `body2` are live for this call.
+unsafe extern "C" fn on_contact_added(
+    user: *mut c_void,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    _manifold: *const JPH_ContactManifold,
+    _settings: *mut JPH_ContactSettings,
+) {
+    // SAFETY: joltc passes this listener's user data and the two live bodies.
+    unsafe { push_contact(user, body1, body2, PHASE_BEGIN) }
+}
+
+/// A contact that was already touching.
+///
+/// # Safety
+/// As for [`on_contact_added`].
+unsafe extern "C" fn on_contact_persisted(
+    user: *mut c_void,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    _manifold: *const JPH_ContactManifold,
+    _settings: *mut JPH_ContactSettings,
+) {
+    // SAFETY: joltc passes this listener's user data and the two live bodies.
+    unsafe { push_contact(user, body1, body2, PHASE_PERSIST) }
+}
+
+/// A contact that separated, or a body that was removed.
+///
+/// # Safety
+/// `user` is a live `ContactLog` as for [`on_contact_added`]. `pair` is joltc's
+/// pair, live for this call.
+unsafe extern "C" fn on_contact_removed(user: *mut c_void, pair: *const JPH_SubShapeIDPair) {
+    if user.is_null() || pair.is_null() {
+        return;
+    }
+    // SAFETY:
+    // Ownership: the getters do not take the pair.
+    // Lifetime: `pair` is live for this callback.
+    // Threading: a job worker may be the caller. The log mutex is the only shared state.
+    // Bounds: the ids are body ids, not indexes into the report buffer.
+    let (a, b) = unsafe {
+        (
+            JPH_SubShapeIDPair_GetBody1ID(pair),
+            JPH_SubShapeIDPair_GetBody2ID(pair),
+        )
+    };
+    // SAFETY: `user` is the listener's live contact log, as for the added callback.
+    unsafe { note_contact(user, a, b, PHASE_END) }
+}
+
+/// # Safety
+/// `user` is a live `ContactLog`. `body1` and `body2` are non-null and live for this call.
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn push_contact(
+    user: *mut c_void,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    phase: u8,
+) {
+    if user.is_null() || body1.is_null() || body2.is_null() {
+        return;
+    }
+    // SAFETY:
+    // Ownership: `GetID` does not take the body.
+    // Lifetime: both bodies are live for this callback.
+    // Threading: a job worker may be the caller.
+    // Bounds: the ids are body ids, not indexes.
+    let (a, b) = unsafe { (JPH_Body_GetID(body1), JPH_Body_GetID(body2)) };
+    // SAFETY: `user` is the listener's live contact log. The ids were just read.
+    unsafe { note_contact(user, a, b, phase) }
+}
+
+/// # Safety
+/// `user` is the heap address of a live `ContactLog`.
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn note_contact(user: *mut c_void, a: u32, b: u32, phase: u8) {
+    // SAFETY:
+    // Ownership: the log is owned by `FlagWorld` and is not moved.
+    // Lifetime: the listener is cleared before the log is dropped.
+    // Threading: workers call this only during `Update2`. The physics thread
+    // does not hold the log mutex across that call.
+    // Bounds: `push` stops at `CONTACT_CAP`.
+    let log = unsafe { &*user.cast::<ContactLog>() };
+    if std::panic::catch_unwind(AssertUnwindSafe(|| log.push(a, b, phase))).is_err() {
+        std::process::abort();
     }
 }
 
@@ -618,11 +896,26 @@ unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, Nativ
         JPH_JobSystem_Destroy(jobs);
         return Err(NativeError::System);
     }
+    let contacts = Box::new(ContactLog::new());
+    let user = (&*contacts as *const ContactLog)
+        .cast_mut()
+        .cast::<c_void>();
+    install_contact_procs();
+    let listener = JPH_ContactListener_Create(user);
+    if listener.is_null() {
+        JPH_TempAllocator_Destroy(temp);
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    JPH_PhysicsSystem_SetContactListener(system, listener);
     Ok(FlagWorld {
         system,
         bodies,
         temp,
         jobs,
+        listener,
+        contacts,
     })
 }
 
@@ -707,5 +1000,43 @@ mod tests {
         physics
             .create_and_drop_system()
             .expect("create on the physics thread");
+    }
+
+    #[test]
+    fn contact_log_keeps_a_new_contact_and_drops_past_the_cap() {
+        let log = ContactLog::new();
+        log.watch(1, false);
+        log.watch(2, false);
+        log.push(1, 2, PHASE_BEGIN);
+        log.push(1, 2, PHASE_PERSIST);
+        log.push(1, 2, PHASE_END);
+        let reports = log.drain();
+        assert_eq!(
+            reports,
+            vec![
+                ReportedContact::Begin { a: 1, b: 2 },
+                ReportedContact::End { a: 1, b: 2 },
+            ]
+        );
+        log.watch(1, true);
+        log.push(1, 2, PHASE_PERSIST);
+        assert_eq!(log.drain(), vec![ReportedContact::Persist { a: 1, b: 2 }]);
+        let before = contact_drops();
+        for n in 0..CONTACT_CAP {
+            let id = u32::try_from(n).unwrap_or(0);
+            log.push(1, id, PHASE_BEGIN);
+        }
+        log.push(1, 7, PHASE_BEGIN);
+        let kept = log.drain();
+        assert_eq!(kept.len(), CONTACT_CAP);
+        assert!(contact_drops() >= before.saturating_add(1));
+    }
+
+    fn contact_drops() -> u64 {
+        let needle = "ferroan_limit_hits_total{limit=\"physics.contacts\",action=\"drop\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(needle)?.parse().ok())
+            .unwrap_or(0)
     }
 }

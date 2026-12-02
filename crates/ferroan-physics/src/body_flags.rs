@@ -15,6 +15,9 @@
 //    contact gather across substeps 3135-3154,
 //    distinct pairs before the subscription filter 3295-3309)
 //   and
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
+//   (contact added 1425-1439, continuing-contact gate 1628-1635)
+//   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs
 //   (CountContact 113-120)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
@@ -32,13 +35,15 @@
 //! volume detector touches terrain only. The subscriber event set is
 //! P3.18a and is not required for the sensor score.
 //!
-//! The step reads pose, activation and raw contact from the Jolt system.
-//! It does not integrate the overlap itself. A heartbeat whose step count
-//! is zero drains pending activation and does not move a body. A count of
-//! N calls the backend N times, each for one fixed step. The sensor score
-//! is the number of distinct sensor pairs gathered after those steps.
-//! Pairs are not walked when the scene has no sensor. The live set stops
-//! at `physics.max-bodies`.
+//! The step reads pose and activation from the Jolt system and scores the
+//! contact reports delivered during the update. It does not ask who is still
+//! overlapping after the update returns. A newly added contact counts without
+//! a subscription. A continuing contact counts only when a body wants events.
+//! An ended contact does not count. The same pair in a later step of this
+//! heartbeat is one score. A heartbeat whose step count is zero drains pending
+//! activation and does not move a body. A count of N calls the backend N times,
+//! each for one fixed step. Reports past `physics.contacts` are dropped. The
+//! live set stops at `physics.max-bodies`.
 
 /// What the body collides with. `JoltPrim.BodyLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,6 +334,9 @@ impl StepOwner {
         if id == crate::native::INVALID_BODY {
             return Err(InsertError::Backend);
         }
+        if let Some(world) = self.world.as_mut() {
+            world.watch_contact(id, false);
+        }
         let body = Live {
             created,
             id,
@@ -372,14 +380,16 @@ impl StepOwner {
             return;
         }
         let slices = i32::try_from(self.collision_steps).unwrap_or(i32::MAX);
-        let watch = self.sensor_detection && self.bodies.iter().any(|body| body.created.sensor);
         let mut pairs = std::collections::BTreeSet::new();
         for _ in 0..steps {
-            if let Some(world) = self.world.as_mut() {
+            let reports = if let Some(world) = self.world.as_mut() {
                 let _ = world.step(step_seconds, slices);
-            }
-            if watch {
-                pairs.extend(self.sensor_pairs());
+                world.drain_contacts()
+            } else {
+                Vec::new()
+            };
+            if self.sensor_detection {
+                self.collect_reports(&reports, &mut pairs);
             }
         }
         self.read_poses();
@@ -455,31 +465,47 @@ impl StepOwner {
         }
     }
 
-    /// Pairs that touch a sensor on the step that just finished.
+    /// Distinct pairs named by this step's reports.
     ///
-    /// The walk starts at each sensor. A scene with no sensor does not call
-    /// this. The same pair in a later step of this heartbeat is one score.
-    fn sensor_pairs(&self) -> std::collections::BTreeSet<(usize, usize)> {
-        let mut pairs = std::collections::BTreeSet::new();
-        let Some(world) = self.world.as_ref() else {
-            return pairs;
-        };
-        let count = self.bodies.len();
-        for i in 0..count {
-            if !self.bodies[i].created.sensor {
+    /// An ended report is skipped. A continuing report is skipped unless one
+    /// body wants events. A pair already counted in an earlier step of this
+    /// heartbeat stays one score.
+    fn collect_reports(
+        &self,
+        reports: &[crate::native::ReportedContact],
+        pairs: &mut std::collections::BTreeSet<(usize, usize)>,
+    ) {
+        for report in reports {
+            let (a, b, persist) = match *report {
+                crate::native::ReportedContact::End { .. } => continue,
+                crate::native::ReportedContact::Persist { a, b } => (a, b, true),
+                crate::native::ReportedContact::Begin { a, b } => (a, b, false),
+            };
+            if persist && !self.wants_events(a) && !self.wants_events(b) {
                 continue;
             }
-            for j in 0..count {
-                if j == i {
-                    continue;
-                }
-                if world.in_contact(self.bodies[i].id, self.bodies[j].id) {
-                    let pair = if i < j { (i, j) } else { (j, i) };
-                    pairs.insert(pair);
-                }
+            let Some(i) = self.index_of(a) else {
+                continue;
+            };
+            let Some(j) = self.index_of(b) else {
+                continue;
+            };
+            if i == j {
+                continue;
             }
+            let pair = if i < j { (i, j) } else { (j, i) };
+            pairs.insert(pair);
         }
-        pairs
+    }
+
+    fn wants_events(&self, id: u32) -> bool {
+        self.bodies
+            .iter()
+            .any(|body| body.id == id && body.subscribed)
+    }
+
+    fn index_of(&self, id: u32) -> Option<usize> {
+        self.bodies.iter().position(|body| body.id == id)
     }
 
     /// Each body scores the distinct sensor pairs that named it.
@@ -615,6 +641,25 @@ mod tests {
         assert_eq!(detect1.score, 2.0);
         assert_eq!(overlap1.score, 1.0);
         assert_eq!(overlap_b1.score, 1.0);
+        let detect2 = state(&text, "detect", 2);
+        let overlap2 = state(&text, "overlap", 2);
+        let overlap_b2 = state(&text, "overlap-b", 2);
+        assert_eq!(detect2.score, 0.0);
+        assert_eq!(overlap2.score, 0.0);
+        assert_eq!(overlap_b2.score, 0.0);
+        assert_eq!(detect2.events, 0);
+        assert_eq!(overlap2.events, 0);
+        assert_eq!(overlap_b2.events, 0);
+        let leave_detect = state(&text, "leave-detect", 1);
+        let leave_overlap = state(&text, "leave-overlap", 1);
+        let leave_box = state(&text, "leave-overlap-b", 1);
+        assert_eq!(leave_detect.score, 2.0);
+        assert_eq!(leave_overlap.score, 1.0);
+        assert_eq!(leave_box.score, 1.0);
+        assert_eq!(leave_detect.events, 0);
+        assert_eq!(leave_overlap.events, 0);
+        assert_eq!(leave_box.events, 0);
+        assert!(text.contains("source_persist JoltPhysicsBackend.cs 1628-1635\n"));
         assert!(!detect1.subscribed && !overlap1.subscribed && !overlap_b1.subscribed);
         assert!(!detect1.wants && !overlap1.wants);
         assert_eq!(detect1.events, 0);
@@ -671,7 +716,17 @@ mod tests {
         assert!(!beat1[9].awake);
         assert_eq!(beat1[9].position[2].to_bits(), 30.5f32.to_bits());
 
-        for _ in 0..8 {
+        owner.heartbeat();
+        let beat2 = owner.views();
+        assert_eq!(beat2[6].score, 0.0);
+        assert_eq!(beat2[7].score, 0.0);
+        assert_eq!(beat2[8].score, 0.0);
+        let recorded_b2 = state(&text, "overlap-b", 2);
+        assert_eq!(beat2[8].position[0].to_bits(), recorded_b2.pos[0].to_bits());
+        assert_eq!(beat2[8].position[1].to_bits(), recorded_b2.pos[1].to_bits());
+        assert_eq!(beat2[8].position[2].to_bits(), recorded_b2.pos[2].to_bits());
+
+        for _ in 0..7 {
             owner.heartbeat();
         }
         let beat9 = owner.views();
@@ -712,6 +767,21 @@ mod tests {
         assert!(stopped[5].position[2] > phantom_bottom);
         assert_eq!(stopped[5].events, 0);
         assert!(!stopped[5].subscribed);
+
+        let mut leaving = scene(gravity, damping, heartbeat, steps);
+        place_flags_with(&mut leaving, hex1(value(&text, "leaving_z ")));
+        leaving.heartbeat();
+        let left = leaving.views();
+        assert_eq!(left[6].score, 2.0);
+        assert_eq!(left[7].score, 1.0);
+        assert_eq!(left[8].score, 1.0);
+        assert_eq!(left[6].events, 0);
+        assert_eq!(left[8].events, 0);
+        let recorded_leave = state(&text, "leave-overlap-b", 1);
+        assert_eq!(
+            left[8].position[2].to_bits(),
+            recorded_leave.pos[2].to_bits()
+        );
     }
 
     fn scene(gravity: [f32; 3], damping: f32, heartbeat: f32, steps: u32) -> StepOwner {
@@ -750,6 +820,10 @@ mod tests {
     }
 
     fn place_flags(owner: &mut StepOwner) {
+        place_flags_with(owner, 40.0);
+    }
+
+    fn place_flags_with(owner: &mut StepOwner, overlap_b_z: f32) {
         let box_half = [0.5, 0.5, 0.5];
         let slab = [1.5, 1.5, 0.25];
         owner
@@ -865,7 +939,7 @@ mod tests {
                     selected: false,
                     kinematic: false,
                 },
-                position: [41.0, 120.0, 40.0],
+                position: [41.0, 120.0, overlap_b_z],
                 half: [0.25, 0.25, 0.25],
             })
             .expect("placed");
