@@ -83,6 +83,11 @@
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
 //!
+//! `terrain-member generate` and `verify` rebuild the terrain-member oracle
+//! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
+//! buffer and records the channel edge. It does not write that buffer and
+//! does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -239,6 +244,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
        cargo xtask load-oar-options generate|verify
+       cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore cross
@@ -428,6 +434,12 @@ fn main() -> ExitCode {
         ["regionstore", "verify"] => regionstore::verify(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["terrain-member", "generate"] => {
+            access_oracle::run("terrain-member", "TerrainMemberOracle", true)
+        }
+        ["terrain-member", "verify"] => {
+            access_oracle::run("terrain-member", "TerrainMemberOracle", false)
+        }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "cross"] => regionstore::cross(),
