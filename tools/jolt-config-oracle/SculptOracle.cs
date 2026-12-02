@@ -49,7 +49,7 @@ static class SculptOracle
         text.Append("cubic false\n");
         text.Append("pattern x*17+y*3 y*13+40 x*5+y*7+9\n");
         text.Append("byte_order little-endian\n");
-        text.Append("cases 8\n");
+        text.Append("cases 11\n");
         var size = new Vector3(2f, 3f, 4f);
         AppendMesh(text, "small-plane", 8, 8, SculptMesh.SculptType.plane, false, false, size);
         AppendMesh(text, "small-invert", 8, 8, SculptMesh.SculptType.plane, false, true, size);
@@ -60,6 +60,13 @@ static class SculptOracle
         // 257 is not an integer multiple of the 64-pixel draw. Nearest must
         // follow Skia's pixel-centre floor, not the integer-scale shortcut.
         AppendMesh(text, "fraction-plane", 257, 257, SculptMesh.SculptType.plane, false, false, size);
+        // 326×148 draws to 81×37. Column 40 is source 163 when Skia stores
+        // the forward scale. Dividing by the destination first is an exact
+        // 163 and steps left. The transpose fails on the vertical axis.
+        // 934×48 draws to 233×12. Column 116 is source 467.
+        AppendMesh(text, "scale-wide", 326, 148, SculptMesh.SculptType.plane, false, false, size);
+        AppendMesh(text, "scale-tall", 148, 326, SculptMesh.SculptType.plane, false, false, size);
+        AppendMesh(text, "scale-strip", 934, 48, SculptMesh.SculptType.plane, false, false, size);
         AppendMissing(text, size);
         return text.ToString();
     }

@@ -259,7 +259,13 @@ fn nearest_index(dst: u32, src_len: u32, dst_len: u32) -> Option<u32> {
     }
     // Widths stay inside the pixel cap (at most 512*512), under 2^24, so the
     // `u32` to `f32` cast is exact. `f32::from` does not accept `u32`.
-    let mapped = (dst as f32 + 0.5) * (src_len as f32) / (dst_len as f32);
+    // Skia stores the forward scale `dst / src` and samples
+    // `(dst + 0.5) / forward` (`SculptMap.cs` 72–76). Dividing by the
+    // destination first is a different rounding: 326→81 column 40 is an
+    // exact 163 and would step left, while the forward scale stays just
+    // above 163.
+    let forward = (dst_len as f32) / (src_len as f32);
+    let mapped = (dst as f32 + 0.5) * (1.0 / forward);
     if !mapped.is_finite() {
         return None;
     }
@@ -373,7 +379,8 @@ fn build_mesh(
 #[cfg(test)]
 mod tests {
     use super::{
-        SCULPT_LOD, SculptImage, SculptKind, missing_sculpt_box, sculpt_from_type_byte, sculpt_mesh,
+        SCULPT_LOD, SculptImage, SculptKind, missing_sculpt_box, nearest_index,
+        sculpt_from_type_byte, sculpt_mesh,
     };
 
     fn image(width: u32, height: u32) -> SculptImage {
@@ -386,6 +393,17 @@ mod tests {
             }
         }
         SculptImage { width, height, rgb }
+    }
+
+    #[test]
+    fn nearest_scale_follows_the_forward_ratio() {
+        // Pin9 draws 326×148 into 81×37 and 934×48 into 233×12 at LOD 32.
+        // Column 40 of 326→81 is source 163. Column 116 of 934→233 is 467.
+        // The first destination pixel is source 2, not 0: its centre is half a
+        // pixel into a scale of 81/326.
+        assert_eq!(nearest_index(40, 326, 81), Some(163));
+        assert_eq!(nearest_index(116, 934, 233), Some(467));
+        assert_eq!(nearest_index(0, 326, 81), Some(2));
     }
 
     #[test]
@@ -498,7 +516,7 @@ mod tests {
             assert_eq!(mesh.faces[0], want_face, "{name}");
             assert_eq!(digest_mesh(&mesh), digest, "{name}");
         }
-        assert_eq!(seen, 8);
+        assert_eq!(seen, 11);
     }
 
     fn type_byte(kind: SculptKind, mirror: bool, invert: bool) -> u8 {
