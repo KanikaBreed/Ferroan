@@ -450,7 +450,6 @@ pub struct ViewerFeed {
     needs_full: Mutex<NeedsFull>,
 }
 
-
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
 /// so the first cache-on pass still sends full updates and then clears it.
 #[derive(Clone, Copy)]
@@ -951,10 +950,7 @@ impl ViewerFeed {
     /// Select a separate animation update only when this viewer supports it
     /// and the queued part still has an animation collection. The queue lock
     /// is dropped before the part is read.
-    pub fn take_update_for_viewer(
-        &self,
-        supports_object_animations: bool,
-    ) -> Option<ViewerUpdate> {
+    pub fn take_update_for_viewer(&self, supports_object_animations: bool) -> Option<ViewerUpdate> {
         let pass = *self.pass_cull();
         loop {
             let queued = {

@@ -16,10 +16,10 @@ mod object_properties;
 mod observer;
 mod parcel_properties;
 mod prim_arrival;
-#[path = "seated_cross.rs"]
-mod seated_cross;
 mod rez_prim;
 mod rez_ray;
+#[path = "seated_cross.rs"]
+mod seated_cross;
 use observer::{ObservedAvatar, ObserverSession};
 pub use parcel_properties::parcel_properties;
 
