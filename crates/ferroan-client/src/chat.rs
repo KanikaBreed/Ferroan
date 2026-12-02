@@ -33,7 +33,8 @@
 // Source/OpenSim.Framework/ChatTypeEnum.cs at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Chat message bytes follow LLClientView.SendChatMessage at the same Pin8 revision.
 // The seat map and the outbound queue are new Rust. Parcel hide, the god
-// prefix, object chat and instant messages are not ported. Distances are the
+// prefix and instant messages are not ported. An object say on channel 0
+// uses this same seat queue and the 20 m say range. Distances are the
 // ChatModule defaults (whisper 10 m, say 20 m, shout 100 m), not INI keys.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -264,6 +265,48 @@ impl ChatAudience {
             }
         }
     }
+
+    /// Deliver one object say. The packet is already the prim's channel-0
+    /// record. A viewer farther than the say range is left out, as
+    /// `TrySendChatMessage` leaves out a squared distance above the say cap.
+    /// The seat queue is the same `client.chat-queue` an avatar say uses.
+    pub(crate) fn publish_object(
+        &self,
+        packet: &ChatFromSimulator,
+        places: &HashMap<Uuid, [f32; 3]>,
+    ) {
+        let from = [
+            packet.chat_data.position.x,
+            packet.chat_data.position.y,
+            packet.chat_data.position.z,
+        ];
+        for (id, seat) in self.0.iter() {
+            if let Some(&to) = places.get(id)
+                && !(SAY_SQ < distance_squared(from, to))
+            {
+                seat.send(ViewerBound::Chat(packet.clone()));
+            }
+        }
+    }
+}
+
+/// Take one object say from the scene and queue it for viewers in say range.
+///
+/// Channel 0 returns the prim packet and queues that same packet. Any other
+/// channel, and a missing prim, return `Ok(None)` and queue nothing.
+pub(crate) fn deliver_script_say(
+    frame: &ferroan_scene::TerrainFrame,
+    audience: &ChatAudience,
+    places: &HashMap<Uuid, [f32; 3]>,
+    source: Uuid,
+    channel: i32,
+    message: &str,
+) -> Result<Option<ChatFromSimulator>, ferroan_scene::TerrainError> {
+    let packet = frame.object_say(source, channel, message)?;
+    if let Some(packet) = &packet {
+        audience.publish_object(packet, places);
+    }
+    Ok(packet)
 }
 
 fn is_typing(chat_type: u8) -> bool {
@@ -578,5 +621,61 @@ mod tests {
         hub.audience().publish(speaker_id, SAY, 0, "after", &here);
         assert_eq!(chat_of(&take(&mut listener.rx)).len(), 1);
         assert!(alerts_of(&take(&mut speaker.rx)).is_empty());
+    }
+
+    #[test]
+    fn an_object_say_reaches_the_near_viewer_as_the_pin_packet() {
+        use ferroan_protocol::Msg;
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let prim_at = [12.5_f32, 40.0, 23.0];
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = source;
+        root.name = "Prim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        root.offset = [3.0, 0.0, 0.0];
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+        let near_id = Uuid::from_u128(0x3333);
+        let far_id = Uuid::from_u128(0x4444);
+        let near_at = [12.5, 50.0, 23.0];
+        let far_at = [1.0, 2.0, 3.0];
+        let hub = RegionChat::new();
+        let mut near = hub.seat(near_id, "Near".to_owned());
+        let mut far = hub.seat(far_id, "Far".to_owned());
+        let places = HashMap::from([(near_id, near_at), (far_id, far_at)]);
+        let audience = hub.audience();
+        let packet = deliver_script_say(&frame, &audience, &places, source, 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
+        assert_ne!(packet.chat_data.position, Vec3::from_array(near_at));
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(packet.chat_data.source_type, 2);
+        let heard = take(&mut near.rx);
+        let received = chat_of(&heard);
+        assert_eq!(received.len(), 1);
+        assert!(take(&mut far.rx).is_empty());
+        let mut raw = Vec::new();
+        ferroan_protocol::build_packet(received[0], 0, true, false, &[], &mut raw);
+        let expected = include_bytes!("../../../fixtures/object-say/packet.bin");
+        assert_eq!(raw, expected);
+        assert!(!ChatFromSimulator::ZEROCODED);
+        assert!((raw[0] & 0x40) != 0);
+        let skipped =
+            deliver_script_say(&frame, &audience, &places, source, 1, "Script running").unwrap();
+        assert!(skipped.is_none());
+        assert!(take(&mut near.rx).is_empty());
+        assert!(take(&mut far.rx).is_empty());
     }
 }

@@ -287,10 +287,61 @@ foreach (string key in wireOrder)
 string wireDigest = Convert.ToHexString(wireHash.GetHashAndReset()).ToLowerInvariant();
 File.WriteAllText(Path.Combine(output, "wire.txt"), wireField);
 File.WriteAllText(Path.Combine(output, "wire.sha256"), wireDigest + "\n");
+if (!view.Contains("Helpers.MSG_RELIABLE,", StringComparison.Ordinal)
+    || !view.Contains("0xff, 0xff, 0, 139 // ID 139 (low frequency bigendian)", StringComparison.Ordinal)
+    || !view.Contains("sourceID.ToBytes(data, pos); pos += 16;", StringComparison.Ordinal)
+    || !view.Contains("fromPos.ToBytes(data, pos); pos += 12;", StringComparison.Ordinal))
+{
+    Console.Error.WriteLine("SendChatMessage header changed");
+    return 1;
+}
+byte[] packet = ScriptPacket(wires["name"], wires["wire-say"]);
+var packetText = new StringBuilder();
+packetText.Append("pin ").Append(WantPin).Append('\n');
+packetText.Append("metaverse ").Append(WantMeta).Append('\n');
+packetText.Append("header reliable sequence 0 id 139\n");
+packetText.Append("source 1111 owner 2222 position 12.5 40 23\n");
+packetText.Append("name Prim message Script running\n");
+string packetField = packetText.ToString();
+using var packetHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+packetHash.AppendData(Encoding.UTF8.GetBytes(packetField));
+packetHash.AppendData(packet);
+string packetDigest = Convert.ToHexString(packetHash.GetHashAndReset()).ToLowerInvariant();
+File.WriteAllBytes(Path.Combine(output, "packet.bin"), packet);
+File.WriteAllText(Path.Combine(output, "packet.txt"), packetField);
+File.WriteAllText(Path.Combine(output, "packet.sha256"), packetDigest + "\n");
 Console.WriteLine("say " + cuts["say"].Length + " over " + cuts["over"].Length + " split " + cuts["split"].Length + " " + digest);
 Console.WriteLine("wire " + wireDigest);
+Console.WriteLine("packet " + packet.Length + " " + packetDigest);
 Console.WriteLine("ORACLE:0");
 return 0;
+
+static byte[] ScriptPacket(byte[] name, byte[] message)
+{
+    var packet = new List<byte> { 0x40, 0, 0, 0, 0, 0, 0xff, 0xff, 0x00, 139 };
+    packet.Add((byte)name.Length);
+    packet.AddRange(name);
+    packet.AddRange(NetId(0x1111));
+    packet.AddRange(NetId(0x2222));
+    packet.Add(2);
+    packet.Add(1);
+    packet.Add(1);
+    packet.AddRange(BitConverter.GetBytes(12.5f));
+    packet.AddRange(BitConverter.GetBytes(40f));
+    packet.AddRange(BitConverter.GetBytes(23f));
+    packet.Add((byte)(message.Length & 0xff));
+    packet.Add((byte)((message.Length >> 8) & 0xff));
+    packet.AddRange(message);
+    return packet.ToArray();
+}
+
+static byte[] NetId(ulong value)
+{
+    byte[] bytes = new byte[16];
+    for (int i = 0; i < 8; i++)
+        bytes[15 - i] = (byte)(value >> (8 * i));
+    return bytes;
+}
 
 static string Extract(string source, string signature)
 {

@@ -1487,8 +1487,9 @@ impl TerrainFrame {
     /// `Ok(None)`. Any channel other than 0 is `Ok(None)` and is not a viewer
     /// packet. A second call while one is blocked is [`TerrainError::SayInFlight`].
     /// Do not call this from the frame thread: the reply would wait for the
-    /// thread that is blocked in the call. Putting the packet on a viewer's
-    /// circuit is a later row.
+    /// thread that is blocked in the call. Queuing the packet on a viewer is
+    /// the client chat seat (`client.chat-queue` stays 64). This function does
+    /// not open a circuit.
     pub fn object_say(
         &self,
         source: Uuid,
@@ -4579,6 +4580,7 @@ mod tests {
         root.name = "Prim".to_owned();
         root.owner_id = owner;
         root.group_position = prim_at;
+        root.offset = [3.0, 0.0, 0.0];
         let mut child = crate::xml::blank_part();
         child.uuid = child_id;
         child.name = "Child".to_owned();

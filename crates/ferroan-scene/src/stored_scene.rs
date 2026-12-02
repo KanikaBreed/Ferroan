@@ -761,17 +761,30 @@ impl StoredScene {
         })
     }
 
-    /// Name, owner and world position of a live part. A child is the root
-    /// position plus the root rotation of its offset. A removed id is absent.
+    /// Name, owner and world position of a live part. A root is its group
+    /// position, including when that part stores a nonzero offset. A child is
+    /// the group position plus the root rotation of its offset. A removed id
+    /// is absent.
     pub(crate) fn speaker(&self, uuid: Uuid) -> Option<([f32; 3], String, Uuid)> {
         let local_id = *self.by_uuid.get(&uuid)?;
-        let (part, root) = self.parts_of(local_id)?;
-        let turned = rotate_offset(root.rotation, part.offset);
-        let position = [
-            root.group_position[0] + turned[0],
-            root.group_position[1] + turned[1],
-            root.group_position[2] + turned[2],
-        ];
+        if self.hidden(local_id) {
+            return None;
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        let group = &self.groups[entry.group];
+        let root = group.parts.first()?;
+        let part = group.parts.get(entry.part)?;
+        // Pin9 AbsolutePosition returns GroupPosition for a root (`_parentID == 0`).
+        let position = if entry.part == 0 {
+            root.group_position
+        } else {
+            let turned = rotate_offset(root.rotation, part.offset);
+            [
+                root.group_position[0] + turned[0],
+                root.group_position[1] + turned[1],
+                root.group_position[2] + turned[2],
+            ]
+        };
         Some((position, part.name.clone(), part.owner_id))
     }
 
