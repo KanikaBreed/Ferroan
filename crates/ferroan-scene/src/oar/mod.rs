@@ -41,6 +41,7 @@
 //! parsed before a throw that happens after the control file stay on the report.
 
 mod assets;
+mod console;
 mod control;
 mod tar;
 mod xml_text;
@@ -49,6 +50,7 @@ pub use assets::{
     AssetExistence, AssetLoad, AssetMember, AssetOptions, StoredAsset, load_asset_files,
     load_oar_assets,
 };
+pub use console::{LoadOarOptions, LoadOarParse, LoadOarRegion, parse_load_oar};
 
 use std::io::{Cursor, Read};
 
