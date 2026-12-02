@@ -53,9 +53,10 @@ pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::assign_global_slots;
 pub use stats::{
-    FrameTicks, STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs,
-    ScriptWire, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
-    script_stat_blocks, script_stats,
+    FrameTicks, PHYSICS_STEP_MS, RegionClock, STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS,
+    STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire, VIEWER_SLOT_ACTIVE_SCRIPTS,
+    VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS, VIEWER_STAT_IDS,
+    script_sim_stats_packet, script_stat_blocks, script_stats,
 };
 pub use thread::{ScriptThread, THREAD_NAME, ThreadError};
 pub use tokenize::{

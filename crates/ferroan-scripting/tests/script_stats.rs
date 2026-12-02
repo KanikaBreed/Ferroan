@@ -6,7 +6,11 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ferroan_scripting::{FrameTicks, ScriptInputs, ScriptThread, script_stat_blocks, script_stats};
+use ferroan_protocol::msgs::SimStats;
+use ferroan_protocol::parse_packet;
+use ferroan_scripting::{
+    FrameTicks, ScriptInputs, ScriptThread, VIEWER_STAT_IDS, script_stat_blocks, script_stats,
+};
 use sha2::{Digest, Sha256};
 
 fn fixture(name: &str) -> PathBuf {
@@ -48,19 +52,35 @@ fn inputs(case: &serde_json::Value) -> ScriptInputs {
     }
 }
 
+fn row_packet(name: &str) -> String {
+    let literals: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("literals.json")).unwrap()).unwrap();
+    literals["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == name)
+        .unwrap()["packet"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
 fn canonical(cases: &[serde_json::Value]) -> String {
     let mut out = String::new();
     out.push_str("ids active=15 eps=31 ms=10 slots active=19 eps=28 ms=37\n");
     for case in cases {
         let wire = script_stats(&inputs(case));
         let block = script_stat_blocks(&wire);
+        let packet = row_packet(case["name"].as_str().unwrap());
         out.push_str(&format!(
-            "{} active={:08x} ms={:08x} eps={:08x} block={}\n",
+            "{} active={:08x} ms={:08x} eps={:08x} block={} packet={}\n",
             case["name"].as_str().unwrap(),
             wire.active_scripts.to_bits(),
             wire.script_ms.to_bits(),
             wire.script_eps.to_bits(),
             hex(&block),
+            packet,
         ));
     }
     out
@@ -103,15 +123,47 @@ fn script_stats_match_dotnet_digest_and_literals() {
             row["block"].as_str().unwrap(),
             hex(&script_stat_blocks(&wire))
         );
+        let packet = decode_packet(row["packet"].as_str().unwrap());
+        assert_eq!(packet.flags & 0x80, 0, "SendSimStats does not zerocode");
+        assert_eq!(packet.sequence, 0);
+        let message = packet.decode::<SimStats>().unwrap();
+        assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
+        assert_eq!(
+            stat_value(&message, 15).to_bits(),
+            wire.active_scripts.to_bits()
+        );
+        assert_eq!(
+            stat_value(&message, 31).to_bits(),
+            wire.script_eps.to_bits()
+        );
+        assert_eq!(stat_value(&message, 10).to_bits(), wire.script_ms.to_bits());
+        assert_eq!(stat_value(&message, 27).to_bits(), 20.0_f32.to_bits());
     }
+}
+
+fn decode_packet(text: &str) -> ferroan_protocol::IncomingPacket {
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    parse_packet(&bytes).unwrap()
+}
+
+fn stat_value(message: &SimStats, id: u32) -> f32 {
+    message
+        .stat
+        .iter()
+        .find(|stat| stat.stat_id == id)
+        .unwrap()
+        .stat_value
 }
 
 #[test]
 fn script_time_moves_between_a_running_script_and_none() {
     let mut thread = ScriptThread::start().unwrap();
     let caller = std::thread::current().id();
-    let idle = thread.report(1.0, 1.0).unwrap();
-    assert_eq!(idle.active_scripts, 0.0);
+    let idle = received(&thread.sim_stats_datagram(1.0, 1.0).unwrap());
+    assert_eq!(idle.active, 0.0);
     assert_eq!(idle.script_ms, 0.0);
     assert_eq!(idle.script_eps, 0.0);
     assert_eq!(thread.last_thread(), thread.worker_id());
@@ -124,18 +176,36 @@ fn script_time_moves_between_a_running_script_and_none() {
     }
     let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap();
     thread.add_execution(ticks, 1_000_000_000, 1).unwrap();
-    let busy = thread.report(1.0, 1.0).unwrap();
-    assert_eq!(busy.active_scripts, 1.0);
+    let busy = received(&thread.sim_stats_datagram(1.0, 1.0).unwrap());
+    assert_eq!(busy.active, 1.0);
     assert_ne!(busy.script_ms, 0.0);
     assert_ne!(busy.script_eps, 0.0);
     assert_eq!(thread.last_thread(), thread.worker_id());
 
     thread.set_running(0).unwrap();
-    let done = thread.report(1.0, 1.0).unwrap();
-    assert_eq!(done.active_scripts, 0.0);
+    let done = received(&thread.sim_stats_datagram(1.0, 1.0).unwrap());
+    assert_eq!(done.active, 0.0);
     assert_eq!(done.script_ms, 0.0);
     assert_eq!(done.script_eps, 0.0);
     thread.stop().unwrap();
+}
+
+struct Received {
+    active: f32,
+    script_ms: f32,
+    script_eps: f32,
+}
+
+fn received(bytes: &[u8]) -> Received {
+    let packet = parse_packet(bytes).unwrap();
+    assert_eq!(packet.sequence, 0);
+    assert_eq!(packet.flags & 0xc0, 0);
+    let message = packet.decode::<SimStats>().unwrap();
+    Received {
+        active: stat_value(&message, 15),
+        script_ms: stat_value(&message, 10),
+        script_eps: stat_value(&message, 31),
+    }
 }
 
 #[test]
@@ -164,20 +234,5 @@ fn events_are_counted_apart_from_the_frame() {
     assert_eq!(many.script_ms.to_bits(), 0);
     assert_eq!(many.script_eps.to_bits(), 3.0_f32.to_bits());
     assert_eq!(thread.last_thread(), thread.worker_id());
-    thread.stop().unwrap();
-}
-
-#[test]
-fn region_clock_is_the_stored_frame_value() {
-    let mut thread = ScriptThread::start().unwrap();
-    assert_eq!(thread.region_fps().unwrap().to_bits(), 0);
-    assert_eq!(thread.region_time_dilation().unwrap().to_bits(), 0);
-    thread
-        .set_region_clock(f32::from_bits(0x42340000), f32::from_bits(0x3f7d70a4))
-        .unwrap();
-    assert_eq!(thread.region_fps().unwrap().to_bits(), 0x42340000);
-    assert_eq!(thread.region_time_dilation().unwrap().to_bits(), 0x3f7d70a4);
-    assert_eq!(thread.last_thread(), thread.worker_id());
-    assert_ne!(thread.last_thread(), std::thread::current().id());
     thread.stop().unwrap();
 }

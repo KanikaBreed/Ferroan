@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle, ThreadId};
 
-use crate::stats::{ScriptAccount, ScriptWire};
+use crate::stats::{RegionClock, ScriptAccount, ScriptWire, script_sim_stats_packet};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -144,13 +144,14 @@ impl ScriptThread {
         Ok(())
     }
 
-    /// Store the frame's sim FPS and time dilation. This crate does not
-    /// compute either value.
-    pub fn set_region_clock(
-        &mut self,
-        sim_fps: f32,
-        time_dilation: f32,
-    ) -> Result<(), ThreadError> {
+    /// Store the frame's sim FPS and physics dilation. This crate does not
+    /// compute either value. The scene copies them from the region report
+    /// and the dilation window.
+    pub fn set_region_clock(&mut self, clock: RegionClock) -> Result<(), ThreadError> {
+        self.set_region_parts(clock.sim_fps, clock.time_dilation)
+    }
+
+    fn set_region_parts(&mut self, sim_fps: f32, time_dilation: f32) -> Result<(), ThreadError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         self.send(Job::Clock {
             sim_fps,
@@ -194,6 +195,19 @@ impl ScriptThread {
         let (wire, id) = reply_rx.recv().map_err(|_| ThreadError::Stopped)?;
         self.last = id;
         Ok(wire)
+    }
+
+    /// Report, then the `SimStats` datagram a viewer would parse.
+    ///
+    /// The returned bytes are the packet `SendSimStats` queues. The circuit
+    /// has not stamped a sequence.
+    pub fn sim_stats_datagram(
+        &mut self,
+        per_frame_factor: f32,
+        update_time_factor: f32,
+    ) -> Result<Vec<u8>, ThreadError> {
+        let wire = self.report(per_frame_factor, update_time_factor)?;
+        Ok(script_sim_stats_packet(&wire))
     }
 
     /// The name the running thread reported.

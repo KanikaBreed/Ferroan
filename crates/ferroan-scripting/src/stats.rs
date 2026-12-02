@@ -28,6 +28,7 @@
 //   Source/OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs
 //   Source/OpenSim.Region.ScriptEngine.Shared/Api/LSL_Api.cs
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -40,11 +41,13 @@
 //! event count times the update factor with `MidpointRounding.ToEven`.
 //! `ActiveScripts` is the harness count, stored as a float with no rounding.
 //! The three blocks are the id and the float, little-endian, in viewer-slot
-//! order. The rest of the `SimStats` packet is a later row.
+//! order. [`script_sim_stats_packet`] places those three floats in the
+//! `SimStats` datagram `LLClientView.SendSimStats` writes, with
+//! `SimPhysicsStepMs` at 20 and every other viewer stat at 0.
 //!
-//! `llGetRegionFPS` returns the sim FPS the caller stored.
-//! `llGetRegionTimeDilation` returns the time dilation the caller stored.
-//! Neither value is computed here.
+//! `llGetRegionFPS` returns the sim FPS last copied from the region report.
+//! `llGetRegionTimeDilation` returns the physics dilation last copied from
+//! the scene. Neither value is computed here.
 
 /// `StatsID.ScriptMS`.
 pub const STATS_ID_SCRIPT_MS: u32 = 10;
@@ -63,6 +66,21 @@ pub const VIEWER_SLOT_SCRIPT_EPS: u32 = 28;
 
 /// `StatsIndex.ScriptMS`.
 pub const VIEWER_SLOT_SCRIPT_MS: u32 = 37;
+
+/// `StatsIndex.SimPhysicsStepMs`. The reporter writes 20.
+pub const VIEWER_SLOT_PHYSICS_STEP_MS: usize = 22;
+
+/// `SimPhysicsStepMs` in the viewer packet. `SimStatsReporter` assigns 20.
+pub const PHYSICS_STEP_MS: f32 = 20.0;
+
+/// `StatsIndexID` for the 41 viewer stats, in send order.
+///
+/// `LLClientView.SendSimStats` writes this prefix and stops at
+/// `StatsIndex.ViewerArraySize`.
+pub const VIEWER_STAT_IDS: [u32; 41] = [
+    0, 1, 2, 3, 13, 14, 11, 12, 4, 5, 7, 9, 6, 17, 18, 24, 8, 19, 20, 15, 33, 32, 27, 21, 22, 23,
+    25, 26, 31, 38, 34, 35, 36, 37, 39, 40, 30, 10, 16, 28, 29,
+];
 
 /// One frame's script execution, in stopwatch ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,13 +167,63 @@ pub fn stat_block(id: u32, value: f32) -> [u8; 8] {
 
 /// Active scripts, then script events per second, then script milliseconds.
 ///
-/// That is viewer-slot order. It is not the whole 41-stat packet.
+/// That is viewer-slot order. [`script_sim_stats_packet`] is the datagram.
 pub fn script_stat_blocks(wire: &ScriptWire) -> [u8; 24] {
     let mut out = [0_u8; 24];
     out[..8].copy_from_slice(&stat_block(STATS_ID_ACTIVE_SCRIPTS, wire.active_scripts));
     out[8..16].copy_from_slice(&stat_block(STATS_ID_SCRIPT_EPS, wire.script_eps));
     out[16..].copy_from_slice(&stat_block(STATS_ID_SCRIPT_MS, wire.script_ms));
     out
+}
+
+/// The `SimStats` datagram `SendSimStats` queues before the circuit stamps a sequence.
+///
+/// The header sequence is 0. Region words are 0. Forty-one stats follow in
+/// `StatsIndex` order. `SimPhysicsStepMs` is [`PHYSICS_STEP_MS`]. The three
+/// script floats come from `wire`. The extended region block is present and empty.
+pub fn script_sim_stats_packet(wire: &ScriptWire) -> Vec<u8> {
+    let mut values = [0.0_f32; VIEWER_STAT_IDS.len()];
+    values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
+    values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
+    values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
+    values[VIEWER_SLOT_PHYSICS_STEP_MS] = PHYSICS_STEP_MS;
+    let stat = VIEWER_STAT_IDS
+        .iter()
+        .zip(values)
+        .map(
+            |(&stat_id, stat_value)| ferroan_protocol::msgs::sim_stats::Stat {
+                stat_id,
+                stat_value,
+            },
+        )
+        .collect();
+    let message = ferroan_protocol::msgs::SimStats {
+        region: ferroan_protocol::msgs::sim_stats::Region {
+            region_x: 0,
+            region_y: 0,
+            region_flags: 0,
+            object_capacity: 0,
+        },
+        stat,
+        pid_stat: ferroan_protocol::msgs::sim_stats::PidStat { pid: 0 },
+        region_info: Vec::new(),
+        omitted_trailing_blocks: 0,
+    };
+    let mut out = Vec::new();
+    ferroan_protocol::build_packet(&message, 0, false, false, &[], &mut out);
+    out
+}
+
+/// The sim FPS and the physics dilation a frame already measured.
+///
+/// `sim_fps` is `StatsReport.sim_fps`. `time_dilation` is
+/// `DilationWindow::time_dilation`, which is what `llGetRegionTimeDilation` reads.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionClock {
+    /// `LastReportedSimFPS`.
+    pub sim_fps: f32,
+    /// `PhysicsScene.TimeDilation`.
+    pub time_dilation: f32,
 }
 
 /// The harness count, the script time and the event count.

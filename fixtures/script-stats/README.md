@@ -1,6 +1,6 @@
 # Script stats
 
-`tools/script-stats-oracle` runs the Pin9 formulas for `ActiveScripts`, `ScriptMS` and `ScriptEps` on .NET 10.0.14, culture en-US. Each frame's stopwatch ticks become milliseconds with `(ticks * 1000) / frequency`, that `long` becomes `float`, and those floats are added before `perframefactor` scales them. `ScriptEps` is `Math.Round` of the `float` product, ties to even. The block is three little-endian pairs, viewer-slot order: active scripts (id 15), script events per second (id 31), script milliseconds (id 10).
+`tools/script-stats-oracle` runs the pinned `SimStatsReporter` and `LLClientView.SendSimStats` on .NET 10.0.14, culture en-US. Each frame's ticks go through `Scene.GetAndResetScriptExecutionTime`. This runtime's `Stopwatch.Frequency` is 1000000000, and every case uses that frequency. A tick count of 999999 is still under one millisecond. 12500000 ticks is 12 milliseconds. 16777217000000 ticks is 16777217 milliseconds. The reporter scales that sum and rounds the event product. The datagram is the buffer `SendSimStats` queues, sequence still 0. The three-pair block is active scripts (id 15), script events per second (id 31), then script milliseconds (id 10), taken from the reporter's array.
 
 ```sh
 MSBUILDDISABLENODEREUSE=1 dotnet run --project tools/script-stats-oracle -- fixtures/script-stats/cases.json fixtures/script-stats/digest.json fixtures/script-stats/literals.json

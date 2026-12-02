@@ -15,6 +15,7 @@ ferroan-diag = { path = "../ferroan-diag" }
 ferroan-llsd = { path = "../ferroan-llsd" }
 ferroan-physics = { path = "../ferroan-physics" }
 ferroan-protocol = { path = "../ferroan-protocol" }
+ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-types = { path = "../ferroan-types" }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
