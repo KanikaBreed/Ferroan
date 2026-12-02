@@ -337,10 +337,13 @@ struct Engine {
     owner: crate::body_flags::StepOwner,
     /// The drop scenario. Ordinary regions leave this false.
     stock: bool,
-    /// Index of the drop box in the step owner. Set once, on the worker.
+    /// Index of the drop box in the step owner. Cleared when that body is removed.
     stock_index: Option<usize>,
     /// Pose read after the latest backend step. Samples return this value.
+    /// Cleared with the body, so a later occupant of the same index is not the box.
     stock_cache: Option<StockBox>,
+    /// The drop box was placed and then removed. Later heartbeats do not place another.
+    stock_gone: bool,
 }
 
 /// One region's physics thread.
@@ -727,6 +730,7 @@ impl Engine {
             stock,
             stock_index: None,
             stock_cache: None,
+            stock_gone: false,
         }
     }
 
@@ -743,7 +747,7 @@ impl Engine {
     /// Places the 1 m drop box once. A failed insert leaves the scenario off
     /// so a later heartbeat does not retry it.
     fn place_stock_box(&mut self) {
-        if !self.stock || self.stock_index.is_some() {
+        if !self.stock || self.stock_gone || self.stock_index.is_some() {
             return;
         }
         let placed = crate::body_flags::PlacedBody {
@@ -763,19 +767,31 @@ impl Engine {
         }
     }
 
-    /// Copies the drop box pose into the fixed-size cache. A missing index
-    /// leaves the previous cache in place.
+    /// Copies the drop box pose into the fixed-size cache. A missing body
+    /// clears the cache. A later body at the same index is not the drop box.
     fn remember_stock_box(&mut self) {
         let Some(index) = self.stock_index else {
             return;
         };
         let Some(view) = self.owner.view(index) else {
+            self.stock_index = None;
+            self.stock_cache = None;
+            self.stock_gone = true;
             return;
         };
         self.stock_cache = Some(StockBox {
             position_bits: view.position.map(f32::to_bits),
             velocity_bits: view.velocity.map(f32::to_bits),
         });
+    }
+
+    /// The removed body was the drop box. The cache and the index go with it.
+    fn forget_stock_at(&mut self, index: usize) {
+        if self.stock_index == Some(index) {
+            self.stock_index = None;
+            self.stock_cache = None;
+            self.stock_gone = true;
+        }
     }
 
     /// `NoteHeartbeatGap`: the real gap since the previous heartbeat, in
@@ -1090,7 +1106,11 @@ fn dispatch(engine: &mut Engine, job: Job) {
         }
         Job::RemoveBody { reply } => {
             debug_assert!(on_physics_thread());
+            let removed = engine.owner.len();
             let changed = engine.owner.remove_last();
+            if changed {
+                engine.forget_stock_at(removed.saturating_sub(1));
+            }
             let _ = reply.send(Ok(BodyReply { changed }));
         }
         Job::ReadPlaced { reply } => {
@@ -1894,6 +1914,40 @@ mod tests {
             physics.sample().expect("sample").stock_box,
             Some(box_at_rest)
         );
+    }
+
+    /// Removing the drop box clears the cache. An empty table does not keep
+    /// the old pose, and a static body that reuses the index is not that box.
+    #[test]
+    fn removing_the_stock_box_clears_the_cached_pose() {
+        let physics = Physics::for_stock_drop(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(first.stock_box.is_some());
+        assert!(physics.remove_body().expect("remove").changed);
+        let empty = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("empty");
+        assert!(empty.stock_box.is_none());
+        assert!(physics.placed_views().expect("empty views").is_empty());
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [14.0, 31.0, 42.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("insert").changed);
+        let reused = physics
+            .frame_tick(f64::from(1.0f32 / 11.0))
+            .expect("reused");
+        assert!(reused.stock_box.is_none());
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].position[0].to_bits(), 14.0f32.to_bits());
+        assert_eq!(views[0].position[1].to_bits(), 31.0f32.to_bits());
+        assert_eq!(views[0].position[2].to_bits(), 42.0f32.to_bits());
     }
 
     /// Samples before `land-start` are the pose read after the backend step.

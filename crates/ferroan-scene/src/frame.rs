@@ -1095,9 +1095,54 @@ impl TerrainFrame {
     /// so `[Jolt]` keys and the warning for a `[Startup] physics` other than
     /// `Jolt` apply here. `viewer_objects_cache` is the region's already
     /// parsed `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent
-    /// means on.
+    /// means on. Ordinary startup does not place the stock drop box.
     #[allow(clippy::too_many_arguments)]
     pub fn with_object_settings(
+        map: Option<Heightmap>,
+        parcels: Option<crate::parcels::ParcelMap>,
+        groups: Arc<Vec<ObjectGroup>>,
+        limits: Option<PrimScaleLimits>,
+        physics: PhysicsScaleLimits,
+        collidable_prims: bool,
+        viewer_objects_cache: bool,
+        config: Config,
+    ) -> Result<Self, TerrainError> {
+        Self::open_scene(
+            map,
+            parcels,
+            groups,
+            limits,
+            physics,
+            collidable_prims,
+            viewer_objects_cache,
+            FramePhysics {
+                config,
+                stock_heartbeat: None,
+            },
+        )
+    }
+
+    /// The stock drop scenario. The frame's reply carries that box. Ordinary
+    /// [`Self::start`] does not call this.
+    #[cfg(test)]
+    pub(crate) fn start_stock_drop(heartbeat_seconds: f32) -> Result<Self, TerrainError> {
+        Self::open_scene(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            FramePhysics {
+                config: default_jolt_config()?,
+                stock_heartbeat: Some(heartbeat_seconds),
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_scene(
         map: Option<Heightmap>,
         mut parcels: Option<crate::parcels::ParcelMap>,
         groups: Arc<Vec<ObjectGroup>>,
@@ -1105,7 +1150,7 @@ impl TerrainFrame {
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
         viewer_objects_cache: bool,
-        config: Config,
+        frame_physics: FramePhysics,
     ) -> Result<Self, TerrainError> {
         // `ForceUpdateLandInfo` stores the bounding box before the first encode.
         if let Some(parcels) = parcels.as_mut() {
@@ -1177,7 +1222,17 @@ impl TerrainFrame {
         clock_ms(Instant::now());
         let thread = std::thread::Builder::new()
             .name("ferroan-scene".to_owned())
-            .spawn(move || run(map, scene, rx, inbound_rx, frame_wake, ready_tx, config))
+            .spawn(move || {
+                run(
+                    map,
+                    scene,
+                    rx,
+                    inbound_rx,
+                    frame_wake,
+                    ready_tx,
+                    frame_physics,
+                )
+            })
             .map_err(|_| TerrainError::Thread)?;
         ready_rx.recv().map_err(|_| TerrainError::Thread)?;
         Ok(Self {
@@ -3162,6 +3217,12 @@ fn restore_held(
     }
 }
 
+/// The region's ini, plus the stock drop when a test opts into that box.
+struct FramePhysics {
+    config: Config,
+    stock_heartbeat: Option<f32>,
+}
+
 fn run(
     map: Option<Heightmap>,
     mut scene: Scene,
@@ -3169,13 +3230,19 @@ fn run(
     inbound: Receiver<Inbound>,
     wake: Arc<AtomicBool>,
     ready: Sender<()>,
-    config: Config,
+    frame_physics: FramePhysics,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
     // supplies `[Jolt]` and `[Startup] physics`. Drop detaches this thread;
-    // the frame does not join it.
-    let Ok(physics) = Physics::start(&config, FRAME_TIME) else {
+    // the frame does not join it. Ordinary startup leaves `stock_heartbeat`
+    // empty, so the drop box is not placed.
+    let started = if let Some(heartbeat) = frame_physics.stock_heartbeat {
+        Physics::for_stock_drop(heartbeat)
+    } else {
+        Physics::start(&frame_physics.config, FRAME_TIME)
+    };
+    let Ok(physics) = started else {
         return;
     };
     if ready.send(()).is_err() {
@@ -5760,6 +5827,64 @@ mod tests {
             .iter()
             .map(|count| count.as_i64().unwrap())
             .collect()
+    }
+
+    /// Ordinary startup does not place the drop box.
+    #[test]
+    fn an_ordinary_frame_leaves_the_stock_box_absent() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let pose = wait_for_physics_steps(&frame, 1);
+        assert!(pose.stock_box.is_none());
+    }
+
+    /// The frame keeps the stock pose from the heartbeat reply and matches
+    /// the Pin9 sample for that step. Dropping the field fails this test.
+    #[test]
+    fn the_frame_caches_the_recorded_stock_pose() {
+        let heartbeat = f32::from_bits(0x3DBA_2E8C);
+        let frame = TerrainFrame::start_stock_drop(heartbeat).unwrap();
+        let started = std::time::Instant::now();
+        let mut pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        while pose.stock_box.is_none() && started.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        }
+        let body = pose.stock_box.expect("frame dropped the stock box");
+        let index = pose.total_steps - 1;
+        assert!((0..11).contains(&index), "step {index}");
+        let samples = std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/jolt-record/drop/samples.txt"),
+        )
+        .expect("samples");
+        let line = samples
+            .lines()
+            .find(|line| line.starts_with(&format!("i={index} ")))
+            .unwrap_or_else(|| panic!("sample {index}"));
+        let bits = |key: &str| {
+            let prefix = format!("{key}=");
+            let word = line
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix(&prefix))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            u32::from_str_radix(word, 16).expect("hex")
+        };
+        assert_eq!(
+            body.position_bits,
+            [bits("px"), bits("py"), bits("pz")],
+            "sample {index} position"
+        );
+        assert_eq!(
+            body.velocity_bits,
+            [bits("vx"), bits("vy"), bits("vz")],
+            "sample {index} velocity"
+        );
+        assert_eq!(
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix("touching="))
+                .unwrap_or(""),
+            "0"
+        );
     }
 
     fn wait_for_physics_steps(frame: &TerrainFrame, at_least: i64) -> Pose {
