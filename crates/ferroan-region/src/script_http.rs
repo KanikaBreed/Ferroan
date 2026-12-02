@@ -319,7 +319,9 @@ fn parse_ipv6_side(text: &str, allow_v4: bool) -> Option<Vec<u16>> {
 
 fn mapped_v4(bytes: &[u8; 16]) -> Option<u32> {
     if bytes[0..10].iter().all(|byte| *byte == 0) && bytes[10] == 0xff && bytes[11] == 0xff {
-        Some(u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]))
+        Some(u32::from_be_bytes([
+            bytes[12], bytes[13], bytes[14], bytes[15],
+        ]))
     } else {
         None
     }
