@@ -3363,7 +3363,8 @@ impl Scene {
 
     /// `CanEditObject`, then the part update. A missing part is left alone.
     /// Click action does not schedule a full update. Material sends physics
-    /// properties. A child shape edit restarts the root rez clock.
+    /// properties to the editing client. An extra-params edit uses
+    /// `ScheduleFullAnimUpdate`. A child shape edit restarts the root rez clock.
     fn apply_appearances(&self, agent: Uuid, edits: &[crate::AppearanceEdit]) {
         for edit in edits {
             let local_id = match edit {
@@ -3378,23 +3379,42 @@ impl Scene {
             }
             let effect = self.objects.apply_appearance(local_id, edit);
             if effect.full {
-                self.offer_edit(&[crate::object_change::Offer::Full(local_id)]);
+                self.offer_appearance(local_id, effect.anim);
             }
             if effect.physics {
-                self.offer_physics(local_id);
+                self.offer_physics(agent, local_id);
             }
         }
     }
 
-    fn offer_physics(&self, local_id: u32) {
+    /// `SendPartPhysicsProprieties` to the client that sent the edit.
+    fn offer_physics(&self, agent: Uuid, local_id: u32) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
+        viewer.link.feed.enqueue_physics(local_id);
+    }
+
+    /// A full update for one part. `anim` is `FullUpdatewithAnim`.
+    fn offer_appearance(&self, local_id: u32, anim: bool) {
         for (viewer_agent, _) in self.viewer_order() {
             if !self.is_open(&viewer_agent) {
                 continue;
             }
+            let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
+                continue;
+            };
             let Some(viewer) = self.viewers.get(&viewer_agent) else {
                 continue;
             };
-            viewer.link.feed.enqueue_physics(local_id);
+            if anim {
+                viewer.link.feed.offer_full_anim(priority, local_id);
+            } else {
+                viewer.link.feed.offer_full(priority, local_id);
+            }
         }
     }
 
