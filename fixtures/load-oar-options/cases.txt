@@ -1,0 +1,1760 @@
+pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+case default
+region 256 256
+arg load
+arg oar
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case explicit-path
+region 256 256
+arg load
+arg oar
+arg maps/isle.oar
+result ready
+path maps/isle.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-long
+region 256 256
+arg load
+arg oar
+arg --merge
+result ready
+path region.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-short
+region 256 256
+arg load
+arg oar
+arg -m
+result ready
+path region.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-slash
+region 256 256
+arg load
+arg oar
+arg /merge
+result ready
+path region.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-disable-long
+region 256 256
+arg load
+arg oar
+arg --merge
+arg --merge-
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-disable-short
+region 256 256
+arg load
+arg oar
+arg --merge
+arg -m-
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-equals-one
+region 256 256
+arg load
+arg oar
+arg --merge=1
+result ready
+path region.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case bundle-ms
+region 256 256
+arg load
+arg oar
+arg -ms
+result ready
+path region.oar
+merge 1
+merge-replace-objects 0
+skip-assets 1
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case skip-assets
+region 256 256
+arg load
+arg oar
+arg --skip-assets
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 1
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case debug-short
+region 256 256
+arg load
+arg oar
+arg -d
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 1
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case debug-long
+region 256 256
+arg load
+arg oar
+arg --debug
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 1
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case force-terrain
+region 256 256
+arg load
+arg oar
+arg --force-terrain
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 1
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case forceterrain
+region 256 256
+arg load
+arg oar
+arg --forceterrain
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 1
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case force-parcels
+region 256 256
+arg load
+arg oar
+arg --force-parcels
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 1
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case forceparcels
+region 256 256
+arg load
+arg oar
+arg --forceparcels
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 1
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-terrain
+region 256 256
+arg load
+arg oar
+arg --merge-terrain
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 1
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-parcels
+region 256 256
+arg load
+arg oar
+arg --merge-parcels
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 1
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-replace
+region 256 256
+arg load
+arg oar
+arg --mergeReplaceObjects
+result ready
+path region.oar
+merge 0
+merge-replace-objects 1
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case no-objects
+region 256 256
+arg load
+arg oar
+arg --no-objects
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 1
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case no-default-user
+region 256 256
+arg load
+arg oar
+arg --no-defaultuser
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 1
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case lookup-aliases
+region 256 256
+arg load
+arg oar
+arg --lookup-aliases
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 1
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case force-and-skip
+region 256 256
+arg load
+arg oar
+arg --skip-assets
+arg --force-assets
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 1
+force-assets 1
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case displacement-ok
+region 256 256
+arg load
+arg oar
+arg --displacement=<1.5,-2.25,3>
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 3fc00000 c0100000 40400000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case displacement-bad
+region 256 256
+arg load
+arg oar
+arg --displacement=nope
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing displacement
+log [ARCHIVER MODULE]    Must be represented as vector3: --displacement "<128,128,0>"
+end
+case rotation-45
+region 256 256
+arg load
+arg oar
+arg --rotation=45
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 42340000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-360
+region 256 256
+arg load
+arg oar
+arg --rotation=360
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 43b38000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-neg360
+region 256 256
+arg load
+arg oar
+arg --rotation=-360
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation c3b38000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-thousands
+region 256 256
+arg load
+arg oar
+arg --rotation=1,234
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 43b38000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-exponent
+region 256 256
+arg load
+arg oar
+arg --rotation=1e2
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 42c80000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-nan
+region 256 256
+arg load
+arg oar
+arg --rotation=NaN
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation ffc00000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-empty
+region 256 256
+arg load
+arg oar
+arg --rotation=
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing rotation
+log [ARCHIVER MODULE]    Must be an angle in degrees between -360 and +360: --rotation 45
+end
+case rotation-bad
+region 256 256
+arg load
+arg oar
+arg --rotation=nope
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing rotation
+log [ARCHIVER MODULE]    Must be an angle in degrees between -360 and +360: --rotation 45
+end
+case rotation-missing
+region 256 256
+arg load
+arg oar
+arg --rotation
+result option
+message Missing required value for option '--rotation'.
+end
+case displacement-missing
+region 256 256
+arg load
+arg oar
+arg --displacement
+result option
+message Missing required value for option '--displacement'.
+end
+case rotation-center-ok
+region 256 256
+arg load
+arg oar
+arg --rotation-center=<10,20,30>
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 41200000 41a00000 41f00000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] Warning: --rotation-center no longer does anything and will be removed soon!
+end
+case rotation-center-bad
+region 256 256
+arg load
+arg oar
+arg --rotation-center=nope
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] Warning: --rotation-center no longer does anything and will be removed soon!
+log [ARCHIVER MODULE] failure parsing rotation displacement
+log [ARCHIVER MODULE]    Must be represented as vector3: --rotation-center "<128,128,0>"
+end
+case origin-bad
+region 256 256
+arg load
+arg oar
+arg --bounding-origin=nope
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing bounding cube origin
+log [ARCHIVER MODULE]    Must be represented as vector3: --bounding-origin "<128,128,0>"
+end
+case origin-ok
+region 256 256
+arg load
+arg oar
+arg --bounding-origin=<1,2,3>
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 3f800000 40000000 40400000
+size 43800000 43800000 4743b400
+end
+case size-bad
+region 256 256
+arg load
+arg oar
+arg --bounding-size=nope
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing bounding cube size
+log [ARCHIVER MODULE]    Must be represented as a positive vector3: --bounding-size "<256,256,4096>"
+end
+case size-ok
+region 256 256
+arg load
+arg oar
+arg --bounding-size=<10,20,30>
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 41200000 41a00000 41f00000
+end
+case size-empty
+region 256 256
+arg load
+arg oar
+arg --bounding-size=
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing bounding cube size
+log [ARCHIVER MODULE]    Must be represented as a positive vector3: --bounding-size "<256,256,4096>"
+end
+case user-known
+region 256 256
+arg load
+arg oar
+arg --default-user=Known Resident
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user 11111111-2222-3333-4444-555555555555
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case user-case
+region 256 256
+arg load
+arg oar
+arg --default-user
+arg known resident
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user 11111111-2222-3333-4444-555555555555
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case user-missing
+region 256 256
+arg load
+arg oar
+arg --default-user=Nobody Here
+result aborted
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] cannot find specified default user Nobody Here
+end
+case user-one-word
+region 256 256
+arg load
+arg oar
+arg --default-user=Onlyone
+result aborted
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] default user "Onlyone" must be in format "First Last"
+log [ARCHIVER MODULE] cannot find specified default user Onlyone
+end
+case user-empty
+region 256 256
+arg load
+arg oar
+arg --default-user=
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case unknown-is-path
+region 256 256
+arg load
+arg oar
+arg --unknown
+arg file.oar
+result ready
+path --unknown
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case bundle-bad
+region 256 256
+arg load
+arg oar
+arg -mfile.oar
+result option
+message Cannot bundle unregistered option '-f'.
+end
+case end-options
+region 256 256
+arg load
+arg oar
+arg --
+arg --merge
+result ready
+path --merge
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-case
+region 256 256
+arg load
+arg oar
+arg --Merge
+result ready
+path --Merge
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-then-disable
+region 256 256
+arg load
+arg oar
+arg --merge
+arg --merge-
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case short-unknown
+region 256 256
+arg load
+arg oar
+arg -q
+result ready
+path -q
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-inf
+region 256 256
+arg load
+arg oar
+arg --rotation=∞
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 43b38000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-neg-inf
+region 256 256
+arg load
+arg oar
+arg --rotation=-∞
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation c3b38000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case user-double-space
+region 256 256
+arg load
+arg oar
+arg --default-user=Known  Resident
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user 11111111-2222-3333-4444-555555555555
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case rotation-then-bad
+region 256 256
+arg load
+arg oar
+arg --rotation=10
+arg --rotation=nope
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 41200000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing rotation
+log [ARCHIVER MODULE]    Must be an angle in degrees between -360 and +360: --rotation 45
+end
+case rotation-greedy
+region 256 256
+arg load
+arg oar
+arg --rotation
+arg --merge
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing rotation
+log [ARCHIVER MODULE]    Must be an angle in degrees between -360 and +360: --rotation 45
+end
+case user-three-parts
+region 256 256
+arg load
+arg oar
+arg --default-user=Known Resident Extra
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user 11111111-2222-3333-4444-555555555555
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case user-spaces
+region 256 256
+arg load
+arg oar
+arg --default-user=   
+result aborted
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] default user "   " must be in format "First Last"
+log [ARCHIVER MODULE] cannot find specified default user    
+end
+case wide-default
+region 512 512
+arg load
+arg oar
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43800000 43800000 00000000
+origin 00000000 00000000 c2c80000
+size 44000000 44000000 4743b400
+end
+case displacement-disable
+region 256 256
+arg load
+arg oar
+arg --displacement-
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case size-disable
+region 256 256
+arg load
+arg oar
+arg --bounding-size-
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 7f7fffff
+end
+case center-disable
+region 256 256
+arg load
+arg oar
+arg --rotation-center-
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 00000000 00000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] Warning: --rotation-center no longer does anything and will be removed soon!
+end
+case rotation-space
+region 256 256
+arg load
+arg oar
+arg --rotation= 45
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 42340000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case path-after-flag
+region 256 256
+arg load
+arg oar
+arg --merge
+arg maps/isle.oar
+result ready
+path maps/isle.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-and-bad-displacement
+region 256 256
+arg load
+arg oar
+arg --merge
+arg --displacement=nope
+result ready
+path region.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing displacement
+log [ARCHIVER MODULE]    Must be represented as vector3: --displacement "<128,128,0>"
+end
+case dash-merge
+region 256 256
+arg load
+arg oar
+arg -merge
+result ready
+path region.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case dash-rotation
+region 256 256
+arg load
+arg oar
+arg -rotation
+arg 30
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 41f00000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case merge-plus
+region 256 256
+arg load
+arg oar
+arg --merge+
+arg f.oar
+result ready
+path f.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case displacement-plus
+region 256 256
+arg load
+arg oar
+arg --displacement+
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing displacement
+log [ARCHIVER MODULE]    Must be represented as vector3: --displacement "<128,128,0>"
+end
+case rotation-double-dash
+region 256 256
+arg load
+arg oar
+arg --rotation
+arg --
+arg x
+result option
+message Missing required value for option '--rotation'.
+end
+case bundle-md-equals
+region 256 256
+arg load
+arg oar
+arg -md=x
+result option
+message Cannot bundle unregistered option '-='.
+end
+case bundle-dm-colon
+region 256 256
+arg load
+arg oar
+arg -dm:x
+result option
+message Cannot bundle unregistered option '-:'.
+end
+case bundle-ms-equals
+region 256 256
+arg load
+arg oar
+arg -ms=x
+arg f.oar
+result option
+message Cannot bundle unregistered option '-='.
+end
+case double-dash-path
+region 256 256
+arg load
+arg oar
+arg --
+arg --
+arg f.oar
+result ready
+path f.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+

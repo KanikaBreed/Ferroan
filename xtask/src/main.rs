@@ -79,6 +79,10 @@
 //! digest is the global name, type and index. It does not start the live
 //! harness and it is not part of `cargo xtask check`.
 //!
+//! `load-oar-options generate` and `verify` rebuild the console parser oracle
+//! and diff `fixtures/load-oar-options`. The scene is in-process. The command
+//! does not start the live harness.
+//!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
 //! XML fixtures. It needs the .NET SDK and the reference checkouts. The Linux
 //! live workflow runs `verify`. `asset xasset-cross` runs the XAsset plugins
@@ -232,6 +236,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore verify
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
+       cargo xtask load-oar-options generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore cross
@@ -311,6 +316,12 @@ fn main() -> ExitCode {
         }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
+        ["load-oar-options", "generate"] => {
+            access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
+        }
+        ["load-oar-options", "verify"] => {
+            access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
+        }
         ["check", "--docs-only"] => check(true),
         ["oracle", "build"] => oracle::run(oracle::CommandKind::Build, None),
         ["oracle", "generate"] => oracle::run(oracle::CommandKind::Generate, None),
