@@ -75,7 +75,6 @@ const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
-#[cfg_attr(not(test), allow(dead_code))] // Read by `viewer_cachable`. P2.5b1 sends the block.
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
@@ -844,7 +843,6 @@ impl StoredScene {
 
     /// `IsViewerCachable` for the group that contains `local_id`.
     /// P2.5b1 is the production reader. Rez, selection and edits stamp the clock.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn viewer_cachable(&self, local_id: u32, now: i64) -> bool {
         let Some(root_id) = self.root_local(local_id) else {
             return false;

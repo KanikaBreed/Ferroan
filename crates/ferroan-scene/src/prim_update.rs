@@ -1122,9 +1122,13 @@ mod tests {
             || next.fetch_add(1, Ordering::Relaxed),
         );
         assert_eq!(refusals() - before, 0);
-        let (_, update, cachable) = alone.get(1).expect("the cachable root");
-        assert!(cachable);
-        let update = update.expect("compressed admission keeps the part");
+        let view = alone.view(1).expect("the cachable root");
+        assert!(alone.viewer_cachable(1, crate::viewer_cache::utc_ticks()));
+        let update = view
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("compressed admission keeps the part");
         assert!(!update.sends_full());
         let (_, data) = update
             .compressed_for(Uuid::nil())
@@ -1143,18 +1147,26 @@ mod tests {
         );
         assert_eq!(refusals() - before, 1);
 
-        let (_, update, cachable) = scene.get(1).expect("the cachable root");
-        assert!(cachable);
-        let update = update.expect("compressed admission keeps the part");
+        let view = scene.view(1).expect("the cachable root");
+        assert!(scene.viewer_cachable(1, crate::viewer_cache::utc_ticks()));
+        let update = view
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("compressed admission keeps the part");
         assert!(!update.sends_full());
         let (_, data) = update
             .compressed_for(Uuid::nil())
             .expect("compressed payload");
         assert!(data.windows(300).any(|window| window == [0xA5; 300]));
 
-        let (_, update, cachable) = scene.get(2).expect("the temporary root");
-        assert!(!cachable);
-        let update = update.expect("the cache-on scene still keeps the part");
+        let view = scene.view(2).expect("the temporary root");
+        assert!(!scene.viewer_cachable(2, crate::viewer_cache::utc_ticks()));
+        let update = view
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("the cache-on scene still keeps the part");
         assert!(!update.sends_full());
     }
 }

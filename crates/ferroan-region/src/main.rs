@@ -1610,12 +1610,16 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     let Ok(update) = update.as_ref().as_ref() else {
                         return;
                     };
-                    if self.viewer_objects_cache && cachable
+                    if self.viewer_objects_cache
+                        && cachable
                         && let Some((flags, data)) = update.compressed_for(viewer)
                     {
                         batch.push_compressed(flags, data, part.shape.pcode);
                     } else if update.sends_full() {
-                        batch.push_full(&update.block_for(viewer), animations.as_deref().map(<[_]>::len));
+                        batch.push_full(
+                            &update.block_for(viewer),
+                            animations.as_deref().map(<[_]>::len),
+                        );
                     } else {
                         return;
                     }
@@ -2316,6 +2320,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let scene = SceneFeed {
+            viewer_objects_cache: false,
             object_animations: Arc::new(AtomicBool::new(false)),
             supports_pbr: Arc::new(AtomicBool::new(false)),
             viewer: agent,

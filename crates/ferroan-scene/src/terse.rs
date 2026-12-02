@@ -996,7 +996,10 @@ impl ViewerFeed {
                     part: view.part,
                     animations,
                     update: view.update,
-                    cachable: self.objects.viewer_cachable(queued.local_id, crate::viewer_cache::utc_ticks()),
+                    cachable: pass.viewer_cache
+                        && self
+                            .objects
+                            .viewer_cachable(queued.local_id, crate::viewer_cache::utc_ticks()),
                 });
             }
             // `ProcessEntityUpdates`: a queued update for a deleted group's root

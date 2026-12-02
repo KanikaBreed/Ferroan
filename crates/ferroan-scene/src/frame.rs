@@ -7265,6 +7265,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7429,6 +7430,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7465,6 +7467,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7494,6 +7497,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7553,6 +7557,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7598,6 +7603,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7630,6 +7636,7 @@ mod tests {
             }),
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7662,6 +7669,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7729,6 +7737,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7784,6 +7793,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -7864,6 +7874,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             || {
                 let id = next;
                 next += 1;

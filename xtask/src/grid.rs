@@ -108,6 +108,7 @@ use parcel_capture::Seed as ParcelSeed;
 
 #[path = "prim_capture.rs"]
 mod prim_capture;
+#[cfg(target_os = "linux")]
 #[path = "prim_compressed.rs"]
 mod prim_compressed;
 #[cfg(target_os = "linux")]
