@@ -35,8 +35,9 @@ static partial class RecordOracle
     }
 
     static string CapturePose() =>
-        CaptureSupport(1f) + CaptureSupport(2f) + CaptureSupport(0.9f) + CaptureSupport(0.5f)
-        + CaptureSupport(0.5f, tilt: true) + CaptureZeroStep();
+        CaptureSupport() + CaptureSupport("doubled", scale: 2f) + CaptureSupport("shortened", scale: 0.9f)
+        + CaptureSupport("staticYaw", carryRiders: false)
+        + CaptureSupport("staticTilt", carryRiders: false, tilt: true) + CaptureZeroStep();
 
     static Quaternion ScaledTurn(float scale, bool tilt = false)
     {
@@ -73,7 +74,7 @@ static partial class RecordOracle
         return text.ToString().ReplaceLineEndings("\n");
     }
 
-    static string CaptureSupport(float scale, bool tilt = false)
+    static string CaptureSupport(string phase = null, float scale = 1f, bool carryRiders = true, bool tilt = false)
     {
         var lines = new List<string>();
         float gravityZ = float.NaN;
@@ -126,8 +127,8 @@ static partial class RecordOracle
                 if (run.PhysicsScene is not JoltScene scene)
                     throw new InvalidOperationException("pose scene was not Jolt");
                 object carry = Member(scene, "MovedPrimsCarryRiders");
-                if (carry is not bool on || !on)
-                    throw new InvalidOperationException("MovedPrimsCarryRiders was off");
+                if (carry is not bool on || on != carryRiders)
+                    throw new InvalidOperationException("Unexpected MovedPrimsCarryRiders setting");
                 int region = (int)Member(scene, "_regionSizeX");
                 float[] map = new float[region * region];
                 for (int i = 0; i < map.Length; i++)
@@ -152,15 +153,21 @@ static partial class RecordOracle
             {
                 if (support == null || box == null)
                     return;
-                if (scale != 1f)
+                if (phase != null)
                 {
-                    string phase = tilt ? "tilted" : scale switch { 2f => "doubled", 0.5f => "halved", _ => "shortened" };
                     if (run.Heartbeats == PoseAsleep)
                     {
-                        if (scale != 0.5f)
+                        if (carryRiders)
                             support.Position += new Vector3(0.2f, 0, 0);
                         support.Orientation = ScaledTurn(scale, tilt);
                         SupportLine(phase);
+                        // Record the actor input, then step Pin9 with the unit target used by D156.
+                        if (scale != 1f)
+                        {
+                            var raw = support.Orientation;
+                            float length = MathF.Sqrt(raw.X * raw.X + raw.Y * raw.Y + raw.Z * raw.Z + raw.W * raw.W);
+                            support.Orientation = new Quaternion(raw.X / length, raw.Y / length, raw.Z / length, raw.W / length);
+                        }
                     }
                     else if (run.Heartbeats == PoseAfter)
                     {
@@ -208,11 +215,11 @@ static partial class RecordOracle
             Duration = (PoseRestored + 1) / 11f,
             WarmUpStep = false,
         };
-        options.Jolt["MovedPrimsCarryRiders"] = "true";
+        options.Jolt["MovedPrimsCarryRiders"] = carryRiders ? "true" : "false";
         RunResult result = Harness.Run(scenario, options);
         if (result.PhysicsRateHz != 0)
             throw new InvalidOperationException("pose physics rate was not 0");
-        if (scale != 1f)
+        if (phase != null)
             return string.Join("\n", lines) + "\n";
         RequirePose(lines, moved, turned, gravityZ);
 

@@ -30,22 +30,15 @@ fn floats<const N: usize>(line: &str, keys: [&str; N]) -> [f32; N] {
     keys.map(|key| f32::from_bits(u32::from_str_radix(field(line, key), 16).unwrap()))
 }
 
-fn check_motion_components<const N: usize>(actual: [f32; N], expected: [f32; N], phase: &str) {
-    // A unit target reconstructed from the 0.9-scale edit rounds to f32.
-    let tolerance = if phase == "shortenedStep" {
-        f32::EPSILON
-    } else {
-        0.0
-    };
-    for (value, recorded) in actual.into_iter().zip(expected) {
-        assert!(
-            (value - recorded).abs() <= tolerance,
-            "{phase}: {value} versus {recorded}"
-        );
-    }
+fn check_support(worker: &Physics, phase: &str) -> (u32, u32) {
+    check_support_with_actor(
+        worker,
+        phase,
+        floats(snapshot("support", phase), ["qx", "qy", "qz", "qw"]),
+    )
 }
 
-fn check_support(worker: &Physics, phase: &str) -> (u32, u32) {
+fn check_support_with_actor(worker: &Physics, phase: &str, actor_rotation: [f32; 4]) -> (u32, u32) {
     let s = worker.placed_views().unwrap()[0];
     let line = snapshot("support", phase);
     assert_eq!(
@@ -60,7 +53,7 @@ fn check_support(worker: &Physics, phase: &str) -> (u32, u32) {
     );
     assert_eq!(
         s.actor_rotation.map(f32::to_bits),
-        floats(line, ["qx", "qy", "qz", "qw"]).map(f32::to_bits),
+        actor_rotation.map(f32::to_bits),
         "{phase} target rotation"
     );
     assert_eq!(
@@ -68,10 +61,10 @@ fn check_support(worker: &Physics, phase: &str) -> (u32, u32) {
         floats(line, ["body_px", "body_py", "body_pz"]),
         "{phase} backend"
     );
-    check_motion_components(
+    assert_eq!(
         s.rotation,
         floats(line, ["body_qx", "body_qy", "body_qz", "body_qw"]),
-        phase,
+        "{phase}",
     );
     (s.id, field(line, "handle").parse().unwrap())
 }
@@ -84,7 +77,11 @@ fn check_rider(s: StepView, phase: &str) -> (u32, u32) {
         floats(line, ["px", "py", "pz"]),
         "{phase} rider position"
     );
-    check_motion_components(s.velocity, floats(line, ["vx", "vy", "vz"]), phase);
+    assert_eq!(
+        s.velocity,
+        floats(line, ["vx", "vy", "vz"]),
+        "{phase} rider velocity"
+    );
     (s.id, field(line, "handle").parse().unwrap())
 }
 
@@ -102,10 +99,10 @@ fn placed(physical: bool, z: f32, half: [f32; 3]) -> PlacedBody {
     }
 }
 
-fn occupied_support() -> Physics {
-    let config = Config::parse(
-        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMovedPrimsCarryRiders = true\n",
-    )
+fn occupied_support(carry_riders: bool) -> Physics {
+    let config = Config::parse(&format!(
+        "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMovedPrimsCarryRiders = {carry_riders}\n"
+    ))
     .unwrap();
     let dt = 1.0 / 11.0;
     let worker = Physics::start(&config, dt as f32).unwrap();
@@ -121,7 +118,7 @@ fn occupied_support() -> Physics {
 
 #[test]
 fn the_support_pose_matches_the_recording() {
-    let worker = occupied_support();
+    let worker = occupied_support(true);
     let dt = 1.0 / 11.0;
     let asleep = check_rider(worker.placed_views().unwrap()[1], "asleep");
     let before = check_support(&worker, "before");
@@ -180,12 +177,12 @@ fn the_support_pose_matches_the_recording() {
 }
 
 #[test]
-fn raw_turn_on_a_moving_support_matches_the_native_step() {
+fn a_scaled_turn_on_a_moving_support_steps_with_its_unit_target() {
     for (scale, edit, step) in [
         (2., "doubled", "doubledStep"),
         (0.9, "shortened", "shortenedStep"),
     ] {
-        let worker = occupied_support();
+        let worker = occupied_support(true);
         let before = check_support(&worker, "before");
         worker
             .edit_body(0, BodyEdit::Position([128.2, 128., 25.]))
@@ -200,71 +197,55 @@ fn raw_turn_on_a_moving_support_matches_the_native_step() {
         let moved = check_support(&worker, edit);
         assert_ne!(before.0, moved.0);
         worker.heartbeat(1. / 11.).unwrap();
-        assert_eq!(moved, check_support(&worker, step));
+        assert_eq!(
+            moved,
+            check_support_with_actor(
+                &worker,
+                step,
+                floats(snapshot("support", edit), ["qx", "qy", "qz", "qw"])
+            )
+        );
         check_rider(worker.placed_views().unwrap()[1], step);
     }
 }
 
-#[test]
-fn a_half_length_turn_keeps_the_occupied_support_static() {
-    let worker = occupied_support();
-    let before = check_support(&worker, "before");
-    let (s, c) = 0.05f32.sin_cos();
-    assert!(
-        worker
-            .edit_body(0, BodyEdit::Rotation([0., 0., s / 2., c / 2.]))
-            .unwrap()
-            .applied
+fn check_static_turn(rotation: [f32; 4], edit: &str, step: &str) {
+    // The Pin9 recording uses the unit edit. A scaled actor edit must give the
+    // same native support and rider motion while retaining its actor components.
+    assert_eq!(
+        rotation,
+        floats(snapshot("support", edit), ["qx", "qy", "qz", "qw"])
     );
-    for phase in ["halved", "halvedStep"] {
-        if phase == "halvedStep" {
-            worker.heartbeat(1. / 11.).unwrap();
-        }
-        let line = snapshot("support", phase);
-        let view = worker.placed_views().unwrap()[0];
-        assert_eq!(view.id, before.0);
-        assert_eq!(field(line, "handle").parse::<u32>().unwrap(), before.1);
-        assert_eq!(view.motion, BodyMotion::Static);
-        assert_eq!(field(line, "kinematic"), "0");
-        assert_eq!(view.actor_rotation, floats(line, ["qx", "qy", "qz", "qw"]));
-        assert_eq!(
-            view.position,
-            floats(line, ["body_px", "body_py", "body_pz"])
+    for scale in [1.0, 0.5] {
+        let worker = occupied_support(false);
+        let before = check_support(&worker, "before");
+        let asleep = check_rider(worker.placed_views().unwrap()[1], "asleep");
+        let input = rotation.map(|v| v * scale);
+        assert!(
+            worker
+                .edit_body(0, BodyEdit::Rotation(input))
+                .unwrap()
+                .applied
         );
-        let raw = floats(line, ["body_qx", "body_qy", "body_qz", "body_qw"]);
-        assert_eq!(view.rotation, raw, "{phase} native rotation");
-    }
-    let rider = worker.placed_views().unwrap()[1];
-    let line = snapshot("box", "halvedStep");
-    assert_eq!(rider.awake, field(line, "awake") == "1");
-    assert_eq!(rider.position, floats(line, ["px", "py", "pz"]));
-    for (value, expected) in rider
-        .velocity
-        .into_iter()
-        .zip(floats(line, ["vx", "vy", "vz"]))
-    {
-        assert!((value - expected).abs() < 1.0e-6);
+        assert_eq!(before, check_support_with_actor(&worker, edit, input));
+        worker.heartbeat(1. / 11.).unwrap();
+        assert_eq!(before, check_support_with_actor(&worker, step, input));
+        let views = worker.placed_views().unwrap();
+        assert_eq!(views[0].motion, BodyMotion::Static);
+        assert_eq!(asleep, check_rider(views[1], step));
     }
 }
 
 #[test]
-fn a_half_length_tilt_matches_the_recorded_rider_motion() {
-    let worker = occupied_support();
-    let before = check_support(&worker, "before");
-    check_rider(worker.placed_views().unwrap()[1], "asleep");
+fn a_unit_yaw_keeps_the_occupied_support_static() {
+    let (s, c) = 0.05f32.sin_cos();
+    check_static_turn([0., 0., s, c], "staticYaw", "staticYawStep");
+}
+
+#[test]
+fn a_unit_tilt_matches_the_recorded_rider_motion() {
     let (s, c) = 0.3f32.sin_cos();
-    assert!(
-        worker
-            .edit_body(0, BodyEdit::Rotation([s / 2., 0., 0., c / 2.]))
-            .unwrap()
-            .applied
-    );
-    worker.heartbeat(1. / 11.).unwrap();
-    let views = worker.placed_views().unwrap();
-    assert_eq!(views[0].id, before.0);
-    assert_eq!(views[0].motion, BodyMotion::Static);
-    check_rider(views[1], "tiltedStep");
-    assert_eq!(before, check_support(&worker, "tiltedStep"));
+    check_static_turn([s, 0., 0., c], "staticTilt", "staticTiltStep");
 }
 
 #[test]

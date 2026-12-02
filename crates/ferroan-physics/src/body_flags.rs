@@ -693,18 +693,18 @@ impl StepOwner {
     /// The id stays. A non-finite component is refused. Pin9's physical toggle
     /// copies this orientation into the replacement (`JoltPrim.cs` 572).
     pub fn set_orientation(&mut self, index: usize, rotation: [f32; 4]) -> bool {
-        if !rotation.iter().all(|component| component.is_finite()) {
+        let Some(unit) = crate::native::unit_body_rotation(rotation) else {
             return false;
-        }
+        };
         let Some(id) = self.bodies.get(index).map(|body| body.id) else {
             return false;
         };
         let wrote = match self.world.as_mut() {
-            Some(world) => world.set_rotation(id, rotation),
+            Some(world) => world.set_rotation(id, unit),
             None => false,
         };
         if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.rotation = rotation;
+            body.rotation = unit;
             body.actor_rotation = rotation;
         }
         wrote

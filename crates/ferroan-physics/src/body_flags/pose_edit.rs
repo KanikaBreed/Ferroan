@@ -54,37 +54,6 @@ fn jump_angle(a: [f32; 4], b: [f32; 4]) -> bool {
     2.0 * dot(a, b).abs().min(1.0).acos() > std::f32::consts::FRAC_PI_2
 }
 
-// MoveKinematic derives spin from target * conjugate(current). Preserve the
-// parts of that delta used by Jolt 5.6 Quat::GetAngularVelocity, then give the
-// solver a unit target. Wide intermediates also cover finite, very large edits.
-fn kinematic_rotation(current: [f32; 4], target: [f32; 4]) -> [f32; 4] {
-    if (dot(target, target) - 1.0).abs() <= 1.0e-6 {
-        return target;
-    }
-    let [x, y, z, w] = target.map(f64::from);
-    let [a, b, c, d] = current.map(f64::from);
-    let scalar = x * a + y * b + z * c + w * d;
-    let axis = [
-        d * x - w * a - y * c + z * b,
-        d * y - w * b - z * a + x * c,
-        d * z - w * c - x * b + y * a,
-    ]
-    .map(|v| v * scalar.signum());
-    let length_sq = axis.iter().map(|v| v * v).sum::<f64>();
-    let (xyz, w) = if length_sq < 4.0e-4 {
-        // Jolt uses twice the imaginary vector for very small rotations.
-        (axis, (1.0 - length_sq).sqrt())
-    } else {
-        let w = scalar.abs().min(1.0);
-        let scale = ((1.0 - w * w) / length_sq).sqrt();
-        (axis.map(|v| v * scale), w)
-    };
-    crate::physical_limits::quaternion_mul(
-        [xyz[0] as f32, xyz[1] as f32, xyz[2] as f32, w as f32],
-        current,
-    )
-}
-
 fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     let cos = dot(a, b);
     let sign = cos.signum();
@@ -133,31 +102,16 @@ impl StepOwner {
         position: [f32; 3],
         actor_rotation: [f32; 4],
     ) -> bool {
-        let norm = dot(actor_rotation, actor_rotation);
-        if !position
-            .iter()
-            .chain(&actor_rotation)
-            .all(|n| n.is_finite())
-            || norm < 1.0e-8
-        {
+        let Some(rotation) = crate::native::unit_body_rotation(actor_rotation) else {
+            return false;
+        };
+        if !position.iter().all(|n| n.is_finite()) {
             return false;
         }
         let old = body.view();
         if old.actor_position == position && old.actor_rotation == actor_rotation {
             return true;
         }
-        // The actor keeps the accepted bits. Only the quaternion sent to Jolt
-        // must be unit length, even when a finite input's squared norm overflows.
-        let rotation = if !norm.is_finite() {
-            let max = actor_rotation.into_iter().map(f32::abs).fold(0.0, f32::max);
-            let scaled = actor_rotation.map(|n| n / max);
-            let length = dot(scaled, scaled).sqrt();
-            scaled.map(|n| n / length)
-        } else if (norm - 1.0).abs() > 1.0e-6 {
-            actor_rotation.map(|n| n / norm.sqrt())
-        } else {
-            actor_rotation
-        };
         if let Some(support) = self.bodies[index].support.as_mut() {
             support.target = position;
             support.rotation = rotation;
@@ -301,7 +255,7 @@ impl StepOwner {
                 let t = (pose.elapsed / pose.duration).min(1.0);
                 (
                     std::array::from_fn(|i| pose.from[i] * (1.0 - t) + pose.target[i] * t),
-                    slerp(pose.from_rotation, body.actor_rotation, t),
+                    slerp(pose.from_rotation, pose.rotation, t),
                 )
             } else {
                 pose.elapsed += seconds;
@@ -309,15 +263,10 @@ impl StepOwner {
                     std::array::from_fn(|i| {
                         body.position[i] + ((pose.target[i] - body.position[i]) / seconds) * seconds
                     }),
-                    body.actor_rotation,
+                    pose.rotation,
                 )
             };
-            world.move_kinematic(
-                body.id,
-                position,
-                kinematic_rotation(body.rotation, rotation),
-                seconds,
-            );
+            world.move_kinematic(body.id, position, rotation, seconds);
             self.bodies[index].support = Some(pose);
         }
     }

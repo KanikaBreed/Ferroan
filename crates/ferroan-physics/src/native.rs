@@ -2320,9 +2320,31 @@ fn native_vec([x, y, z]: [f32; 3]) -> JPH_Vec3 {
     JPH_Vec3 { x, y, z }
 }
 
-fn native_rotation([x, y, z, w]: [f32; 4]) -> Option<JPH_Quat> {
-    let norm = x * x + y * y + z * z + w * w;
-    (norm.is_finite() && (norm - 1.0).abs() < 1.0e-5).then_some(JPH_Quat { x, y, z, w })
+/// D156 keeps the actor's supplied bits and gives Jolt a unit rotation.
+/// Scale first on overflow so even a large finite quaternion has a direction.
+pub(crate) fn unit_body_rotation(q: [f32; 4]) -> Option<[f32; 4]> {
+    if !q.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let norm = q.iter().map(|v| v * v).sum::<f32>();
+    if norm < 1.0e-8 {
+        return None;
+    }
+    if (norm - 1.0).abs() <= 1.0e-6 {
+        return Some(q);
+    }
+    if norm.is_finite() {
+        let length = norm.sqrt();
+        return Some(q.map(|v| v / length));
+    }
+    let max = q.into_iter().map(f32::abs).fold(0.0, f32::max);
+    let scaled = q.map(|v| v / max);
+    let length = scaled.iter().map(|v| v * v).sum::<f32>().sqrt();
+    Some(scaled.map(|v| v / length))
+}
+
+fn native_rotation(q: [f32; 4]) -> Option<JPH_Quat> {
+    unit_body_rotation(q).map(|[x, y, z, w]| JPH_Quat { x, y, z, w })
 }
 
 impl FlagWorld {
@@ -2768,21 +2790,18 @@ impl FlagWorld {
     /// Does not wake the body. Pin9's recreate copies the orientation into the
     /// new body (`JoltPrim.cs` 572) rather than leaving identity.
     pub(crate) fn set_rotation(&mut self, id: u32, rotation: [f32; 4]) -> bool {
-        if id == INVALID_BODY || !rotation.iter().all(|component| component.is_finite()) {
+        if id == INVALID_BODY {
             return false;
         }
-        let mut rotation = JPH_Quat {
-            x: rotation[0],
-            y: rotation[1],
-            z: rotation[2],
-            w: rotation[3],
+        let Some(mut rotation) = native_rotation(rotation) else {
+            return false;
         };
         // SAFETY:
         // Ownership: the write does not take the body. The quaternion is a
         // local and the call copies it.
         // Lifetime: `bodies` lives until `Drop`.
         // Threading: the caller is the physics thread, outside `step`.
-        // Bounds: the id is one this system issued. Each component is finite.
+        // Bounds: the id is one this system issued. The quaternion is unit length.
         unsafe {
             JPH_BodyInterface_SetRotation(
                 self.bodies,
@@ -3412,21 +3431,12 @@ unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
         y: body.position[1],
         z: body.position[2],
     };
-    let rotation = if body.rotation.iter().all(|component| component.is_finite()) {
-        JPH_Quat {
-            x: body.rotation[0],
-            y: body.rotation[1],
-            z: body.rotation[2],
-            w: body.rotation[3],
-        }
-    } else {
-        JPH_Quat {
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
-            w: 1.0,
-        }
-    };
+    let rotation = native_rotation(body.rotation).unwrap_or(JPH_Quat {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    });
     let motion = match body.motion {
         1 => JPH_MotionType_Kinematic,
         2 => JPH_MotionType_Dynamic,
