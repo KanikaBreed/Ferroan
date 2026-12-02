@@ -311,7 +311,9 @@ impl ScriptThread {
             },
             true,
         )?;
-        body_tx.send(chunk.to_vec()).map_err(|_| ExecError::Open)?;
+        body_tx
+            .send(owned_source(chunk))
+            .map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
@@ -456,7 +458,9 @@ impl ScriptThread {
         let (body_tx, body_rx) = mpsc::sync_channel(1);
         let (reply_tx, reply_rx) = mpsc::channel();
         self.enqueue(build(body_rx, reply_tx), true)?;
-        body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
+        body_tx
+            .send(owned_source(source))
+            .map_err(|_| ExecError::Open)?;
         wait_reply(reply_rx)
     }
 
@@ -526,6 +530,28 @@ impl Drop for ScriptThread {
     }
 }
 
+/// Copy `source` onto the script thread. Callers invoke this only after the
+/// mailbox has accepted the request.
+fn owned_source(source: &[u8]) -> Vec<u8> {
+    #[cfg(test)]
+    {
+        COUNT_SOURCE.with(|flag| {
+            if flag.get() {
+                let _ = SOURCE_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+    }
+    source.to_vec()
+}
+
+#[cfg(test)]
+thread_local! {
+    static COUNT_SOURCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+static SOURCE_COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, mpsc};
@@ -536,6 +562,7 @@ mod tests {
 
     #[test]
     fn a_full_mailbox_refuses_before_the_copy() {
+        super::SOURCE_COPIES.store(0, std::sync::atomic::Ordering::Relaxed);
         let worker = Arc::new(ScriptThread::start().unwrap());
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -548,6 +575,7 @@ mod tests {
             let worker = Arc::clone(&worker);
             let done_tx = done_tx.clone();
             joins.push(thread::spawn(move || {
+                super::COUNT_SOURCE.with(|flag| flag.set(true));
                 let source = b"return 1";
                 let result = if index == 0 {
                     worker.eval(source).map(|_| ())
@@ -577,6 +605,17 @@ mod tests {
             }
         }
         assert_eq!(refused, 3);
+        let copies_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while super::SOURCE_COPIES.load(std::sync::atomic::Ordering::Relaxed) < 1 {
+            if std::time::Instant::now() >= copies_deadline {
+                break;
+            }
+            thread::yield_now();
+        }
+        assert_eq!(
+            super::SOURCE_COPIES.load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
         assert!(done_rx.recv_timeout(Duration::from_millis(50)).is_err());
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];

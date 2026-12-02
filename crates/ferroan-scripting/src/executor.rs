@@ -588,10 +588,16 @@ seen = 1
 
     #[test]
     fn ordinary_eval_reads_the_default_memory_limit() {
-        let worker = ScriptThread::start().unwrap();
-        // Used and free memory need an instantiated script. That account is
-        // `memory_account_matches_the_pin`.
-        assert_eq!(worker.eval(b"return ll.GetMemoryLimit()").unwrap(), 131_072);
+        // One chunk per thread. Used and free memory need an instantiated
+        // script. That account is `memory_account_matches_the_pin`.
+        let getter = ScriptThread::start().unwrap();
+        assert_eq!(getter.eval(b"return ll.GetMemoryLimit()").unwrap(), 131_072);
+        let below = ScriptThread::start().unwrap();
+        assert_eq!(below.eval(b"return ll.SetMemoryLimit(131071)").unwrap(), 0);
+        let exact = ScriptThread::start().unwrap();
+        assert_eq!(exact.eval(b"return ll.SetMemoryLimit(131072)").unwrap(), 1);
+        let above = ScriptThread::start().unwrap();
+        assert_eq!(above.eval(b"return ll.SetMemoryLimit(131073)").unwrap(), 0);
     }
 
     #[test]

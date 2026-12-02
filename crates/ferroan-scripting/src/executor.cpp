@@ -449,9 +449,14 @@ int ll_set_memory_limit(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     int is_integer = 0;
     int limit = lua_tointegerx(L, 1, &is_integer);
+    // Pin9 returns 1 for 131072 on any state, including ordinary evaluation
+    // of the base state, which has no script instance (LSLSystemAPI.cs
+    // 3136-3142). The instance is updated only when one is present.
     int result = 0;
-    if (is_integer != 0 && script != nullptr && limit == kDefaultMemoryLimit) {
-        script->setMemoryLimit(limit);
+    if (is_integer != 0 && limit == kDefaultMemoryLimit) {
+        if (script != nullptr) {
+            script->setMemoryLimit(limit);
+        }
         result = 1;
     }
     lua_pushinteger(L, result);
