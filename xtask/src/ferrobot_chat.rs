@@ -20,6 +20,7 @@
 //! `LLClientView.ChatFromSimulatorHeader` is `MSG_RELIABLE` only. That server
 //! packet stays reliable, unencoded, and field-for-field, and the pass line
 //! keeps that server encoding.
+#![cfg(target_os = "linux")]
 
 #[cfg(test)]
 use ferroan_capture::write_capture;
