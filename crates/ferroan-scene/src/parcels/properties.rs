@@ -49,9 +49,9 @@
 //
 // Ported from LLClientView.SendLandProperties (6757–6893),
 // LandObject.GetParcelMaxPrimCount (437) and GetSimulatorMaxPrimCount (463),
-// LandObject.UpdateGeometryValues and ConvertLandBitmapToBytes, and
-// OpenMetaverse.StructuredData.LLSDxmlEncode2 at Tranquillity
-// c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// PrimCountModule.AddObject, LandObject.UpdateGeometryValues and
+// ConvertLandBitmapToBytes, and OpenMetaverse.StructuredData.LLSDxmlEncode2
+// at Tranquillity c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // libopenmetaverse LLSDxmlEncode.cs uintToByteArray is lines 961–969.
 
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
@@ -63,7 +63,7 @@
 //! for the types this message uses. A `ParcelPropertiesRequest` selects the
 //! parcels `ClientOnParcelPropertiesRequest` would send.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use base64::Engine;
 use ferroan_diag::{Kind, PARCEL_REPLY, PARCEL_TEXT};
@@ -107,15 +107,14 @@ pub struct PropertiesRequest {
 
 /// `PrimCounts` for one parcel.
 ///
-/// The tally walks the groups admitted at startup. A stored group is counted
-/// even when its root pcode is 9 and `State` is non-zero: `PrimCountModule`
-/// skips `IsAttachment`, and a group restored from storage never has that
-/// flag. `TemporaryOnRez` on the root is skipped. Owner, group and other
-/// follow the land owner and group, and the part count is the group's length.
-/// Selected stays zero: a stored group is not selected and holds no sitting
-/// avatar. Simulator is that land owner's total on every parcel they own. A
-/// parcel with nothing counted stays at zero. Runtime rez, moves, selection
-/// and sitting are not in the admitted set.
+/// The tally walks the groups admitted at startup and the prims rezzed since.
+/// A stored group is counted even when its root pcode is 9 and `State` is
+/// non-zero: `PrimCountModule` skips `IsAttachment`, and a group restored from
+/// storage never has that flag. `TemporaryOnRez` on the root is skipped.
+/// Owner, group and other follow the land owner and group, and the part count
+/// is the group's length. Selected is that count again when any part is
+/// selected. Sitting avatars are not tracked. Simulator is that land owner's
+/// total on every parcel they own. A parcel with nothing counted stays at zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrimCounts {
     pub owner: i32,
@@ -229,8 +228,24 @@ impl ParcelPropertiesSend {
 /// non-zero: `IsAttachment` is a field a restored group never has.
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 
-/// `PrimCountModule.Recount` over the groups the region admitted.
-pub(crate) fn prim_counts(map: &ParcelMap, groups: &[ObjectGroup]) -> HashMap<Uuid, PrimCounts> {
+/// One rezzed prim. `PrimCountModule.AddObject` counts it with the stored groups.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LivePrim {
+    pub position: [f32; 3],
+    pub owner: Uuid,
+    pub group: Uuid,
+    pub parts: i32,
+    pub temporary: bool,
+    pub selected: bool,
+}
+
+/// `PrimCountModule.Recount` over admitted groups and prims rezzed since startup.
+pub(crate) fn prim_counts(
+    map: &ParcelMap,
+    groups: &[ObjectGroup],
+    selected: &HashSet<u32>,
+    live: &[LivePrim],
+) -> HashMap<Uuid, PrimCounts> {
     let mut counts: HashMap<Uuid, PrimCounts> = HashMap::new();
     let mut simwide: HashMap<Uuid, i32> = HashMap::new();
     for parcel in map.parcels() {
@@ -244,26 +259,39 @@ pub(crate) fn prim_counts(map: &ParcelMap, groups: &[ObjectGroup]) -> HashMap<Uu
         if root.flags & TEMPORARY_ON_REZ != 0 {
             continue;
         }
-        let Some(land) = map.at_metres(root.group_position[0], root.group_position[1]) else {
+        let group_selected = group
+            .parts
+            .iter()
+            .any(|part| selected.contains(&part.local_id));
+        add_counted(
+            map,
+            &mut counts,
+            &mut simwide,
+            Counted {
+                position: root.group_position,
+                owner: root.owner_id,
+                group: root.group_id,
+                parts: i32::try_from(group.parts.len()).unwrap_or(i32::MAX),
+                selected: group_selected,
+            },
+        );
+    }
+    for prim in live {
+        if prim.temporary {
             continue;
-        };
-        let parcel_id = land.id;
-        let land_owner = land.owner;
-        let land_group = land.group;
-        let parts = i32::try_from(group.parts.len()).unwrap_or(i32::MAX);
-        if let Some(total) = simwide.get_mut(&land_owner) {
-            *total = total.saturating_add(parts);
         }
-        let Some(slot) = counts.get_mut(&parcel_id) else {
-            continue;
-        };
-        if root.owner_id == land_owner {
-            slot.owner = slot.owner.saturating_add(parts);
-        } else if !land_group.is_nil() && root.group_id == land_group {
-            slot.group = slot.group.saturating_add(parts);
-        } else {
-            slot.others = slot.others.saturating_add(parts);
-        }
+        add_counted(
+            map,
+            &mut counts,
+            &mut simwide,
+            Counted {
+                position: prim.position,
+                owner: prim.owner,
+                group: prim.group,
+                parts: prim.parts,
+                selected: prim.selected,
+            },
+        );
     }
     for parcel in map.parcels() {
         let Some(slot) = counts.get_mut(&parcel.id) else {
@@ -276,6 +304,41 @@ pub(crate) fn prim_counts(map: &ParcelMap, groups: &[ObjectGroup]) -> HashMap<Uu
         slot.simulator = simwide.get(&parcel.owner).copied().unwrap_or(0);
     }
     counts
+}
+
+struct Counted {
+    position: [f32; 3],
+    owner: Uuid,
+    group: Uuid,
+    parts: i32,
+    selected: bool,
+}
+
+fn add_counted(
+    map: &ParcelMap,
+    counts: &mut HashMap<Uuid, PrimCounts>,
+    simwide: &mut HashMap<Uuid, i32>,
+    item: Counted,
+) {
+    let Some(land) = map.at_metres(item.position[0], item.position[1]) else {
+        return;
+    };
+    if let Some(total) = simwide.get_mut(&land.owner) {
+        *total = total.saturating_add(item.parts);
+    }
+    let Some(slot) = counts.get_mut(&land.id) else {
+        return;
+    };
+    if item.owner == land.owner {
+        slot.owner = slot.owner.saturating_add(item.parts);
+    } else if !land.group.is_nil() && item.group == land.group {
+        slot.group = slot.group.saturating_add(item.parts);
+    } else {
+        slot.others = slot.others.saturating_add(item.parts);
+    }
+    if item.selected {
+        slot.selected = slot.selected.saturating_add(item.parts);
+    }
 }
 
 impl ParcelMap {
@@ -359,6 +422,18 @@ impl ParcelMap {
         now: i32,
         last_sequence: &mut HashMap<i32, i32>,
     ) -> Vec<Vec<u8>> {
+        self.properties_with(agent, request, now, last_sequence, &HashMap::new())
+    }
+
+    /// `properties_request` with the prim tally. An empty map leaves the counts at zero.
+    pub(crate) fn properties_with(
+        &self,
+        agent: Uuid,
+        request: PropertiesRequest,
+        now: i32,
+        last_sequence: &mut HashMap<i32, i32>,
+        counts: &HashMap<Uuid, PrimCounts>,
+    ) -> Vec<Vec<u8>> {
         if self.parcels.is_empty() {
             return Vec::new();
         }
@@ -406,10 +481,17 @@ impl ParcelMap {
         let mut elements = Vec::with_capacity(local_ids.len());
         for local_id in local_ids {
             let sequence_id = sequence_for(last_sequence, local_id, request);
+            let prims = self
+                .parcels
+                .iter()
+                .find(|parcel| parcel.local_id == local_id)
+                .and_then(|parcel| counts.get(&parcel.id).copied())
+                .unwrap_or_default();
             let send = ParcelPropertiesSend {
                 sequence_id,
                 snap_selection: request.snap_selection,
                 request_result: result,
+                prims,
                 ..ParcelPropertiesSend::notify()
             };
             let Some(element) = self.parcel_properties(local_id, &send) else {
@@ -1125,7 +1207,7 @@ mod tests {
             placed(alice, Uuid::nil(), [1.0, 1.0, 0.0], 0, 0, 0),
             placed(alice, Uuid::nil(), [-1.0, 1.0, 0.0], 5, 0, 0),
         ];
-        let counts = prim_counts(&map, &groups);
+        let counts = prim_counts(&map, &groups, &HashSet::new(), &[]);
         let west_id = map.at_metres(1.0, 1.0).unwrap().id;
         let east_id = map.at_metres(5.0, 1.0).unwrap().id;
         assert_eq!(
@@ -1148,6 +1230,57 @@ mod tests {
                 selected: 0,
                 total: 4,
                 simulator: 19,
+            }
+        );
+    }
+
+    #[test]
+    fn a_rezzed_prim_joins_the_owner_and_the_selected_tally() {
+        let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let map = ParcelMap::test_cover(alice, 0);
+        let mut root = crate::xml::blank_part();
+        root.owner_id = alice;
+        root.group_position = [10.0, 10.0, 1.0];
+        root.local_id = 4;
+        root.shape.pcode = 9;
+        let mut child = crate::xml::blank_part();
+        child.local_id = 5;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        }];
+        let mut selected = HashSet::new();
+        selected.insert(5);
+        let live = [
+            LivePrim {
+                position: [20.0, 20.0, 1.0],
+                owner: alice,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: false,
+                selected: true,
+            },
+            LivePrim {
+                position: [30.0, 30.0, 1.0],
+                owner: alice,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: true,
+                selected: true,
+            },
+        ];
+        let counts = prim_counts(&map, &groups, &selected, &live);
+        let id = map.at_metres(10.0, 10.0).unwrap().id;
+        assert_eq!(
+            counts[&id],
+            PrimCounts {
+                owner: 3,
+                group: 0,
+                others: 0,
+                selected: 3,
+                total: 3,
+                simulator: 3,
             }
         );
     }

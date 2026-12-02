@@ -131,7 +131,9 @@ mod dotnet_ci;
 mod estate;
 mod ferrobot;
 mod ferrobot_build;
+mod ferrobot_chat;
 mod fixture_oracle;
+mod form_compare;
 mod fsasset_live;
 mod grid;
 mod grid_smoke;
@@ -268,6 +270,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask live assets --backend xasset --db mysql|pgsql
        cargo xtask live accounts [--db sqlite|mysql|pgsql]
        cargo xtask live auth [--db sqlite|mysql|pgsql]
+       cargo xtask live griduser
+       cargo xtask live presence [--db sqlite|mysql|pgsql]
+       cargo xtask live agentprefs
        cargo xtask docker build
        cargo xtask docker smoke
        cargo xtask console-client
@@ -783,6 +788,10 @@ mod tests {
             "       cargo xtask live run object-culling grid --physics basicphysics\n",
             "       cargo xtask live run object-culling-edge grid --region ferroan\n",
             "       cargo xtask live run object-culling-edge grid --physics basicphysics\n",
+            "       cargo xtask live run rez-prim grid --region ferroan\n",
+            "       cargo xtask live run rez-prim grid --physics basicphysics\n",
+            "       cargo xtask live run rez-ray grid --region ferroan\n",
+            "       cargo xtask live run rez-ray grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",

@@ -16,6 +16,8 @@ mod object_properties;
 mod observer;
 mod parcel_properties;
 mod prim_arrival;
+mod rez_prim;
+mod rez_ray;
 #[path = "seated_cross.rs"]
 mod seated_cross;
 use observer::{ObservedAvatar, ObserverSession};
@@ -183,6 +185,8 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         Some(Bot::ObjectProperties) => object_properties::run(&http, harness).await,
         Some(Bot::ObjectCulling) => object_culling::run(&http, harness).await,
         Some(Bot::ObjectCullingEdge) => object_culling_edge::run(&http, harness).await,
+        Some(Bot::RezPrim) => rez_prim::run(&http, harness).await,
+        Some(Bot::RezRay) => rez_ray::run(&http, harness).await,
         Some(Bot::Stored(kind)) => {
             let (count, throttle, handoff) = match kind {
                 crate::register::Stored::Load => (

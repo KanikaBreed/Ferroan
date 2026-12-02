@@ -12,9 +12,9 @@
 
 use ferroan_protocol::msgs::{
     AgentMovementComplete, AgentUpdate, ChatFromSimulator, ChatFromViewer, DeRezObject,
-    ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd, ObjectName,
-    ObjectProperties, ObjectPropertiesFamily, ObjectSelect, ObjectUpdate,
-    RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish, TeleportLocal,
+    ImprovedTerseObjectUpdate, KillObject, MultipleObjectUpdate, ObjectAdd, ObjectDescription,
+    ObjectDeselect, ObjectName, ObjectProperties, ObjectPropertiesFamily, ObjectSelect,
+    ObjectUpdate, RequestObjectPropertiesFamily, TeleportFailed, TeleportFinish, TeleportLocal,
     TeleportLocationRequest,
 };
 use ferroan_protocol::{IncomingPacket, Msg, field_str, str_field};
@@ -103,6 +103,15 @@ pub fn box_at(agent: Agent, position: Vec3, scale: Vec3) -> ObjectAdd {
     message
 }
 
+/// `ObjectAdd` with a real ray. [`box_at`] is the coincident placement.
+pub fn ray_box(agent: Agent, scale: Vec3, start: Vec3, end: Vec3, target: Uuid) -> ObjectAdd {
+    let mut message = box_at(agent, end, scale);
+    message.object_data.ray_start = start;
+    message.object_data.ray_end = end;
+    message.object_data.ray_target_id = target;
+    message
+}
+
 pub fn request_properties(agent: Agent, object_id: Uuid) -> RequestObjectPropertiesFamily {
     let mut message = RequestObjectPropertiesFamily::default();
     message.agent_data.agent_id = agent.agent_id;
@@ -120,6 +129,19 @@ pub fn rename(agent: Agent, local_id: u32, name: &str) -> ObjectName {
         .push(ferroan_protocol::msgs::object_name::ObjectData {
             local_id,
             name: str_field(name),
+        });
+    message
+}
+
+pub fn describe(agent: Agent, local_id: u32, text: &str) -> ObjectDescription {
+    let mut message = ObjectDescription::default();
+    message.agent_data.agent_id = agent.agent_id;
+    message.agent_data.session_id = agent.session_id;
+    message
+        .object_data
+        .push(ferroan_protocol::msgs::object_description::ObjectData {
+            local_id,
+            description: str_field(text),
         });
     message
 }
@@ -146,6 +168,21 @@ pub fn select_objects(agent: Agent, local_ids: &[u32]) -> ObjectSelect {
         .iter()
         .map(
             |local_id| ferroan_protocol::msgs::object_select::ObjectData {
+                object_local_id: *local_id,
+            },
+        )
+        .collect();
+    message
+}
+
+pub fn deselect_objects(agent: Agent, local_ids: &[u32]) -> ObjectDeselect {
+    let mut message = ObjectDeselect::default();
+    message.agent_data.agent_id = agent.agent_id;
+    message.agent_data.session_id = agent.session_id;
+    message.object_data = local_ids
+        .iter()
+        .map(
+            |local_id| ferroan_protocol::msgs::object_deselect::ObjectData {
                 object_local_id: *local_id,
             },
         )
@@ -262,6 +299,19 @@ pub fn terse_in(packet: &IncomingPacket) -> Vec<(u32, bool, Vec3)> {
         .iter()
         .filter_map(|block| terse_position(&block.data))
         .collect()
+}
+
+pub fn property_text(packet: &IncomingPacket, object_id: Uuid) -> Option<(String, String)> {
+    if packet.id == ObjectProperties::ID
+        && let Ok(decoded) = packet.decode::<ObjectProperties>()
+    {
+        for block in decoded.object_data {
+            if block.object_id == object_id {
+                return Some((field_str(&block.name), field_str(&block.description)));
+            }
+        }
+    }
+    None
 }
 
 pub fn property_name(packet: &IncomingPacket, object_id: Uuid) -> Option<String> {
@@ -473,6 +523,28 @@ mod tests {
         assert_eq!(prim.object_data.profile_curve, PROFILE_SQUARE);
         assert_eq!(prim.object_data.bypass_raycast, 1);
         assert_eq!(prim.object_data.p_code, PCODE_PRIM);
+    }
+
+    #[test]
+    fn a_ray_box_keeps_the_start_and_the_target() {
+        let agent = Agent {
+            agent_id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            circuit_code: 1,
+        };
+        let target = Uuid::from_u128(0x1111_1111_1111_1111_1111_1111_1111_1111);
+        let prim = ray_box(
+            agent,
+            Vec3::splat(0.5),
+            Vec3::new(200.0, 40.0, 40.0),
+            Vec3::new(200.0, 40.0, 10.0),
+            target,
+        );
+        assert_eq!(prim.object_data.ray_start, Vec3::new(200.0, 40.0, 40.0));
+        assert_eq!(prim.object_data.ray_end, Vec3::new(200.0, 40.0, 10.0));
+        assert_eq!(prim.object_data.ray_target_id, target);
+        assert_eq!(prim.object_data.bypass_raycast, 1);
+        assert_eq!(prim.object_data.add_flags, CREATE_SELECTED);
     }
 
     #[test]

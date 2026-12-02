@@ -222,7 +222,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q67 | P2.5c: interest list, `KillObject`, `ObjectProperties` | BLOCKED (split into Q208–Q209) |
 | Q208 | P2.5c1: object properties and kills | DONE (this PR) |
 | Q209 | P2.5c2: distance culling | DONE (this PR) |
-| Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | READY after Q208 and Q64 |
+| Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | DONE (this PR) |
 | Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | READY after Q68 |
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
 | Q210 | P2.8b21: texture, shape, extra params, click action and material | READY after Q69 |
@@ -241,7 +241,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q216 | P2.0e4.3: OAR terrain merge | BLOCKED (split into Q216a and Q216b) |
 | Q216a | P2.0e4.3a: OAR terrain merge (`MergeWithBounding`) | DONE (this PR) |
 | Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk. Cropping stays settled on Q216a and D142 | READY after Q214 and Q216a |
-| Q217 | P2.0e4.4: OAR deferred terrain save. Check the baked row at load, the old live row before the check and tick, and the new live row after. Keep the `58016a7e` evidence when reconciling | READY after Q216a |
+| Q217 | P2.0e4.4: OAR deferred terrain save. Check the baked row at load, the old live row before the check and tick, and the new live row after. Keep the `58016a7e` evidence when reconciling | DONE (this PR) |
+| Q382 | P2.0e4.4b: wire the terrain check and tick into the frame loop | READY after Q217 |
 | Q218 | P2.0e4.5a: OAR owner and group resolution | DONE (this PR) |
 | Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | DONE (this PR) |
 | Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75 and Q225 |
@@ -254,7 +255,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (this PR) |
 | Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (this PR) |
 | Q384 | P2.0e4.9: integrated console `load oar` on SQLite, MySQL and PostgreSQL. Replace and merge are two parts of this id, about a day each. Two prepopulated stores per backend. Settings save and handshake while the settings member is read; the telehub save is later, at object placement | READY after Q214, Q378, Q216b, Q217, Q377, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q382, Q74, Q75 and Q383 |
-| Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | READY |
+| Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | DONE (this PR) |
 | Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (this PR) |
 | Q76b | P2.10a2: seated object-crossing fixture, two C# regions. Reference-only, outside G3 | DONE (this PR) |
 | Q77 | P2.10b: object crossing, Ferroan to C#. Delete the source only after `CreateObject` succeeds; a refusal keeps it | READY after Q76, Q57, Q69 and Q18c |
@@ -298,7 +299,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q26c3 | P1.3c3: PostgreSQL Presence v4 with a two-way C# cross-read | DONE (this PR) |
 | Q26d | P1.3d: Presence service and `POST /presence` (HTTP login stays refused) | DONE (this PR) |
 | Q26e | P1.3e: agent preferences stores, service and `POST /agentprefs` | DONE (this PR) |
-| Q26f | P1.3f: `live compare` and `--rust` for GridUser, Presence and agent preferences | READY after Q26e |
+| Q26f | P1.3f: `live compare` and `--rust` for GridUser, Presence and agent preferences | DONE (this PR) |
 | Q27 | P1.4: avatars and baked textures | SPLIT into Q27a to Q27e (#167) |
 | Q27a | P1.4a: avatar stores on SQLite, MySQL and PostgreSQL, fixtures and cross-read | DONE (#174) |
 | Q27b | P1.4b: avatar service and `POST /avatar`, the codec and the preserve-and-replace rules | BLOCKED (split into Q27b1–Q27b2) |
@@ -345,7 +346,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q109b | P3.13a2: Marker after the bind | READY after Q145 |
 | Q110 | P3.11a: Mesh-asset decode | DONE (this PR) |
 | Q111 | P3.2a: Padded heightfield samples | DONE (this PR) |
-| Q183 | P3.63: Free fall until first contact | READY after Q111 and Q177 |
+| Q183 | P3.63: Free fall until first contact | DONE (this PR) |
 | Q112 | P3.2b: Box at rest on terrain | READY after Q183 |
 | Q113 | P3.2d: Slope and hill | READY after Q111 and Q183 |
 | Q114 | P3.2e: Runtime terrain and water | READY after Q112 and Q389 |
