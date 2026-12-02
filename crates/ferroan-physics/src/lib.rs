@@ -10,7 +10,9 @@
 //! heightfield samples the way `SetTerrain` does, before the native cook.
 //! P3.5 creates a body asleep. A physical body wakes on the next simulate
 //! unless it is selected, and a selected body stays kinematic. Volume detect
-//! is the sensor layer. A phantom touches terrain only.
+//! is the sensor layer. A phantom touches terrain only. The step reads pose,
+//! activation and raw contact from the backend. Zero elapsed steps leave the
+//! body where it was. The live set stops at `physics.max-bodies`.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
 //! and reads the pose after the reply. P3.3b replays the dilation window and
 //! the stats
@@ -48,8 +50,8 @@ pub use analytic::{
     free_flight,
 };
 pub use body_flags::{
-    BodyLayer, BodyMotion, CreatedBody, FlagBody, PlacedBody, StepOwner, StepView, Wake,
-    activate_pending, create_body,
+    BodyLayer, BodyMotion, CreatedBody, FlagBody, InsertError, PlacedBody, StepOwner, StepView,
+    TableFull, Wake, activate_pending, create_body,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,

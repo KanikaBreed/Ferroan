@@ -1,25 +1,46 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
+//
+// `FlagWorld` is ported from
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
+//   (ShouldCollide and the layer tables in Initialize)
+//   and
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   (Simulate and SimulateSubsteps)
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// That portion remains available under MPL-2.0 (Copyright (c) 2026 Legion Builds).
+// The C# source is not copied.
 
 //! The Jolt bind: one physics system, created and destroyed.
 //!
 //! Pin8's backend calls `Foundation.Init(false)` and then builds a
 //! `PhysicsSystem` from three layer tables (`JoltPhysicsBackend.cs`). Precision
 //! here is the same single-precision native: the `double-precision` feature is
-//! not enabled. The region's layer matrix, job pools and step are later rows.
-//! This type is the smallest system joltc can create.
+//! not enabled. The one-layer system is the bind's smoke test. [`FlagWorld`]
+//! is the region's ten-layer matrix, used by the create-time body step.
 
 use std::error::Error;
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use oxijolt_sys::{
+    JPH_Activation_DontActivate, JPH_BodyCreationSettings_Create3,
+    JPH_BodyCreationSettings_Destroy, JPH_BodyCreationSettings_SetIsSensor,
+    JPH_BodyCreationSettings_SetLinearDamping, JPH_BodyInterface, JPH_BodyInterface_ActivateBody,
+    JPH_BodyInterface_CreateAndAddBody, JPH_BodyInterface_GetLinearVelocity,
+    JPH_BodyInterface_GetPosition, JPH_BodyInterface_IsActive,
+    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BoxShape_Create,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
-    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_Init,
-    JPH_ObjectLayerPairFilter_Destroy, JPH_ObjectLayerPairFilterTable_Create,
+    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_Init, JPH_JobSystem,
+    JPH_JobSystem_Destroy, JPH_JobSystemThreadPool_Create, JPH_MotionType_Dynamic,
+    JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_ObjectLayerPairFilter_Destroy,
+    JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
     JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
     JPH_PhysicsSystem, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
-    JPH_PhysicsSystemSettings,
+    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_SetGravity, JPH_PhysicsSystem_Update2,
+    JPH_PhysicsSystem_WereBodiesInContact, JPH_PhysicsSystemSettings, JPH_PhysicsUpdateError_None,
+    JPH_Quat, JPH_Shape, JPH_Shape_Destroy, JPH_TempAllocator, JPH_TempAllocator_Create,
+    JPH_TempAllocator_Destroy, JPH_Vec3, JobSystemThreadPoolConfig,
 };
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
@@ -229,6 +250,444 @@ fn create_system() -> Result<*mut JPH_PhysicsSystem, NativeError> {
             return Err(NativeError::System);
         }
         Ok(system)
+    }
+}
+
+/// A body id joltc did not assign.
+pub(crate) const INVALID_BODY: u32 = u32::MAX;
+
+/// Ten object layers, the same count as `PhysicsLayer`.
+const REGION_LAYERS: u32 = 10;
+const REGION_BROAD: u32 = 3;
+const LAYER_TERRAIN: u32 = 0;
+const LAYER_STATIC: u32 = 1;
+const LAYER_DYNAMIC: u32 = 2;
+const LAYER_SENSOR: u32 = 4;
+const LAYER_PHANTOM: u32 = 7;
+const LAYER_MOVING_STATIC: u32 = 8;
+const LAYER_QUERY: u32 = 6;
+const LAYER_PARKED: u32 = 9;
+const BROAD_NON_MOVING: u8 = 0;
+const BROAD_MOVING: u8 = 1;
+const BROAD_SENSOR: u8 = 2;
+
+/// One box the create-time step asks the backend to add.
+pub(crate) struct BoxBody {
+    /// Half extents, metres.
+    pub half: [f32; 3],
+    /// World position, metres.
+    pub position: [f32; 3],
+    /// 0 static, 1 kinematic, 2 dynamic.
+    pub motion: u8,
+    /// `PhysicsLayer` value.
+    pub layer: u32,
+    /// Volume detect. The body reports contact and does not resolve it.
+    pub sensor: bool,
+    /// Linear damping. Static bodies ignore it.
+    pub damping: f32,
+}
+
+/// Pose, linear velocity and whether the body is in the active set.
+pub(crate) struct BodyPose {
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub active: bool,
+}
+
+/// The region's physics system for the create-time body step.
+///
+/// Ported from `JoltPhysicsBackend` `ShouldCollide` and the layer tables in
+/// `Initialize`, and from `JoltScene.Simulate` / `SimulateSubsteps`, at
+/// Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. The C# source is
+/// not copied. This type owns the system, the job pool and the scratch
+/// allocator. The caller is the physics thread.
+pub(crate) struct FlagWorld {
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    temp: *mut JPH_TempAllocator,
+    jobs: *mut JPH_JobSystem,
+}
+
+// SAFETY:
+// Ownership: the four pointers belong to this value. Moving the value moves
+// that ownership. Nothing else holds them.
+// Lifetime: they stay valid until `Drop`.
+// Threading: the value is created on the physics thread and used only there
+// after the engine has moved onto that thread. It is not shared. `Send` lets
+// the still-unopened owner move with the engine. It is not `Sync`.
+// Bounds: no index is taken here.
+unsafe impl Send for FlagWorld {}
+
+impl FlagWorld {
+    /// Creates a system that can hold `max_bodies` bodies. Gravity is along Z.
+    pub(crate) fn open(max_bodies: u32, gravity_z: f32) -> Result<Self, NativeError> {
+        if !crate::thread::on_physics_thread() {
+            return Err(NativeError::OffThread);
+        }
+        if max_bodies == 0 {
+            return Err(NativeError::System);
+        }
+        ensure_foundation()?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: this block owns every pointer it creates. A null return
+        // destroys the ones still owned. The system takes the three layer
+        // tables. The body interface is not owned separately.
+        // Lifetime: `settings`, `gravity` and the job config are locals. The
+        // create calls copy them before returning.
+        // Threading: `system_lock` is held and `JPH_Init` has succeeded. The
+        // caller is the physics thread.
+        // Bounds: ten object layers and three broad-phase layers. Every map
+        // and enable uses a layer in `0..10` and a broad-phase layer in `0..3`.
+        // `max_bodies` is non-zero. Pair and contact caps are clamped. The job
+        // pool asks for two threads, not a forced single thread.
+        unsafe { open_world(max_bodies, gravity_z) }
+    }
+
+    /// Adds one box, asleep. `INVALID_BODY` means the table did not take it.
+    pub(crate) fn add_box(&mut self, body: &BoxBody) -> u32 {
+        // SAFETY:
+        // Ownership: the shape and the creation settings are destroyed before
+        // this returns. The body id, when valid, is owned by the system until
+        // `remove` or `Drop`.
+        // Lifetime: the vectors and the quaternion are locals. Create copies
+        // them. `bodies` and `system` live until `Drop`.
+        // Threading: the caller is the physics thread, the same thread that
+        // opened this world.
+        // Bounds: `layer` is a `PhysicsLayer` value the caller already chose,
+        // in `0..10`. The convex radius is finite and at least 0.
+        unsafe { add_box(self.bodies, body) }
+    }
+
+    /// Removes one body and frees its slot. An invalid id does nothing.
+    pub(crate) fn remove(&mut self, id: u32) {
+        if id == INVALID_BODY {
+            return;
+        }
+        // SAFETY:
+        // Ownership: `id` came from `add_box` on this world and has not been
+        // removed. This is the one destroy of that body.
+        // Lifetime: `bodies` lives until `Drop`, which is after this call.
+        // Threading: the caller is the physics thread.
+        // Bounds: the id is one this system issued, not an index into a buffer.
+        unsafe {
+            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, id);
+        }
+    }
+
+    /// Wakes one dynamic body. An invalid id does nothing.
+    pub(crate) fn activate(&mut self, id: u32) {
+        if id == INVALID_BODY {
+            return;
+        }
+        // SAFETY:
+        // Ownership: `id` is a live body of this system. Activate does not
+        // take ownership.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread.
+        // Bounds: the id is one this system issued.
+        unsafe {
+            JPH_BodyInterface_ActivateBody(self.bodies, id);
+        }
+    }
+
+    /// One backend step of `dt` seconds, split into `collision_steps` solver slices.
+    pub(crate) fn step(&mut self, dt: f32, collision_steps: i32) -> bool {
+        if !dt.is_finite() || dt <= 0.0 {
+            return false;
+        }
+        let slices = if collision_steps > 0 {
+            collision_steps
+        } else {
+            1
+        };
+        // SAFETY:
+        // Ownership: the system, scratch allocator and job pool belong to this
+        // value. The step does not take them.
+        // Lifetime: all three live until `Drop`.
+        // Threading: the caller is the physics thread. The job pool's workers
+        // run only inside this call.
+        // Bounds: `slices` is at least 1. `dt` is finite and positive.
+        unsafe {
+            JPH_PhysicsSystem_Update2(self.system, dt, slices, self.temp, self.jobs)
+                == JPH_PhysicsUpdateError_None
+        }
+    }
+
+    /// Position, linear velocity and the active flag. An invalid id is still.
+    pub(crate) fn pose(&self, id: u32) -> BodyPose {
+        if id == INVALID_BODY {
+            return BodyPose {
+                position: [0.0; 3],
+                velocity: [0.0; 3],
+                active: false,
+            };
+        }
+        // SAFETY:
+        // Ownership: the reads do not take the body.
+        // Lifetime: `bodies` lives until `Drop`. The out vectors are locals.
+        // Threading: the caller is the physics thread.
+        // Bounds: the id is one this system issued.
+        unsafe {
+            let mut position = JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            let mut velocity = JPH_Vec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            };
+            JPH_BodyInterface_GetPosition(self.bodies, id, &mut position);
+            JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+            let active = JPH_BodyInterface_IsActive(self.bodies, id);
+            BodyPose {
+                position: [position.x, position.y, position.z],
+                velocity: [velocity.x, velocity.y, velocity.z],
+                active,
+            }
+        }
+    }
+
+    /// True when the last step left these two bodies in contact.
+    pub(crate) fn in_contact(&self, left: u32, right: u32) -> bool {
+        if left == INVALID_BODY || right == INVALID_BODY {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: the query does not take either body.
+        // Lifetime: `system` lives until `Drop`.
+        // Threading: the caller is the physics thread.
+        // Bounds: both ids were issued by this system.
+        unsafe { JPH_PhysicsSystem_WereBodiesInContact(self.system, left, right) }
+    }
+}
+
+impl Drop for FlagWorld {
+    fn drop(&mut self) {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the three pointers were created in `open` and this is
+        // the one destroy. The system destroys its bodies and the layer tables.
+        // The body interface is not destroyed on its own.
+        // Lifetime: the pointers are not used after these calls.
+        // Threading: `system_lock` is held.
+        // Bounds: each call takes one pointer.
+        unsafe {
+            JPH_PhysicsSystem_Destroy(self.system);
+            JPH_JobSystem_Destroy(self.jobs);
+            JPH_TempAllocator_Destroy(self.temp);
+        }
+    }
+}
+
+/// `ShouldCollide`. Query and parked layers never collide. A phantom touches
+/// terrain only. Moving-static uses the static row.
+fn should_collide(mut left: u32, mut right: u32) -> bool {
+    if left == LAYER_QUERY || right == LAYER_QUERY || left == LAYER_PARKED || right == LAYER_PARKED
+    {
+        return false;
+    }
+    if left == LAYER_PHANTOM || right == LAYER_PHANTOM {
+        return left == LAYER_TERRAIN || right == LAYER_TERRAIN;
+    }
+    if left == LAYER_MOVING_STATIC {
+        left = LAYER_STATIC;
+    }
+    if right == LAYER_MOVING_STATIC {
+        right = LAYER_STATIC;
+    }
+    if left > right {
+        std::mem::swap(&mut left, &mut right);
+    }
+    matches!(
+        (left, right),
+        (LAYER_TERRAIN, LAYER_DYNAMIC)
+            | (LAYER_TERRAIN, 3)
+            | (LAYER_TERRAIN, 5)
+            | (LAYER_STATIC, LAYER_DYNAMIC)
+            | (LAYER_STATIC, 3)
+            | (LAYER_STATIC, LAYER_SENSOR)
+            | (LAYER_STATIC, 5)
+            | (LAYER_DYNAMIC, LAYER_DYNAMIC)
+            | (LAYER_DYNAMIC, 3)
+            | (LAYER_DYNAMIC, LAYER_SENSOR)
+            | (LAYER_DYNAMIC, 5)
+            | (3, 3)
+            | (3, LAYER_SENSOR)
+            | (3, 5)
+    )
+}
+
+fn broad_phase(layer: u32) -> u8 {
+    match layer {
+        LAYER_TERRAIN | LAYER_STATIC => BROAD_NON_MOVING,
+        LAYER_SENSOR => BROAD_SENSOR,
+        _ => BROAD_MOVING,
+    }
+}
+
+fn pair_cap(max_bodies: u32) -> u32 {
+    u32::try_from(u64::from(max_bodies).saturating_mul(4))
+        .unwrap_or(u32::MAX)
+        .clamp(16, 65_536)
+}
+
+/// Builds the world. The caller holds [`system_lock`] and has initialised Jolt.
+///
+/// The caller's `unsafe` block documents this function. The operations stay
+/// inside the `unsafe fn` rather than in a second block.
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, NativeError> {
+    let jobs = JPH_JobSystemThreadPool_Create(&JobSystemThreadPoolConfig {
+        maxJobs: 2048,
+        maxBarriers: 8,
+        numThreads: 2,
+    });
+    if jobs.is_null() {
+        return Err(NativeError::System);
+    }
+    let pair = JPH_ObjectLayerPairFilterTable_Create(REGION_LAYERS);
+    if pair.is_null() {
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::Layers);
+    }
+    for left in 0..REGION_LAYERS {
+        for right in left..REGION_LAYERS {
+            if should_collide(left, right) {
+                JPH_ObjectLayerPairFilterTable_EnableCollision(pair, left, right);
+            }
+        }
+    }
+    let broad = JPH_BroadPhaseLayerInterfaceTable_Create(REGION_LAYERS, REGION_BROAD);
+    if broad.is_null() {
+        JPH_ObjectLayerPairFilter_Destroy(pair);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::Layers);
+    }
+    for layer in 0..REGION_LAYERS {
+        JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer(
+            broad,
+            layer,
+            broad_phase(layer),
+        );
+    }
+    let versus =
+        JPH_ObjectVsBroadPhaseLayerFilterTable_Create(broad, REGION_BROAD, pair, REGION_LAYERS);
+    if versus.is_null() {
+        JPH_BroadPhaseLayerInterface_Destroy(broad);
+        JPH_ObjectLayerPairFilter_Destroy(pair);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::Layers);
+    }
+    let settings = JPH_PhysicsSystemSettings {
+        maxBodies: max_bodies,
+        numBodyMutexes: 0,
+        maxBodyPairs: pair_cap(max_bodies),
+        maxContactConstraints: pair_cap(max_bodies).min(16_384),
+        _padding: 0,
+        broadPhaseLayerInterface: broad,
+        objectLayerPairFilter: pair,
+        objectVsBroadPhaseLayerFilter: versus,
+    };
+    let system = JPH_PhysicsSystem_Create(&settings);
+    if system.is_null() {
+        JPH_ObjectVsBroadPhaseLayerFilter_Destroy(versus);
+        JPH_BroadPhaseLayerInterface_Destroy(broad);
+        JPH_ObjectLayerPairFilter_Destroy(pair);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    let temp = JPH_TempAllocator_Create(8 * 1024 * 1024);
+    if temp.is_null() {
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    let gravity = JPH_Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: gravity_z,
+    };
+    JPH_PhysicsSystem_SetGravity(system, &gravity);
+    let bodies = JPH_PhysicsSystem_GetBodyInterface(system);
+    if bodies.is_null() {
+        JPH_TempAllocator_Destroy(temp);
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    Ok(FlagWorld {
+        system,
+        bodies,
+        temp,
+        jobs,
+    })
+}
+
+/// Adds one box. The caller is the physics thread and `bodies` is live.
+///
+/// The caller's `unsafe` block documents this function. The operations stay
+/// inside the `unsafe fn` rather than in a second block.
+#[allow(unsafe_op_in_unsafe_fn)]
+unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
+    let half = JPH_Vec3 {
+        x: body.half[0],
+        y: body.half[1],
+        z: body.half[2],
+    };
+    let shape = JPH_BoxShape_Create(&half, convex_radius(body.half));
+    if shape.is_null() {
+        return INVALID_BODY;
+    }
+    let position = JPH_Vec3 {
+        x: body.position[0],
+        y: body.position[1],
+        z: body.position[2],
+    };
+    let rotation = JPH_Quat {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
+    let motion = match body.motion {
+        1 => JPH_MotionType_Kinematic,
+        2 => JPH_MotionType_Dynamic,
+        _ => JPH_MotionType_Static,
+    };
+    let settings = JPH_BodyCreationSettings_Create3(
+        shape as *const JPH_Shape,
+        &position,
+        &rotation,
+        motion,
+        body.layer,
+    );
+    if settings.is_null() {
+        JPH_Shape_Destroy(shape as *mut JPH_Shape);
+        return INVALID_BODY;
+    }
+    if body.sensor {
+        JPH_BodyCreationSettings_SetIsSensor(settings, true);
+    }
+    if body.motion != 0 && body.damping.is_finite() {
+        JPH_BodyCreationSettings_SetLinearDamping(settings, body.damping);
+    }
+    let id = JPH_BodyInterface_CreateAndAddBody(bodies, settings, JPH_Activation_DontActivate);
+    JPH_BodyCreationSettings_Destroy(settings);
+    JPH_Shape_Destroy(shape as *mut JPH_Shape);
+    id
+}
+
+/// `0.max(0.05.min(min_half * 0.1))`.
+fn convex_radius(half: [f32; 3]) -> f32 {
+    let min_half = half[0].min(half[1]).min(half[2]);
+    let scaled = min_half * 0.1;
+    if scaled.is_finite() {
+        scaled.clamp(0.0, 0.05)
+    } else {
+        0.0
     }
 }
 

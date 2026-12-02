@@ -26,6 +26,11 @@
 //! is the sensor layer and wins over phantom. A phantom that is not a
 //! volume detector touches terrain only. The subscriber event set is
 //! P3.18a and is not required for the sensor score.
+//!
+//! The step reads pose, activation and raw contact from the Jolt system.
+//! It does not integrate the overlap itself. A heartbeat whose step count
+//! is zero drains pending activation and does not move a body. A count of
+//! N calls the backend N times. The live set stops at `physics.max-bodies`.
 
 /// What the body collides with. `JoltPrim.BodyLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +159,7 @@ pub fn create_body(flags: FlagBody) -> CreatedBody {
 
 /// One body handed to [`StepOwner::insert`].
 ///
-/// `half` is half the size on each axis. The owner integrates and resolves.
+/// `half` is half the size on each axis. The owner stores it on the backend.
 /// It does not subscribe to script collision events.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacedBody {
@@ -192,6 +197,7 @@ pub struct StepView {
 #[derive(Clone, Copy, Debug)]
 struct Live {
     created: CreatedBody,
+    id: u32,
     position: [f32; 3],
     velocity: [f32; 3],
     awake: bool,
@@ -199,7 +205,6 @@ struct Live {
     score: f32,
     events: u32,
     subscribed: bool,
-    half: [f32; 3],
 }
 
 impl Live {
@@ -218,19 +223,38 @@ impl Live {
     }
 }
 
+/// The body table refused another insert. `physics.max-bodies` was already full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableFull {
+    /// The configured cap.
+    pub configured: u64,
+    /// The count the refused insert would have made.
+    pub observed: u64,
+}
+
+/// [`StepOwner::insert`] did not store the body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InsertError {
+    /// The configured table is full.
+    Full(TableFull),
+    /// The backend did not accept the body.
+    Backend,
+}
+
 /// The bodies this row steps.
 ///
-/// A dynamic body uses the free-flight substep. A solid pair resolves when
-/// the mover's bottom crosses the other's top. A phantom does not, unless
-/// [`StepOwner::phantom_contact`] is set. A sensor overlap sets the raw score
-/// and does not count a script event. A selected body stays kinematic and asleep.
-#[derive(Clone, Debug)]
+/// Pose, wake and the sensor score come from the backend. A phantom does not
+/// meet a solid unless [`StepOwner::phantom_contact`] is set, which places it
+/// on the dynamic layer. A sensor overlap sets the raw score and does not
+/// count a script event. A selected body stays kinematic and asleep.
 pub struct StepOwner {
     bodies: Vec<Live>,
+    world: Option<crate::native::FlagWorld>,
     gravity: [f32; 3],
     damping: f32,
     heartbeat: f32,
     collision_steps: u32,
+    max_bodies: u32,
     /// Overlap with a volume detector sets [`StepView::score`]. Off, the score stays 0.
     pub sensor_detection: bool,
     /// A phantom resolves against a solid the way a solid does.
@@ -238,26 +262,68 @@ pub struct StepOwner {
 }
 
 impl StepOwner {
-    /// Gravity is metres per second squared. `heartbeat` is one simulate.
-    /// `collision_steps` slices that simulate.
+    /// Gravity is metres per second squared. `heartbeat` is one rate-0 simulate.
+    /// `collision_steps` slices that simulate inside the backend. `max_bodies`
+    /// is the configured table size.
     #[must_use]
-    pub fn new(gravity: [f32; 3], damping: f32, heartbeat: f32, collision_steps: u32) -> Self {
+    pub fn new(
+        gravity: [f32; 3],
+        damping: f32,
+        heartbeat: f32,
+        collision_steps: u32,
+        max_bodies: u32,
+    ) -> Self {
         Self {
             bodies: Vec::new(),
+            world: None,
             gravity,
             damping,
             heartbeat,
             collision_steps,
+            max_bodies: max_bodies.max(1),
             sensor_detection: true,
             phantom_contact: false,
         }
     }
 
+    /// How many bodies this table will hold.
+    #[must_use]
+    pub fn max_bodies(&self) -> u32 {
+        self.max_bodies
+    }
+
+    /// How many bodies are stored.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// No body is stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
     /// Insert one asleep body and return its create-time view.
-    pub fn insert(&mut self, placed: PlacedBody) -> StepView {
+    ///
+    /// A table that is already full returns [`TableFull`] and stores nothing.
+    pub fn insert(&mut self, placed: PlacedBody) -> Result<StepView, InsertError> {
+        let next = u64::try_from(self.bodies.len().saturating_add(1)).unwrap_or(u64::MAX);
+        let cap = usize::try_from(self.max_bodies).unwrap_or(usize::MAX);
+        if self.bodies.len() >= cap {
+            return Err(InsertError::Full(TableFull {
+                configured: u64::from(self.max_bodies),
+                observed: next,
+            }));
+        }
         let created = create_body(placed.flags);
+        let id = self.add_backend(&placed, created);
+        if id == crate::native::INVALID_BODY {
+            return Err(InsertError::Backend);
+        }
         let body = Live {
             created,
+            id,
             position: placed.position,
             velocity: [0.0; 3],
             awake: false,
@@ -265,37 +331,46 @@ impl StepOwner {
             score: 0.0,
             events: 0,
             subscribed: false,
-            half: placed.half,
         };
         let view = body.view();
         self.bodies.push(body);
-        view
+        Ok(view)
     }
 
-    /// One simulate: wake pending bodies, then `collision_steps` substeps.
+    /// Drops the most recently stored body and frees its backend slot.
+    pub fn remove_last(&mut self) -> bool {
+        let Some(body) = self.bodies.pop() else {
+            return false;
+        };
+        if let Some(world) = self.world.as_mut() {
+            world.remove(body.id);
+        }
+        true
+    }
+
+    /// One rate-0 simulate: drain activation, then one backend step of `heartbeat`.
     pub fn heartbeat(&mut self) {
-        for body in &mut self.bodies {
-            if body.pending {
-                let wake = activate_pending(body.created);
-                body.pending = wake.pending;
-                body.awake = wake.awake;
+        self.simulate(1, self.heartbeat);
+    }
+
+    /// Drain pending activation, then call the backend `steps` times.
+    ///
+    /// Zero steps leave every position where it was. Each step uses
+    /// `step_seconds` and the configured collision-step count.
+    pub fn simulate(&mut self, steps: i32, step_seconds: f32) {
+        self.drain_activation();
+        if steps <= 0 {
+            self.read_poses();
+            return;
+        }
+        let slices = i32::try_from(self.collision_steps).unwrap_or(i32::MAX);
+        for _ in 0..steps {
+            if let Some(world) = self.world.as_mut() {
+                let _ = world.step(step_seconds, slices);
             }
         }
-        let steps = self.collision_steps;
-        let dt = self.heartbeat / steps as f32;
-        if steps > 0
-            && self.heartbeat.is_finite()
-            && self.heartbeat > 0.0
-            && dt.is_finite()
-            && dt > 0.0
-        {
-            let damp = (1.0 - self.damping * dt).max(0.0);
-            for _ in 0..steps {
-                self.integrate(dt, damp);
-                self.resolve();
-            }
-        }
-        self.score_overlaps();
+        self.read_poses();
+        self.score_contacts();
     }
 
     /// Views in insert order.
@@ -304,86 +379,109 @@ impl StepOwner {
         self.bodies.iter().copied().map(Live::view).collect()
     }
 
-    fn integrate(&mut self, dt: f32, damp: f32) {
-        for body in &mut self.bodies {
-            if body.created.motion != BodyMotion::Dynamic || !body.awake {
-                continue;
+    fn add_backend(&mut self, placed: &PlacedBody, created: CreatedBody) -> u32 {
+        if self.world.is_none() {
+            let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
+            match opened {
+                Ok(world) => self.world = Some(world),
+                Err(_) => return crate::native::INVALID_BODY,
             }
-            for axis in 0..3 {
-                body.velocity[axis] += dt * self.gravity[axis];
-                body.velocity[axis] *= damp;
-                body.position[axis] += body.velocity[axis] * dt;
-            }
+        }
+        let layer = object_layer(created, self.phantom_contact);
+        let motion = match created.motion {
+            BodyMotion::Kinematic => 1,
+            BodyMotion::Dynamic => 2,
+            BodyMotion::Static => 0,
+        };
+        let desc = crate::native::BoxBody {
+            half: placed.half,
+            position: placed.position,
+            motion,
+            layer,
+            sensor: created.sensor,
+            damping: self.damping,
+        };
+        match self.world.as_mut() {
+            Some(world) => world.add_box(&desc),
+            None => crate::native::INVALID_BODY,
         }
     }
 
-    fn resolve(&mut self) {
-        let count = self.bodies.len();
-        for i in 0..count {
-            if self.bodies[i].created.motion != BodyMotion::Dynamic || !self.bodies[i].awake {
-                continue;
-            }
-            for j in 0..count {
-                if i != j {
-                    self.resolve_pair(i, j);
+    fn drain_activation(&mut self) {
+        let ids: Vec<u32> = self
+            .bodies
+            .iter_mut()
+            .filter_map(|body| {
+                if !body.pending {
+                    return None;
                 }
+                let wake = activate_pending(body.created);
+                body.pending = wake.pending;
+                body.awake = wake.awake;
+                if wake.awake { Some(body.id) } else { None }
+            })
+            .collect();
+        if let Some(world) = self.world.as_mut() {
+            for id in ids {
+                world.activate(id);
             }
         }
     }
 
-    fn resolve_pair(&mut self, mover: usize, other: usize) {
-        if self.bodies[mover].created.sensor || self.bodies[other].created.sensor {
-            return;
-        }
-        let mover_phantom = self.bodies[mover].created.layer == BodyLayer::Phantom;
-        let other_phantom = self.bodies[other].created.layer == BodyLayer::Phantom;
-        if (mover_phantom || other_phantom) && !self.phantom_contact {
-            return;
-        }
-        let pos_i = self.bodies[mover].position;
-        let half_i = self.bodies[mover].half;
-        let pos_j = self.bodies[other].position;
-        let half_j = self.bodies[other].half;
-        if (pos_i[0] - pos_j[0]).abs() >= half_i[0] + half_j[0]
-            || (pos_i[1] - pos_j[1]).abs() >= half_i[1] + half_j[1]
-        {
-            return;
-        }
-        let top = pos_j[2] + half_j[2];
-        let bottom = pos_i[2] - half_i[2];
-        if bottom < top && pos_i[2] >= pos_j[2] {
-            self.bodies[mover].position[2] = top + half_i[2];
-            if self.bodies[mover].velocity[2] < 0.0 {
-                self.bodies[mover].velocity[2] = 0.0;
-            }
+    fn read_poses(&mut self) {
+        let poses: Vec<crate::native::BodyPose> = {
+            let Some(world) = self.world.as_ref() else {
+                return;
+            };
+            self.bodies.iter().map(|body| world.pose(body.id)).collect()
+        };
+        for (body, pose) in self.bodies.iter_mut().zip(poses) {
+            body.position = pose.position;
+            body.velocity = pose.velocity;
+            body.awake = pose.active;
         }
     }
 
-    fn score_overlaps(&mut self) {
+    fn score_contacts(&mut self) {
         for body in &mut self.bodies {
             body.score = 0.0;
         }
         if !self.sensor_detection {
             return;
         }
-        let count = self.bodies.len();
-        for i in 0..count {
-            for j in (i + 1)..count {
-                let sensor = self.bodies[i].created.sensor || self.bodies[j].created.sensor;
-                if !sensor {
-                    continue;
-                }
-                let a = self.bodies[i];
-                let b = self.bodies[j];
-                let overlaps = (a.position[0] - b.position[0]).abs() < a.half[0] + b.half[0]
-                    && (a.position[1] - b.position[1]).abs() < a.half[1] + b.half[1]
-                    && (a.position[2] - b.position[2]).abs() < a.half[2] + b.half[2];
-                if overlaps {
-                    self.bodies[i].score = 1.0;
-                    self.bodies[j].score = 1.0;
+        let hits: Vec<(usize, usize)> = {
+            let Some(world) = self.world.as_ref() else {
+                return;
+            };
+            let mut hits = Vec::new();
+            let count = self.bodies.len();
+            for i in 0..count {
+                for j in (i + 1)..count {
+                    let sensor = self.bodies[i].created.sensor || self.bodies[j].created.sensor;
+                    if sensor && world.in_contact(self.bodies[i].id, self.bodies[j].id) {
+                        hits.push((i, j));
+                    }
                 }
             }
+            hits
+        };
+        for (i, j) in hits {
+            self.bodies[i].score = 1.0;
+            self.bodies[j].score = 1.0;
         }
+    }
+}
+
+/// `PhysicsLayer` for this body. Phantom contact uses the dynamic layer so the
+/// backend, not this crate, resolves the pair.
+fn object_layer(created: CreatedBody, phantom_contact: bool) -> u32 {
+    match created.layer {
+        BodyLayer::Static => 1,
+        BodyLayer::Dynamic => 2,
+        BodyLayer::Sensor => 4,
+        BodyLayer::Phantom if phantom_contact => 2,
+        BodyLayer::Phantom => 7,
+        BodyLayer::MovingStatic => 8,
     }
 }
 
@@ -408,7 +506,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        BodyLayer, BodyMotion, FlagBody, PlacedBody, StepOwner, activate_pending, create_body,
+        BodyLayer, BodyMotion, FlagBody, InsertError, PlacedBody, StepOwner, TableFull,
+        activate_pending, create_body,
     };
     use crate::free_flight;
 
@@ -500,6 +599,7 @@ mod tests {
     /// stops the crossing. Neither path subscribes to script events.
     #[test]
     fn stepped_flags_come_from_the_owner() {
+        let _owner = crate::thread::OwnerGuard::enter();
         let text = std::fs::read_to_string(fixture()).expect("body-flags");
         let gravity = hex3(value(&text, "gravity "));
         let damping = hex1(value(&text, "linear_damping "));
@@ -571,111 +671,160 @@ mod tests {
     }
 
     fn scene(gravity: [f32; 3], damping: f32, heartbeat: f32, steps: u32) -> StepOwner {
-        StepOwner::new(gravity, damping, heartbeat, steps)
+        StepOwner::new(gravity, damping, heartbeat, steps, 64)
+    }
+
+    #[test]
+    fn a_full_table_refuses_and_a_removal_frees_the_slot() {
+        let _owner = crate::thread::OwnerGuard::enter();
+        let mut owner = StepOwner::new([0.0, 0.0, -9.80665], 0.02, 1.0 / 11.0, 6, 2);
+        let body = PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [1.0, 2.0, 3.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        owner.insert(body).expect("first");
+        owner.insert(body).expect("second");
+        let refused = owner.insert(body).expect_err("third");
+        assert_eq!(
+            refused,
+            InsertError::Full(TableFull {
+                configured: 2,
+                observed: 3,
+            })
+        );
+        assert_eq!(owner.len(), 2);
+        assert!(owner.remove_last());
+        owner.insert(body).expect("after remove");
+        assert_eq!(owner.len(), 2);
     }
 
     fn place_flags(owner: &mut StepOwner) {
         let box_half = [0.5, 0.5, 0.5];
         let slab = [1.5, 1.5, 0.25];
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: false,
-                phantom: false,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [40.0, 40.0, 30.0],
-            half: box_half,
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: true,
-                phantom: false,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [80.0, 40.0, 30.5],
-            half: box_half,
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: false,
-                phantom: false,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [120.0, 40.0, 27.75],
-            half: slab,
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: true,
-                phantom: false,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [120.0, 40.0, 30.0],
-            half: box_half,
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: false,
-                phantom: false,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [160.0, 40.0, 27.75],
-            half: slab,
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: true,
-                phantom: true,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [160.0, 40.0, 30.0],
-            half: box_half,
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: false,
-                phantom: true,
-                volume_detect: true,
-                selected: false,
-                kinematic: false,
-            },
-            position: [40.0, 120.0, 40.0],
-            half: [2.0, 2.0, 2.0],
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: true,
-                phantom: false,
-                volume_detect: false,
-                selected: false,
-                kinematic: false,
-            },
-            position: [40.0, 120.0, 40.0],
-            half: [0.25, 0.25, 0.25],
-        });
-        owner.insert(PlacedBody {
-            flags: FlagBody {
-                physical: true,
-                phantom: false,
-                volume_detect: false,
-                selected: true,
-                kinematic: false,
-            },
-            position: [80.0, 120.0, 30.5],
-            half: box_half,
-        });
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: false,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [40.0, 40.0, 30.0],
+                half: box_half,
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [80.0, 40.0, 30.5],
+                half: box_half,
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: false,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [120.0, 40.0, 27.75],
+                half: slab,
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [120.0, 40.0, 30.0],
+                half: box_half,
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: false,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [160.0, 40.0, 27.75],
+                half: slab,
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: true,
+                    phantom: true,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [160.0, 40.0, 30.0],
+                half: box_half,
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: false,
+                    phantom: true,
+                    volume_detect: true,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [40.0, 120.0, 40.0],
+                half: [2.0, 2.0, 2.0],
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [40.0, 120.0, 40.0],
+                half: [0.25, 0.25, 0.25],
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: true,
+                    kinematic: false,
+                },
+                position: [80.0, 120.0, 30.5],
+                half: box_half,
+            })
+            .expect("placed");
     }
 
     struct Sample {
