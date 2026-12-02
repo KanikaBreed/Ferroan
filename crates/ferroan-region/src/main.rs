@@ -1599,7 +1599,7 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.drain_pass(
             supports_animations,
             batch,
-            |batch| batch.accepts(self.feed.next_is_probe()),
+            ferroan_client::TaskBatch::accepts,
             |batch, update| match update {
                 ViewerUpdate::Terse(block) => batch.push_terse(block),
                 ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
@@ -4663,6 +4663,127 @@ mod tests {
             .collect();
         reply_crcs.sort();
         assert_eq!(reply_crcs, vec![6509, 6511]);
+    }
+
+    /// A cachable child whose texture entry is 65,536 bytes cannot be probed.
+    /// With one reliable slot already spent on the root probe, that skip must
+    /// not dequeue the following TemporaryOnRez full update.
+    #[tokio::test]
+    async fn a_skipped_child_probe_does_not_spend_the_last_slot() {
+        use ferroan_protocol::msgs::ObjectUpdateCached;
+
+        const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+
+        async fn drain(
+            oversized: bool,
+        ) -> (ferroan_client::TaskPackets, ferroan_client::TaskPackets) {
+            let mut link = xml_linkset();
+            if oversized {
+                link.parts[1]
+                    .shape
+                    .texture
+                    .resize(usize::from(u16::MAX) + 1, 1);
+            }
+            let mut temporary = xml_linkset();
+            temporary.parts.truncate(1);
+            temporary.parts[0].uuid = Uuid::from_u128(0x7100_0000_0000_4000_8000_0000_0000_0001);
+            temporary.parts[0].flags |= TEMPORARY_ON_REZ;
+            let frame =
+                TerrainFrame::with_objects(None, Arc::new(vec![link, temporary]), None).unwrap();
+            let viewer = Uuid::from_u128(94);
+            let feed = frame.new_feed();
+            frame
+                .attach(
+                    viewer,
+                    ferroan_scene::ViewerLink {
+                        feed: Arc::clone(&feed),
+                        seeds_sent: Arc::new(true.into()),
+                        circuit_open: Arc::new(true.into()),
+                        look: Arc::new(ferroan_scene::AvatarLook {
+                            first_name: "Test".into(),
+                            last_name: "User".into(),
+                            title: String::new(),
+                            texture: Vec::new(),
+                            visual_params: Vec::new(),
+                            height: 1.8,
+                            hover: 0.0,
+                        }),
+                        teleport_flags: 1 << 7,
+                        rights: ferroan_scene::DeleteRights::default(),
+                    },
+                )
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let pose = ferroan_scene::Presence {
+                position: [128.0, 128.0, 25.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0; 3],
+                control_flags: 0,
+                draw_distance: 255.0,
+            };
+            frame
+                .post_login(viewer, pose, uuid::Uuid::nil())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            frame
+                .arrive(viewer, pose, [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            frame.handshake_reply(viewer, 0x4 | 0x1).unwrap();
+            let wake = feed.wake();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !feed.has_updates() {
+                    wake.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+            frame.frames().unwrap().wait().await.unwrap();
+            let scene_feed = SceneFeed {
+                feed: Arc::clone(&feed),
+                viewer,
+                region_handle: 7,
+                object_animations: Arc::default(),
+                supports_pbr: Arc::new(false.into()),
+                viewer_objects_cache: true,
+                events: None,
+            };
+            let first = ferroan_client::TaskBatch::drain(&scene_feed, 7, 0, 1);
+            let second = ferroan_client::TaskBatch::drain(&scene_feed, 7, 0, 1);
+            (first, second)
+        }
+
+        fn records(body: &[u8]) -> usize {
+            let mut wire = vec![0x40, 0, 0, 0, 1, 0];
+            wire.extend_from_slice(body);
+            ferroan_protocol::parse_packet(&wire)
+                .unwrap()
+                .decode::<ObjectUpdateCached>()
+                .unwrap()
+                .object_data
+                .len()
+        }
+
+        let (first, second) = drain(false).await;
+        assert!(first.full.is_empty());
+        assert_eq!(first.probes.len(), 1);
+        assert_eq!(records(&first.probes[0]), 2);
+        assert!(!second.full.is_empty());
+
+        let (first, second) = drain(true).await;
+        assert!(first.full.is_empty(), "the temporary update stayed queued");
+        assert_eq!(first.probes.len(), 1);
+        assert_eq!(records(&first.probes[0]), 1);
+        assert!(
+            !second.full.is_empty(),
+            "the temporary update was not dropped"
+        );
     }
 
     #[tokio::test]

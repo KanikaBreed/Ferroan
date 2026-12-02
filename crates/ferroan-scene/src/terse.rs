@@ -791,14 +791,6 @@ impl ViewerFeed {
         self.land_pass.swap(false, Ordering::AcqRel)
     }
 
-    /// The next dequeue is an `UpdateProbe`. The sender uses this to keep
-    /// filling a probe datagram that already spent its one reliable slot.
-    pub fn next_is_probe(&self) -> bool {
-        self.queue()
-            .peek()
-            .is_some_and(|queued| queued.flags & crate::entity_queue::UPDATE_PROBE != 0)
-    }
-
     fn queue(&self) -> MutexGuard<'_, EntityUpdateQueue> {
         self.queue
             .lock()
@@ -919,11 +911,11 @@ impl ViewerFeed {
         &self,
         supports_object_animations: bool,
         batch: &mut B,
-        mut has_room: impl FnMut(&B) -> bool,
+        mut accepts: impl FnMut(&B, bool) -> bool,
         mut accept: impl FnMut(&mut B, ViewerUpdate),
     ) {
-        while has_room(batch) {
-            let Some(update) = self.take_update_for_viewer(supports_object_animations) else {
+        while accepts(batch, true) {
+            let Some(update) = self.take_update_for_viewer(supports_object_animations, !accepts(batch, false)) else {
                 break;
             };
             accept(batch, update);
@@ -998,17 +990,21 @@ impl ViewerFeed {
     /// Dequeue one full or terse entry in Q42 priority order. A caller can
     /// stop at its batch budget without consuming the following entry.
     pub fn take_update(&self) -> Option<ViewerUpdate> {
-        self.take_update_for_viewer(false)
+        self.take_update_for_viewer(false, false)
     }
 
     /// Select a separate animation update only when this viewer supports it
     /// and the queued part still has an animation collection. The queue lock
     /// is dropped before the part is read.
-    pub fn take_update_for_viewer(&self, supports_object_animations: bool) -> Option<ViewerUpdate> {
+    pub fn take_update_for_viewer(&self, supports_object_animations: bool, probe_only: bool) -> Option<ViewerUpdate> {
         let pass = *self.pass_cull();
         loop {
             let queued = {
                 let mut queue = self.queue();
+                // Recheck the head under the dequeue lock after every skipped entry.
+                if probe_only && queue.peek()?.flags & UPDATE_PROBE == 0 {
+                    return None;
+                }
                 let queued = queue.dequeue()?;
                 if queued.flags & KILL != 0 {
                     let local_id = queued.local_id;
@@ -1242,7 +1238,7 @@ mod tests {
             assert!(feed.queue().enqueue(4, id, flags));
             let Some(ViewerUpdate::Full {
                 queued, animations, ..
-            }) = feed.take_update_for_viewer(supported)
+            }) = feed.take_update_for_viewer(supported, false)
             else {
                 panic!("missing full update for {id}");
             };
@@ -1261,6 +1257,89 @@ mod tests {
         };
         assert_eq!(local_id, 41);
         assert!(feed.drain_properties(1_000).objects.is_empty());
+    }
+
+    /// One slot is already spent on an open probe datagram. A probe for a
+    /// deleted child is dropped, and the following full update stays queued.
+    #[test]
+    fn a_probe_only_pass_drops_a_deleted_child_and_keeps_the_next_update() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use crate::entity_queue::{FULL_UPDATE, UPDATE_PROBE};
+        use crate::xml::blank_part;
+        use crate::{ObjectGroup, PhysicsScaleLimits};
+        use uuid::Uuid;
+
+        const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+
+        fn group(ids: &[u128], temporary: bool) -> ObjectGroup {
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: ids
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| {
+                        let mut part = blank_part();
+                        part.uuid = Uuid::from_u128(*id);
+                        part.link_num = i32::try_from(index + 1).unwrap();
+                        if temporary {
+                            part.flags |= TEMPORARY_ON_REZ;
+                        }
+                        part
+                    })
+                    .collect(),
+            }
+        }
+
+        let next = AtomicU32::new(1);
+        let scene = Arc::new(crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![
+                group(&[1], false),
+                group(&[2, 3], false),
+                group(&[4], true),
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            false,
+            true,
+            || next.fetch_add(1, Ordering::Relaxed),
+        ));
+        let local = |uuid: u128| {
+            scene
+                .groups
+                .iter()
+                .flat_map(|group| &group.parts)
+                .find(|part| part.uuid == Uuid::from_u128(uuid))
+                .unwrap()
+                .local_id
+        };
+        let good = local(1);
+        let link_root = local(2);
+        let link_child = local(3);
+        let temporary = local(4);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&scene));
+        assert!(feed.queue().enqueue(4, good, UPDATE_PROBE));
+        assert!(feed.queue().enqueue(4, link_root, UPDATE_PROBE));
+        assert!(feed.queue().enqueue(4, link_child, UPDATE_PROBE));
+        assert!(feed.queue().enqueue(4, temporary, FULL_UPDATE));
+        assert!(scene.remove_group(link_root));
+
+        let Some(ViewerUpdate::Probe { local_id, .. }) = feed.take_update_for_viewer(false, true)
+        else {
+            panic!("the live probe");
+        };
+        assert_eq!(local_id, good);
+        let Some(ViewerUpdate::Kill { local_id }) = feed.take_update_for_viewer(false, true) else {
+            panic!("deleted root");
+        };
+        assert_eq!(local_id, link_root);
+        assert!(feed.take_update_for_viewer(false, true).is_none());
+        let Some(ViewerUpdate::Full { queued, .. }) = feed.take_update_for_viewer(false, false)
+        else {
+            panic!("temporary stayed queued");
+        };
+        assert_eq!(queued.local_id, temporary);
     }
 
     fn standing(position: [f32; 3], velocity: [f32; 3]) -> AvatarTerse {
@@ -1553,7 +1632,7 @@ mod tests {
             false,
             || next.fetch_add(1, Ordering::Relaxed),
         ));
-        let ids: Vec<u32> = scene.initial_parts().map(|(_, id, _, _)| id).collect();
+        let ids: Vec<u32> = scene.initial_parts().map(|(_, id, _)| id).collect();
         let root_id = ids[0];
         let child_id = ids[1];
         assert!(scene.remove_group(root_id));

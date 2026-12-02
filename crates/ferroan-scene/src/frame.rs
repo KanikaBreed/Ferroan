@@ -7270,7 +7270,7 @@ mod tests {
         feed.drain_pass(
             false,
             &mut flags,
-            |_: &Vec<u32>| true,
+            |_: &Vec<u32>, _| true,
             |flags, update| {
                 if let ViewerUpdate::Full { update, .. } = update
                     && let Ok(stored) = update.as_ref()
