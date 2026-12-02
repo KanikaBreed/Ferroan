@@ -956,7 +956,7 @@ async fn exchange(
                 heard = true;
             }
             if let Some(item) = crate::ferrobot_chat::heard_simulator(&packet)? {
-                heard_packets.push(item);
+                crate::ferrobot_chat::keep_heard(&mut heard_packets, item, &outgoing, &incoming)?;
             }
         }
         if heard {
