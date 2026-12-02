@@ -1206,6 +1206,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         store: region_store(row.home_store),
         patch_materials: row.patch_materials,
         viewer_cache: row.viewer_cache,
+        probe_parts: scenario == "prim-probes",
         basic_physics: spec.basic_physics && !ferroan,
         groups_uri: groups_uri.clone(),
         objects_culling: scenario == "object-culling" || scenario == "object-culling-edge",
@@ -1265,6 +1266,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             store: region_store(row.neighbour_store),
             patch_materials: false,
             viewer_cache: false,
+            probe_parts: false,
             parcel_seed: None,
             groups_uri: None,
             basic_physics: spec.basic_physics && row.name != "child-mirror",
@@ -2687,6 +2689,9 @@ struct RegionStart {
     viewer_cache: bool,
     /// `[InterestManagement] ObjectsCullingByDistance`. The capture turns it on.
     objects_culling: bool,
+    /// Apply `fixtures/prim-probes/physical.sql` after the compressed extension.
+    /// Only the probe scenario sets this. The compressed capture stays at eleven parts.
+    probe_parts: bool,
 }
 
 /// More than one ordinary grid region needs: the memory run's store, build
@@ -2810,6 +2815,20 @@ fn start_region_with(
                     .map_err(|error| format!("extend compressed store: {error}"))?;
                 if !status.success() {
                     return Err("could not add the compressed capture parts".into());
+                }
+                if spec.probe_parts {
+                    let sql = fs::File::open(
+                        crate::repo_root().join("fixtures/prim-probes/physical.sql"),
+                    )
+                    .map_err(|error| format!("open probe physical root: {error}"))?;
+                    let status = std::process::Command::new("sqlite3")
+                        .arg(cwd.join("OpenSim.db"))
+                        .stdin(sql)
+                        .status()
+                        .map_err(|error| format!("add probe physical root: {error}"))?;
+                    if !status.success() {
+                        return Err("could not add the probe physical root".into());
+                    }
                 }
             }
         } else if let Some(seed) = spec.parcel_seed {

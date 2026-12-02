@@ -33,7 +33,7 @@ pub(super) enum Captured {
 pub(super) fn extract(run: &Path, ferroan: bool) -> Result<String, String> {
     let bytes = super::login_capture::bounded(&run.join("capture-udp.cap"), 64 * 1024 * 1024)?;
     let records = read_capture(&bytes).map_err(|e| e.to_string())?;
-    let parts = captured_blocks(&records)?;
+    let parts = captured_blocks(&records, COMPRESSED_STORE_PARTS)?;
     let roots = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -54,14 +54,17 @@ pub(super) fn extract(run: &Path, ferroan: bool) -> Result<String, String> {
     }
 }
 
-pub(super) fn captured_blocks(records: &[Record]) -> Result<BTreeMap<Uuid, Captured>, String> {
+pub(super) fn captured_blocks(
+    records: &[Record],
+    limit: usize,
+) -> Result<BTreeMap<Uuid, Captured>, String> {
     let mut parts = BTreeMap::<Uuid, Captured>::new();
     for record in records.iter().filter(|record| record.kind == Kind::UdpOut) {
         let packet = parse_packet(&record.bytes).map_err(|e| e.to_string())?;
         if packet.id == ObjectUpdateCompressed::ID {
-            read_compressed(&packet, &mut parts)?;
+            read_compressed(&packet, &mut parts, limit)?;
         } else if packet.id == ObjectUpdate::ID {
-            read_full(&packet, &mut parts)?;
+            read_full(&packet, &mut parts, limit)?;
         }
     }
     if !parts
@@ -76,6 +79,7 @@ pub(super) fn captured_blocks(records: &[Record]) -> Result<BTreeMap<Uuid, Captu
 fn read_compressed(
     packet: &IncomingPacket,
     parts: &mut BTreeMap<Uuid, Captured>,
+    limit: usize,
 ) -> Result<(), String> {
     require_reliable_zerocoded(packet, "compressed prim update")?;
     let mut reader = Reader::new(&packet.body);
@@ -104,7 +108,7 @@ fn read_compressed(
                 return Err(format!("prim {id} arrived as both full and compressed"));
             }
             None => {
-                if parts.len() == COMPRESSED_STORE_PARTS {
+                if parts.len() == limit {
                     return Err("capture contains unexpected prims".into());
                 }
                 parts.insert(id, Captured::Compressed(block));
@@ -117,7 +121,11 @@ fn read_compressed(
     Ok(())
 }
 
-fn read_full(packet: &IncomingPacket, parts: &mut BTreeMap<Uuid, Captured>) -> Result<(), String> {
+fn read_full(
+    packet: &IncomingPacket,
+    parts: &mut BTreeMap<Uuid, Captured>,
+    limit: usize,
+) -> Result<(), String> {
     let mut reader = Reader::new(&packet.body);
     ferroan_protocol::msgs::object_update::RegionData::decode(&mut reader)
         .map_err(|e| e.to_string())?;
@@ -149,7 +157,7 @@ fn read_full(packet: &IncomingPacket, parts: &mut BTreeMap<Uuid, Captured>) -> R
                 return Err(format!("prim {id} arrived as both full and compressed"));
             }
             None => {
-                if parts.len() == COMPRESSED_STORE_PARTS {
+                if parts.len() == limit {
                     return Err("capture contains unexpected prims".into());
                 }
                 parts.insert(id, Captured::Full(Box::new(block)));

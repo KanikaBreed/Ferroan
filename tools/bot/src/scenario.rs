@@ -54,6 +54,9 @@ pub const PRIM_CAPTURE_COUNT: usize = 8;
 /// The compressed capture adds a spinning child, an 86-byte legacy particle
 /// root and an 87-byte new-particle root on a disposable copy of that scene.
 pub const COMPRESSED_STORE_PARTS: usize = PRIM_CAPTURE_COUNT + 3;
+/// The probe capture adds one physical root on that same disposable copy.
+/// It stays a full update. The compressed capture does not add it.
+pub const PROBE_STORE_PARTS: usize = COMPRESSED_STORE_PARTS + 1;
 pub const PRIM_LOAD_COUNT: usize = 500;
 pub const HANDOFF_TASK_BPS: f32 = 512_000.0;
 
@@ -466,11 +469,12 @@ async fn wait_for_stored_prims(session: &mut Session, count: usize) -> Result<()
 }
 
 /// The empty-cache bit (value 2) is clear. Cachable parts arrive as `ObjectUpdateCached`.
-/// The one non-cachable part arrives as a full update. Each probed local id
-/// is then named in one `RequestMultipleObjects`, and the region answers with
-/// `ObjectUpdateCompressed`.
+/// The animated mesh and the physical root arrive as full updates. Each probed
+/// local id is then named in one `RequestMultipleObjects`, and the region
+/// answers with `ObjectUpdateCompressed`.
 async fn probes_scenario(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let probes = COMPRESSED_STORE_PARTS - 1;
+    let full_count = PROBE_STORE_PARTS - probes;
     let row = crate::register::get("prim-probes").ok_or("prim-probes is not registered")?;
     let flags = crate::session::handshake_flags(row.cache_empty);
     let (mut session, _) = enter_prepared(
@@ -482,16 +486,20 @@ async fn probes_scenario(http: &reqwest::Client, harness: &Harness) -> Result<St
         |session| session.set_handshake_flags(flags),
     )
     .await?;
-    let result = wait_for_probes_and_request(&mut session, probes).await;
+    let result = wait_for_probes_and_request(&mut session, probes, full_count).await;
     let logout = leave(harness, &mut session, &harness.owner).await;
     result?;
     logout?;
     Ok(format!(
-        "prim-probes: viewer received {probes} cached probes, requested each one, and received the compressed replies\nlive: run passed"
+        "prim-probes: viewer received {probes} cached probes and {full_count} full prims, requested each probe, and received the compressed replies\nlive: run passed"
     ))
 }
 
-async fn wait_for_probes_and_request(session: &mut Session, probes: usize) -> Result<(), String> {
+async fn wait_for_probes_and_request(
+    session: &mut Session,
+    probes: usize,
+    full_count: usize,
+) -> Result<(), String> {
     let mut probed = std::collections::BTreeSet::new();
     let mut full = std::collections::BTreeSet::new();
     let mut compressed = std::collections::BTreeSet::new();
@@ -537,7 +545,7 @@ async fn wait_for_probes_and_request(session: &mut Session, probes: usize) -> Re
                 }
             }
         }
-        if !requested && probed.len() == probes && full.len() == 1 {
+        if !requested && probed.len() == probes && full.len() == full_count {
             if probed.intersection(&full).next().is_some() {
                 return Err("a full prim was also probed".into());
             }
@@ -563,7 +571,7 @@ async fn wait_for_probes_and_request(session: &mut Session, probes: usize) -> Re
         }
     }
     Err(format!(
-        "expected {probes} probes, 1 full prim and their compressed replies; saw {} probes, {} full and {} compressed",
+        "expected {probes} probes, {full_count} full prims and their compressed replies; saw {} probes, {} full and {} compressed",
         probed.len(),
         full.len(),
         compressed.len()
