@@ -375,6 +375,46 @@
       "count": 0,
       "start": 0,
       "text": "a\na\n${99999999999}\n0\n0\nERR\nInvalid pattern \u0027${99999999999}\u0027 at offset 12. Quantifier and capture group numbers must be less than or equal to Int32.MaxValue.\n"
+    },
+    {
+      "pattern": "(a)",
+      "subject": "a",
+      "replacement": "$99999999999",
+      "count": -2,
+      "start": 0,
+      "text": "(a)\na\n$99999999999\n-2\n0\nERR\nInvalid pattern \u0027$99999999999\u0027 at offset 11. Quantifier and capture group numbers must be less than or equal to Int32.MaxValue.\n"
+    },
+    {
+      "pattern": "(",
+      "subject": "a",
+      "replacement": "$99999999999",
+      "count": -1,
+      "start": 0,
+      "text": "(\na\n$99999999999\n-1\n0\nERR\nInvalid pattern \u0027(\u0027 at offset 1. Not enough )\u0027s.\n"
+    },
+    {
+      "pattern": "(",
+      "subject": "a",
+      "replacement": "X",
+      "count": -2,
+      "start": 0,
+      "text": "(\na\nX\n-2\n0\nERR\nInvalid pattern \u0027(\u0027 at offset 1. Not enough )\u0027s.\n"
+    },
+    {
+      "pattern": "(",
+      "subject": "a",
+      "replacement": "X",
+      "count": 0,
+      "start": 0,
+      "text": "(\na\nX\n0\n0\nERR\nInvalid pattern \u0027(\u0027 at offset 1. Not enough )\u0027s.\n"
+    },
+    {
+      "pattern": "[",
+      "subject": "a",
+      "replacement": "${99999999999}",
+      "count": -2,
+      "start": 5,
+      "text": "[\na\n${99999999999}\n-2\n5\nERR\nInvalid pattern \u0027[\u0027 at offset 1. Unterminated [] set.\n"
     }
   ]
 }

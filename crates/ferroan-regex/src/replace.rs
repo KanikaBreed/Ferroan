@@ -13,11 +13,11 @@
 //! `$` substitutions for `Regex.Replace`.
 //!
 //! [`replace`] follows `Regex.Replace(input, replacement, count, startat)`.
-//! A count of 0 returns the subject and does not parse the pattern. A count
-//! of -1 replaces every match. A count below -1 is refused with .NET's
-//! message. The replacement is parsed before that count-0 return, so an
-//! overflowing `$` group number is still refused. The script wrapper's
-//! negative start stays outside this function.
+//! The pattern is parsed first, then the replacement. A count below -1 is
+//! refused after those checks and before the start check. A count of 0
+//! returns the subject after the pattern and the replacement have been
+//! parsed, and it does not search. A count of -1 replaces every match. The
+//! script wrapper's negative start stays outside this function.
 
 use crate::Parsed;
 use crate::r#match::{self, MatchError, START_MESSAGE};
@@ -33,8 +33,9 @@ const COUNT_MESSAGE: &str = "Count cannot be less than -1. (Parameter 'count')";
 /// Replace matches of `pattern` in `subject`.
 ///
 /// `count` is the `Regex.Replace` count. `start` is a UTF-16 index. The
-/// subject before `start` is copied unchanged. A count of 0 returns `subject`
-/// without parsing `pattern`.
+/// subject before `start` is copied unchanged. The pattern is parsed before
+/// the replacement, and both run before the count and start checks. A count
+/// of 0 returns `subject` after those checks and does not search.
 ///
 /// # Errors
 ///
@@ -50,22 +51,22 @@ pub fn replace(
     count: i32,
     start: usize,
 ) -> Result<String, MatchError> {
+    let units: Vec<u16> = subject.encode_utf16().collect();
+    let (parsed, slots) = r#match::prepare(pattern)?;
+    check_replacement(replacement)?;
     if count < -1 {
         return Err(MatchError::Argument {
             message: COUNT_MESSAGE.to_owned(),
         });
     }
-    let units: Vec<u16> = subject.encode_utf16().collect();
     if start > units.len() {
         return Err(MatchError::Argument {
             message: START_MESSAGE.to_owned(),
         });
     }
-    check_replacement(replacement)?;
     if count == 0 {
         return Ok(subject.to_owned());
     }
-    let (parsed, slots) = r#match::prepare(pattern)?;
     let mut out = Vec::new();
     let mut cursor = 0usize;
     let mut pos = start;

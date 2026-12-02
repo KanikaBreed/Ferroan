@@ -45,5 +45,10 @@
   {"pattern": "a", "subject": "a", "replacement": "$99999999999", "count": -1, "start": 0},
   {"pattern": "a", "subject": "a", "replacement": "${99999999999}", "count": -1, "start": 0},
   {"pattern": "a", "subject": "a", "replacement": "$99999999999", "count": 0, "start": 0},
-  {"pattern": "a", "subject": "a", "replacement": "${99999999999}", "count": 0, "start": 0}
+  {"pattern": "a", "subject": "a", "replacement": "${99999999999}", "count": 0, "start": 0},
+  {"pattern": "(a)", "subject": "a", "replacement": "$99999999999", "count": -2, "start": 0},
+  {"pattern": "(", "subject": "a", "replacement": "$99999999999", "count": -1, "start": 0},
+  {"pattern": "(", "subject": "a", "replacement": "X", "count": -2, "start": 0},
+  {"pattern": "(", "subject": "a", "replacement": "X", "count": 0, "start": 0},
+  {"pattern": "[", "subject": "a", "replacement": "${99999999999}", "count": -2, "start": 5}
 ]
