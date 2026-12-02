@@ -1,0 +1,27 @@
+format 1
+source JoltPhysicsBackend.cs 4573-4582
+source_scene JoltScene.cs 3585-3590
+case filled
+max_bodies 16
+filled 16
+failures_before 0
+missing_before false
+live_before 16
+failures_first 1
+missing_first true
+live_first 16
+failures_swap 2
+missing_swap true
+live_swap 16
+case open
+max_bodies 32
+filled 0
+failures_before 0
+missing_before false
+live_before 0
+failures_first 0
+missing_first false
+live_first 1
+failures_swap 0
+missing_swap false
+live_swap 1
