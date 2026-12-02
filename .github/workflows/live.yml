@@ -284,6 +284,34 @@ jobs:
         run: cargo xtask live compare auth
       - name: Compare C# and Ferroan grid-user services
         run: cargo xtask live compare griduser
+      - name: Start the presence compare databases
+        run: |
+          set -euo pipefail
+          docker rm -f ferroan-q20-mysql ferroan-q20-postgres >/dev/null 2>&1 || true
+          docker run -d --name ferroan-q20-mysql \
+            -e MYSQL_ROOT_PASSWORD=ferroan \
+            -e MYSQL_USER=ferroan \
+            -e MYSQL_PASSWORD=ferroan \
+            -p 127.0.0.1:13306:3306 \
+            mysql:8.4
+          docker run -d --name ferroan-q20-postgres \
+            -e POSTGRES_USER=ferroan \
+            -e POSTGRES_PASSWORD=ferroan \
+            -p 127.0.0.1:15432:5432 \
+            postgres:16
+          ready() {
+            docker exec -e MYSQL_PWD=ferroan ferroan-q20-mysql \
+              mysqladmin ping -h 127.0.0.1 -uroot --silent \
+              && docker exec ferroan-q20-postgres pg_isready -q -U ferroan
+          }
+          for _ in $(seq 1 90); do
+            if ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "presence databases did not become ready" >&2
+          exit 1
       - name: Compare C# and Ferroan presence services
         run: cargo xtask live compare presence
       - name: Compare C# and Ferroan agent-preference services
@@ -306,6 +334,9 @@ jobs:
       - name: Stop the persistent region and asset service
         if: always()
         run: cargo xtask live down
+      - name: Stop the presence compare databases
+        if: always()
+        run: docker rm -f ferroan-q20-mysql ferroan-q20-postgres >/dev/null 2>&1 || true
       - name: Upload live logs and diagnostic dumps
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
