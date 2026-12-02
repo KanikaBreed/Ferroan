@@ -111,7 +111,9 @@ mod xml_read;
 
 #[path = "coalesced.rs"]
 mod coalesced;
-pub use coalesced::{from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml};
+pub use coalesced::{
+    first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
+};
 
 #[cfg(test)]
 pub(crate) use xml_read::{blank_item, blank_part};

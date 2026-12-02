@@ -210,16 +210,22 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
 ) -> Option<Vec<u8>> {
     let xml = crate::xml::sanitize_object_xml(&bytes_to_string(data));
     // Pin9 `CheckCharacters` throws on U+0000 while the reader is still inside
-    // the root. Bytes after the root, including a leftover NUL, are not read.
+    // the root. That fails before either format is chosen.
     if nul_before_root_end(&xml) {
         return None;
     }
-    // `from_coalesced_xml` rejects bytes after the root. Pin9's `LoadXml`
-    // accepts a leftover NUL there, and the single-object reader stops at the
-    // root. Slice this path only. The inventory reader still rejects a second
-    // trailing NUL (`from_coalesced_xml_data`).
-    let coalesced = xml_through_root(&xml).unwrap_or(xml.as_str());
-    if let Some(mut groups) = crate::xml::from_coalesced_xml(coalesced) {
+    let root_at = root_end(xml.as_bytes())?;
+    let tail = xml.get(root_at..)?;
+    // `ModifySerializedObject` stores the coalesced rewrite only when
+    // `TryFromXml` accepts the document. `LoadXml` accepts whitespace,
+    // comments, processing instructions, and a NUL that sits straight after
+    // markup. Any other tail makes `TryFromXml` false, and
+    // `FromOriginalXmlFormat` then stores the first group when its fragment
+    // reader can finish. A NUL after whitespace fails that reader too.
+    let tail_kind = classify_tail(tail);
+    if root_is_coalesced(xml.as_bytes()) && matches!(tail_kind, Tail::Document) {
+        let slice = xml.get(..root_at)?;
+        let mut groups = crate::xml::from_coalesced_xml(slice)?;
         if groups.is_empty() {
             return None;
         }
@@ -229,7 +235,10 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
         let written = crate::xml::to_coalesced_xml(&groups)?;
         return Some(string_to_bytes(&written));
     }
-    let mut group = crate::xml::from_original_xml(&xml)?;
+    if matches!(tail_kind, Tail::Rejected) {
+        return None;
+    }
+    let mut group = crate::xml::first_stored_group(&xml)?;
     resolver.modify_scene_object(&mut group).await;
     Some(string_to_bytes(&crate::xml::to_original_xml(&group)))
 }
@@ -419,6 +428,136 @@ fn bytes_to_string(data: &[u8]) -> String {
     String::from_utf8_lossy(data).into_owned()
 }
 
+/// How the bytes after the root element are read.
+///
+/// `Document` is a tail `XmlDocument.LoadXml` accepts. `Fragment` is a tail
+/// `LoadXml` rejects and `FromOriginalXmlFormat`'s fragment reader still
+/// consumes. `Rejected` fails both, so nothing is stored.
+enum Tail {
+    Document,
+    Fragment,
+    Rejected,
+}
+
+fn classify_tail(tail: &str) -> Tail {
+    let bytes = tail.as_bytes();
+    let mut index = 0;
+    let mut after_markup = true;
+    let mut kind = Tail::Document;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == 0 {
+            return if after_markup { kind } else { Tail::Rejected };
+        }
+        if byte.is_ascii_whitespace() {
+            after_markup = false;
+            index += 1;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<!--") {
+            let Some(end) = find_slice(bytes, index + 4, b"-->") else {
+                return Tail::Rejected;
+            };
+            index = end + 3;
+            after_markup = true;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<?") {
+            let Some(end) = find_slice(bytes, index + 2, b"?>") else {
+                return Tail::Rejected;
+            };
+            index = end + 2;
+            after_markup = true;
+            continue;
+        }
+        if byte == b'<' {
+            let Some(next) = skip_tail_element(bytes, index) else {
+                return Tail::Rejected;
+            };
+            kind = Tail::Fragment;
+            after_markup = true;
+            index = next;
+            continue;
+        }
+        kind = Tail::Fragment;
+        after_markup = false;
+        index += 1;
+    }
+    kind
+}
+
+fn skip_tail_element(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start + 1;
+    let mut quote = 0u8;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == 0 {
+            return None;
+        }
+        if quote != 0 {
+            if byte == quote {
+                quote = 0;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = byte;
+            index += 1;
+            continue;
+        }
+        if byte == b'>' {
+            return Some(index + 1);
+        }
+        index += 1;
+    }
+    None
+}
+
+fn root_is_coalesced(bytes: &[u8]) -> bool {
+    let mut index = 0;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        index = 3;
+    }
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return false;
+        }
+        if bytes[index..].starts_with(b"<?") {
+            let Some(end) = find_slice(bytes, index + 2, b"?>") else {
+                return false;
+            };
+            index = end + 2;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<!--") {
+            let Some(end) = find_slice(bytes, index + 4, b"-->") else {
+                return false;
+            };
+            index = end + 3;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<!DOCTYPE") || bytes[index..].starts_with(b"<!doctype") {
+            let Some(end) = find_byte(bytes, index + 2, b'>') else {
+                return false;
+            };
+            index = end + 1;
+            continue;
+        }
+        let name = b"<CoalescedObject";
+        if !bytes[index..].starts_with(name) {
+            return false;
+        }
+        return bytes
+            .get(index + name.len())
+            .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>' || *byte == b'/');
+    }
+    false
+}
+
 /// True when a NUL occurs before the root element has closed.
 fn nul_before_root_end(xml: &str) -> bool {
     let Some(nul) = xml.find('\0') else {
@@ -428,7 +567,8 @@ fn nul_before_root_end(xml: &str) -> bool {
 }
 
 /// The document through the root element. The index is on a char boundary
-/// because the scanner stops on ASCII markup.
+/// because the scanner stops on ASCII markup. Production reads call `root_end`.
+#[cfg(test)]
 fn xml_through_root(xml: &str) -> Option<&str> {
     xml.get(..root_end(xml.as_bytes())?)
 }

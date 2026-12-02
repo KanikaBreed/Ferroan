@@ -45,7 +45,7 @@ static class Program
         {
             string objectXml = ObjectXml();
             string coalescedXml = CoalescedXml();
-            var cases = new object[]
+            var cases = new List<object>
             {
                 Observe("existence-reply", "existence-reply", false, false, "scripted",
                     [new[] { false, true, false }], MixedFiles(), objectXml, coalescedXml, emptyArchive),
@@ -72,7 +72,8 @@ static class Program
                 Observe("batch-33", "existence-reply", false, false, "missing",
                     [], BatchFiles(), objectXml, coalescedXml, emptyArchive),
             };
-            count = cases.Length;
+            cases.AddRange(TailCases(objectXml, coalescedXml, emptyArchive));
+            count = cases.Count;
             var fixture = new
             {
                 revision = args[3],
@@ -162,6 +163,51 @@ static class Program
             CreationDate = 1700000000,
         };
         return new SceneObjectGroup(part);
+    }
+
+    /// Tails after the root, for the single-object path and the coalesced path.
+    ///
+    /// `Utils.BytesToString` drops one trailing NUL before `LoadXml`. A suffix
+    /// that must still show a NUL to the parser therefore ends with an extra NUL.
+    /// Each case records whether Pin9 stores the asset and the stored bytes.
+    static object[] TailCases(string objectXml, string coalescedXml, string emptyArchive)
+    {
+        (string Name, byte[] Suffix)[] tails =
+        [
+            ("none", []),
+            ("nul", [0, 0]),
+            ("space-nul", [32, 0, 0]),
+            ("nuls", [0, 0, 0]),
+            ("comment", Encoding.UTF8.GetBytes("<!--c-->")),
+            ("pi", Encoding.UTF8.GetBytes("<?pi?>")),
+            ("text", Encoding.UTF8.GetBytes("junk")),
+            ("second-root", Encoding.UTF8.GetBytes("<x/>")),
+            ("bom", [0xEF, 0xBB, 0xBF]),
+            ("comment-nul", Encoding.UTF8.GetBytes("<!--c-->\0\0")),
+            ("pi-nul", Encoding.UTF8.GetBytes("<?pi?>\0\0")),
+        ];
+        var cases = new List<object>();
+        int number = 1;
+        foreach ((string name, byte[] suffix) in tails)
+        {
+            foreach ((string embed, string label) in new[] { ("", "object"), ("coalesced", "coalesced") })
+            {
+                string id = $"eeeeeeee-eeee-4eee-8eee-{number:x12}";
+                number++;
+                cases.Add(Observe(
+                    $"{label}-{name}",
+                    "existence-reply",
+                    false,
+                    false,
+                    "missing",
+                    [],
+                    [new InputFile($"assets/{id}_object.xml", "", embed != "coalesced", suffix, embed)],
+                    objectXml,
+                    coalescedXml,
+                    emptyArchive));
+            }
+        }
+        return cases.ToArray();
     }
 
     static string ObjectXml() => SceneObjectSerializer.ToOriginalXmlFormat(BoxedGroup());
