@@ -417,7 +417,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
-        finish_object_backup(terrain, &mut object_backup, &mut simulation).await;
+        if let Err(backup) =
+            finish_object_backup(terrain, &mut object_backup, &mut simulation).await
+        {
+            tracing::error!("ferroan-region: shutdown backup failed: {backup}");
+        }
         return Err(error.into());
     }
     meters.set_registered(true);
@@ -506,10 +510,42 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         http.abort();
         let _ = http.await;
     }
-    deregistered?;
-    tracing::info!("ferroan-region: deregistered");
-    finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
-    outcome
+    if let Err(error) = &deregistered {
+        tracing::error!("ferroan-region: deregistration failed: {error}");
+    } else {
+        tracing::info!("ferroan-region: deregistered");
+    }
+    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
+    finish_region(outcome, deregistered, saved)
+}
+
+/// The deregistration error and the backup error are both reported. The save
+/// has already run. An earlier shutdown error is kept when only the backup fails.
+fn finish_region(
+    outcome: Result<(), RunError>,
+    deregistered: Result<(), GridError>,
+    saved: Result<(), String>,
+) -> Result<(), RunError> {
+    match (deregistered, saved) {
+        (Ok(()), Ok(())) => outcome,
+        (Err(grid), Ok(())) => {
+            if let Err(error) = &outcome {
+                tracing::error!("ferroan-region: shutdown stopped early: {error}");
+            }
+            Err(grid.into())
+        }
+        (Ok(()), Err(backup)) => {
+            if outcome.is_err() {
+                tracing::error!("ferroan-region: shutdown backup failed: {backup}");
+                outcome
+            } else {
+                Err(RunError::Objects(backup))
+            }
+        }
+        (Err(grid), Err(backup)) => Err(RunError::Objects(format!(
+            "grid deregistration failed: {grid}; object backup failed: {backup}"
+        ))),
+    }
 }
 
 struct LiveBackup {
@@ -596,53 +632,45 @@ fn default_parcel_identity(
     }
 }
 
-/// `Backup(true)` after the circuits have drained, then wait for the write.
+/// `Backup(true)` after the circuits have drained, then tell the writer to exit.
+/// The finish message is acknowledged before this drops the frame. The circuit's
+/// login callback can still hold that frame, so the writer must not wait for
+/// every sender to disappear.
 async fn finish_object_backup(
     frame: Option<Arc<TerrainFrame>>,
     backup: &mut Option<LiveBackup>,
     simulation: &mut SimulationState,
-) {
+) -> Result<(), String> {
+    let mut failure: Option<String> = None;
     if let Some(frame) = frame.as_ref() {
         match frame.force_backup() {
             Ok(pending) => match pending.wait().await {
                 Ok(batch) => {
-                    if let Some(live) = backup.as_ref() {
-                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                        match live
-                            .tx
-                            .send(ferroan_scene::QueuedBackup {
-                                batch,
-                                done: Some(done_tx),
-                            })
-                            .await
-                        {
-                            Ok(()) => match done_rx.await {
-                                Ok(Ok(())) => {}
-                                Ok(Err(error)) => {
-                                    tracing::error!(
-                                        "ferroan-region: shutdown backup failed: {error}"
-                                    )
-                                }
-                                Err(_) => {
-                                    tracing::error!(
-                                        "ferroan-region: shutdown backup did not answer"
-                                    )
-                                }
-                            },
-                            Err(_) => {
-                                tracing::error!("ferroan-region: shutdown backup was not queued")
-                            }
-                        }
+                    if let Some(live) = backup.as_ref()
+                        && let Err(error) = send_backup(live, batch, false).await
+                    {
+                        tracing::error!("ferroan-region: shutdown backup failed: {error}");
+                        remember(&mut failure, error);
                     }
                 }
                 Err(error) => {
-                    tracing::warn!("ferroan-region: shutdown backup was not collected: {error}")
+                    let error = error.to_string();
+                    tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
+                    remember(&mut failure, error);
                 }
             },
             Err(error) => {
-                tracing::warn!("ferroan-region: shutdown backup was not collected: {error}")
+                let error = error.to_string();
+                tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
+                remember(&mut failure, error);
             }
         }
+    }
+    if let Some(live) = backup.as_ref()
+        && let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), true).await
+    {
+        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
+        remember(&mut failure, error);
     }
     simulation.release_scene();
     drop(frame);
@@ -650,6 +678,36 @@ async fn finish_object_backup(
         drop(live.tx);
         let _ = live.task.await;
     }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn remember(failure: &mut Option<String>, error: String) {
+    *failure = Some(match failure.take() {
+        Some(first) => format!("{first}; {error}"),
+        None => error,
+    });
+}
+
+async fn send_backup(
+    live: &LiveBackup,
+    batch: ferroan_scene::BackupBatch,
+    finish: bool,
+) -> Result<(), String> {
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    live.tx
+        .send(ferroan_scene::QueuedBackup {
+            batch,
+            done: Some(done_tx),
+            finish,
+        })
+        .await
+        .map_err(|_| "shutdown backup was not queued".to_owned())?;
+    done_rx
+        .await
+        .map_err(|_| "shutdown backup did not answer".to_owned())?
 }
 
 async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
@@ -2189,6 +2247,174 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The circuit's login callback keeps the frame, and therefore a backup
+    /// sender, for the whole call. Deregistration has already failed. The
+    /// writer still stores the edited linkset and then exits.
+    #[tokio::test]
+    async fn shutdown_saves_when_deregister_fails_while_the_circuit_holds_the_frame() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-region-shutdown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let groups = ferroan_scene::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+        let mut backup = Some(LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: Uuid::nil(),
+                    owner: Uuid::nil(),
+                    claim_date: 0,
+                    local_id: 1,
+                },
+            ),
+        });
+        install_backup(&frame, ferroan_scene::BackupPolicy::default())
+            .await
+            .unwrap();
+        let owner = frame.stored_groups()[0].parts[0].owner_id;
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let link = ferroan_scene::ViewerLink {
+            feed: frame.new_feed(),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+        };
+        frame.attach(owner, link).unwrap().wait().await.unwrap();
+        // Attach registers the viewer. Edit still needs a seated presence;
+        // a missing presence denies the name change.
+        frame
+            .post_login(
+                owner,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let start = frame.frames().unwrap().wait().await.unwrap();
+        frame
+            .object_name(owner, vec![(root_id, "edited root".to_owned())])
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let now = frame.frames().unwrap().wait().await.unwrap();
+            if now >= start.saturating_add(2) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "frame did not tick");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let circuit = CircuitServer::bind().await.unwrap();
+        let scene_frame = Arc::clone(&frame);
+        circuit.set_login_scene(Arc::new(move |agent, call| {
+            scene_call(&scene_frame, agent, call)
+        }));
+        let server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source=127.0.0.1;Version=3\"\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let (agents, _accepted) = mpsc::channel(4);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let mut simulation = SimulationState::new(&config, caps, agents);
+        simulation.bind_circuit(circuit.clone());
+        simulation.keep_scene(Arc::clone(&frame));
+        let saved = tokio::time::timeout(
+            Duration::from_secs(15),
+            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation),
+        )
+        .await
+        .expect("shutdown backup timed out while the circuit held the frame");
+        assert!(saved.is_ok(), "{saved:?}");
+        let shutdown = finish_region(
+            Ok(()),
+            Err(GridError::Rejected {
+                message: "grid down".to_owned(),
+            }),
+            saved,
+        );
+        match shutdown {
+            Err(RunError::Grid(GridError::Rejected { message })) => {
+                assert!(message.contains("grid down"), "{message}");
+            }
+            other => panic!("expected the deregister error, got {other:?}"),
+        }
+        drop(circuit);
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let stored = ferroan_scene::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].parts.len(), 2);
+        assert!(
+            stored[0]
+                .parts
+                .iter()
+                .any(|part| part.name == "edited root")
+        );
+        let crc = stored[0].parts[0].pseudo_crc;
+        assert_eq!(stored[0].parts[1].pseudo_crc, crc);
+        assert!(crc.is_some());
+        assert_ne!(crc, Some(7401));
+        assert_ne!(crc, Some(7402));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test]
     async fn mysql_storage_provider_startup_does_not_open_sqlite() {

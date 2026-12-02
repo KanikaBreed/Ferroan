@@ -107,10 +107,12 @@ pub struct BackupBatch {
 }
 
 /// One backup the region task writes, in queue order. `done` is the shutdown
-/// ack. A periodic backup leaves it empty.
+/// ack. A periodic backup leaves it empty. `finish` tells the writer to exit
+/// after this batch, while the circuit may still hold a sender.
 pub struct QueuedBackup {
     pub batch: BackupBatch,
     pub done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    pub finish: bool,
 }
 
 /// What [`crate::stored_scene::StoredScene::collect_backup`] selected.
@@ -150,6 +152,26 @@ pub struct DefaultParcel {
     pub owner: Uuid,
     pub claim_date: i32,
     pub local_id: i32,
+}
+
+/// Frozen `DateTime.UtcNow.Ticks` for the persist fixture. `ProcessBackup`
+/// copies the group and assigns `(int)DateTime.UtcNow.Ticks` on every part
+/// before `StoreObject`. The live part keeps its stored revision. The oracle
+/// and the fixture writer both use this clock.
+pub const BACKUP_COPY_TICKS: i64 = 6_380_000_000_000_740_200;
+
+/// Low 32 bits, the same truncation as an unchecked C# `(int)` cast of a `long`.
+pub fn backup_copy_crc(ticks: i64) -> i32 {
+    ticks as i32
+}
+
+/// Assign that revision on a backup copy. The caller does not write it back
+/// onto the live part.
+pub fn stamp_backup_copy(group: &mut ObjectGroup, ticks: i64) {
+    let crc = Some(backup_copy_crc(ticks));
+    for part in &mut group.parts {
+        part.pseudo_crc = crc;
+    }
 }
 
 /// `HasGroupChanged` scales the scene window by `2.0f` when the region has no
@@ -976,15 +998,30 @@ mod tests {
         let region = Uuid::parse_str(REGION).unwrap();
         let mut groups = crate::objects::load_objects(&pool, region).await.unwrap();
         pool.close().await;
+        let live = groups.clone();
+        assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
+        assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
         let group = groups.first_mut().unwrap();
         group.parts[0].name = "edited root".to_owned();
-        group.parts[0].pseudo_crc = Some(7402);
+        stamp_backup_copy(group, BACKUP_COPY_TICKS);
+        assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
+        assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
         let connection = format!("Data Source={}/store.db;Version=3", dir.display());
         let pool =
             ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
                 .await
                 .unwrap();
         save_groups(&pool, region, &groups).await.unwrap();
+        pool.close().await;
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let reloaded = crate::objects::load_objects(&pool, region).await.unwrap();
+        let stamped = Some(backup_copy_crc(BACKUP_COPY_TICKS));
+        assert_eq!(reloaded[0].parts[0].name, "edited root");
+        assert_eq!(reloaded[0].parts[0].pseudo_crc, stamped);
+        assert_eq!(reloaded[0].parts[1].pseudo_crc, stamped);
         let dump = column_dump(&pool).await.unwrap();
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -1042,6 +1079,138 @@ mod tests {
             .unwrap();
         assert_eq!(root_left, 1);
         pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn forced_policy() -> BackupPolicy {
+        BackupPolicy {
+            use_backup: true,
+            periodic: true,
+            every_n_frames: 200,
+            min_ticks: 1,
+            max_ticks: 1,
+        }
+    }
+
+    fn admit_loaded(groups: Vec<crate::ObjectGroup>) -> crate::stored_scene::StoredScene {
+        let mut next = 10u32;
+        crate::stored_scene::StoredScene::admit(
+            std::sync::Arc::new(groups),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    async fn reopen_batch(dir: &std::path::Path, batch: &BackupBatch) -> Vec<crate::ObjectGroup> {
+        let path = dir.join("store.db");
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str(REGION).unwrap();
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        save_groups(&pool, region, &batch.save).await.unwrap();
+        for uuid in &batch.delete {
+            remove_group(&pool, region, *uuid).await.unwrap();
+        }
+        pool.close().await;
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        groups
+    }
+
+    #[tokio::test]
+    async fn an_extra_physics_block_does_not_delete_the_stored_group() {
+        let (dir, pool) = open_copy("extra-physics").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let scene = admit_loaded(groups);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: Some(crate::prim_flags::ExtraPhysics {
+                shape_type: 0,
+                density: 1000.0,
+                friction: 0.6,
+                restitution: 0.5,
+                gravity_multiplier: 1.0,
+            }),
+        });
+        assert!(scene.take_pending_deletes().is_empty());
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true);
+        assert!(prepared.batch.delete.is_empty());
+        let stored = reopen_batch(&dir, &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].parts.len(), 2);
+        assert!(
+            stored[0]
+                .parts
+                .iter()
+                .all(|part| part.flags & 0x2000_0000 == 0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_restored_permanent_group_survives_the_writer() {
+        let (dir, pool) = open_copy("permanent").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let scene = admit_loaded(groups);
+        let id = scene.groups[0].parts[0].local_id;
+        let uuid = scene.groups[0].parts[0].uuid;
+        scene.apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        let queued = scene.take_pending_deletes();
+        assert_eq!(queued, vec![uuid]);
+        scene.restore_deletes(&queued);
+        scene.apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        });
+        assert!(scene.set_text(id, Some("edited root".to_owned()), None));
+        scene.restore_deletes(&queued);
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true);
+        assert!(!prepared.batch.delete.contains(&uuid));
+        assert_eq!(prepared.batch.save[0].parts[0].name, "edited root");
+        let stored = reopen_batch(&dir, &prepared.batch).await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].parts.len(), 2);
+        assert!(
+            stored[0]
+                .parts
+                .iter()
+                .any(|part| part.name == "edited root")
+        );
+        assert!(
+            stored[0]
+                .parts
+                .iter()
+                .all(|part| part.flags & 0x2000_0000 == 0)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

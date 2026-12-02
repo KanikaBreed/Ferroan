@@ -28,30 +28,30 @@ static class Program
     {
         try
         {
-            if (args.Length != 2)
+            if (args.Length < 2)
             {
-                Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove|edit <database>");
+                Usage();
                 return 2;
             }
             switch (args[0])
             {
-                case "schema":
+                case "schema" when args.Length == 2:
                     Schema(args[1]);
                     return 0;
-                case "write":
+                case "write" when args.Length == 2:
                     Write(args[1]);
                     return 0;
-                case "read":
+                case "read" when args.Length == 2:
                     Console.WriteLine(Read(args[1]));
                     return 0;
-                case "remove":
+                case "remove" when args.Length == 2:
                     Remove(args[1]);
                     return 0;
-                case "edit":
-                    Edit(args[1]);
+                case "edit" when args.Length == 3 && long.TryParse(args[2], out long ticks):
+                    Edit(args[1], ticks);
                     return 0;
                 default:
-                    Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove|edit <database>");
+                    Usage();
                     return 2;
             }
         }
@@ -104,15 +104,34 @@ static class Program
         Console.WriteLine(SnapshotText(store));
     }
 
-    static void Edit(string path)
+    static void Usage()
+    {
+        Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove <database>");
+        Console.Error.WriteLine("usage: PersistOracle edit <database> <ticks>");
+    }
+
+    static void Edit(string path, long ticks)
     {
         SQLiteSimulationData store = Open(path, false);
         List<SceneObjectGroup> groups = store.LoadObjects(Region);
         if (groups.Count != 1)
             throw new InvalidDataException("edit needs the one seeded linkset");
         SceneObjectGroup group = groups[0];
+        int rootCrc = 0;
+        int childCrc = 0;
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            if (part.UUID == RootId)
+                rootCrc = part.PseudoCRC;
+            if (part.UUID == ChildId)
+                childCrc = part.PseudoCRC;
+        }
+        if (rootCrc != 7401 || childCrc != 7402)
+            throw new InvalidDataException("live crc is not the seeded revision");
+        int stamped = unchecked((int)ticks);
         group.RootPart.Name = "edited root";
-        group.RootPart.PseudoCRC = 7402;
+        foreach (SceneObjectPart part in group.Parts)
+            part.PseudoCRC = stamped;
         store.StoreObject(group, Region);
         foreach (SceneObjectPart part in group.Parts)
         {

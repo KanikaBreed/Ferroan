@@ -3618,6 +3618,7 @@ impl Scene {
         match self.backup_tx.try_send(crate::persist::QueuedBackup {
             batch: prepared.batch,
             done: None,
+            finish: false,
         }) {
             Ok(()) => self.objects.commit_backup(&roots),
             Err(tokio::sync::mpsc::error::TrySendError::Full(queued))

@@ -1088,14 +1088,19 @@ impl StoredScene {
         )
     }
 
-    /// `HasGroupChanged`. The window is the one captured at this change.
+    /// `HasGroupChanged`. The first dirty timestamp stays. Every later edit
+    /// refreshes the minimum and maximum from the region at that edit.
     fn stamp_changed(runtime: &mut RuntimeObjects, root: u32, window: (i64, i64, bool)) {
         let now = viewer_cache::utc_ticks();
         runtime.changed.insert(root, now);
-        if runtime.dirty.insert(root) {
-            let (min, max) = crate::persist::persist_window(window.0, window.1, window.2);
-            runtime.windows.insert(root, (now, min, max));
-        }
+        let first = runtime
+            .windows
+            .get(&root)
+            .map(|(first, _, _)| *first)
+            .unwrap_or(now);
+        let (min, max) = crate::persist::persist_window(window.0, window.1, window.2);
+        runtime.windows.insert(root, (first, min, max));
+        runtime.dirty.insert(root);
     }
 
     /// Write a name, a description, or both. A missing part is left alone.
@@ -1371,13 +1376,7 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
-        if let crate::prim_flags::PrimFlagEdit::Flags {
-            temporary: true, ..
-        } = edit
-            && let Some(uuid) = parts.first().map(|part| part.uuid)
-        {
-            self.queue_storage_delete(uuid);
-        }
+        self.note_temporary_storage(&parts, edit);
         if !effect.stored && effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
             return effect;
         }
@@ -1714,6 +1713,33 @@ impl StoredScene {
         self.backup_max.store(max_ticks, Ordering::Relaxed);
     }
 
+    /// Ordinary flag path only. A valid extra-physics block does not queue or
+    /// cancel a delete. Returning to permanent drops a delete that has not
+    /// been written, so a later save is not erased.
+    fn note_temporary_storage(&self, parts: &[ObjectPart], edit: &crate::prim_flags::PrimFlagEdit) {
+        let crate::prim_flags::PrimFlagEdit::Flags {
+            temporary, extra, ..
+        } = edit
+        else {
+            return;
+        };
+        let ordinary = match extra {
+            Some(extra) => extra.shape_type == crate::prim_flags::PHYS_INVALID,
+            None => true,
+        };
+        if !ordinary {
+            return;
+        }
+        let Some(uuid) = parts.first().map(|part| part.uuid) else {
+            return;
+        };
+        if *temporary {
+            self.queue_storage_delete(uuid);
+        } else {
+            self.cancel_storage_delete(uuid);
+        }
+    }
+
     /// `DeleteFromStorage` for a group that `UpdatePartFlags` marked temporary.
     fn queue_storage_delete(&self, uuid: Uuid) {
         if uuid.is_nil() {
@@ -1734,6 +1760,12 @@ impl StoredScene {
             return;
         }
         runtime.pending_delete.push(uuid);
+    }
+
+    fn cancel_storage_delete(&self, uuid: Uuid) {
+        self.runtime()
+            .pending_delete
+            .retain(|queued| *queued != uuid);
     }
 
     pub(crate) fn take_pending_deletes(&self) -> Vec<Uuid> {
@@ -1808,10 +1840,18 @@ impl StoredScene {
                 continue;
             }
             let rewritten = self.rewrite_attach_state(root, &mut group);
+            crate::persist::stamp_backup_copy(&mut group, now);
             prepared.full.extend(rewritten);
             prepared.batch.save.push(group);
             prepared.roots.push(root);
         }
+        prepared.batch.delete.retain(|uuid| {
+            !prepared
+                .batch
+                .save
+                .iter()
+                .any(|group| group.parts.first().is_some_and(|part| part.uuid == *uuid))
+        });
         prepared
     }
 
@@ -2394,5 +2434,82 @@ mod backup_tests {
             extra: None,
         });
         assert_eq!(scene.take_pending_deletes(), vec![uuid::Uuid::from_u128(8)]);
+    }
+
+    #[test]
+    fn an_unchanged_extra_physics_block_does_not_queue_a_delete() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(11);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: Some(crate::prim_flags::ExtraPhysics {
+                shape_type: 0,
+                density: 1000.0,
+                friction: 0.6,
+                restitution: 0.5,
+                gravity_multiplier: 1.0,
+            }),
+        });
+        assert!(!effect.stored);
+        assert!(scene.take_pending_deletes().is_empty());
+        let flags = scene.view(id).expect("root").part.flags;
+        assert_eq!(flags & 0x2000_0000, 0);
+    }
+
+    #[test]
+    fn a_return_to_permanent_drops_a_delete_that_has_not_been_written() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(12);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        let queued = scene.take_pending_deletes();
+        scene.restore_deletes(&queued);
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        });
+        assert!(scene.take_pending_deletes().is_empty());
+        scene.restore_deletes(&queued);
+        assert!(scene.set_text(id, Some("permanent".to_owned()), None));
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true);
+        assert!(prepared.batch.delete.is_empty());
+        assert_eq!(prepared.batch.save.len(), 1);
+        assert_eq!(prepared.batch.save[0].parts[0].name, "permanent");
+        assert_eq!(prepared.batch.save[0].parts[0].flags & 0x2000_0000, 0);
+    }
+
+    #[test]
+    fn a_later_edit_refreshes_the_persistence_window() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(13);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.set_persist_window(100, 1_000_000);
+        scene.set_empty_region(true);
+        assert!(scene.set_text(id, Some("one".to_owned()), None));
+        let first = scene.changed_ticks_for_test(id);
+        let withheld = scene.collect_backup(first + 150, &policy(), false, false);
+        assert!(withheld.batch.save.is_empty());
+        scene.set_empty_region(false);
+        assert!(scene.set_text(id, Some("two".to_owned()), None));
+        let last = scene.changed_ticks_for_test(id);
+        let saved = scene.collect_backup(last + 150, &policy(), false, false);
+        assert_eq!(saved.batch.save.len(), 1);
+        assert_eq!(saved.batch.save[0].parts[0].name, "two");
     }
 }

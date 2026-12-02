@@ -67,8 +67,12 @@ async fn run_backup_writer(
             "ferroan-region: object backup writes SQLite only; this store is not written"
         );
         while let Some(queued) = rx.recv().await {
+            let finish = queued.finish;
             if let Some(done) = queued.done {
                 let _ = done.send(Err("object backup writes SQLite only".to_owned()));
+            }
+            if finish {
+                return;
             }
         }
         return;
@@ -78,10 +82,14 @@ async fn run_backup_writer(
     }
     while let Some(queued) = rx.recv().await {
         let result = write_batch(&store, region, &queued.batch).await;
+        let finish = queued.finish;
         if let Some(done) = queued.done {
             let _ = done.send(result);
         } else if let Err(error) = result {
             tracing::error!("ferroan-region: backup write failed: {error}");
+        }
+        if finish {
+            return;
         }
     }
 }
