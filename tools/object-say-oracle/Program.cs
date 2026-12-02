@@ -39,16 +39,12 @@ if (!string.IsNullOrEmpty(fromEnv) && built != fromEnv)
     Console.Error.WriteLine("reference root mismatch");
     return 1;
 }
+if (string.IsNullOrEmpty(built) || !Path.IsPathFullyQualified(built))
+{
+    Console.Error.WriteLine("the sender assembly requires an absolute reference root");
+    return 1;
+}
 string root = built;
-if (string.IsNullOrEmpty(root))
-{
-    root = fromEnv;
-}
-if (string.IsNullOrEmpty(root))
-{
-    string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-    root = Path.Combine(home, "Git", "reference");
-}
 string checkout = Path.Combine(root, "OpenSim-Tranquillity");
 string metaverse = Path.Combine(root, "libopenmetaverse");
 if (Git(checkout, "rev-parse", "HEAD") != WantPin || Git(metaverse, "rev-parse", "HEAD") != WantMeta)

@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk" InitialTargets="ValidateReferenceRoot">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -26,7 +26,8 @@
     </AssemblyAttribute>
   </ItemGroup>
 
-  <Target Name="RejectSplitReferenceRoot" BeforeTargets="Restore;Build">
+  <Target Name="ValidateReferenceRoot">
+    <Error Condition="!$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))" Text="The object-say reference root must be an absolute path." />
     <Error Condition="'$(FERROAN_REF)' != '' AND '$(FerroanRef)' != '$(FERROAN_REF)'" Text="FerroanRef ($(FerroanRef)) is not FERROAN_REF ($(FERROAN_REF))" />
   </Target>
 
@@ -36,7 +37,7 @@
          closure. OpenSimUDPBase's type initializer needs this logger. -->
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.13" />
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.13" />
-    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/OpenSim.Region.ClientStack.LindenUDP.csproj">
+    <ProjectReference Condition="$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))" Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/OpenSim.Region.ClientStack.LindenUDP.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false;DirectoryBuildTargetsPath=$(MSBuildThisFileDirectory)Oracle.Build.targets</AdditionalProperties>
     </ProjectReference>
