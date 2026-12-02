@@ -48,6 +48,9 @@
 //! each for one fixed step. Reports past `physics.contacts` are dropped. The
 //! live set stops at `physics.max-bodies`.
 
+mod pose_edit;
+use pose_edit::SupportMove;
+
 /// What the body collides with. `JoltPrim.BodyLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BodyLayer {
@@ -190,6 +193,12 @@ pub struct PlacedBody {
 /// Pose, wake and raw contact after a step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StepView {
+    /// Native body handle at this observation.
+    pub id: u32,
+    /// Actor target. A moving support reaches this pose on a later step.
+    pub actor_position: [f32; 3],
+    /// Actor target orientation, xyzw.
+    pub actor_rotation: [f32; 4],
     /// World position.
     pub position: [f32; 3],
     /// Linear velocity.
@@ -260,6 +269,7 @@ impl PrimShape {
 
 #[derive(Clone, Copy, Debug)]
 struct Live {
+    support: Option<SupportMove>,
     flags: FlagBody,
     half: [f32; 3],
     /// xyzw. Identity until a rotation is stored for the size check.
@@ -321,6 +331,9 @@ const PHYSICAL_DENSITY: f32 = 10.0;
 impl Live {
     fn view(self) -> StepView {
         StepView {
+            id: self.id,
+            actor_position: self.support.map_or(self.position, |s| s.target),
+            actor_rotation: self.support.map_or(self.rotation, |s| s.rotation),
             position: self.position,
             velocity: self.velocity,
             angular: self.angular,
@@ -376,7 +389,7 @@ pub struct StepOwner {
     pub phantom_contact: bool,
     /// `BasicForcesBehaviour` is InWorldz, so [`StepOwner::set_size`] may hold the body.
     pub inworldz_sizes: bool,
-    pub(crate) two_sided_meshes: bool,
+    pub(crate) jolt: crate::JoltConfig,
     links: Vec<Vec<LinkedPart>>,
 }
 
@@ -404,7 +417,7 @@ impl StepOwner {
             sensor_detection: true,
             phantom_contact: false,
             inworldz_sizes: true,
-            two_sided_meshes: false,
+            jolt: crate::JoltConfig::default(),
             links: Vec::new(),
         }
     }
@@ -455,6 +468,7 @@ impl StepOwner {
             world.watch_contact(id, false);
         }
         let body = Live {
+            support: None,
             flags: placed.flags,
             half: placed.half,
             shape: PrimShape::Box,
@@ -578,6 +592,7 @@ impl StepOwner {
             self.read_poses();
             return;
         }
+        self.step_supports(step_seconds * steps as f32);
         let slices = i32::try_from(self.collision_steps).unwrap_or(i32::MAX);
         let mut pairs = std::collections::BTreeSet::new();
         for _ in 0..steps {
@@ -747,6 +762,10 @@ impl StepOwner {
         }
         let mut flags = current.flags;
         flags.physical = physical;
+        self.recreate(index, current, flags)
+    }
+
+    fn recreate(&mut self, index: usize, current: Live, flags: FlagBody) -> bool {
         let created = create_body(flags);
         if let Some(world) = self.world.as_mut() {
             world.remove(current.id);
@@ -766,6 +785,7 @@ impl StepOwner {
         let Some(body) = self.bodies.get_mut(index) else {
             return false;
         };
+        body.support = None;
         body.flags = flags;
         body.created = created;
         body.id = id;
@@ -852,22 +872,6 @@ impl StepOwner {
         body.cost = cost;
         body.mass = mass;
         self.apply_size_hold(index);
-        self.reply_at(index, true).unwrap_or(current)
-    }
-
-    /// Stores the prim orientation used by the size check. Identity is xyzw `0 0 0 1`.
-    pub fn set_rotation(&mut self, index: usize, rotation: [f32; 4]) -> ResizeReply {
-        let Some(current) = self.reply_at(index, false) else {
-            return self.missing_resize();
-        };
-        let Some(rotation) = unit_rotation(rotation) else {
-            return current;
-        };
-        if !self.set_orientation(index, rotation) {
-            return current;
-        }
-        let root = self.link_root_of(index);
-        self.apply_size_hold(root);
         self.reply_at(index, true).unwrap_or(current)
     }
 
@@ -1127,10 +1131,11 @@ impl StepOwner {
         shape: PrimShape,
     ) -> (u32, f32, ShapeCost) {
         if self.world.is_none() {
-            let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
+            let opened =
+                crate::native::FlagWorld::open(self.max_bodies, self.gravity[2], &self.jolt);
             match opened {
                 Ok(mut world) => {
-                    world.two_sided_meshes = self.two_sided_meshes;
+                    world.two_sided_meshes = self.jolt.two_sided_mesh_collision;
                     self.world = Some(world);
                 }
                 Err(_) => return (crate::native::INVALID_BODY, 0.0, ShapeCost::SIMPLE),

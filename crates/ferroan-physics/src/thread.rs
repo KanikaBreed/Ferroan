@@ -285,7 +285,9 @@ pub enum BodyEdit {
     Size([f32; 3]),
     /// `JoltPrim.Shape` for a uniform sphere at the current size.
     Sphere,
-    /// Prim orientation, xyzw, used by the size check.
+    /// Set the world position of a prim.
+    Position([f32; 3]),
+    /// Set the prim orientation, xyzw.
     Rotation([f32; 4]),
     /// Independent hold for a physical root.
     HoldStill(bool),
@@ -780,7 +782,7 @@ impl Engine {
                     u32::try_from(loaded.config.collision_steps).unwrap_or(0),
                     body_budget(loaded.config.max_bodies),
                 );
-                owner.two_sided_meshes = loaded.config.two_sided_mesh_collision;
+                owner.jolt = loaded.config.clone();
                 owner.inworldz_sizes =
                     loaded.config.basic_forces_behaviour == BasicForces::InWorldz;
                 owner
@@ -1120,6 +1122,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
                     engine.owner.simulate(0, owner_dt);
                 } else {
                     let mut pairs = std::collections::BTreeSet::new();
+                    engine.owner.step_supports(owner_dt * step.count as f32);
                     for _ in 0..step.count {
                         engine.owner.drive_scene(owner_dt, &mut pairs);
                     }
@@ -1230,6 +1233,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
             debug_assert!(on_physics_thread());
             let result = match edit {
                 BodyEdit::Size(size) => engine.owner.set_size(index, size),
+                BodyEdit::Position(position) => engine.owner.set_position(index, position),
                 BodyEdit::Sphere => engine.owner.set_sphere(index),
                 BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
                 BodyEdit::HoldStill(held) => engine.owner.set_held(index, held),

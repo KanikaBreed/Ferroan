@@ -97,6 +97,7 @@ mod mesh;
 mod native;
 mod physical_limits;
 mod physics_enabled;
+#[cfg(test)]
 mod pose;
 mod prim_rings;
 mod sculpt;
@@ -164,7 +165,6 @@ pub use physics_enabled::{
     Interval, console_physics, estate_physics, estate_scripts, interval_frame,
     physics_enabled_text, startup_override,
 };
-pub use pose::{body_kept, finite_component_kept, kinematic_set_begins, step_moves_body};
 pub use prim_rings::{
     CircularPrim, CutBox, PrimRings, StraightPrim, circular_rings, cut_box_rings, straight_rings,
 };

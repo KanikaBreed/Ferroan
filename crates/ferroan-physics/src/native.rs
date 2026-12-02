@@ -11,7 +11,7 @@
 //    1628-1635, CreateHeightFieldShape, SetTerrain, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
-//    SetBodyDensity 2594-2617)
+//    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309)
@@ -2281,9 +2281,192 @@ pub(crate) struct FlagWorld {
 // Bounds: no index is taken here.
 unsafe impl Send for FlagWorld {}
 
+// The collector borrows the owner-thread interface only for one synchronous query.
+struct SupportHits {
+    bodies: *mut JPH_BodyInterface,
+    except: u32,
+    avatars: bool,
+    limit: usize,
+    ids: std::collections::BTreeSet<u32>,
+}
+
+unsafe extern "C" fn support_hit(
+    context: *mut c_void,
+    hit: *const oxijolt_sys::JPH_CollideShapeResult,
+) -> f32 {
+    // SAFETY: overlap_support exclusively lends the stack collector for this synchronous
+    // call on the owner thread. Jolt owns one valid result and its live body ID for
+    // this callback. The no-lock interface belongs to the same idle system.
+    let (hits, id, layer) = unsafe {
+        let hits = &mut *context.cast::<SupportHits>();
+        let id = (*hit).bodyID2;
+        let layer = oxijolt_sys::JPH_BodyInterface_GetObjectLayer(hits.bodies, id);
+        (hits, id, layer)
+    };
+    if hits.ids.len() < hits.limit
+        && id != hits.except
+        && (layer == LAYER_DYNAMIC || (hits.avatars && matches!(layer, LAYER_AVATAR | LAYER_QUERY)))
+    {
+        hits.ids.insert(id);
+    }
+    if hits.ids.len() == hits.limit {
+        -f32::MAX
+    } else {
+        f32::MAX
+    }
+}
+
+fn native_vec([x, y, z]: [f32; 3]) -> JPH_Vec3 {
+    JPH_Vec3 { x, y, z }
+}
+
+fn native_rotation([x, y, z, w]: [f32; 4]) -> Option<JPH_Quat> {
+    let norm = x * x + y * y + z * z + w * w;
+    (norm.is_finite() && (norm - 1.0).abs() < 1.0e-5).then_some(JPH_Quat { x, y, z, w })
+}
+
 impl FlagWorld {
+    /// Query the grown, oriented support box on the current body table.
+    pub(crate) fn overlap_support(
+        &self,
+        center: [f32; 3],
+        half: [f32; 3],
+        rotation: [f32; 4],
+        except: u32,
+        avatars: bool,
+        limit: usize,
+    ) -> std::collections::BTreeSet<u32> {
+        use oxijolt_sys::{
+            JPH_CollideShapeSettings_Init, JPH_NarrowPhaseQuery_CollideShape,
+            JPH_PhysicsSystem_GetBodyInterfaceNoLock, JPH_PhysicsSystem_GetNarrowPhaseQuery,
+            JPH_RMat4_RotationTranslation,
+        };
+        let reach = half.map(|n| n + 0.05);
+        let Some(rotation) = native_rotation(rotation) else {
+            return std::collections::BTreeSet::new();
+        };
+        if limit == 0
+            || !center.iter().all(|n| n.is_finite())
+            || !reach.iter().all(|&n| n.is_finite() && n > 0.0)
+        {
+            return std::collections::BTreeSet::new();
+        }
+        let mut transform = std::mem::MaybeUninit::uninit();
+        let mut settings = std::mem::MaybeUninit::uninit();
+        // SAFETY: this owner holds the system and owns the temporary shape reference,
+        // released after the synchronous query. Jolt initializes both local outputs.
+        // The owner thread runs between updates, and the query and collector cannot
+        // outlive this call. Extents are positive, the quaternion is unit, and the
+        // collector stores at most the caller's bounded body count or 16 probe hits.
+        unsafe {
+            let shape = JPH_BoxShape_Create(&native_vec(reach), convex_radius(reach));
+            if shape.is_null() {
+                return std::collections::BTreeSet::new();
+            }
+            let mut hits = SupportHits {
+                bodies: JPH_PhysicsSystem_GetBodyInterfaceNoLock(self.system),
+                except,
+                avatars,
+                limit,
+                ids: std::collections::BTreeSet::new(),
+            };
+            JPH_RMat4_RotationTranslation(transform.as_mut_ptr(), &rotation, &native_vec(center));
+            JPH_CollideShapeSettings_Init(settings.as_mut_ptr());
+            JPH_NarrowPhaseQuery_CollideShape(
+                JPH_PhysicsSystem_GetNarrowPhaseQuery(self.system),
+                shape.cast(),
+                &native_vec([1.0; 3]),
+                transform.as_ptr(),
+                settings.as_ptr(),
+                &mut native_vec([0.0; 3]),
+                Some(support_hit),
+                (&raw mut hits).cast(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            JPH_Shape_Destroy(shape.cast());
+            hits.ids
+        }
+    }
+
+    pub(crate) fn move_kinematic(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        seconds: f32,
+    ) -> bool {
+        let Some(mut rotation) = native_rotation(rotation) else {
+            return false;
+        };
+        if id == INVALID_BODY
+            || !position.iter().all(|n| n.is_finite())
+            || !seconds.is_finite()
+            || seconds <= 0.0
+        {
+            return false;
+        }
+        // SAFETY: the owner thread exclusively borrows the live body's interface
+        // between updates. Jolt copies the two stack values during this call.
+        // The id is issued by this system, motion is checked, position is finite,
+        // rotation is unit and the step duration is finite and positive.
+        unsafe {
+            if oxijolt_sys::JPH_BodyInterface_GetMotionType(self.bodies, id)
+                != JPH_MotionType_Kinematic
+            {
+                return false;
+            }
+            oxijolt_sys::JPH_BodyInterface_MoveKinematic(
+                self.bodies,
+                id,
+                &mut native_vec(position),
+                &mut rotation,
+                seconds,
+            );
+        }
+        true
+    }
+
+    pub(crate) fn set_transform(
+        &mut self,
+        id: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        wake: bool,
+    ) -> bool {
+        let Some(rotation) = native_rotation(rotation) else {
+            return false;
+        };
+        if id == INVALID_BODY || !position.iter().all(|n| n.is_finite()) {
+            return false;
+        }
+        // SAFETY: this owner-thread interface and its issued body id stay live
+        // between steps. Jolt copies the finite vector and unit quaternion from
+        // these stack values and takes no ownership of them.
+        unsafe {
+            oxijolt_sys::JPH_BodyInterface_SetPositionAndRotation(
+                self.bodies,
+                id,
+                &native_vec(position),
+                &rotation,
+                if wake {
+                    oxijolt_sys::JPH_Activation_Activate
+                } else {
+                    JPH_Activation_DontActivate
+                },
+            );
+        }
+        true
+    }
+
     /// Creates a system that can hold `max_bodies` bodies. Gravity is along Z.
-    pub(crate) fn open(max_bodies: u32, gravity_z: f32) -> Result<Self, NativeError> {
+    pub(crate) fn open(
+        max_bodies: u32,
+        gravity_z: f32,
+        config: &crate::JoltConfig,
+    ) -> Result<Self, NativeError> {
         if !crate::thread::on_physics_thread() {
             return Err(NativeError::OffThread);
         }
@@ -2307,7 +2490,7 @@ impl FlagWorld {
         // comes from `new_contact_listener` and its user data is the heap
         // address of a `ContactSink::Log`, which holds at most `CONTACT_CAP`
         // reports.
-        unsafe { open_world(max_bodies, gravity_z) }
+        unsafe { open_world(max_bodies, gravity_z, config) }
     }
 
     /// Adds one box, asleep. `INVALID_BODY` means the table did not take it.
@@ -3095,7 +3278,11 @@ fn pair_cap(max_bodies: u32) -> u32 {
 ///
 /// The caller's `unsafe` block documents this function. The operations stay
 /// inside the `unsafe fn` rather than in a second block.
-unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, NativeError> {
+unsafe fn open_world(
+    max_bodies: u32,
+    gravity_z: f32,
+    config: &crate::JoltConfig,
+) -> Result<FlagWorld, NativeError> {
     let jobs = JPH_JobSystemThreadPool_Create(&JobSystemThreadPoolConfig {
         maxJobs: 2048,
         maxBarriers: 8,
@@ -3167,6 +3354,18 @@ unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, Nativ
         z: gravity_z,
     };
     JPH_PhysicsSystem_SetGravity(system, &gravity);
+    let mut settings = std::mem::MaybeUninit::uninit();
+    oxijolt_sys::JPH_PhysicsSystem_GetPhysicsSettings(system, settings.as_mut_ptr());
+    let mut settings = settings.assume_init();
+    if config.velocity_iterations > 0 {
+        settings.numVelocitySteps = config.velocity_iterations as u32;
+    }
+    if config.position_iterations > 0 {
+        settings.numPositionSteps = config.position_iterations as u32;
+    }
+    settings.speculativeContactDistance = config.speculative_contact_distance;
+    settings.pointVelocitySleepThreshold = config.sleep_velocity_threshold;
+    oxijolt_sys::JPH_PhysicsSystem_SetPhysicsSettings(system, &mut settings);
     let bodies = JPH_PhysicsSystem_GetBodyInterface(system);
     if bodies.is_null() {
         JPH_TempAllocator_Destroy(temp);
@@ -3244,6 +3443,9 @@ unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
         JPH_Shape_Destroy(shape as *mut JPH_Shape);
         return INVALID_BODY;
     }
+    // The simulator adds a prim with the wood contact material (Harness.AsSimulatorAdds).
+    oxijolt_sys::JPH_BodyCreationSettings_SetFriction(settings, 0.6);
+    oxijolt_sys::JPH_BodyCreationSettings_SetRestitution(settings, 0.5);
     if body.sensor {
         JPH_BodyCreationSettings_SetIsSensor(settings, true);
     }
@@ -3922,7 +4124,7 @@ mod tests {
         let (falling, contacts, slab, cube) = physics
             .on_thread(move || -> Result<_, NativeError> {
                 // The world's listener exists before the scene's.
-                let mut world = FlagWorld::open(16, GRAVITY_Z)?;
+                let mut world = FlagWorld::open(16, GRAVITY_Z, &crate::JoltConfig::default())?;
                 let slab = world.add_box(&BoxBody {
                     half: [4.0, 4.0, 0.5],
                     position: [0.0, 0.0, 0.0],
