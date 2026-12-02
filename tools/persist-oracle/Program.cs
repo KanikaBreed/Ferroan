@@ -30,7 +30,7 @@ static class Program
         {
             if (args.Length != 2)
             {
-                Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove <database>");
+                Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove|edit <database>");
                 return 2;
             }
             switch (args[0])
@@ -47,8 +47,11 @@ static class Program
                 case "remove":
                     Remove(args[1]);
                     return 0;
+                case "edit":
+                    Edit(args[1]);
+                    return 0;
                 default:
-                    Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove <database>");
+                    Console.Error.WriteLine("usage: PersistOracle schema|write|read|remove|edit <database>");
                     return 2;
             }
         }
@@ -99,6 +102,23 @@ static class Program
         store.StorePrimInventory(child.UUID, inventory.GetInventoryItems());
         store.StoreLandObject(SeedParcel());
         Console.WriteLine(SnapshotText(store));
+    }
+
+    static void Edit(string path)
+    {
+        SQLiteSimulationData store = Open(path, false);
+        List<SceneObjectGroup> groups = store.LoadObjects(Region);
+        if (groups.Count != 1)
+            throw new InvalidDataException("edit needs the one seeded linkset");
+        SceneObjectGroup group = groups[0];
+        group.RootPart.Name = "edited root";
+        group.RootPart.PseudoCRC = 7402;
+        store.StoreObject(group, Region);
+        foreach (SceneObjectPart part in group.Parts)
+        {
+            var inventory = (SceneObjectPartInventory)part.Inventory;
+            store.StorePrimInventory(part.UUID, inventory.GetInventoryItems());
+        }
     }
 
     static void Remove(string path)

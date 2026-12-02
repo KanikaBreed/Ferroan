@@ -163,9 +163,10 @@ pub use payloads::{
     ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle,
 };
 pub use persist::{
-    BackupFacts, DEFAULT_BACKUP_FRAMES, DEFAULT_MAX_SECONDS, DEFAULT_MIN_SECONDS, DefaultParcel,
-    MAX_BACKUP_FRAMES, TICKS_PER_SECOND, backup_interval, periodic_due, persist_window, persists,
-    remove_group, save_groups, store_default_parcel_if_absent,
+    BackupBatch, BackupFacts, BackupPolicy, DEFAULT_BACKUP_FRAMES, DEFAULT_MAX_SECONDS,
+    DEFAULT_MIN_SECONDS, DefaultParcel, MAX_BACKUP_FRAMES, QueuedBackup, TICKS_PER_SECOND,
+    backup_interval, column_dump, periodic_due, persist_window, persists, remove_group,
+    save_groups, store_default_parcel_if_absent,
 };
 pub use prim_appearance::{AppearanceEdit, ShapeFields};
 pub use prim_flags::{ExtraPhysics, PrimFlagEdit};

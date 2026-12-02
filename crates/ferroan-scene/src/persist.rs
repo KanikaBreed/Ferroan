@@ -40,9 +40,10 @@
 
 //! SQLite backup of one region's prims and its default parcel.
 //!
-//! [`persists`] and [`periodic_due`] are the shutdown save and the frame
-//! trigger. The frame does not run SQL. [`save_groups`] replaces one group's
-//! prim, shape and task-inventory rows. [`remove_group`] deletes that group.
+//! [`persists`] and [`periodic_due`] decide which groups a backup includes.
+//! The frame queues a [`BackupBatch`] and does not run SQL. [`save_groups`]
+//! replaces each part's prim, shape and task-inventory rows by UUID, and
+//! leaves a part that left the group. [`remove_group`] deletes one group.
 //! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
 //! region has no land row, and no other land.
 
@@ -73,6 +74,52 @@ pub const MAX_BACKUP_FRAMES: u64 = 1_000_000;
 const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
 const DEFAULT_PARCEL_AREA: i64 = 65_536;
 const DEFAULT_BITMAP_LEN: usize = 512;
+
+/// `[Startup] UseSceneBackup`, `PeriodicBackup` and the persistence window.
+/// `PeriodicBackup` is the scene property, not an ini key. It starts true.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupPolicy {
+    pub use_backup: bool,
+    pub periodic: bool,
+    pub every_n_frames: u64,
+    pub min_ticks: i64,
+    pub max_ticks: i64,
+}
+
+impl Default for BackupPolicy {
+    fn default() -> Self {
+        Self {
+            use_backup: true,
+            periodic: true,
+            every_n_frames: DEFAULT_BACKUP_FRAMES,
+            min_ticks: DEFAULT_MIN_SECONDS * TICKS_PER_SECOND,
+            max_ticks: DEFAULT_MAX_SECONDS * TICKS_PER_SECOND,
+        }
+    }
+}
+
+/// Groups to store and root uuids to remove. The frame builds this. A region
+/// task writes it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BackupBatch {
+    pub save: Vec<ObjectGroup>,
+    pub delete: Vec<Uuid>,
+}
+
+/// One backup the region task writes, in queue order. `done` is the shutdown
+/// ack. A periodic backup leaves it empty.
+pub struct QueuedBackup {
+    pub batch: BackupBatch,
+    pub done: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+}
+
+/// What [`crate::stored_scene::StoredScene::collect_backup`] selected.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct PreparedBackup {
+    pub batch: BackupBatch,
+    pub full: Vec<u32>,
+    pub roots: Vec<u32>,
+}
 
 /// The inputs of `ProcessBackup` and `isTimeToPersist`. Times are ticks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,9 +232,10 @@ fn time_to_persist(facts: &BackupFacts) -> bool {
     facts.now.saturating_sub(last) > min_ticks || facts.now.saturating_sub(first) > max_ticks
 }
 
-/// Replace each group's prim, shape and task-inventory rows. `parts[0]` is the
-/// root, and its uuid is the scene group id. A group is deleted and inserted,
-/// so a part that left the group does not remain.
+/// Replace each part's prim, shape and task-inventory rows. `parts[0]` is the
+/// root, and its uuid is the scene group id. Each part is deleted by UUID
+/// before it is inserted, which is how a linked part leaves its old
+/// `SceneGroupID`. A part that left the group stays until [`remove_group`].
 pub async fn save_groups(
     pool: &Pool,
     region: Uuid,
@@ -204,7 +252,9 @@ pub async fn save_groups(
             continue;
         };
         let group_id = uuid_text(root.uuid);
-        delete_group(&mut tx, &group_id, &region_text).await?;
+        for part in &group.parts {
+            delete_part(&mut tx, &uuid_text(part.uuid)).await?;
+        }
         for (index, part) in group.parts.iter().enumerate() {
             let start = if index == 0 {
                 group.rez_parameter.as_deref()
@@ -340,6 +390,30 @@ async fn delete_group(
     Ok(())
 }
 
+/// `StoreObject` finds a part by UUID. Task items for that part are replaced,
+/// matching `StorePrimInventory`.
+async fn delete_part(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    uuid: &str,
+) -> Result<(), ObjectError> {
+    sqlx::query("DELETE FROM primitems WHERE primID = ?1")
+        .bind(uuid)
+        .execute(&mut **tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM primshapes WHERE UUID = ?1")
+        .bind(uuid)
+        .execute(&mut **tx)
+        .await
+        .map_err(store)?;
+    sqlx::query("DELETE FROM prims WHERE UUID = ?1")
+        .bind(uuid)
+        .execute(&mut **tx)
+        .await
+        .map_err(store)?;
+    Ok(())
+}
+
 async fn insert_prim(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     part: &ObjectPart,
@@ -353,7 +427,8 @@ async fn insert_prim(
         (uuid_text(part.sound), part.sound_gain)
     };
     let keyframe = part.raw.keyframe_motion.clone().unwrap_or_default();
-    let animations = part.raw.sopanims.clone().unwrap_or_default();
+    // `SerializeAnimations` returns null when the part has no animation list.
+    let animations = part.raw.sopanims.as_deref();
     let vehicle = part
         .raw
         .vehicle
@@ -669,6 +744,56 @@ fn store(error: sqlx::Error) -> ObjectError {
     ObjectError::Store(error.to_string())
 }
 
+/// `quote()` of every column of the five region tables, in `cid` order.
+/// Both sides of a comparison call this, so the text does not depend on which
+/// process wrote the file. An empty table still has a header line.
+pub async fn column_dump(pool: &Pool) -> Result<String, ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    const TABLES: [&str; 5] = ["prims", "primshapes", "primitems", "land", "landaccesslist"];
+    let mut out = String::new();
+    for table in TABLES {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(table);
+        out.push('\n');
+        let info = format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid");
+        let names: Vec<String> = sqlx::query_scalar(&info)
+            .fetch_all(sqlite)
+            .await
+            .map_err(store)?;
+        if names.is_empty() {
+            continue;
+        }
+        let exprs: Vec<String> = names
+            .iter()
+            .map(|name| format!("quote({})", quote_ident(name)))
+            .collect();
+        let order: Vec<String> = names.iter().map(|name| quote_ident(name)).collect();
+        let sql = format!(
+            "SELECT {} FROM {} ORDER BY {}",
+            exprs.join(" || char(9) || "),
+            quote_ident(table),
+            order.join(", ")
+        );
+        let rows: Vec<String> = sqlx::query_scalar(&sql)
+            .fetch_all(sqlite)
+            .await
+            .map_err(store)?;
+        for row in rows {
+            out.push_str(&row);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+fn quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +941,107 @@ mod tests {
         assert_eq!(DEFAULT_PARCEL_FLAGS, 671_096_907);
         assert_eq!(DEFAULT_PARCEL_AREA, 65_536);
         assert_eq!(DEFAULT_BITMAP_LEN, 512);
+    }
+
+    const REGION: &str = "00000000-0000-0000-0000-000000000074";
+
+    fn fixture_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/persist")
+    }
+
+    async fn open_copy(name: &str) -> (std::path::PathBuf, ferroan_db::Pool) {
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-persist-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+        std::fs::copy(fixture_dir().join("seeded.db"), &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        (dir, pool)
+    }
+
+    #[tokio::test]
+    async fn a_dirty_save_matches_the_pin9_column_dump() {
+        let expected = std::fs::read_to_string(fixture_dir().join("edited-columns.txt")).unwrap();
+        let (dir, pool) = open_copy("dirty").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let mut groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let group = groups.first_mut().unwrap();
+        group.parts[0].name = "edited root".to_owned();
+        group.parts[0].pseudo_crc = Some(7402);
+        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        save_groups(&pool, region, &groups).await.unwrap();
+        let dump = column_dump(&pool).await.unwrap();
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(dump, expected);
+    }
+
+    #[tokio::test]
+    async fn sopanims_stays_null_and_a_departed_part_remains() {
+        let (dir, pool) = open_copy("rows").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let before: Option<Vec<u8>> = sqlx::query_scalar("SELECT sopanims FROM prims LIMIT 1")
+            .fetch_one(sqlite)
+            .await
+            .unwrap();
+        assert!(before.is_none());
+        let groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        let child = groups[0].parts[1].uuid;
+        let root_only = ObjectGroup {
+            from_item_id: groups[0].from_item_id,
+            rez_parameter: groups[0].rez_parameter.clone(),
+            parts: vec![groups[0].parts[0].clone()],
+        };
+        save_groups(&pool, region, &[root_only]).await.unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        let anim: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sopanims FROM prims WHERE UUID = ?1")
+                .bind(uuid_text(groups[0].parts[0].uuid))
+                .fetch_one(sqlite)
+                .await
+                .unwrap();
+        assert!(anim.is_none());
+        let still: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM prims WHERE UUID = ?1")
+            .bind(uuid_text(child))
+            .fetch_one(sqlite)
+            .await
+            .unwrap();
+        assert_eq!(still, 1);
+        let moved = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![groups[0].parts[1].clone()],
+        };
+        save_groups(&pool, region, &[moved]).await.unwrap();
+        let group_id: String = sqlx::query_scalar("SELECT SceneGroupID FROM prims WHERE UUID = ?1")
+            .bind(uuid_text(child))
+            .fetch_one(sqlite)
+            .await
+            .unwrap();
+        assert_eq!(group_id, uuid_text(child));
+        let root_left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM prims WHERE UUID = ?1")
+            .bind(uuid_text(groups[0].parts[0].uuid))
+            .fetch_one(sqlite)
+            .await
+            .unwrap();
+        assert_eq!(root_left, 1);
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

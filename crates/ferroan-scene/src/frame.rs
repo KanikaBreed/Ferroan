@@ -444,6 +444,14 @@ impl<T> Pending<T> {
     }
 }
 
+fn backup_channel() -> (
+    tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
+    tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>,
+) {
+    // A concurrency guard for the one writer task, not a sized cache.
+    tokio::sync::mpsc::channel(4)
+}
+
 fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     let (tx, rx) = oneshot::channel();
     (tx, Pending(rx))
@@ -602,6 +610,15 @@ enum Request {
         agent: Uuid,
         query: crate::parcels::PropertiesRequest,
         reply: oneshot::Sender<()>,
+    },
+    /// `[Startup] UseSceneBackup` and the persistence window.
+    InstallBackup {
+        policy: crate::persist::BackupPolicy,
+        reply: oneshot::Sender<()>,
+    },
+    /// `Backup(true)`. The batch is collected here. The region task writes it.
+    ForcedBackup {
+        reply: oneshot::Sender<crate::persist::BackupBatch>,
     },
     Wake,
     Stop,
@@ -765,6 +782,14 @@ struct Scene {
     /// While set, only an explicit schedule sends the follow-up.
     #[cfg(test)]
     rez_follow_hold: bool,
+    /// Installed by the region. Off until then, so a bare scene does not back up.
+    backup: crate::persist::BackupPolicy,
+    backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
+    /// Keeps the channel open when no region task has taken the receiver.
+    /// The value is held for its drop, so nothing reads it.
+    _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
+    /// Set by the shutdown backup so a later tick does not queue an older batch.
+    backup_stopped: bool,
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -781,6 +806,8 @@ pub struct TerrainFrame {
     local_ids: Arc<LocalIds>,
     board: AvatarBoard,
     watch: Arc<ChildWatch>,
+    backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
+    backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
 }
 
 impl TerrainFrame {
@@ -868,6 +895,7 @@ impl TerrainFrame {
             crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
+        let (backup_tx, backup_rx) = backup_channel();
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -886,6 +914,14 @@ impl TerrainFrame {
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
+            backup: crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            },
+            backup_tx: backup_tx.clone(),
+            _backup_hold: None,
+            backup_stopped: false,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -905,7 +941,43 @@ impl TerrainFrame {
             local_ids,
             board,
             watch,
+            backup_tx,
+            backup_rx: Mutex::new(Some(backup_rx)),
         })
+    }
+
+    /// The region task takes this once and writes each queued batch.
+    pub fn take_backup_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>> {
+        self.backup_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// A clone the region uses for the shutdown batch. The frame keeps its own.
+    pub fn backup_sender(&self) -> tokio::sync::mpsc::Sender<crate::persist::QueuedBackup> {
+        self.backup_tx.clone()
+    }
+
+    /// `UseSceneBackup`, `PeriodicBackup` and the persistence window.
+    pub fn install_backup(
+        &self,
+        policy: crate::persist::BackupPolicy,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InstallBackup { policy, reply })?;
+        Ok(answer)
+    }
+
+    /// `Backup(true)` after circuits have drained. The returned batch is what
+    /// the region task writes. Dirty groups are cleared as C# clears
+    /// `HasGroupChanged` before `StoreObject`.
+    pub fn force_backup(&self) -> Result<Pending<crate::persist::BackupBatch>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ForcedBackup { reply })?;
+        Ok(answer)
     }
 
     /// Where child notices go. The scene thread never waits on this sender.
@@ -1496,6 +1568,7 @@ fn next_tick(due: Instant, started: Instant) -> Instant {
 }
 
 fn drain_inbound(rx: &Receiver<Inbound>, wake: &AtomicBool, scene: &mut Scene) {
+    scene.note_occupancy();
     // Clear before draining. A post that still finds the flag set relies on
     // a wake already sent, and every request drains again on receipt.
     wake.swap(false, Ordering::AcqRel);
@@ -1913,6 +1986,28 @@ fn answer(
         } => {
             scene.answer_parcel(agent, query);
             let _ = reply.send(());
+        }
+        Request::InstallBackup { policy, reply } => {
+            scene
+                .objects
+                .set_persist_window(policy.min_ticks, policy.max_ticks);
+            scene.backup = policy;
+            let _ = reply.send(());
+        }
+        Request::ForcedBackup { reply } => {
+            scene.backup_stopped = true;
+            scene.note_occupancy();
+            let prepared = scene.objects.collect_backup(
+                crate::viewer_cache::utc_ticks(),
+                &scene.backup,
+                true,
+                true,
+            );
+            for id in &prepared.full {
+                scene.offer_edit(&[Offer::Full(*id)]);
+            }
+            scene.objects.commit_backup(&prepared.roots);
+            let _ = reply.send(prepared.batch);
         }
         Request::Wake => {}
         Request::Stop => return false,
@@ -2581,6 +2676,10 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     let frames = frames.saturating_add(1);
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
+    }
+    scene.note_occupancy();
+    if !scene.backup_stopped {
+        scene.maybe_backup(frames);
     }
     frames
 }
@@ -3427,6 +3526,7 @@ impl Scene {
         if effect.physics {
             self.offer_physics(agent, local_id);
         }
+        self.flush_storage_deletes();
     }
 
     /// `HandleObjectPermissionsUpdate` on each block. God is the administrator
@@ -3462,6 +3562,67 @@ impl Scene {
             self.offer_flag_effect(&effect);
             if effect.properties && effect.root != 0 {
                 self.offer_properties(agent, effect.root);
+            }
+        }
+    }
+
+    /// `GetRootAgentCount() == 0` for the persistence window.
+    fn note_occupancy(&self) {
+        let occupied = self
+            .presences
+            .values()
+            .any(|avatar| !avatar.body.is_child());
+        self.objects.set_empty_region(!occupied);
+    }
+
+    /// `PeriodicBackup && Frame % m_update_backup == 0`, then `Backup(false)`.
+    fn maybe_backup(&mut self, frames: u64) {
+        if !crate::persist::periodic_due(self.backup.periodic, frames, self.backup.every_n_frames) {
+            return;
+        }
+        let prepared = self.objects.collect_backup(
+            crate::viewer_cache::utc_ticks(),
+            &self.backup,
+            false,
+            false,
+        );
+        let full = prepared.full.clone();
+        self.enqueue_backup(prepared);
+        if !full.is_empty() {
+            let offers: Vec<Offer> = full.into_iter().map(Offer::Full).collect();
+            self.offer_edit(&offers);
+        }
+    }
+
+    /// `DeleteFromStorage` does not wait for the backup frame.
+    fn flush_storage_deletes(&self) {
+        let delete = self.objects.take_pending_deletes();
+        if delete.is_empty() {
+            return;
+        }
+        self.enqueue_backup(crate::persist::PreparedBackup {
+            batch: crate::persist::BackupBatch {
+                save: Vec::new(),
+                delete,
+            },
+            full: Vec::new(),
+            roots: Vec::new(),
+        });
+    }
+
+    fn enqueue_backup(&self, prepared: crate::persist::PreparedBackup) {
+        if prepared.batch.save.is_empty() && prepared.batch.delete.is_empty() {
+            return;
+        }
+        let roots = prepared.roots.clone();
+        match self.backup_tx.try_send(crate::persist::QueuedBackup {
+            batch: prepared.batch,
+            done: None,
+        }) {
+            Ok(()) => self.objects.commit_backup(&roots),
+            Err(tokio::sync::mpsc::error::TrySendError::Full(queued))
+            | Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
+                self.objects.restore_deletes(&queued.batch.delete);
             }
         }
     }
@@ -3966,6 +4127,7 @@ mod tests {
                 id
             },
         ));
+        let (backup_tx, backup_rx) = backup_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -3983,6 +4145,14 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            backup: crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            },
+            backup_tx,
+            _backup_hold: Some(backup_rx),
+            backup_stopped: false,
         }
     }
 
@@ -5027,6 +5197,7 @@ mod tests {
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
+        let (backup_tx, backup_rx) = backup_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -5051,6 +5222,14 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            backup: crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            },
+            backup_tx,
+            _backup_hold: Some(backup_rx),
+            backup_stopped: false,
         }
     }
 

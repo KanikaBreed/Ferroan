@@ -845,6 +845,11 @@ impl SimulationState {
         self.scene = Some(frame);
     }
 
+    /// Drop the frame so its backup sender closes after the shutdown batch.
+    pub fn release_scene(&mut self) {
+        self.scene = None;
+    }
+
     fn mark_child(&self, agent: Uuid, child: bool) {
         let Some(frame) = &self.scene else {
             return;

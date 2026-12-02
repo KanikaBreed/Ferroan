@@ -195,6 +195,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         );
     }
     let terrain = load_terrain(&config).await?;
+    let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
     let region_settings = load_stored_settings(&mut config).await?;
     let region_environment = load_stored_environment(&config).await?;
     config.resolve_control_plane().await?;
@@ -416,6 +417,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        finish_object_backup(terrain, &mut object_backup, &mut simulation).await;
         return Err(error.into());
     }
     meters.set_registered(true);
@@ -423,6 +425,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     tracing::info!("INITIALIZATION COMPLETE FOR {region_name} - LOGINS ENABLED");
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
+    let terrain_hold = terrain.clone();
     let mut circuits = tokio::spawn(dispatch_circuits(
         circuit,
         config.clone(),
@@ -505,7 +508,148 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     }
     deregistered?;
     tracing::info!("ferroan-region: deregistered");
+    finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
     outcome
+}
+
+struct LiveBackup {
+    tx: tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// SQLite regions queue prim backup on the frame and write it here.
+/// Another store logs once and does not write. `PeriodicBackup` stays the
+/// scene default, true.
+async fn start_object_backup(
+    frame: Option<&Arc<TerrainFrame>>,
+    config: &RegionConfig,
+) -> Option<LiveBackup> {
+    let frame = frame?;
+    let mut policy = config.backup.clone();
+    let sqlite = matches!(
+        config.object_store.as_ref().map(|store| store.kind),
+        Some(ferroan_scene::ObjectStoreKind::Sqlite)
+    );
+    if !sqlite {
+        if config.object_store.is_some() {
+            tracing::info!(
+                "ferroan-region: object backup writes SQLite only; this store is not written"
+            );
+        }
+        policy.use_backup = false;
+        policy.periodic = false;
+        if let Err(error) = install_backup(frame, policy).await {
+            tracing::warn!("ferroan-region: backup policy was not installed: {error}");
+        }
+        return None;
+    }
+    let store = config.object_store.clone()?;
+    let Some(rx) = frame.take_backup_inbox() else {
+        tracing::warn!("ferroan-region: backup queue was already taken");
+        return None;
+    };
+    let parcel = default_parcel_identity(frame, config);
+    let tx = frame.backup_sender();
+    let task = ferroan_region::objects::spawn_backup_writer(rx, store, config.id, parcel);
+    if let Err(error) = install_backup(frame, policy).await {
+        tracing::warn!("ferroan-region: backup policy was not installed: {error}");
+    }
+    Some(LiveBackup { tx, task })
+}
+
+async fn install_backup(
+    frame: &TerrainFrame,
+    policy: ferroan_scene::BackupPolicy,
+) -> Result<(), String> {
+    frame
+        .install_backup(policy)
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn default_parcel_identity(
+    frame: &TerrainFrame,
+    config: &RegionConfig,
+) -> ferroan_scene::DefaultParcel {
+    if let Some(map) = frame.parcels() {
+        let parcel = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 1)
+            .or_else(|| map.parcels().first());
+        if let Some(parcel) = parcel {
+            return ferroan_scene::DefaultParcel {
+                id: parcel.id,
+                owner: parcel.owner,
+                claim_date: parcel.claim_date,
+                local_id: parcel.local_id,
+            };
+        }
+    }
+    ferroan_scene::DefaultParcel {
+        id: Uuid::nil(),
+        owner: config.estate_owner,
+        claim_date: 0,
+        local_id: 1,
+    }
+}
+
+/// `Backup(true)` after the circuits have drained, then wait for the write.
+async fn finish_object_backup(
+    frame: Option<Arc<TerrainFrame>>,
+    backup: &mut Option<LiveBackup>,
+    simulation: &mut SimulationState,
+) {
+    if let Some(frame) = frame.as_ref() {
+        match frame.force_backup() {
+            Ok(pending) => match pending.wait().await {
+                Ok(batch) => {
+                    if let Some(live) = backup.as_ref() {
+                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                        match live
+                            .tx
+                            .send(ferroan_scene::QueuedBackup {
+                                batch,
+                                done: Some(done_tx),
+                            })
+                            .await
+                        {
+                            Ok(()) => match done_rx.await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) => {
+                                    tracing::error!(
+                                        "ferroan-region: shutdown backup failed: {error}"
+                                    )
+                                }
+                                Err(_) => {
+                                    tracing::error!(
+                                        "ferroan-region: shutdown backup did not answer"
+                                    )
+                                }
+                            },
+                            Err(_) => {
+                                tracing::error!("ferroan-region: shutdown backup was not queued")
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: shutdown backup was not collected: {error}")
+                }
+            },
+            Err(error) => {
+                tracing::warn!("ferroan-region: shutdown backup was not collected: {error}")
+            }
+        }
+    }
+    simulation.release_scene();
+    drop(frame);
+    if let Some(live) = backup.take() {
+        drop(live.tx);
+        let _ = live.task.await;
+    }
 }
 
 async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {

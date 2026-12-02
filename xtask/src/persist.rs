@@ -14,7 +14,8 @@ use std::process::{Command, ExitCode};
 
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
-    DefaultParcel, load_objects, remove_group, save_groups, store_default_parcel_if_absent,
+    DefaultParcel, column_dump, load_objects, remove_group, save_groups,
+    store_default_parcel_if_absent,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -92,6 +93,39 @@ fn verify_inner() -> Result<(), String> {
             &work,
         ));
     }
+    let seeded_columns = block_on(dump_store(&seeded))?;
+    let rewritten_columns = block_on(dump_store(&rewritten))?;
+    if seeded_columns != rewritten_columns {
+        return Err(differ(
+            "Ferroan column dump",
+            &seeded_columns,
+            &rewritten_columns,
+            &work,
+        ));
+    }
+    let edited_csharp = work.join("edited-csharp.db");
+    let edited_rust = work.join("edited-rust.db");
+    fs::copy(&seeded, &edited_csharp).map_err(|error| error.to_string())?;
+    fs::copy(&seeded, &edited_rust).map_err(|error| error.to_string())?;
+    oracle(
+        &root,
+        &reference,
+        &artifacts,
+        &project,
+        "edit",
+        &edited_csharp,
+    )?;
+    block_on(dirty_save(&edited_rust))?;
+    let csharp_edit = block_on(dump_store(&edited_csharp))?;
+    let rust_edit = block_on(dump_store(&edited_rust))?;
+    if csharp_edit != rust_edit {
+        return Err(differ(
+            "Ferroan dirty save",
+            &csharp_edit,
+            &rust_edit,
+            &work,
+        ));
+    }
 
     fs::copy(&seeded, &removed_by_csharp).map_err(|error| error.to_string())?;
     let csharp_removed = oracle(
@@ -134,7 +168,7 @@ fn verify_inner() -> Result<(), String> {
         ));
     }
     restore_clone(&reference)?;
-    write_fixture(&root, &seeded_snapshot, &revision)?;
+    write_fixture(&root, &seeded_snapshot, &revision, &seeded, &csharp_edit)?;
     println!("persist: fixture matches Pin9 {revision}");
     Ok(())
 }
@@ -178,6 +212,47 @@ async fn rewrite_then_remove(source: &Path, destination: &Path) -> Result<(), St
         .map_err(|error| error.to_string())?;
     pool.close().await;
     Ok(())
+}
+
+async fn dirty_save(path: &Path) -> Result<(), String> {
+    let pool = open_store(path).await?;
+    let region = id(REGION)?;
+    let mut groups = load_objects(&pool, region)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    let group = groups
+        .first_mut()
+        .ok_or_else(|| "loaded linkset has no group".to_owned())?;
+    let part = group
+        .parts
+        .first_mut()
+        .ok_or_else(|| "loaded linkset has no root".to_owned())?;
+    part.name = "edited root".to_owned();
+    part.pseudo_crc = Some(7402);
+    let pool = open_store(path).await?;
+    save_groups(&pool, region, &groups)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(())
+}
+
+async fn dump_store(path: &Path) -> Result<String, String> {
+    let pool = open_store(path).await?;
+    let dump = column_dump(&pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    pool.close().await;
+    Ok(dump)
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(future)
 }
 
 async fn load_closed(path: &Path) -> Result<Vec<ferroan_scene::ObjectGroup>, String> {
@@ -266,7 +341,13 @@ fn check_snapshot(text: &str, objects: usize, child_note: bool) -> Result<(), St
     }
 }
 
-fn write_fixture(root: &Path, snapshot: &str, revision: &str) -> Result<(), String> {
+fn write_fixture(
+    root: &Path,
+    snapshot: &str,
+    revision: &str,
+    seeded: &Path,
+    edited_columns: &str,
+) -> Result<(), String> {
     let dir = root.join("fixtures/persist");
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let body = format!("{snapshot}\n");
@@ -276,14 +357,18 @@ fn write_fixture(root: &Path, snapshot: &str, revision: &str) -> Result<(), Stri
     fs::write(dir.join("digest.txt"), format!("{digest}\n")).map_err(|error| error.to_string())?;
     fs::write(dir.join("revision.txt"), format!("{revision}\n"))
         .map_err(|error| error.to_string())?;
+    fs::copy(seeded, dir.join("seeded.db")).map_err(|error| error.to_string())?;
+    fs::write(dir.join("edited-columns.txt"), edited_columns).map_err(|error| error.to_string())?;
     let readme = "\
 # Persist fixture
 
 `snapshot.json` is the Pin9 `LoadObjects` and `LoadLandObjects` snapshot of one seeded linkset and the default parcel. `digest.txt` is the SHA-256 of that file, including its trailing newline. `revision.txt` is the Tranquillity pin that produced it.
 
+`seeded.db` is that linkset as Pin9 `StoreObject` wrote it. `edited-columns.txt` is `quote()` of every column of `prims`, `primshapes`, `primitems`, `land` and `landaccesslist` after Pin9 loads that file, sets the root name to `edited root` and its `PseudoCRC` to 7402, then stores the group and its task inventory. A Ferroan save of the same edit matches that text.
+
 The linkset is a parent and a child. The child's task inventory holds a notecard named `child-note`. The parcel is the 256 m whole-region parcel: 512 bytes of `0xFF`, area 65536, local id 1, and no access row. A removed group is absent from a second snapshot and the parcel remains. That second snapshot is checked by `cargo xtask persist verify` and is not stored here.
 
-`cargo test -p xtask --bin xtask the_persist_fixture_matches_pin9` checks the digest. Regenerate and compare with `cargo xtask persist verify`. The build uses `.scratch/oracle-sources` and `.scratch/persist-oracle/artifacts`. The database files stay in `.scratch`.
+`cargo test -p xtask --bin xtask the_persist_fixture_matches_pin9` checks the digest. Regenerate and compare with `cargo xtask persist verify`. The build uses `.scratch/oracle-sources` and `.scratch/persist-oracle/artifacts`.
 ";
     fs::write(dir.join("README.md"), readme).map_err(|error| error.to_string())?;
     Ok(())
@@ -319,7 +404,7 @@ fn oracle(
         ));
     }
     restore_clone(reference)?;
-    if action == "schema" {
+    if action == "schema" || action == "edit" {
         return Ok(String::new());
     }
     let stdout = String::from_utf8_lossy(&output.stdout);

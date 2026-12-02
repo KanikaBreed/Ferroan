@@ -10,7 +10,11 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use ferroan_scene::ObjectGroup;
+use ferroan_db::{Backend, Pool};
+use ferroan_scene::{
+    BackupBatch, DefaultParcel, ObjectGroup, ObjectStoreKind, QueuedBackup, remove_group,
+    save_groups, store_default_parcel_if_absent,
+};
 use uuid::Uuid;
 
 use crate::config::ObjectStore;
@@ -38,6 +42,88 @@ pub async fn load_stored_objects(
         groups: Arc::new(groups),
         elapsed_ms: started.elapsed().as_millis(),
     })
+}
+
+/// One ordered writer. The frame queues batches. This task runs the SQL.
+pub fn spawn_backup_writer(
+    rx: tokio::sync::mpsc::Receiver<QueuedBackup>,
+    store: ObjectStore,
+    region: Uuid,
+    parcel: DefaultParcel,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        run_backup_writer(rx, store, region, parcel).await;
+    })
+}
+
+async fn run_backup_writer(
+    mut rx: tokio::sync::mpsc::Receiver<QueuedBackup>,
+    store: ObjectStore,
+    region: Uuid,
+    parcel: DefaultParcel,
+) {
+    if store.kind != ObjectStoreKind::Sqlite {
+        tracing::info!(
+            "ferroan-region: object backup writes SQLite only; this store is not written"
+        );
+        while let Some(queued) = rx.recv().await {
+            if let Some(done) = queued.done {
+                let _ = done.send(Err("object backup writes SQLite only".to_owned()));
+            }
+        }
+        return;
+    }
+    if let Err(error) = write_default_parcel(&store, region, &parcel).await {
+        tracing::error!("ferroan-region: default parcel was not stored: {error}");
+    }
+    while let Some(queued) = rx.recv().await {
+        let result = write_batch(&store, region, &queued.batch).await;
+        if let Some(done) = queued.done {
+            let _ = done.send(result);
+        } else if let Err(error) = result {
+            tracing::error!("ferroan-region: backup write failed: {error}");
+        }
+    }
+}
+
+async fn write_default_parcel(
+    store: &ObjectStore,
+    region: Uuid,
+    parcel: &DefaultParcel,
+) -> Result<(), String> {
+    let pool = open_pool(store).await?;
+    let result = store_default_parcel_if_absent(&pool, region, parcel)
+        .await
+        .map_err(|error| error.to_string());
+    pool.close().await;
+    result
+}
+
+async fn write_batch(store: &ObjectStore, region: Uuid, batch: &BackupBatch) -> Result<(), String> {
+    if batch.save.is_empty() && batch.delete.is_empty() {
+        return Ok(());
+    }
+    let pool = open_pool(store).await?;
+    let result = async {
+        save_groups(&pool, region, &batch.save)
+            .await
+            .map_err(|error| error.to_string())?;
+        for group in &batch.delete {
+            remove_group(&pool, region, *group)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+    .await;
+    pool.close().await;
+    result
+}
+
+async fn open_pool(store: &ObjectStore) -> Result<Pool, String> {
+    Pool::open(Backend::Sqlite, &store.connection, &["RegionStore"])
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

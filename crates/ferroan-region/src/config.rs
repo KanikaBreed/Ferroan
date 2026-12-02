@@ -174,6 +174,9 @@ pub struct RegionConfig {
     /// A value other than true or false stops startup. The region passes
     /// this to the frame (`TerrainFrame::set_fly_slow`) before logins.
     pub fly_slow: bool,
+    /// `[Startup] UseSceneBackup`, `UpdateStorageEveryNFrames` and the two
+    /// persistence windows. `PeriodicBackup` starts true. It is not an ini key.
+    pub backup: ferroan_scene::BackupPolicy,
     /// Server identity sent in AgentMovementComplete, like Scene.GetSimulatorVersion.
     pub channel_version: String,
     pub region_secret: Uuid,
@@ -477,6 +480,7 @@ impl RegionConfig {
             circuit_throttle: circuit_throttle(server)?,
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
+            backup: backup_policy(server)?,
             channel_version: concat!("Ferroan ", env!("CARGO_PKG_VERSION")).to_owned(),
             region_secret: Uuid::new_v4(),
             inventory_server_uri,
@@ -1235,6 +1239,72 @@ fn interest_f32(
     }
 }
 
+/// `UseSceneBackup` defaults true. `UpdateStorageEveryNFrames` defaults to 200.
+/// A value outside 1..=`MAX_BACKUP_FRAMES` stops startup. The second counts are
+/// `GetLong` results multiplied by 10_000_000. Overflow stops startup.
+fn backup_policy(server: &Config) -> Result<ferroan_scene::BackupPolicy, RegionConfigError> {
+    let use_backup = boolean_or(server, "Startup", "UseSceneBackup", true)?;
+    let every_n_frames = match server.get("Startup", "UpdateStorageEveryNFrames") {
+        None => ferroan_scene::DEFAULT_BACKUP_FRAMES,
+        Some(text) => {
+            let configured = text.trim().parse::<i64>().map_err(|_| {
+                value(
+                    "Startup",
+                    "UpdateStorageEveryNFrames",
+                    "expected a signed integer",
+                )
+            })?;
+            ferroan_scene::backup_interval(configured).map_err(|_| {
+                value(
+                    "Startup",
+                    "UpdateStorageEveryNFrames",
+                    "expected a frame count from 1 to 1000000",
+                )
+            })?
+        }
+    };
+    let min_ticks = persist_ticks(
+        server,
+        "MinimumTimeBeforePersistenceConsidered",
+        ferroan_scene::DEFAULT_MIN_SECONDS,
+    )?;
+    let max_ticks = persist_ticks(
+        server,
+        "MaximumTimeBeforePersistenceConsidered",
+        ferroan_scene::DEFAULT_MAX_SECONDS,
+    )?;
+    Ok(ferroan_scene::BackupPolicy {
+        use_backup,
+        periodic: true,
+        every_n_frames,
+        min_ticks,
+        max_ticks,
+    })
+}
+
+fn persist_ticks(
+    server: &Config,
+    key: &'static str,
+    default_seconds: i64,
+) -> Result<i64, RegionConfigError> {
+    let seconds = match server.get("Startup", key) {
+        None => default_seconds,
+        Some(text) => text
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| value("Startup", key, "expected a signed integer"))?,
+    };
+    seconds
+        .checked_mul(ferroan_scene::TICKS_PER_SECOND)
+        .ok_or_else(|| {
+            value(
+                "Startup",
+                key,
+                "expected a persistence window that fits in ticks",
+            )
+        })
+}
+
 fn boolean_or(
     config: &Config,
     section: &str,
@@ -1350,6 +1420,40 @@ mod tests {
         assert!(read(&server).unwrap().fly_slow);
         server.set("Startup", "enableflyslow", "maybe");
         assert!(read(&server).is_err());
+    }
+
+    #[test]
+    fn use_scene_backup_defaults_true_and_reads_the_window() {
+        let mut server = server();
+        let loaded = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert!(loaded.backup.use_backup);
+        assert!(loaded.backup.periodic);
+        assert_eq!(loaded.backup.every_n_frames, 200);
+        assert_eq!(
+            loaded.backup.min_ticks,
+            60 * ferroan_scene::TICKS_PER_SECOND
+        );
+        assert_eq!(
+            loaded.backup.max_ticks,
+            600 * ferroan_scene::TICKS_PER_SECOND
+        );
+        server.set("Startup", "UseSceneBackup", "false");
+        server.set("Startup", "UpdateStorageEveryNFrames", "10");
+        server.set("Startup", "MinimumTimeBeforePersistenceConsidered", "1");
+        server.set("Startup", "MaximumTimeBeforePersistenceConsidered", "-2");
+        let loaded = RegionConfig::from_configs(&server, &regions()).unwrap();
+        assert!(!loaded.backup.use_backup);
+        assert_eq!(loaded.backup.every_n_frames, 10);
+        assert_eq!(loaded.backup.min_ticks, ferroan_scene::TICKS_PER_SECOND);
+        assert_eq!(
+            loaded.backup.max_ticks,
+            -2 * ferroan_scene::TICKS_PER_SECOND
+        );
+        server.set("Startup", "UpdateStorageEveryNFrames", "0");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+        server.set("Startup", "UpdateStorageEveryNFrames", "10");
+        server.set("Startup", "UseSceneBackup", "maybe");
+        assert!(RegionConfig::from_configs(&server, &regions()).is_err());
     }
 
     #[test]
