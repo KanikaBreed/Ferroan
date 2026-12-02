@@ -188,6 +188,8 @@ static class Program
             ("xml-decl", Encoding.UTF8.GetBytes("<?xml version=\"1.0\"?>")),
             ("unclosed", Encoding.UTF8.GetBytes("<open>")),
             ("bad-comment", Encoding.UTF8.GetBytes("<!-- a--b -->")),
+            ("dup-attr", Encoding.UTF8.GetBytes("<x a=\"1\" a=\"2\"/>")),
+            ("empty-pi", Encoding.UTF8.GetBytes("<??>")),
         ];
         var cases = new List<object>();
         int number = 1;

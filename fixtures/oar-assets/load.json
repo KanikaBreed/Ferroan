@@ -2428,6 +2428,166 @@
         ]
       ],
       "stored": []
+    },
+    {
+      "name": "object-dup-attr",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001d_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            32,
+            97,
+            61,
+            34,
+            49,
+            34,
+            32,
+            97,
+            61,
+            34,
+            50,
+            34,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001d"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-dup-attr",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001e_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            32,
+            97,
+            61,
+            34,
+            49,
+            34,
+            32,
+            97,
+            61,
+            34,
+            50,
+            34,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001e"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-empty-pi",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001f_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            63,
+            63,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001f"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-empty-pi",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000020_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            63,
+            63,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000020"
+        ]
+      ],
+      "stored": []
     }
   ]
 }

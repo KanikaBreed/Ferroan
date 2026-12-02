@@ -27,7 +27,9 @@
 //   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs
 //     (loadNeededAssets, the assets/ branch, TryUploadAsset)
 //   Source/OpenSim.Region.Framework/Scenes/Serialization/SceneObjectSerializer.cs
-//     (ModifySerializedObject)
+//     (ModifySerializedObject, FromOriginalXmlFormat's fragment reader)
+//   Source/OpenSim.Region.Framework/Scenes/Serialization/CoalescedSceneObjectsSerializer.cs
+//     (TryFromXml)
 //   Source/OpenSim.Framework.Serialization/ArchiveConstants.cs
 //     (ASSETS_PATH, ASSET_EXTENSION_SEPARATOR, EXTENSION_TO_ASSET_TYPE)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
@@ -53,6 +55,13 @@
 //! object is always written again. An empty coalesced document and a failed
 //! parse are not stored. Other asset bytes are stored unchanged. This does
 //! not call the region asset service and it does not place objects.
+//!
+//! A trailing element is stored only when the fragment reader can finish it.
+//! A duplicate attribute, a processing instruction with an empty target, and
+//! nesting past `oar.xml-depth` store nothing.
+
+use ferroan_diag::{Kind, OAR_XML_DEPTH};
+use std::collections::HashMap;
 
 use std::future::Future;
 
@@ -220,8 +229,10 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     // `TryFromXml` accepts the document. `LoadXml` accepts whitespace, a
     // comment, a processing instruction whose target is not `xml`, and a NUL
     // that sits straight after markup. A second XML declaration, a comment
-    // that contains `--`, or an element the fragment reader cannot finish
-    // fails both readers, so nothing is stored. Any other tail makes
+    // that contains `--`, a duplicate attribute, a processing instruction
+    // with an empty target, or an element the fragment reader cannot finish
+    // fails both readers, so nothing is stored. Nesting past `oar.xml-depth`
+    // is refused before the reader descends. Any other tail makes
     // `TryFromXml` false, and `FromOriginalXmlFormat` then stores the first
     // group when its fragment reader can finish. A NUL after whitespace
     // fails that reader too.
@@ -444,6 +455,7 @@ enum Tail {
 
 fn classify_tail(tail: &str) -> Tail {
     let bytes = tail.as_bytes();
+    let scope = xml_scope();
     let mut index = 0;
     let mut after_markup = true;
     let mut kind = Tail::Document;
@@ -474,7 +486,7 @@ fn classify_tail(tail: &str) -> Tail {
             continue;
         }
         if byte == b'<' {
-            let Some(next) = skip_well_formed_element(bytes, index) else {
+            let Some(next) = skip_well_formed_element(bytes, index, &scope, 1) else {
                 return Tail::Rejected;
             };
             kind = Tail::Fragment;
@@ -500,32 +512,79 @@ fn skip_comment(bytes: &[u8], start: usize) -> Option<usize> {
     Some(end + 3)
 }
 
+/// Elements in one trailing fragment. Pin9's reader has no depth cap.
+const MAX_TAIL_DEPTH: usize = 64;
+
+type PrefixScope = HashMap<Vec<u8>, Vec<u8>>;
+
+enum TailAttr {
+    /// `xmlns` or `xmlns:prefix`. An empty prefix is the default namespace.
+    Xmlns {
+        prefix: Vec<u8>,
+        uri: Vec<u8>,
+    },
+    Named {
+        prefix: Vec<u8>,
+        local: Vec<u8>,
+    },
+}
+
+fn xml_scope() -> PrefixScope {
+    let mut scope = PrefixScope::new();
+    scope.insert(
+        b"xml".to_vec(),
+        b"http://www.w3.org/XML/1998/namespace".to_vec(),
+    );
+    scope
+}
+
 /// A processing instruction. The target `xml` is a declaration, and a
 /// declaration is legal only as the first node, so one in the tail fails.
+/// An empty target fails both readers (`<??>`, `<? ?>`).
 fn skip_pi(bytes: &[u8], start: usize) -> Option<usize> {
     let end = find_slice(bytes, start + 2, b"?>")?;
     let interior = bytes.get(start + 2..end)?;
     if interior.contains(&0) {
         return None;
     }
-    let name_len = interior
-        .iter()
-        .position(|byte| byte.is_ascii_whitespace())
-        .unwrap_or(interior.len());
-    if interior[..name_len].eq_ignore_ascii_case(b"xml") {
+    if interior.is_empty() || !is_name_start(interior[0]) {
+        return None;
+    }
+    let mut name_len = 1;
+    while name_len < interior.len() && is_name_char(interior[name_len]) {
+        name_len += 1;
+    }
+    let name = &interior[..name_len];
+    if name.eq_ignore_ascii_case(b"xml") {
+        return None;
+    }
+    if name_len < interior.len() && !is_xml_space(interior[name_len]) {
         return None;
     }
     Some(end + 2)
 }
 
-/// One element the fragment reader can finish. An empty element is a second
-/// root. A start tag that never reaches its end tag fails the read.
-fn skip_well_formed_element(bytes: &[u8], start: usize) -> Option<usize> {
-    if bytes.get(start) != Some(&b'<') || bytes.get(start + 1) == Some(&b'/') {
+/// One element the fragment reader can finish. Attributes are checked, including
+/// duplicates and declared prefixes. An empty element is a second root. A start
+/// tag that never reaches its end tag fails the read. `depth` is 1 for a tail
+/// element; a child past [`MAX_TAIL_DEPTH`] is refused and not stored.
+fn skip_well_formed_element(
+    bytes: &[u8],
+    start: usize,
+    scope: &PrefixScope,
+    depth: usize,
+) -> Option<usize> {
+    if depth > MAX_TAIL_DEPTH {
+        ferroan_diag::refuse(
+            OAR_XML_DEPTH,
+            Kind::Hard,
+            MAX_TAIL_DEPTH as u64,
+            depth as u64,
+            "oar",
+        );
         return None;
     }
-    let (name, _) = tag_name(bytes, start + 1)?;
-    let (mut index, empty) = finish_tag(bytes, start)?;
+    let (name, mut index, empty, child_scope) = parse_start_tag(bytes, start, scope)?;
     if empty {
         return Some(index);
     }
@@ -554,11 +613,228 @@ fn skip_well_formed_element(bytes: &[u8], start: usize) -> Option<usize> {
             return Some(next);
         }
         if bytes[index] == b'<' {
-            index = skip_well_formed_element(bytes, index)?;
+            index = skip_well_formed_element(bytes, index, &child_scope, depth + 1)?;
             continue;
         }
         index += 1;
     }
+}
+
+fn parse_start_tag(
+    bytes: &[u8],
+    start: usize,
+    scope: &PrefixScope,
+) -> Option<(Vec<u8>, usize, bool, PrefixScope)> {
+    if bytes.get(start) != Some(&b'<') || bytes.get(start + 1) == Some(&b'/') {
+        return None;
+    }
+    let (prefix, _local, mut index) = parse_qname(bytes, start + 1)?;
+    let name = bytes[start + 1..index].to_vec();
+    let mut attrs = Vec::new();
+    loop {
+        let mut spaced = false;
+        while index < bytes.len() && is_xml_space(bytes[index]) {
+            spaced = true;
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] == 0 {
+            return None;
+        }
+        if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'>') {
+            let child = bind_scope(scope, &prefix, &attrs)?;
+            return Some((name, index + 2, true, child));
+        }
+        if bytes[index] == b'>' {
+            let child = bind_scope(scope, &prefix, &attrs)?;
+            return Some((name, index + 1, false, child));
+        }
+        if !spaced {
+            return None;
+        }
+        let (attr_prefix, attr_local, next) = parse_qname(bytes, index)?;
+        index = skip_xml_space(bytes, next);
+        if bytes.get(index) != Some(&b'=') {
+            return None;
+        }
+        index = skip_xml_space(bytes, index + 1);
+        let quote = *bytes.get(index)?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        let value_at = index + 1;
+        index = scan_attr_value(bytes, value_at, quote)?;
+        let value = bytes[value_at..index - 1].to_vec();
+        attrs.push(classify_attr(attr_prefix, attr_local, value)?);
+    }
+}
+
+fn bind_scope(parent: &PrefixScope, elem_prefix: &[u8], attrs: &[TailAttr]) -> Option<PrefixScope> {
+    let mut scope = parent.clone();
+    let mut saw_default = false;
+    let mut declared = Vec::new();
+    for attr in attrs {
+        let TailAttr::Xmlns { prefix, uri } = attr else {
+            continue;
+        };
+        if prefix.is_empty() {
+            if saw_default {
+                return None;
+            }
+            saw_default = true;
+            continue;
+        }
+        if declared.iter().any(|item: &Vec<u8>| item == prefix) {
+            return None;
+        }
+        declared.push(prefix.clone());
+        scope.insert(prefix.clone(), uri.clone());
+    }
+    if !elem_prefix.is_empty() && !scope.contains_key(elem_prefix) {
+        return None;
+    }
+    let mut seen = Vec::new();
+    for attr in attrs {
+        let TailAttr::Named { prefix, local } = attr else {
+            continue;
+        };
+        let ns = if prefix.is_empty() {
+            Vec::new()
+        } else {
+            scope.get(prefix.as_slice())?.clone()
+        };
+        if seen
+            .iter()
+            .any(|(bound, name)| bound == &ns && name == local)
+        {
+            return None;
+        }
+        seen.push((ns, local.clone()));
+    }
+    Some(scope)
+}
+
+fn classify_attr(prefix: Vec<u8>, local: Vec<u8>, value: Vec<u8>) -> Option<TailAttr> {
+    if prefix.is_empty() && local.as_slice() == b"xmlns" {
+        return Some(TailAttr::Xmlns {
+            prefix: Vec::new(),
+            uri: value,
+        });
+    }
+    if prefix.as_slice() == b"xmlns" {
+        if local.as_slice() == b"xmlns" || local.is_empty() {
+            return None;
+        }
+        if local.as_slice() == b"xml" {
+            if value.as_slice() != b"http://www.w3.org/XML/1998/namespace" {
+                return None;
+            }
+        } else if value.is_empty() {
+            return None;
+        }
+        return Some(TailAttr::Xmlns {
+            prefix: local,
+            uri: value,
+        });
+    }
+    Some(TailAttr::Named { prefix, local })
+}
+
+fn parse_qname(bytes: &[u8], start: usize) -> Option<(Vec<u8>, Vec<u8>, usize)> {
+    if start >= bytes.len() || !is_name_start(bytes[start]) {
+        return None;
+    }
+    let mut index = start + 1;
+    while index < bytes.len() && (is_name_char(bytes[index]) || bytes[index] == b':') {
+        index += 1;
+    }
+    let raw = &bytes[start..index];
+    let mut parts = raw.split(|byte| *byte == b':');
+    let first = parts.next()?;
+    if let Some(second) = parts.next() {
+        if parts.next().is_some() || first.is_empty() || second.is_empty() {
+            return None;
+        }
+        if !is_name_start(first[0]) || !is_name_start(second[0]) {
+            return None;
+        }
+        Some((first.to_vec(), second.to_vec(), index))
+    } else {
+        Some((Vec::new(), first.to_vec(), index))
+    }
+}
+
+fn scan_attr_value(bytes: &[u8], mut index: usize, quote: u8) -> Option<usize> {
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == 0 || byte == b'<' {
+            return None;
+        }
+        if byte == quote {
+            return Some(index + 1);
+        }
+        if byte == b'&' {
+            index = scan_reference(bytes, index)?;
+            continue;
+        }
+        index += 1;
+    }
+    None
+}
+
+fn scan_reference(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start + 1;
+    if bytes.get(index) == Some(&b'#') {
+        index += 1;
+        if bytes.get(index) == Some(&b'x') {
+            index += 1;
+            let begin = index;
+            while index < bytes.len() && bytes[index].is_ascii_hexdigit() {
+                index += 1;
+            }
+            if index == begin || bytes.get(index) != Some(&b';') {
+                return None;
+            }
+            return Some(index + 1);
+        }
+        let begin = index;
+        while index < bytes.len() && bytes[index].is_ascii_digit() {
+            index += 1;
+        }
+        if index == begin || bytes.get(index) != Some(&b';') {
+            return None;
+        }
+        return Some(index + 1);
+    }
+    if index >= bytes.len() || !is_name_start(bytes[index]) {
+        return None;
+    }
+    index += 1;
+    while index < bytes.len() && is_name_char(bytes[index]) {
+        index += 1;
+    }
+    if bytes.get(index) != Some(&b';') {
+        return None;
+    }
+    Some(index + 1)
+}
+
+fn is_name_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_' || byte >= 128
+}
+
+fn is_name_char(byte: u8) -> bool {
+    is_name_start(byte) || byte.is_ascii_digit() || byte == b'-' || byte == b'.'
+}
+
+fn is_xml_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+fn skip_xml_space(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() && is_xml_space(bytes[index]) {
+        index += 1;
+    }
+    index
 }
 
 fn tag_name(bytes: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
@@ -854,6 +1130,106 @@ mod tests {
         // return above is what fails that read.
         let inside = "<CoalescedObject>\0</CoalescedObject>";
         assert_eq!(xml_through_root(inside), Some(inside));
+    }
+
+    #[test]
+    fn a_duplicate_attribute_or_an_empty_target_fails_the_fragment() {
+        assert!(matches!(
+            classify_tail(r#"<x a="1" a="2"/>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(classify_tail("<??>"), Tail::Rejected));
+        assert!(matches!(classify_tail("<? ?>"), Tail::Rejected));
+        assert!(matches!(
+            classify_tail(r#"<x a="1"b="2"/>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(classify_tail("<a:x/>"), Tail::Rejected));
+        assert!(matches!(classify_tail("<? pi?>"), Tail::Rejected));
+        assert!(matches!(classify_tail("<?1x?>"), Tail::Rejected));
+        assert!(matches!(
+            classify_tail(r#"<?xml version="1.0"?>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(classify_tail(r#"<x a="1"/>"#), Tail::Fragment));
+        assert!(matches!(
+            classify_tail(r#"<x a="1" A="2"/>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(classify_tail("<x/>"), Tail::Fragment));
+        assert!(matches!(
+            classify_tail(r#"<a:x xmlns:a="urn:one"/>"#),
+            Tail::Fragment
+        ));
+        assert!(matches!(classify_tail(r#"<x a="&amp;"/>"#), Tail::Fragment));
+        assert!(matches!(
+            classify_tail(r#"<x xmlns:a="urn" xmlns:b="urn" a:c="1" b:c="2"/>"#),
+            Tail::Rejected
+        ));
+        assert!(matches!(classify_tail("<?pi?>"), Tail::Document));
+        assert!(matches!(
+            classify_tail("<?xml-stylesheet?>"),
+            Tail::Document
+        ));
+        assert!(matches!(classify_tail("<!--c-->"), Tail::Document));
+    }
+
+    fn nested_elements(depth: usize) -> String {
+        let mut xml = String::new();
+        for _ in 0..depth {
+            xml.push_str("<a>");
+        }
+        for _ in 0..depth {
+            xml.push_str("</a>");
+        }
+        xml
+    }
+
+    fn limit_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn a_tail_nested_to_the_limit_is_kept_and_one_past_it_is_not_stored() {
+        let before = limit_hits(OAR_XML_DEPTH);
+        assert!(matches!(
+            classify_tail(&nested_elements(MAX_TAIL_DEPTH)),
+            Tail::Fragment
+        ));
+        assert_eq!(limit_hits(OAR_XML_DEPTH), before);
+        assert!(matches!(
+            classify_tail(&nested_elements(MAX_TAIL_DEPTH + 1)),
+            Tail::Rejected
+        ));
+        assert_eq!(limit_hits(OAR_XML_DEPTH), before + 1);
+
+        let mut xml = String::from("<SceneObjectGroup></SceneObjectGroup>");
+        xml.push_str(&nested_elements(MAX_TAIL_DEPTH + 1));
+        let mut resolver = OwnerResolver::new(NoLookups, OwnerOptions::new(None, Uuid::nil()));
+        assert!(
+            rewrite_object_asset(&mut resolver, xml.as_bytes())
+                .await
+                .is_none()
+        );
+        assert_eq!(limit_hits(OAR_XML_DEPTH), before + 2);
+
+        let rejected = "<SceneObjectGroup></SceneObjectGroup><x a=\"1\" a=\"2\"/>";
+        assert!(
+            rewrite_object_asset(&mut resolver, rejected.as_bytes())
+                .await
+                .is_none()
+        );
+        let empty_pi = "<SceneObjectGroup></SceneObjectGroup><??>";
+        assert!(
+            rewrite_object_asset(&mut resolver, empty_pi.as_bytes())
+                .await
+                .is_none()
+        );
+        assert_eq!(limit_hits(OAR_XML_DEPTH), before + 2);
     }
 
     #[tokio::test]
