@@ -1,0 +1,21 @@
+{
+  "revision": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "region_handle": "0x0102030405060708",
+  "time_dilation": 65535,
+  "split_at": 1000,
+  "cut_position": 997,
+  "cut_zeros": 4,
+  "packet_lengths": [
+    999,
+    25
+  ],
+  "block_counts": [
+    1,
+    1
+  ],
+  "carried_zeros": [
+    4,
+    2
+  ],
+  "digest": "c760a51415ad1db0f60c4bee1803769531f595b012a4ba96df8636fb96e727f2"
+}
