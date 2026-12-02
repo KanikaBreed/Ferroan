@@ -115,6 +115,8 @@ public static class Program
         cases.Add(RootNone());
         cases.Add(MeshRoot());
         cases.Add(ChildExtra());
+        cases.Add(AttachedExtra("shape-only-attached", PhysShapeType.convex, null, null));
+        cases.Add(AttachedExtra("density-friction-attached", PhysShapeType.prim, 2f, 0.5f));
         cases.Add(LinksetPhysics());
         cases.Add(Permissions("next-owner-modify", 16, 1, (uint)Mask.Modify, false, null, true));
         cases.Add(ClearCopy());
@@ -170,6 +172,23 @@ public static class Program
         return FinishFlags("mesh-root-none-becomes-convex", group, parts, parts[0].LocalId, false, false, false, extra, false, null);
     }
 
+    static JsonObject AttachedExtra(string name, PhysShapeType shape, float? density, float? friction)
+    {
+        var (scene, _) = ModuleScene();
+        var (group, parts) = GroupOf(1);
+        Prepare(parts[0], false, false, false, 0);
+        Attach(group, scene);
+        var extra = new ExtraPhysicsData
+        {
+            PhysShapeType = shape,
+            Density = density ?? parts[0].Density,
+            Friction = friction ?? parts[0].Friction,
+            Bounce = parts[0].Restitution,
+            GravitationModifier = parts[0].GravityModifier,
+        };
+        return FinishFlags(name, group, parts, parts[0].LocalId, false, false, false, extra, false, null);
+    }
+
     static JsonObject ChildExtra()
     {
         var (group, parts) = GroupOf(2);
@@ -199,7 +218,10 @@ public static class Program
         bool physics, bool temporary, bool phantom, ExtraPhysicsData? extra, bool cache, Scene scene)
     {
         JsonArray before = Snap(parts);
+        bool attached = group.Scene != null;
+        int[] crcBefore = parts.ConvertAll(part => part.PseudoCRC).ToArray();
         ApplyFlags(group, parts, localId, physics, temporary, phantom, extra);
+        int[] crcAfter = parts.ConvertAll(part => part.PseudoCRC).ToArray();
         JsonArray after = Snap(parts);
         var edit = new JsonObject
         {
@@ -232,7 +254,9 @@ public static class Program
         uint? strangerFlags = null;
         if (scene is not null)
             (ownerFlags, strangerFlags) = Visible(scene, parts[0]);
-        return Row(name, before, after, edit, seen, ownerFlags, strangerFlags);
+        JsonObject row = Row(name, before, after, edit, seen, ownerFlags, strangerFlags);
+        NoteCrc(row, crcBefore, crcAfter, attached);
+        return row;
     }
 
     static void ApplyFlags(
@@ -363,9 +387,12 @@ public static class Program
         byte field, byte set, uint mask, UUID agent, bool recordFlags)
     {
         JsonArray before = Snap(parts);
+        bool attached = group.Scene != null;
+        int[] crcBefore = parts.ConvertAll(part => part.PseudoCRC).ToArray();
         bool god = scene.Permissions.IsGod(agent);
         bool canChange = god || agent == group.OwnerID || scene.Permissions.CanEditObjectPermissions(group, agent);
         group.UpdatePermissions(agent, field, parts[0].LocalId, mask, set);
+        int[] crcAfter = parts.ConvertAll(part => part.PseudoCRC).ToArray();
         JsonArray after = Snap(parts);
         var edit = new JsonObject
         {
@@ -381,7 +408,28 @@ public static class Program
         uint? strangerFlags = null;
         if (recordFlags)
             (ownerFlags, strangerFlags) = Visible(scene, parts[0]);
-        return Row(name, before, after, edit, null, ownerFlags, strangerFlags);
+        JsonObject row = Row(name, before, after, edit, null, ownerFlags, strangerFlags);
+        NoteCrc(row, crcBefore, crcAfter, attached);
+        return row;
+    }
+
+    /// The edit's own `PseudoCRC` steps. Later viewer-flag generation can
+    /// schedule another update and is not part of this delta.
+    static void NoteCrc(JsonObject row, int[] before, int[] after, bool attached)
+    {
+        if (!attached)
+            return;
+        var delta = new JsonArray();
+        bool broadcast = false;
+        for (int i = 0; i < before.Length; i++)
+        {
+            int step = after[i] - before[i];
+            delta.Add(step);
+            if (step != 0)
+                broadcast = true;
+        }
+        row["crc_delta"] = delta;
+        row["broadcast"] = broadcast;
     }
 
     static (uint, uint) Visible(Scene scene, SceneObjectPart part)

@@ -120,16 +120,22 @@ impl PrimFlagEdit {
 
 /// What a flag, permission or transfer edit asks the frame to send.
 ///
-/// `full` stays equal to `stored`: a part's bytes changed. `updated` is those
-/// parts. A permission edit also sets `root_always` and `properties`, because
-/// `AdjustChildPrimPermissions` always schedules the root and
-/// `UpdatePermissions` always sends properties to the requester.
+/// `stored` is `HasGroupChanged`. `full` is a broadcast: some part's
+/// `crc_delta` is non-zero. A shape-type change is stored and does not
+/// schedule a full update. Each changed scalar schedules one and advances
+/// the wire CRC once. A permission edit also sets `root_always` and
+/// `properties`, because `AdjustChildPrimPermissions` always schedules the
+/// root and `UpdatePermissions` always sends properties to the requester.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FlagEffect {
     pub stored: bool,
+    /// A full update is offered. This follows `crc_delta`, not `stored`.
     pub full: bool,
-    /// Parts whose stored bytes changed. Each one gets a full update.
+    /// Parts whose stored bytes changed.
     pub updated: Vec<u32>,
+    /// `(local id, ScheduleFullUpdate or SendFullUpdate increments)`.
+    /// The frame offers a full update only where the count is non-zero.
+    pub crc_delta: Vec<(u32, u32)>,
     /// Root local id of the group this edit addressed. Zero when there is no group.
     pub root: u32,
     /// Offer the root full update even when its bytes did not change.
@@ -146,6 +152,7 @@ impl FlagEffect {
             stored: false,
             full: false,
             updated: Vec::new(),
+            crc_delta: Vec::new(),
             root: 0,
             root_always: false,
             physics: false,
@@ -200,15 +207,72 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
         .map(|(part, _)| part.local_id)
         .collect();
     let stored = !updated.is_empty();
+    let crc_delta = crc_steps(parts, &before, edit);
+    let full = crc_delta.iter().any(|(_, steps)| *steps > 0);
     FlagEffect {
         stored,
-        full: stored,
+        full,
         updated,
+        crc_delta,
         root,
         root_always,
         physics,
         properties,
     }
+}
+
+/// Pin9 increments `PseudoCRC` inside `ScheduleFullUpdate` and
+/// `SendFullUpdateToAllClients`. A shape-type write does neither.
+fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -> Vec<(u32, u32)> {
+    match *edit {
+        PrimFlagEdit::Permissions { can_change, .. } => parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let steps = if index == 0 {
+                    if can_change { 2 } else { 1 }
+                } else if part != &before[index] {
+                    1
+                } else {
+                    0
+                };
+                (part.local_id, steps)
+            })
+            .collect(),
+        PrimFlagEdit::Flags {
+            local_id, extra, ..
+        } => {
+            let valid = extra.is_some_and(|extra| extra.shape_type != PHYS_INVALID);
+            parts
+                .iter()
+                .enumerate()
+                .map(|(index, part)| {
+                    let steps = if !valid {
+                        u32::from(part != &before[index])
+                    } else if part.local_id == local_id {
+                        scalar_schedules(&before[index], part)
+                    } else {
+                        0
+                    };
+                    (part.local_id, steps)
+                })
+                .collect()
+        }
+        PrimFlagEdit::Transfer { .. } => parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
+            .collect(),
+    }
+}
+
+/// Density, gravity, friction and restitution each call `ScheduleFullUpdate`
+/// when the stored value changes. The shape-type setter does not.
+fn scalar_schedules(before: &ObjectPart, after: &ObjectPart) -> u32 {
+    u32::from(before.density != after.density)
+        + u32::from(before.gravity_modifier != after.gravity_modifier)
+        + u32::from(before.friction != after.friction)
+        + u32::from(before.restitution != after.restitution)
 }
 
 fn apply_flags(
@@ -599,7 +663,35 @@ mod tests {
             case["stored"].as_bool().unwrap_or(false),
             "{name}"
         );
-        assert_eq!(effect.full, effect.stored, "{name}");
+        if let Some(broadcast) = case.get("broadcast").and_then(|value| value.as_bool()) {
+            assert_eq!(effect.full, broadcast, "{name}");
+        } else if case["edit"]
+            .get("extra")
+            .is_some_and(|extra| !extra.is_null() && json_u8(&extra["shape_type"]) != PHYS_INVALID)
+        {
+            let before = case["before"].as_array().expect(name);
+            let scalars = parts.iter().zip(before).any(|(part, previous)| {
+                part.density.to_bits() != json_u32(&previous["density_bits"])
+                    || part.gravity_modifier.to_bits() != json_u32(&previous["gravity_bits"])
+                    || part.friction.to_bits() != json_u32(&previous["friction_bits"])
+                    || part.restitution.to_bits() != json_u32(&previous["restitution_bits"])
+            });
+            assert_eq!(effect.full, scalars, "{name}");
+        } else {
+            assert_eq!(effect.full, effect.stored, "{name}");
+        }
+        if let Some(delta) = case.get("crc_delta").and_then(|value| value.as_array()) {
+            let got: Vec<u64> = effect
+                .crc_delta
+                .iter()
+                .map(|(_, steps)| u64::from(*steps))
+                .collect();
+            let expect: Vec<u64> = delta
+                .iter()
+                .map(|value| value.as_u64().unwrap_or(u64::MAX))
+                .collect();
+            assert_eq!(got, expect, "{name}");
+        }
         match case["edit"]["kind"].as_str() {
             Some("permissions") => {
                 assert!(effect.root_always && effect.properties, "{name}");

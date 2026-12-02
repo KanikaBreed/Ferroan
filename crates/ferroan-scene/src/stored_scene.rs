@@ -1323,7 +1323,7 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
-        if !effect.stored && !effect.root_always {
+        if !effect.stored && effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
             return effect;
         }
         let root = ids[0];
@@ -1332,12 +1332,17 @@ impl StoredScene {
         };
         let linkset = LinksetUpdateFlags::from_parts(root_part, children);
         for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
-            let revise_root = effect.root_always && part.local_id == root;
-            if part == previous && !revise_root {
+            let steps = effect
+                .crc_delta
+                .iter()
+                .find(|(id, _)| *id == part.local_id)
+                .map(|(_, steps)| *steps)
+                .unwrap_or(0);
+            if part == previous && steps == 0 {
                 continue;
             }
             let revised = match view.update.as_ref() {
-                Ok(block) => block.revise(part, &linkset, root),
+                Ok(block) => block.revise_steps(part, &linkset, root, steps),
                 Err(err) => Err(copy_update_error(err)),
             };
             let revised = Arc::new(revised);
@@ -1932,12 +1937,77 @@ mod flag_tests {
         });
         assert!(edited.stored && edited.full);
         assert!(edited.updated.contains(&root_id));
-        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(2));
+        assert_eq!(
+            edited
+                .crc_delta
+                .iter()
+                .find(|(id, _)| *id == root_id)
+                .map(|(_, steps)| *steps),
+            Some(2)
+        );
+        // Denial schedules the root once. An allowed edit sends a full update
+        // and then schedules the root again, so the two edits advance it by three.
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(3));
         let next = scene.view(root_id).expect("root").part.next_owner_mask;
         assert_ne!(next & PERM_MODIFY, 0);
         assert_eq!(next & PERM_COPY, 0);
         assert_ne!(next & PERM_TRANSFER, 0);
         assert_ne!(next & PERM_MOVE, 0);
+    }
+
+    #[test]
+    fn a_shape_change_keeps_the_wire_crc_and_two_scalars_advance_it_by_two() {
+        use crate::prim_flags::ExtraPhysics;
+
+        let (scene, root_id, child_id) = owned_linkset();
+        let root_crc = wire_crc(&scene, root_id);
+        let child_crc = wire_crc(&scene, child_id);
+        let same = scene.view(root_id).expect("root").part.clone();
+        let shape = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(ExtraPhysics {
+                shape_type: 2,
+                density: same.density,
+                friction: same.friction,
+                restitution: same.restitution,
+                gravity_multiplier: same.gravity_modifier,
+            }),
+        });
+        assert!(shape.stored && shape.physics && !shape.full);
+        assert_eq!(wire_crc(&scene, root_id), root_crc);
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
+        assert_eq!(
+            scene.view(root_id).expect("root").part.physics_shape_type,
+            2
+        );
+
+        let scalars = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(ExtraPhysics {
+                shape_type: 2,
+                density: 2.0,
+                friction: 0.5,
+                restitution: same.restitution,
+                gravity_multiplier: same.gravity_modifier,
+            }),
+        });
+        assert!(scalars.stored && scalars.physics && scalars.full);
+        assert_eq!(
+            scalars
+                .crc_delta
+                .iter()
+                .find(|(id, _)| *id == root_id)
+                .map(|(_, steps)| *steps),
+            Some(2)
+        );
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(2));
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
     }
 
     fn wire_crc(scene: &StoredScene, local_id: u32) -> u32 {

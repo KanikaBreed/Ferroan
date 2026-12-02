@@ -3466,18 +3466,16 @@ impl Scene {
         }
     }
 
-    /// Full updates for parts whose bytes changed, and the root when a
-    /// permission edit schedules it even though its bytes match.
+    /// Full updates for parts whose wire CRC advanced. A shape-type change
+    /// is stored and is not offered. Two scalar changes advance the CRC
+    /// twice and still offer one full update; the queue may coalesce them.
     fn offer_flag_effect(&self, effect: &crate::prim_flags::FlagEffect) {
-        let mut offers: Vec<crate::object_change::Offer> = effect
-            .updated
+        let offers: Vec<crate::object_change::Offer> = effect
+            .crc_delta
             .iter()
-            .copied()
-            .map(crate::object_change::Offer::Full)
+            .filter(|(_, steps)| *steps > 0)
+            .map(|(id, _)| crate::object_change::Offer::Full(*id))
             .collect();
-        if effect.root_always && effect.root != 0 && !effect.updated.contains(&effect.root) {
-            offers.push(crate::object_change::Offer::Full(effect.root));
-        }
         if !offers.is_empty() {
             self.offer_edit(&offers);
         }

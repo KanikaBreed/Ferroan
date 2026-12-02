@@ -756,6 +756,130 @@
     "stored": true
   },
   {
+    "name": "shape-only-attached",
+    "before": [
+      {
+        "local_id": 10,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 0,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 647168,
+        "owner_mask": 647168,
+        "group_mask": 0,
+        "everyone_mask": 0,
+        "next_owner_mask": 532480,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": []
+      }
+    ],
+    "after": [
+      {
+        "local_id": 10,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 2,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 647168,
+        "owner_mask": 647168,
+        "group_mask": 0,
+        "everyone_mask": 0,
+        "next_owner_mask": 532480,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": []
+      }
+    ],
+    "edit": {
+      "kind": "flags",
+      "local_id": 10,
+      "physics": false,
+      "temporary": false,
+      "phantom": false,
+      "extra": {
+        "shape_type": 2,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216
+      }
+    },
+    "stored": true,
+    "crc_delta": [
+      0
+    ],
+    "broadcast": false
+  },
+  {
+    "name": "density-friction-attached",
+    "before": [
+      {
+        "local_id": 10,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 0,
+        "density_bits": 1148846080,
+        "friction_bits": 1058642330,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 647168,
+        "owner_mask": 647168,
+        "group_mask": 0,
+        "everyone_mask": 0,
+        "next_owner_mask": 532480,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": []
+      }
+    ],
+    "after": [
+      {
+        "local_id": 10,
+        "flags": 0,
+        "volume_detect": false,
+        "physics_shape_type": 0,
+        "density_bits": 1073741824,
+        "friction_bits": 1056964608,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216,
+        "base_mask": 647168,
+        "owner_mask": 647168,
+        "group_mask": 0,
+        "everyone_mask": 0,
+        "next_owner_mask": 532480,
+        "creation_date": 1700000000,
+        "sculpt_type": 0,
+        "items": []
+      }
+    ],
+    "edit": {
+      "kind": "flags",
+      "local_id": 10,
+      "physics": false,
+      "temporary": false,
+      "phantom": false,
+      "extra": {
+        "shape_type": 0,
+        "density_bits": 1073741824,
+        "friction_bits": 1056964608,
+        "restitution_bits": 1056964608,
+        "gravity_bits": 1065353216
+      }
+    },
+    "stored": true,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
+  },
+  {
     "name": "linkset-physics",
     "before": [
       {
@@ -897,7 +1021,11 @@
     },
     "stored": true,
     "owner_flags": 268568892,
-    "stranger_flags": 133136
+    "stranger_flags": 133136,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
   },
   {
     "name": "next-owner-clear-copy",
@@ -950,7 +1078,11 @@
       "god": false,
       "can_change": true
     },
-    "stored": true
+    "stored": true,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
   },
   {
     "name": "everyone-export-cleared",
@@ -1003,7 +1135,11 @@
       "god": false,
       "can_change": true
     },
-    "stored": false
+    "stored": false,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
   },
   {
     "name": "everyone-export-sticks",
@@ -1056,7 +1192,11 @@
       "god": false,
       "can_change": true
     },
-    "stored": true
+    "stored": true,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
   },
   {
     "name": "everyone-export-forces-next-all",
@@ -1109,7 +1249,11 @@
       "god": false,
       "can_change": true
     },
-    "stored": true
+    "stored": true,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
   },
   {
     "name": "denied-stranger",
@@ -1164,7 +1308,11 @@
     },
     "stored": false,
     "owner_flags": 268568892,
-    "stranger_flags": 133136
+    "stranger_flags": 133136,
+    "crc_delta": [
+      1
+    ],
+    "broadcast": true
   },
   {
     "name": "base-without-god",
@@ -1217,7 +1365,11 @@
       "god": false,
       "can_change": true
     },
-    "stored": false
+    "stored": false,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
   },
   {
     "name": "god-base",
@@ -1288,7 +1440,11 @@
       "god": true,
       "can_change": true
     },
-    "stored": true
+    "stored": true,
+    "crc_delta": [
+      2
+    ],
+    "broadcast": true
   },
   {
     "name": "child-tighter-base",
@@ -1377,7 +1533,12 @@
       "god": false,
       "can_change": true
     },
-    "stored": true
+    "stored": true,
+    "crc_delta": [
+      2,
+      1
+    ],
+    "broadcast": true
   },
   {
     "name": "inventory-fold-skips-landmark",

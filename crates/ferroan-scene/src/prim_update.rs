@@ -195,8 +195,21 @@ impl StoredPrimUpdate {
         linkset: &LinksetUpdateFlags,
         root_local_id: u32,
     ) -> Result<Self, PrimUpdateError> {
+        self.revise_steps(part, linkset, root_local_id, 1)
+    }
+
+    /// Rebuild the block and add `steps` to the wire CRC. Zero keeps the
+    /// current CRC, which is a shape-type change: the part is stored and
+    /// `ScheduleFullUpdate` does not run.
+    pub fn revise_steps(
+        &self,
+        part: &ObjectPart,
+        linkset: &LinksetUpdateFlags,
+        root_local_id: u32,
+        steps: u32,
+    ) -> Result<Self, PrimUpdateError> {
         let selected = self.create_selected.load(Ordering::Acquire);
-        let crc = self.block.crc.wrapping_add(1);
+        let crc = self.block.crc.wrapping_add(steps);
         let mut next = Self::from_store(part, linkset, part.local_id, root_local_id)?;
         next.block.crc = crc;
         next.create_selected.store(selected, Ordering::Release);
