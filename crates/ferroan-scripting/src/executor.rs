@@ -6,7 +6,7 @@
 //! One value owns one environment. [`Executor::eval`] runs one Luau chunk and
 //! returns the integer that chunk returns. A second chunk is refused. The
 //! script thread opens that value and is the only thread that calls `eval`.
-//! [`run_script`] runs one default script on the caller and records `ll.Say`.
+//! [`run_script`] runs one default script on that thread and records `ll.Say`.
 //! Park and wake are a later row.
 
 use std::error::Error;
@@ -38,9 +38,9 @@ pub struct HostSay {
 ///
 /// `lsl` selects the LSL compiler. The shim reads the asset with the library
 /// header codec, runs `state_entry` or the top-level chunk, and returns the
-/// say it recorded. The script thread still only parks. This call runs on the
-/// caller and does not keep the environment.
-pub fn run_script(source: &[u8], lsl: bool) -> Result<HostSay, ExecError> {
+/// say it recorded. The script thread is the caller. This call does not keep
+/// the environment.
+pub(crate) fn run_script(source: &[u8], lsl: bool) -> Result<HostSay, ExecError> {
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -62,8 +62,9 @@ pub fn run_script(source: &[u8], lsl: bool) -> Result<HostSay, ExecError> {
     // borrowed for the call. `message` and `err` are ours.
     // Lifetime: the shim does not keep `source`, `message`, `channel`,
     // `message_len` or `err`.
-    // Threading: the environment stays on this thread. A second call does
-    // not share it. The script thread still only parks.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A second call does not share it. The say callback runs
+    // on this same thread, and the shim rejects a callback from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
     // `FERROAN_EXECUTOR_CHUNK_BYTES`. `message.len()` and `err.len()` are
     // the capacities the shim writes.
@@ -313,10 +314,15 @@ mod tests {
             sha256(lua),
             include_str!("../../../fixtures/script-default/lua.sha256").trim()
         );
-        let said = run_script(lsl, true).unwrap();
+        let worker = ScriptThread::start().unwrap();
+        let (said, ran_on) = worker.run_script(lsl, true).unwrap();
+        assert_eq!(ran_on, worker.id());
+        assert_ne!(ran_on, thread::current().id());
         assert_eq!(said.channel, 0);
         assert_eq!(said.message, b"Script running");
-        let said = run_script(lua, false).unwrap();
+        let (said, ran_on) = worker.run_script(lua, false).unwrap();
+        assert_eq!(ran_on, worker.id());
+        assert_ne!(ran_on, thread::current().id());
         assert_eq!(said.channel, 0);
         assert_eq!(said.message, b"Script running");
     }

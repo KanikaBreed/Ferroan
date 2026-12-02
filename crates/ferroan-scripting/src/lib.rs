@@ -38,9 +38,9 @@
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
 //! records. [`ScriptThread`] starts one script thread and joins it. That
-//! thread opens [`Executor`] and runs its one chunk. [`run_script`] runs the
-//! default script on the caller. Park and wake are a later row. Unsafe is
-//! allowed only in the executor module.
+//! thread opens [`Executor`] and runs its one chunk. [`ScriptThread::run_script`]
+//! runs the default script on that thread. Park and wake are a later row.
+//! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -54,7 +54,7 @@ mod slots;
 mod thread;
 mod tokenize;
 
-pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay, run_script};
+pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
 
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};

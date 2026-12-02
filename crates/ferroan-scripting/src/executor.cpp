@@ -41,6 +41,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 
 using Luau::Executor::HandlerRunStatus;
 using Luau::Executor::HostCallbacks;
@@ -224,6 +225,8 @@ namespace {
 struct SayRecord {
     bool have = false;
     bool bad = false;
+    bool off_thread = false;
+    std::thread::id owner;
     int32_t channel = 0;
     std::string message;
 };
@@ -235,6 +238,11 @@ int ll_say(lua_State *L) {
     }
     auto *record = static_cast<SayRecord *>(script->getHostContext());
     if (record == nullptr || record->have || record->bad) {
+        return 0;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        record->bad = true;
         return 0;
     }
     int is_integer = 0;
@@ -292,6 +300,7 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *chan
     }
 
     SayRecord record;
+    record.owner = std::this_thread::get_id();
     HostCallbacks callbacks;
     callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
     callbacks.populateEnvironment = populate_say;
@@ -366,6 +375,10 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *chan
     }
     if (result.status != HandlerRunStatus::Ok) {
         write_cstr(err, err_cap, "state_entry did not finish");
+        return 1;
+    }
+    if (record.off_thread) {
+        write_cstr(err, err_cap, "say ran off the calling thread");
         return 1;
     }
     if (record.bad || !record.have) {

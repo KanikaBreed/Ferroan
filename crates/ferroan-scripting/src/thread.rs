@@ -6,7 +6,7 @@
 //! D6 gives the SLua engine its own thread, the same shape as the region frame
 //! thread: a named `std::thread` that starts, parks until it is told to stop,
 //! and is joined by its owner. That thread opens [`crate::Executor`] and runs
-//! its one chunk. Park and wake are a later row.
+//! its one chunk and the default script. Park and wake are a later row.
 
 use std::error::Error;
 use std::fmt;
@@ -16,7 +16,7 @@ use std::thread::{JoinHandle, ThreadId};
 
 use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_THREAD_MAILBOX, refuse};
 
-use crate::executor::{CHUNK_BYTES, ExecError, Executor};
+use crate::executor::{CHUNK_BYTES, ExecError, Executor, HostSay, run_script};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -57,14 +57,20 @@ enum Job {
         entered: Sender<()>,
         release: Receiver<()>,
     },
+    Script {
+        source: Vec<u8>,
+        lsl: bool,
+        reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
+    },
     Stop,
 }
 
 /// One script thread.
 ///
 /// [`Self::start`] returns after the thread is parked. [`Self::eval`] runs the
-/// one chunk on that thread. [`Self::stop`] joins it. Drop joins it too.
-/// There is one thread, and it is the only thread this value starts.
+/// one chunk on that thread. [`Self::run_script`] runs the default script
+/// there too. [`Self::stop`] joins it. Drop joins it too. There is one thread,
+/// and it is the only thread this value starts.
 pub struct ScriptThread {
     name: String,
     id: ThreadId,
@@ -101,6 +107,10 @@ impl ScriptThread {
                         Job::Hold { entered, release } => {
                             let _ = entered.send(());
                             let _ = release.recv();
+                        }
+                        Job::Script { source, lsl, reply } => {
+                            let id = std::thread::current().id();
+                            let _ = reply.send(run_script(&source, lsl).map(|say| (say, id)));
                         }
                     }
                 }
@@ -139,6 +149,35 @@ impl ScriptThread {
     /// Run one chunk and report the thread that executed it.
     pub fn eval_thread(&self, chunk: &[u8]) -> Result<(i32, ThreadId), ExecError> {
         self.drive(chunk)
+    }
+
+    /// Run one default script on this thread and report the thread that said.
+    ///
+    /// The length is checked before the source is copied onto that thread.
+    /// The host callback runs on the same thread as the native call.
+    pub fn run_script(&self, source: &[u8], lsl: bool) -> Result<(HostSay, ThreadId), ExecError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let Some(jobs) = &self.jobs else {
+            return Err(ExecError::Open);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        jobs.send(Job::Script {
+            source: source.to_vec(),
+            lsl,
+            reply: reply_tx,
+        })
+        .map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
     fn drive(&self, chunk: &[u8]) -> Result<(i32, ThreadId), ExecError> {
