@@ -63,7 +63,7 @@ mod tokenize;
 pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
 
 pub use error::Failure;
-pub use events::{EVENT_QUEUE_DEPTH, EventQueue, OTHER_ANSWER_LIMIT, Posted};
+pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::assign_global_slots;
 pub use thread::{ScriptThread, THREAD_NAME, ThreadError};

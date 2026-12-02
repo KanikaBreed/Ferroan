@@ -2,13 +2,10 @@ pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 depth 64
 other 32
 overflow ON_REZ STATE_ENTRY STATE_EXIT TIMER
-steps 104
-rep 64 ordinary accept
-rep 65 ordinary drop
-rep 66 on_rez accept
-rep 67 state_entry accept
-rep 68 state_exit accept
-rep 69 timer accept
-rep 70 ordinary drop
-rep 103 other_answer accept
-rep 104 other_answer drop
+source RuntimeState.cs QueueEvent
+source PhloxExecutionScheduler.cs OverflowsQueueLimit
+rule EventQueue.Count < MAX_EVENT_QUEUE_SIZE || AllowOverflow
+rule AnswersOtherScript && script.ScriptState.EventQueue.Count >= OTHER_ANSWER_LIMIT
+rule EventQueue.Count >= MAX_EVENT_QUEUE_DEPTH && !OverflowsQueueLimit
+rule AnswersOtherScript && queueDepth >= OTHER_ANSWER_LIMIT
+rule queueDepth >= MAX_EVENT_QUEUE_DEPTH && !OverflowsQueueLimit

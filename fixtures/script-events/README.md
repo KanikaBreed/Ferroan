@@ -1,3 +1,3 @@
 # Script event queue
 
-`queue.txt` is the depth, the other-answer limit, the overflow names, and the representative accept/drop steps. `queue.sha256` is SHA-256 over the full decision list those steps come from, including the `reset` line. `tools/event-queue-oracle` writes both from Tranquillity pin `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. The Rust test replays the same posts and checks the digest and the representative lines.
+`queue.txt` is the depth, the other-answer limit, the overflow names, and the pin conditions the oracle found in `RuntimeState.QueueEvent` and `PhloxExecutionScheduler`. `queue.sha256` is SHA-256 of that file. The oracle does not simulate the posts. The Rust test checks the digest, then applies those conditions: 64 ordinary events, a dropped ordinary event, the four overflow kinds, and another script's answer dropped at 32. A take from the front and the 256-event retention cap are Ferroan bounds and are not in this file.

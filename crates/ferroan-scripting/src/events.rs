@@ -1,4 +1,44 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite PhloxExecutionScheduler.cs 1–29. The full Halcyon terms are also in
+// licenses/Halcyon.txt.
+//
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/VM/RuntimeState.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
+// Modified 2026 by Legion Builds. This file was changed: it keeps the admission
+// rules and adds a FIFO take and a retention cap. It is not the VM.
+//
+// Ported to Rust for Ferroan from
+//   Source/InWorldz.Phlox/VM/RuntimeState.cs
+//   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! One script's event queue.
@@ -8,9 +48,17 @@
 //! holds [`OTHER_ANSWER_LIMIT`]. `on_rez`, `state_entry`, `state_exit` and
 //! `timer` stay queued past the depth. The scheduler's pre-check is what
 //! drops the other-script answer at half the depth; `QueueEvent` alone would
-//! still take it until the depth. `llMinEventDelay` is a later row.
+//! still take it until the depth. `pop` takes the oldest event, which is how
+//! that queue runs. Pin9 `QueueEvent` (`RuntimeState.cs` 481) does not cap
+//! those four kinds. This queue still accepts them past 64, and it refuses
+//! every further post once [`EVENT_RETAIN`] events are waiting, so a producer
+//! that never takes cannot grow the vector. `llMinEventDelay` is a later row.
 
-use ferroan_diag::{Kind, SCRIPT_EVENT_QUEUE, SCRIPT_OTHER_ANSWER, drop_bound};
+use std::collections::VecDeque;
+
+use ferroan_diag::{
+    Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
+};
 
 /// Events one script will still queue. Phlox `MAX_EVENT_QUEUE_DEPTH`.
 pub const EVENT_QUEUE_DEPTH: usize = 64;
@@ -18,6 +66,11 @@ pub const EVENT_QUEUE_DEPTH: usize = 64;
 /// Another script's answer is queued only while the depth is under this.
 /// Phlox `OTHER_ANSWER_LIMIT`, half the depth.
 pub const OTHER_ANSWER_LIMIT: usize = EVENT_QUEUE_DEPTH / 2;
+
+/// Events the queue will hold, including the four kinds that pass the depth.
+///
+/// Pin9 has no such cap. This is the resource bound.
+pub const EVENT_RETAIN: usize = 256;
 
 /// One posted event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,30 +100,20 @@ impl Posted {
     fn other_answer(self) -> bool {
         matches!(self, Self::OtherAnswer)
     }
-
-    #[cfg(test)]
-    fn kind(self) -> &'static str {
-        match self {
-            Self::Ordinary => "ordinary",
-            Self::OnRez => "on_rez",
-            Self::StateEntry => "state_entry",
-            Self::StateExit => "state_exit",
-            Self::Timer => "timer",
-            Self::OtherAnswer => "other_answer",
-        }
-    }
 }
 
 /// The events still waiting for one script, in arrival order.
 #[derive(Debug, Default)]
 pub struct EventQueue {
-    items: Vec<Posted>,
+    items: VecDeque<Posted>,
 }
 
 impl EventQueue {
     /// An empty queue.
     pub fn new() -> Self {
-        Self { items: Vec::new() }
+        Self {
+            items: VecDeque::new(),
+        }
     }
 
     /// How many events are waiting.
@@ -83,9 +126,26 @@ impl EventQueue {
         self.items.is_empty()
     }
 
-    /// Queue `event`. False when Phlox would drop it.
+    /// Take the oldest event. The next ordinary post can use that room.
+    pub fn pop(&mut self) -> Option<Posted> {
+        self.items.pop_front()
+    }
+
+    /// Queue `event`. False when Phlox would drop it, or when the queue
+    /// already holds [`EVENT_RETAIN`] events.
     pub fn push(&mut self, event: Posted) -> bool {
         let depth = u64::try_from(self.items.len()).unwrap_or(u64::MAX);
+        let retain = u64::try_from(EVENT_RETAIN).unwrap_or(u64::MAX);
+        if depth >= retain {
+            drop_bound(
+                SCRIPT_EVENT_RETAIN,
+                Kind::Hard,
+                retain,
+                depth.saturating_add(1),
+                "script event",
+            );
+            return false;
+        }
         if event.other_answer() && depth >= u64::try_from(OTHER_ANSWER_LIMIT).unwrap_or(u64::MAX) {
             drop_bound(
                 SCRIPT_OTHER_ANSWER,
@@ -106,7 +166,7 @@ impl EventQueue {
             );
             return false;
         }
-        self.items.push(event);
+        self.items.push_back(event);
         true
     }
 }
@@ -116,9 +176,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_queue_matches_the_pin_fixture() {
+    fn the_queue_matches_the_pin_extract() {
         let text = include_str!("../../../fixtures/script-events/queue.txt");
         let digest = include_str!("../../../fixtures/script-events/queue.sha256");
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
         let parsed = parse(text);
         assert_eq!(parsed.depth, EVENT_QUEUE_DEPTH);
         assert_eq!(parsed.other, OTHER_ANSWER_LIMIT);
@@ -126,15 +187,15 @@ mod tests {
             parsed.overflow,
             vec!["ON_REZ", "STATE_ENTRY", "STATE_EXIT", "TIMER"]
         );
+        assert!(text.contains("EventQueue.Count < MAX_EVENT_QUEUE_SIZE || AllowOverflow"));
+        assert!(text.contains("queueDepth >= MAX_EVENT_QUEUE_DEPTH && !OverflowsQueueLimit"));
 
+        // Source-derived from those two pin conditions, not from a second model.
         let mut queue = EventQueue::new();
-        let mut lines = Vec::new();
         for _ in 0..parsed.depth {
-            record(&mut lines, Posted::Ordinary, queue.push(Posted::Ordinary));
+            assert!(queue.push(Posted::Ordinary));
         }
-        assert_eq!(queue.len(), parsed.depth);
-        record(&mut lines, Posted::Ordinary, queue.push(Posted::Ordinary));
-        assert_eq!(queue.len(), parsed.depth);
+        assert!(!queue.push(Posted::Ordinary));
         for event in [
             Posted::OnRez,
             Posted::StateEntry,
@@ -142,59 +203,57 @@ mod tests {
             Posted::Timer,
         ] {
             assert!(queue.push(event));
-            record(&mut lines, event, true);
         }
+        assert!(!queue.push(Posted::Ordinary));
         assert_eq!(queue.len(), parsed.depth + 4);
-        record(&mut lines, Posted::Ordinary, queue.push(Posted::Ordinary));
-        assert_eq!(queue.len(), parsed.depth + 4);
-        lines.push("reset".to_owned());
 
         let mut other = EventQueue::new();
         for _ in 0..parsed.other {
             assert!(other.push(Posted::OtherAnswer));
-            record(&mut lines, Posted::OtherAnswer, true);
         }
+        assert!(!other.push(Posted::OtherAnswer));
         assert_eq!(other.len(), parsed.other);
-        record(
-            &mut lines,
-            Posted::OtherAnswer,
-            other.push(Posted::OtherAnswer),
-        );
-        assert_eq!(other.len(), parsed.other);
+    }
 
-        let body = lines.join("\n") + "\n";
-        assert_eq!(sha256(body.as_bytes()), digest.trim());
-        for rep in &parsed.reps {
-            let line = lines
-                .get(rep.step - 1)
-                .unwrap_or_else(|| panic!("step {}", rep.step));
-            assert_eq!(line, &format!("{} {}", rep.kind, rep.verdict));
+    #[test]
+    fn a_take_admits_the_next_ordinary_event() {
+        let mut queue = EventQueue::new();
+        for _ in 0..EVENT_QUEUE_DEPTH {
+            assert!(queue.push(Posted::Ordinary));
         }
+        assert!(!queue.push(Posted::Ordinary));
+        assert_eq!(queue.pop(), Some(Posted::Ordinary));
+        assert!(queue.push(Posted::Ordinary));
+        assert_eq!(queue.len(), EVENT_QUEUE_DEPTH);
+    }
+
+    #[test]
+    fn exceptional_posts_stop_at_the_retention_cap() {
+        let mut queue = EventQueue::new();
+        for _ in 0..EVENT_QUEUE_DEPTH {
+            assert!(queue.push(Posted::Ordinary));
+        }
+        assert!(queue.push(Posted::Timer));
+        while queue.len() < EVENT_RETAIN {
+            assert!(queue.push(Posted::OnRez));
+        }
+        assert_eq!(queue.len(), EVENT_RETAIN);
+        assert!(!queue.push(Posted::Timer));
+        assert!(!queue.push(Posted::StateEntry));
+        assert!(queue.pop().is_some());
+        assert!(queue.push(Posted::Timer));
     }
 
     struct Fixture {
         depth: usize,
         other: usize,
         overflow: Vec<String>,
-        reps: Vec<Rep>,
-    }
-
-    struct Rep {
-        step: usize,
-        kind: String,
-        verdict: String,
-    }
-
-    fn record(lines: &mut Vec<String>, event: Posted, accepted: bool) {
-        let verdict = if accepted { "accept" } else { "drop" };
-        lines.push(format!("{} {verdict}", event.kind()));
     }
 
     fn parse(text: &str) -> Fixture {
         let mut depth = None;
         let mut other = None;
         let mut overflow = None;
-        let mut reps = Vec::new();
         for line in text.lines() {
             let mut parts = line.split_whitespace();
             match parts.next() {
@@ -203,18 +262,6 @@ mod tests {
                 Some("overflow") => {
                     overflow = Some(parts.map(str::to_owned).collect());
                 }
-                Some("rep") => {
-                    let step = parts.next().and_then(|s| s.parse().ok());
-                    let kind = parts.next().map(str::to_owned);
-                    let verdict = parts.next().map(str::to_owned);
-                    if let (Some(step), Some(kind), Some(verdict)) = (step, kind, verdict) {
-                        reps.push(Rep {
-                            step,
-                            kind,
-                            verdict,
-                        });
-                    }
-                }
                 _ => {}
             }
         }
@@ -222,7 +269,6 @@ mod tests {
             depth: depth.expect("depth"),
             other: other.expect("other"),
             overflow: overflow.expect("overflow"),
-            reps,
         }
     }
 

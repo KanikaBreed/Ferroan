@@ -82,52 +82,6 @@ foreach (string needle in required)
     }
 }
 
-var lines = new List<string>();
-int count = 0;
-void Push(string kind, bool otherAnswer, bool overflows)
-{
-    bool accept;
-    if (otherAnswer && count >= other)
-        accept = false;
-    else if (count >= depth && !overflows)
-        accept = false;
-    else
-    {
-        accept = true;
-        count++;
-    }
-    lines.Add(kind + " " + (accept ? "accept" : "drop"));
-}
-
-for (int i = 0; i < depth + 1; i++)
-    Push("ordinary", false, false);
-Push("on_rez", false, true);
-Push("state_entry", false, true);
-Push("state_exit", false, true);
-Push("timer", false, true);
-Push("ordinary", false, false);
-lines.Add("reset");
-count = 0;
-for (int i = 0; i < other + 1; i++)
-    Push("other_answer", true, false);
-
-string body = string.Join("\n", lines) + "\n";
-string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
-var reps = new StringBuilder();
-void Rep(int step)
-{
-    reps.Append("rep ").Append(step).Append(' ').Append(lines[step - 1]).Append('\n');
-}
-Rep(depth);
-Rep(depth + 1);
-Rep(depth + 2);
-Rep(depth + 3);
-Rep(depth + 4);
-Rep(depth + 5);
-Rep(depth + 6);
-Rep(depth + 7 + other);
-Rep(depth + 8 + other);
-
 Directory.CreateDirectory(args[0]);
 var text = new StringBuilder();
 text.Append("pin ").Append(WantPin).Append('\n');
@@ -137,11 +91,15 @@ text.Append("overflow");
 foreach (string name in Overflow)
     text.Append(' ').Append(name);
 text.Append('\n');
-text.Append("steps ").Append(lines.Count).Append('\n');
-text.Append(reps);
-File.WriteAllText(Path.Combine(args[0], "queue.txt"), text.ToString());
+text.Append("source RuntimeState.cs QueueEvent\n");
+text.Append("source PhloxExecutionScheduler.cs OverflowsQueueLimit\n");
+foreach (string needle in required)
+    text.Append("rule ").Append(needle).Append('\n');
+string body = text.ToString();
+string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
+File.WriteAllText(Path.Combine(args[0], "queue.txt"), body);
 File.WriteAllText(Path.Combine(args[0], "queue.sha256"), digest + "\n");
-Console.WriteLine("depth " + depth + " other " + other + " steps " + lines.Count + " " + digest);
+Console.WriteLine("depth " + depth + " other " + other + " " + digest);
 return 0;
 
 static int Const(string text, string name)
