@@ -93,6 +93,8 @@ mod object_properties;
 #[cfg(target_os = "linux")]
 #[path = "parcel_capture.rs"]
 mod parcel_capture;
+#[path = "parcel_hide_capture.rs"]
+mod parcel_hide_capture;
 #[path = "parcel_properties.rs"]
 mod parcel_properties;
 #[path = "parcel_timing.rs"]
@@ -1683,6 +1685,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             "{}\n{comparison}\n{capture}\n{proxy_report}",
             report.lines
         ))
+    } else if ferroan && compare == ferroan_bot::register::Compare::ParcelHide {
+        let comparison = parcel_hide_capture::compare(&root)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!(
+            "{}\n{comparison}\n{capture}\n{proxy_report}",
+            report.lines
+        ))
     } else if ferroan && compare == ferroan_bot::register::Compare::Chat {
         let comparison = login_capture::compare_local_chat(&root)?;
         let capture = live::finish_capture(
@@ -1717,6 +1730,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             "{}\n{comparison}\n{capture}\n{proxy_report}",
             report.lines
         ))
+    } else if crate::gate::ferroan_finish_without_observation(
+        compare,
+        ferroan,
+        report.child.is_some(),
+    ) {
+        Err(
+            "this Ferroan finish has no recorded observation; cargo xtask live gate checks the manifest"
+                .to_string(),
+        )
     } else if ferroan {
         let comparison = login_capture::compare(&root)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
@@ -2161,6 +2183,12 @@ fn run_bot(
                     .http_trace
                     .scope(ferroan_bot::scenario::parcel_properties(harness_ref, true))
                     .await
+            } else if selected_row
+                .is_some_and(|row| row.bot == ferroan_bot::register::Bot::ParcelHide)
+            {
+                // The hide seed is installed at region start. The overlay
+                // branch below would run for any other parcel seed.
+                ferroan_bot::scenario::run(selected, harness_ref).await
             } else if let Some(seed) = ParcelSeed::scenario(selected) {
                 let captures = harness_ref
                     .http_trace

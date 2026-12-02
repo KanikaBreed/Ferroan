@@ -1,0 +1,8 @@
+pin9: Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs:534-610
+pin9: Source/OpenSim.Data.MySQL/MySQLSimulationData.cs:130-130
+pin9: Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs:259-259
+scenario: store-swap
+observe: build, restart that server, then the other server reads the same store
+member: sqlite
+member: mysql
+member: pgsql
