@@ -150,6 +150,7 @@ static partial class RecordOracle
         manifest.Append("scene-rays").Append('\n');
         manifest.Append("scene-settings").Append('\n');
         manifest.Append("targets").Append('\n');
+        manifest.Append("hover-ground").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -176,6 +177,9 @@ static partial class RecordOracle
         string targets = TargetTrajectoryText();
         RejectMachinePaths(targets, reference);
         File.WriteAllText(Path.Combine(directory, "targets.txt"), targets);
+        string hoverGround = HoverGroundText();
+        RejectMachinePaths(hoverGround, reference);
+        File.WriteAllText(Path.Combine(directory, "hover-ground.txt"), hoverGround);
     }
 
 
@@ -366,6 +370,150 @@ static partial class RecordOracle
         text.Append("samples ").Append(shots.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
         foreach (string shot in shots)
             text.Append(shot);
+        return text.ToString();
+    }
+
+    // One Second Life ground hover over the harness ramp. CollisionSteps is 1,
+    // so the spring samples the ground once at the body and once a slice ahead.
+    // The two heights differ. The body starts clear of the surface.
+    static string HoverGroundText()
+    {
+        const float slope = 15f;
+        PhysicsActor actor = null;
+        float heartbeat = 0f, damping = 0f, maxSpeed = 0f, scriptGravity = 0f, water = 0f;
+        float gravityX = 0f, gravityY = 0f, gravityZ = 0f;
+        int collisionSteps = 0;
+        float startX = 0f, startY = 0f, startZ = 0f;
+        float velX = 0f, velY = 0f, velZ = 0f;
+        float halfX = 0f, halfY = 0f, halfZ = 0f;
+        float groundNow = 0f, groundNext = 0f;
+        float endX = 0f, endY = 0f, endZ = 0f;
+        float endVx = 0f, endVy = 0f, endVz = 0f;
+        float endWx = 0f, endWy = 0f, endWz = 0f;
+        float endGravity = 0f;
+        const float hoverHeight = 2f;
+        const float hoverTau = 0.5f;
+        bool captured = false;
+        var scenario = new Scenario
+        {
+            Name = "hover-ground",
+            Description = "One ground hover over the harness ramp, one collision step.",
+            DefaultDuration = _ => 2f / 45f,
+            UsesSlope = true,
+            Slopes = new[] { slope },
+            World = s => (Course.Heightmap(s), Course.Water),
+            Setup = run =>
+            {
+                object scene = run.PhysicsScene;
+                SetBasicForces(run.PhysicsScene, "SecondLife");
+                object gravity = Member(scene, "DefaultGravity");
+                gravityX = Component(gravity, "X");
+                gravityY = Component(gravity, "Y");
+                gravityZ = Component(gravity, "Z");
+                damping = (float)Member(scene, "PrimLinearDamping");
+                maxSpeed = (float)Member(scene, "BodyMaxLinearSpeed");
+                collisionSteps = (int)Member(scene, "CollisionSteps");
+                water = (float)Member(scene, "WaterLevel");
+                heartbeat = (float)run.Dt;
+                float y = 50f;
+                float ground = TerrainAt(scene, 128f, y);
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                actor = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(128f, y, ground + 8f), Quaternion.Identity, true, 7201);
+                if (actor == null)
+                    throw new InvalidOperationException("hover-ground prim was not created");
+                run.Actor = actor;
+                run.ActorSize = new Vector3(1f, 1f, 1f);
+                actor.Velocity = new Vector3(0f, 4f, 0f);
+                actor.PIDHoverType = PIDHoverType.Ground;
+                actor.PIDHoverRepel = false;
+                actor.PIDHoverTau = hoverTau;
+                actor.PIDHoverHeight = hoverHeight;
+                actor.PIDHoverActive = true;
+                scriptGravity = (float)Member(actor, "ScriptGravityFactor");
+                startX = actor.Position.X;
+                startY = actor.Position.Y;
+                startZ = actor.Position.Z;
+                velX = actor.Velocity.X;
+                velY = actor.Velocity.Y;
+                velZ = actor.Velocity.Z;
+                halfX = actor.Size.X * 0.5f;
+                halfY = actor.Size.Y * 0.5f;
+                halfZ = actor.Size.Z * 0.5f;
+                if (collisionSteps < 1)
+                    throw new InvalidOperationException("hover-ground collision steps were " + collisionSteps.ToString(CultureInfo.InvariantCulture));
+                float slice = heartbeat / collisionSteps;
+                groundNow = TerrainAt(scene, startX, startY);
+                groundNext = TerrainAt(scene, startX + velX * slice, startY + velY * slice);
+                if (groundNow == groundNext)
+                    throw new InvalidOperationException("hover ground did not change between the two samples");
+            },
+            Input = run =>
+            {
+                if (captured || actor == null || run.Heartbeats != 1)
+                    return;
+                endX = actor.Position.X;
+                endY = actor.Position.Y;
+                endZ = actor.Position.Z;
+                endVx = actor.Velocity.X;
+                endVy = actor.Velocity.Y;
+                endVz = actor.Velocity.Z;
+                endWx = actor.RotationalVelocity.X;
+                endWy = actor.RotationalVelocity.Y;
+                endWz = actor.RotationalVelocity.Z;
+                endGravity = GravityFactorOf(actor);
+                captured = true;
+            },
+        };
+        var options = new HarnessOptions
+        {
+            RateHz = 45,
+            PhysicsRateHz = 0,
+            Duration = 2f / 45f,
+            SlopeDeg = slope,
+            WarmUpStep = true,
+        };
+        options.Jolt["CollisionSteps"] = "1";
+        options.Jolt["PrimLinearDamping"] = "5";
+        RunResult result = Harness.Run(scenario, options);
+        if (!captured)
+            throw new InvalidOperationException("hover-ground sample was not captured");
+        if (result.PhysicsRateHz != 0)
+            throw new InvalidOperationException("hover-ground physics rate was " + result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture));
+        if (collisionSteps != 1)
+            throw new InvalidOperationException("hover-ground collision steps were " + collisionSteps.ToString(CultureInfo.InvariantCulture));
+        float slopeTan = MathF.Tan(slope * MathF.PI / 180f);
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel harness\n");
+        text.Append("scenario hover-ground\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltScene.cs 197-209\n");
+        text.Append("source JoltPrim.Targets.cs 366-380\n");
+        text.Append("source BasicForcesStepProvider.cs 417-441\n");
+        text.Append("source Tests/JoltPhysicsHarness/Harness.cs 393-398\n");
+        text.Append("heartbeat ").Append(F(heartbeat)).Append('\n');
+        text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("gravity ").Append(F(gravityX)).Append(' ').Append(F(gravityY)).Append(' ').Append(F(gravityZ)).Append('\n');
+        text.Append("linear_damping ").Append(F(damping)).Append('\n');
+        text.Append("max_linear_speed ").Append(F(maxSpeed)).Append('\n');
+        text.Append("script_gravity ").Append(F(scriptGravity)).Append('\n');
+        text.Append("water ").Append(F(water)).Append('\n');
+        text.Append("level ").Append(F(Course.Ground)).Append('\n');
+        text.Append("bottom_y ").Append(F(Course.RampBottomY)).Append('\n');
+        text.Append("top_y ").Append(F(Course.RampTopY)).Append('\n');
+        text.Append("slope_tan ").Append(F(slopeTan)).Append('\n');
+        text.Append("side ").Append(Course.Size.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("hover_height ").Append(F(hoverHeight)).Append('\n');
+        text.Append("hover_tau ").Append(F(hoverTau)).Append('\n');
+        text.Append("start ").Append(F(startX)).Append(' ').Append(F(startY)).Append(' ').Append(F(startZ)).Append('\n');
+        text.Append("velocity ").Append(F(velX)).Append(' ').Append(F(velY)).Append(' ').Append(F(velZ)).Append('\n');
+        text.Append("half ").Append(F(halfX)).Append(' ').Append(F(halfY)).Append(' ').Append(F(halfZ)).Append('\n');
+        text.Append("ground_now ").Append(F(groundNow)).Append('\n');
+        text.Append("ground_next ").Append(F(groundNext)).Append('\n');
+        text.Append("sample_position ").Append(F(endX)).Append(' ').Append(F(endY)).Append(' ').Append(F(endZ)).Append('\n');
+        text.Append("sample_velocity ").Append(F(endVx)).Append(' ').Append(F(endVy)).Append(' ').Append(F(endVz)).Append('\n');
+        text.Append("sample_angular ").Append(F(endWx)).Append(' ').Append(F(endWy)).Append(' ').Append(F(endWz)).Append('\n');
+        text.Append("sample_gravity ").Append(F(endGravity)).Append('\n');
         return text.ToString();
     }
 

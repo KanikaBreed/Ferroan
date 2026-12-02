@@ -202,6 +202,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(falling.contains("box seam step 2 "));
     assert!(manifest.lines().any(|line| line == "body-flags"));
     assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(manifest.lines().any(|line| line == "hover-ground"));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!flags.contains(banned), "{banned}");

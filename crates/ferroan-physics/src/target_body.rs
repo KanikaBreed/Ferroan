@@ -38,6 +38,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.Targets.cs
 //   Source/OpenSim.Region.PhysicsModules.Jolt/BasicForcesStepProvider.cs
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs (TerrainHeightAt 197-209)
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleSpring.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
@@ -53,9 +54,11 @@
 //! (384–415) and `StepHoverSpring` (417–441) then run once per collision
 //! slice. An InWorldz grab damps spin (`BasicForcesStepProvider.cs` 255–260,
 //! `HalcyonBasicForces.GrabAngularKept` 68). The Second Life spring is
-//! `VehicleSpring.MoveOver` (`VehicleSpring.cs` 69–81). The ground height is
-//! an argument. An off-grid terrain sample is not read. This is not vehicle
-//! hover.
+//! `VehicleSpring.MoveOver` (`VehicleSpring.cs` 69–81). A flat span keeps one
+//! ground height. A course span samples `TerrainHeightAt` at the current
+//! position and at the position the slice will reach. Script acceleration on
+//! this row is zero, so the hover divides `(rise + move)` by the damping.
+//! This is not vehicle hover.
 
 use crate::targets::{self, HoverMeasure, STEP_SECONDS};
 
@@ -99,11 +102,42 @@ pub enum TargetCommand {
     },
 }
 
-/// Numbers the step reads and does not sample.
+/// Where a ground hover reads its surface.
+///
+/// `Flat` is one stored height, so a projected sample does not rise.
+/// `Course` is the harness ramp, bilinear-sampled the way
+/// `JoltScene.TerrainHeightAt` reads the field `SetTerrain` cooked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GroundSpan {
+    /// `TargetSettings.ground` at every position.
+    Flat,
+    /// Level ground, then a rise from `bottom_y` to `top_y`.
+    ///
+    /// `slope_tan` is `tan(degrees * π / 180)` in the bits the pin computed.
+    /// `side` is the region width in metres. The cooked field is `side + 1`
+    /// samples and the last row repeats. A side outside `2..=4096` samples as
+    /// `level`.
+    Course {
+        /// Height off the ramp, metres.
+        level: f32,
+        /// Ramp starts at this Y, metres.
+        bottom_y: f32,
+        /// Ramp ends at this Y, metres. Past it the height stays.
+        top_y: f32,
+        /// Rise per metre of Y, from the pin's `MathF.Tan`.
+        slope_tan: f32,
+        /// Region side, metres. The harness course is 256.
+        side: u32,
+    },
+}
+
+/// Numbers the step reads. A flat span does not sample terrain.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetSettings {
-    /// Supplied ground, metres. Not a terrain sample.
+    /// Supplied ground, metres. A flat span uses this everywhere.
     pub ground: f32,
+    /// Which surface the hover spring samples. Flat is the stored ground.
+    pub span: GroundSpan,
     /// Water level, metres. Ground hover does not read it.
     pub water: f32,
     /// `(1 - buoyancy) * gravityModifier`, already clamped.
@@ -338,7 +372,7 @@ impl TargetDrive {
             (targets::height_above(
                 self.settings.measure,
                 pose.position[2],
-                self.settings.ground,
+                ground_at(&self.settings, pose.position[0], pose.position[1]),
                 self.settings.water,
             ) - self.hover_height)
                 .abs()
@@ -473,7 +507,7 @@ impl TargetDrive {
             let above = targets::height_above(
                 self.settings.measure,
                 pose.position[2],
-                self.settings.ground,
+                ground_at(&self.settings, pose.position[0], pose.position[1]),
                 self.settings.water,
             );
             let result = targets::hover(
@@ -553,8 +587,10 @@ impl TargetDrive {
     /// Second Life hover. Script acceleration on this row is zero, so
     /// `StepHoverSpring` keeps the horizontal velocity and replaces Z.
     ///
-    /// The surface is the hover type (`HoverTargetAt`). A flat supplied ground
-    /// and water make the projected sample the same height, so the rise is zero.
+    /// The surface is the hover type (`HoverTargetAt`) at this position and at
+    /// the position one slice ahead. A flat span makes those heights equal, so
+    /// the rise is zero. Script acceleration is zero on this row, so the
+    /// damping divides the whole sum, as `StepHoverSpring` does when `az` is 0.
     fn step_hover_spring(&mut self, pose: TargetPose, step_seconds: f32, write: &mut TargetWrite) {
         self.set_gravity(false, write);
         let target_now = hover_target(
@@ -576,7 +612,7 @@ impl TargetDrive {
             f64::from(step_seconds),
         );
         let damp = damping_q(self.settings.linear_damping, step_seconds);
-        let mut vertical = rise + (move_z as f32) / damp;
+        let mut vertical = (rise + (move_z as f32)) / damp;
         self.hover_carry = (move_z + carry_z) as f32 + rise - vertical * damp;
         if vertical.abs() > self.settings.max_linear_speed {
             // Magnitude from the cap, sign from the requested velocity.
@@ -592,19 +628,84 @@ impl TargetDrive {
 /// `HoverTargetAt`: water, ground, the higher of the two, or the region's zero,
 /// plus the hover height. A solid prim does not go below the ground.
 fn hover_target(settings: &TargetSettings, x: f32, y: f32, height: f32) -> f32 {
-    let _ = (x, y);
+    let ground = ground_at(settings, x, y);
     let base = match settings.measure {
-        HoverMeasure::GroundAndWater => settings.ground.max(settings.water),
+        HoverMeasure::GroundAndWater => ground.max(settings.water),
         HoverMeasure::Water => settings.water,
         HoverMeasure::Absolute => 0.0,
-        HoverMeasure::Ground => settings.ground,
+        HoverMeasure::Ground => ground,
     };
     let target = base + height;
-    if !settings.volume_detect && target < settings.ground {
-        settings.ground
+    if !settings.volume_detect && target < ground {
+        ground
     } else {
         target
     }
+}
+
+/// Ground at one region position. A flat span ignores the coordinates.
+fn ground_at(settings: &TargetSettings, x: f32, y: f32) -> f32 {
+    match settings.span {
+        GroundSpan::Flat => settings.ground,
+        GroundSpan::Course {
+            level,
+            bottom_y,
+            top_y,
+            slope_tan,
+            side,
+        } => terrain_height_at(x, y, side, level, bottom_y, top_y, slope_tan),
+    }
+}
+
+/// `JoltScene.TerrainHeightAt` over the harness course field.
+///
+/// The cooked side is `side + 1`. A side outside `2..=4096` returns `level`
+/// and does not build the field.
+fn terrain_height_at(
+    x: f32,
+    y: f32,
+    side: u32,
+    level: f32,
+    bottom_y: f32,
+    top_y: f32,
+    slope_tan: f32,
+) -> f32 {
+    if !(2..=4096).contains(&side) {
+        return level;
+    }
+    let m = side + 1;
+    let edge = m as f32 - 1.001;
+    let x = if x.is_finite() {
+        x.clamp(0.0, edge)
+    } else {
+        0.0
+    };
+    let y = if y.is_finite() {
+        y.clamp(0.0, edge)
+    } else {
+        0.0
+    };
+    let x0 = x as i32;
+    let y0 = y as i32;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let sample = |_ix: i32, iy: i32| -> f32 {
+        let sy = iy.clamp(0, side as i32 - 1);
+        course_height(sy as f32, level, bottom_y, top_y, slope_tan)
+    };
+    let h00 = sample(x0, y0);
+    let h10 = sample(x0 + 1, y0);
+    let h01 = sample(x0, y0 + 1);
+    let h11 = sample(x0 + 1, y0 + 1);
+    h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
+}
+
+/// One integer sample of the harness course (`Course.HeightAt`).
+fn course_height(y: f32, level: f32, bottom_y: f32, top_y: f32, slope_tan: f32) -> f32 {
+    if y <= bottom_y {
+        return level;
+    }
+    level + (y.min(top_y) - bottom_y) * slope_tan
 }
 
 /// Halcyon takes this share of a dragged body's spin away in one 15 ms step
@@ -702,6 +803,7 @@ mod tests {
     fn settings(measure: HoverMeasure, cap: f32) -> TargetSettings {
         TargetSettings {
             ground: 10.0,
+            span: super::GroundSpan::Flat,
             water: 30.0,
             script_gravity: 1.0,
             max_linear_speed: cap,
@@ -723,6 +825,122 @@ mod tests {
         let mut volume = ground;
         volume.volume_detect = true;
         assert_eq!(super::hover_target(&volume, 0.0, 0.0, -5.0), 5.0);
+    }
+
+    #[test]
+    fn a_moving_ground_hover_samples_two_heights() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/jolt-record/hover-ground.txt"
+        );
+        let text = std::fs::read_to_string(path).expect("hover-ground fixture");
+        assert!(text.len() < 8_192, "hover-ground fixture is too large");
+        assert!(text.starts_with("format 1\n"));
+        assert!(text.contains("scenario hover-ground\n"));
+        let now = hex1(word(&text, "ground_now "));
+        let next = hex1(word(&text, "ground_next "));
+        assert_ne!(
+            now.to_bits(),
+            next.to_bits(),
+            "the two surfaces are the same height"
+        );
+        let side: u32 = word(&text, "side ").parse().expect("side");
+        assert!(
+            (2..=4096).contains(&side),
+            "hover-ground side {side} is outside the region edge"
+        );
+        let collision_steps: u32 = word(&text, "collision_steps ").parse().expect("steps");
+        assert_eq!(collision_steps, 1);
+        let level = hex1(word(&text, "level "));
+        let bottom_y = hex1(word(&text, "bottom_y "));
+        let top_y = hex1(word(&text, "top_y "));
+        let slope_tan = hex1(word(&text, "slope_tan "));
+        let start = hex3(word(&text, "start "));
+        let velocity = hex3(word(&text, "velocity "));
+        let half = hex3(word(&text, "half "));
+        assert_eq!(half[0].to_bits(), 0.5f32.to_bits());
+        assert_eq!(half[1].to_bits(), 0.5f32.to_bits());
+        assert_eq!(half[2].to_bits(), 0.5f32.to_bits());
+        let heartbeat = hex1(word(&text, "heartbeat "));
+        let gravity = hex3(word(&text, "gravity "));
+        let damping = hex1(word(&text, "linear_damping "));
+        let max_linear = hex1(word(&text, "max_linear_speed "));
+        let script_gravity = hex1(word(&text, "script_gravity "));
+        let water = hex1(word(&text, "water "));
+        let hover_height = hex1(word(&text, "hover_height "));
+        let hover_tau = hex1(word(&text, "hover_tau "));
+        let settings = super::TargetSettings {
+            ground: now,
+            span: super::GroundSpan::Course {
+                level,
+                bottom_y,
+                top_y,
+                slope_tan,
+                side,
+            },
+            water,
+            script_gravity,
+            max_linear_speed: max_linear,
+            linear_damping: damping,
+            measure: HoverMeasure::Ground,
+            volume_detect: false,
+        };
+        let slice = heartbeat / collision_steps as f32;
+        let sampled_now = super::ground_at(&settings, start[0], start[1]);
+        let ahead_x = start[0] + velocity[0] * slice;
+        let ahead_y = start[1] + velocity[1] * slice;
+        let sampled_next = super::ground_at(&settings, ahead_x, ahead_y);
+        assert_eq!(
+            sampled_now.to_bits(),
+            now.to_bits(),
+            "ground now {sampled_now} vs {now}"
+        );
+        assert_eq!(
+            sampled_next.to_bits(),
+            next.to_bits(),
+            "ground next {sampled_next} vs {next}"
+        );
+
+        let _guard = crate::thread::OwnerGuard::enter();
+        let mut owner =
+            crate::body_flags::StepOwner::new(gravity, damping, heartbeat, collision_steps, 64);
+        owner.insert(placed(start, true, false)).expect("box");
+        assert!(owner.set_linear_velocity(0, velocity));
+        assert!(owner.arm_at(0, settings));
+        assert!(owner.command_at(0, TargetCommand::SecondLife));
+        assert!(owner.command_at(
+            0,
+            TargetCommand::Hover {
+                height: hover_height,
+                tau: hover_tau,
+                repel: false,
+                water: None,
+            },
+        ));
+        let mut pairs = std::collections::BTreeSet::new();
+        owner.drive_scene(heartbeat, &mut pairs);
+        let got = &owner.views()[0];
+        let want_position = hex3(word(&text, "sample_position "));
+        let want_velocity = hex3(word(&text, "sample_velocity "));
+        let want_angular = hex3(word(&text, "sample_angular "));
+        let want_gravity = hex1(word(&text, "sample_gravity "));
+        assert_eq!(got.position[0].to_bits(), want_position[0].to_bits());
+        assert_eq!(got.position[1].to_bits(), want_position[1].to_bits());
+        assert_eq!(got.position[2].to_bits(), want_position[2].to_bits());
+        assert_eq!(got.velocity[0].to_bits(), want_velocity[0].to_bits());
+        assert_eq!(got.velocity[1].to_bits(), want_velocity[1].to_bits());
+        assert_eq!(
+            got.velocity[2].to_bits(),
+            want_velocity[2].to_bits(),
+            "vz {} vs {}",
+            got.velocity[2],
+            want_velocity[2]
+        );
+        assert_eq!(got.angular[0].to_bits(), want_angular[0].to_bits());
+        assert_eq!(got.angular[1].to_bits(), want_angular[1].to_bits());
+        assert_eq!(got.angular[2].to_bits(), want_angular[2].to_bits());
+        let factor = owner.gravity_factor(0).expect("gravity factor");
+        assert_eq!(factor.to_bits(), want_gravity.to_bits());
     }
 
     #[test]
@@ -967,6 +1185,7 @@ mod tests {
                     0,
                     TargetSettings {
                         ground,
+                        span: super::GroundSpan::Flat,
                         water,
                         script_gravity,
                         max_linear_speed: max_linear,
