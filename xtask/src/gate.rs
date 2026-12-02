@@ -6,10 +6,13 @@
 //! `cargo xtask live gate` prints every required obligation with its C# baseline,
 //! its Ferroan result, and pass, skip, fail or pending. A required obligation
 //! that is absent, skipped, pending, failed, or missing its baseline or its
-//! observation fails the command. A pass or a fail keeps that baseline. It is
-//! the measured value in the C# evidence and the Ferroan evidence for that
-//! obligation and side, and those values must agree. Skip is reserved for an
-//! explicitly optional check. The command does not start a region.
+//! observation fails the command. A pass or a fail keeps the shipped baseline
+//! for that row, `xtask/src/gate_baselines/<name>.txt`, even when the submitted
+//! citation omits the fixture or the digest. It is the measured value in the
+//! C# evidence and the Ferroan evidence for that obligation and side, and those
+//! values must agree. An archive row records the cache mode as metadata and
+//! compares the restored asset separately. Skip is reserved for an explicitly
+//! optional check. The command does not start a region.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -352,8 +355,11 @@ struct Citation {
     children: Vec<String>,
     fixture: String,
     sha256: String,
-    /// `(member, allowed measured value)` pairs. An empty list leaves the
-    /// measured text free, apart from agreeing across the two sides.
+    /// Members whose evidence must name the restored asset, separate from any
+    /// capture mode.
+    assets: Vec<String>,
+    /// `(member, allowed capture mode)` pairs. The mode is metadata. It is not
+    /// the measured asset.
     modes: Vec<(String, String)>,
 }
 
@@ -364,6 +370,10 @@ struct Record {
     child: String,
     outcome: String,
     literal: String,
+    /// Capture mode for this member. Empty when the citation names none.
+    mode: String,
+    /// Restored asset id and the digest of the fetched bytes.
+    asset: String,
 }
 
 struct Index {
@@ -578,8 +588,20 @@ fn citation_faults(entry: &Entry, row: &Row, root: &Path) -> Vec<String> {
             &citation.members,
         ));
     }
-    faults.extend(fixture_faults(entry, root, &citation));
+    match load_shipped(root, &entry.name) {
+        Ok(shipped) => faults.extend(fixture_faults(entry, root, &shipped)),
+        Err(fault) => faults.push(fault),
+    }
     faults
+}
+
+fn shipped_baseline_path(name: &str) -> String {
+    format!("xtask/src/gate_baselines/{name}.txt")
+}
+
+fn load_shipped(root: &Path, name: &str) -> Result<Citation, String> {
+    let text = read_named(root, &shipped_baseline_path(name), name, "shipped baseline")?;
+    parse_citation(&text).map_err(|fault| format!("{name}: {fault}"))
 }
 
 fn evidence_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<String>) {
@@ -669,7 +691,7 @@ fn unbound_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<Strin
 
 fn bound_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<String>) {
     let mut faults = citation_faults(entry, row, root);
-    let citation = load_citation(root, entry).ok();
+    let shipped = load_shipped(root, &entry.name).ok();
     let index = match read_index(root, &entry.observation, &entry.name) {
         Ok(index) => index,
         Err(fault) => {
@@ -677,8 +699,8 @@ fn bound_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<String>
             return (unconfirmed(entry.verdict), faults);
         }
     };
-    if let Some(citation) = &citation {
-        faults.extend(tie_faults(&entry.name, citation, &index));
+    if let Some(shipped) = &shipped {
+        faults.extend(tie_faults(&entry.name, shipped, &index));
     }
     let baseline = read_records(root, &index.csharp, &entry.name, "baseline", "csharp");
     let observation = read_records(root, &index.ferroan, &entry.name, "observation", "ferroan");
@@ -729,7 +751,7 @@ fn bound_verdict(entry: &Entry, row: &Row, root: &Path) -> (Verdict, Vec<String>
         &expected,
         &baseline,
         &observation,
-        citation.as_ref(),
+        shipped.as_ref(),
     );
     let derived = if measured.is_empty() {
         derive(&baseline, &observation, &expected)
@@ -759,11 +781,6 @@ fn finish_verdict(
         unconfirmed(entry.verdict)
     };
     (shown, faults)
-}
-
-fn load_citation(root: &Path, entry: &Entry) -> Result<Citation, String> {
-    let text = read_named(root, &entry.baseline, &entry.name, "baseline")?;
-    parse_citation(&text).map_err(|fault| format!("{}: {fault}", entry.name))
 }
 
 fn read_index(root: &Path, field: &str, name: &str) -> Result<Index, String> {
@@ -855,23 +872,93 @@ fn measure_faults(
         let Some(citation) = citation else {
             continue;
         };
-        let mut allowed = false;
-        let mut constrained = false;
-        for (member, value) in &citation.modes {
-            if member == key {
-                constrained = true;
-                if value == left {
-                    allowed = true;
-                }
+        let allowed: Vec<&str> = citation
+            .modes
+            .iter()
+            .filter(|(member, _)| member == key)
+            .map(|(_, value)| value.as_str())
+            .collect();
+        if !allowed.is_empty() {
+            let left_mode = record_field(baseline, key, |record| record.mode.as_str());
+            let right_mode = record_field(observation, key, |record| record.mode.as_str());
+            if !matches!(
+                (left_mode, right_mode),
+                (Some(left_mode), Some(right_mode))
+                    if allowed.contains(&left_mode) && allowed.contains(&right_mode)
+            ) {
+                faults.push(format!("{name}: capture mode is absent for {key}"));
             }
         }
-        if constrained && !allowed {
-            faults.push(format!(
-                "{name}: measured value is not a capture mode for {key}"
-            ));
+        if citation.assets.iter().any(|member| member == key) {
+            let left_asset = record_field(baseline, key, |record| record.asset.as_str());
+            let right_asset = record_field(observation, key, |record| record.asset.as_str());
+            match (left_asset, right_asset) {
+                (Some(left_asset), Some(right_asset))
+                    if left_asset == right_asset && asset_result(left_asset) => {}
+                (Some(left_asset), Some(right_asset)) if left_asset != right_asset => {
+                    faults.push(format!("{name}: measured asset differs for {key}"));
+                }
+                _ => faults.push(format!("{name}: measured asset is absent for {key}")),
+            }
         }
     }
     faults
+}
+
+fn record_field<'a>(
+    records: &'a [Record],
+    name: &str,
+    field: impl Fn(&'a Record) -> &'a str,
+) -> Option<&'a str> {
+    let mut found = None;
+    for record in records {
+        let key = if record.child.is_empty() {
+            record.member.as_str()
+        } else {
+            record.child.as_str()
+        };
+        if key != name {
+            continue;
+        }
+        let value = field(record);
+        if value.is_empty() {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(value);
+    }
+    found
+}
+
+fn asset_result(value: &str) -> bool {
+    let mut parts = value.split(' ');
+    let Some(id) = parts.next() else {
+        return false;
+    };
+    let Some(digest) = parts.next() else {
+        return false;
+    };
+    parts.next().is_none() && valid_uuid(id) && valid_hex(digest)
+}
+
+fn valid_uuid(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        let hyphen = index == 8 || index == 13 || index == 18 || index == 23;
+        if hyphen {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
 }
 
 fn literal_for<'a>(records: &'a [Record], name: &str) -> Option<&'a str> {
@@ -1089,6 +1176,7 @@ fn parse_citation(text: &str) -> Result<Citation, String> {
         children: Vec::new(),
         fixture: String::new(),
         sha256: String::new(),
+        assets: Vec::new(),
         modes: Vec::new(),
     };
     let mut count = 0;
@@ -1120,6 +1208,7 @@ fn parse_citation(text: &str) -> Result<Citation, String> {
             "child" => citation.children.push(value.to_string()),
             "fixture" => citation.fixture = value.to_string(),
             "sha256" => citation.sha256 = value.to_string(),
+            "asset" => citation.assets.push(value.to_string()),
             "literal" => {}
             "mode" => {
                 let Some((member, allowed)) = value.split_once(' ') else {
@@ -1167,6 +1256,8 @@ fn parse_evidence(text: &str) -> Result<Vec<Record>, String> {
             "child" => current.child = value.to_string(),
             "outcome" => current.outcome = value.to_string(),
             "literal" => current.literal = value.to_string(),
+            "mode" => current.mode = value.to_string(),
+            "asset" => current.asset = value.to_string(),
             _ => return Err("unknown field".to_string()),
         }
     }
@@ -1185,6 +1276,8 @@ fn blank_record() -> Record {
         child: String::new(),
         outcome: String::new(),
         literal: String::new(),
+        mode: String::new(),
+        asset: String::new(),
     }
 }
 
@@ -1220,6 +1313,8 @@ fn push_record(records: &mut Vec<Record>, current: &Record, started: bool) -> Re
         child: current.child.clone(),
         outcome: current.outcome.clone(),
         literal: current.literal.clone(),
+        mode: current.mode.clone(),
+        asset: current.asset.clone(),
     });
     Ok(())
 }
@@ -1485,8 +1580,12 @@ mod tests {
         ROWS.iter().find(|row| row.name == name).unwrap()
     }
 
+    const SAMPLE_ASSET: &str = "00000000-0000-0000-0000-000000000001 08dfdffb1101edb61995cb0350c6b667b8da2f26941cc14ac003a54c9c666782";
+
     fn write_side(root: &Path, relative: &str, row: &Row, side: &str, outcome: &str) {
-        write_measured(root, relative, row, side, outcome, |key| key.to_string());
+        write_measured(root, relative, row, side, outcome, None, |key| {
+            key.to_string()
+        });
     }
 
     fn write_measured(
@@ -1495,6 +1594,7 @@ mod tests {
         row: &Row,
         side: &str,
         outcome: &str,
+        citation: Option<&Citation>,
         measured: impl Fn(&str) -> String,
     ) {
         let path = root.join(relative);
@@ -1513,8 +1613,17 @@ mod tests {
                 body.push_str("---\n");
             }
             let literal = measured(key);
+            let mut extra = String::new();
+            if let Some(citation) = citation {
+                if let Some((_, mode)) = citation.modes.iter().find(|(member, _)| member == key) {
+                    extra.push_str(&format!("mode: {mode}\n"));
+                }
+                if citation.assets.iter().any(|member| member == key) {
+                    extra.push_str(&format!("asset: {SAMPLE_ASSET}\n"));
+                }
+            }
             body.push_str(&format!(
-                "scenario: {}\nside: {side}\n{kind}: {key}\noutcome: {outcome}\nliteral: {literal}\n",
+                "scenario: {}\nside: {side}\n{kind}: {key}\noutcome: {outcome}\n{extra}literal: {literal}\n",
                 row.name
             ));
         }
@@ -1566,12 +1675,24 @@ mod tests {
                 rel_from_root(&root, &scratch.join(format!("{}-csharp.txt", row.name)));
             let ferroan_rel =
                 rel_from_root(&root, &scratch.join(format!("{}-ferroan.txt", row.name)));
-            write_measured(&root, &csharp_rel, row, "csharp", "pass", |key| {
-                measured_value(&cite_text, key)
-            });
-            write_measured(&root, &ferroan_rel, row, "ferroan", "pass", |key| {
-                measured_value(&cite_text, key)
-            });
+            write_measured(
+                &root,
+                &csharp_rel,
+                row,
+                "csharp",
+                "pass",
+                Some(&citation),
+                |key| measured_value(&cite_text, key),
+            );
+            write_measured(
+                &root,
+                &ferroan_rel,
+                row,
+                "ferroan",
+                "pass",
+                Some(&citation),
+                |key| measured_value(&cite_text, key),
+            );
             let index_rel = rel_from_root(&root, &scratch.join(format!("{}.txt", row.name)));
             let mut index = format!(
                 "scenario: {}\ncsharp: {csharp_rel}\nferroan: {ferroan_rel}\n",
@@ -1714,6 +1835,14 @@ mod tests {
                     .collect::<Vec<_>>();
                 assert!(modes.contains(&"forced-cache"), "{}", row.name);
                 assert!(modes.contains(&"existence-reply"), "{}", row.name);
+                assert!(
+                    citation
+                        .assets
+                        .iter()
+                        .any(|member| member == "loaded-asset"),
+                    "{}",
+                    row.name
+                );
             }
             if row.name == "build" {
                 assert!(citation.pin9.iter().any(|pin| pin.ends_with(":9806-9816")));
@@ -2116,6 +2245,94 @@ mod tests {
             failure
                 .faults
                 .contains("uploads: observation is not tied to its baseline"),
+            "{}",
+            failure.faults
+        );
+    }
+
+    #[test]
+    fn a_substituted_uploads_baseline_is_still_tied_to_the_shipped_file() {
+        let pass = passing("substituted");
+        let shipped = pass.root.join("xtask/src/gate_baselines/uploads.txt");
+        let stripped = std::fs::read_to_string(&shipped)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                let line = line.trim();
+                !line.starts_with("fixture:") && !line.starts_with("sha256:")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let copy_rel = rel_from_root(&pass.root, &pass.scratch.join("uploads-stripped.txt"));
+        std::fs::write(pass.root.join(&copy_rel), format!("{stripped}\n")).unwrap();
+        let index = pass.scratch.join("uploads.txt");
+        let index_text = std::fs::read_to_string(&index)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("fixture:") && !line.starts_with("sha256:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&index, format!("{index_text}\n")).unwrap();
+        let text = pass
+            .text
+            .lines()
+            .map(|line| {
+                if let Some(rest) = line.strip_prefix("uploads required pass ") {
+                    let mut parts = rest.split_whitespace();
+                    let _baseline = parts.next().unwrap();
+                    let index_rel = parts.next().unwrap();
+                    format!("uploads required pass {copy_rel} {index_rel}")
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let failure = evaluate(&text, &pass.root).unwrap_err();
+        assert!(
+            failure
+                .faults
+                .contains("uploads: observation is not tied to its baseline"),
+            "{}",
+            failure.faults
+        );
+    }
+
+    #[test]
+    fn the_same_archive_mode_with_a_different_asset_fails() {
+        let pass = passing("asset-differs");
+        let path = side_file(&pass, "oar-replace", "ferroan");
+        let text = std::fs::read_to_string(&path).unwrap().replace(
+            "00000000-0000-0000-0000-000000000001",
+            "00000000-0000-0000-0000-000000000002",
+        );
+        std::fs::write(&path, text).unwrap();
+        let failure = evaluate(&pass.text, &pass.root).unwrap_err();
+        assert!(
+            failure
+                .faults
+                .contains("oar-replace: measured asset differs for loaded-asset"),
+            "{}",
+            failure.faults
+        );
+    }
+
+    #[test]
+    fn the_same_archive_mode_with_no_asset_fails() {
+        let pass = passing("asset-missing");
+        let path = side_file(&pass, "oar-merge", "csharp");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|line| !line.starts_with("asset:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, format!("{text}\n")).unwrap();
+        let failure = evaluate(&pass.text, &pass.root).unwrap_err();
+        assert!(
+            failure
+                .faults
+                .contains("oar-merge: measured asset is absent for loaded-asset"),
             "{}",
             failure.faults
         );
