@@ -65,6 +65,9 @@
 // AgentHandlers.DoAgentDelete when the action is "release", pin c401bceecd.
 // Circuit service URLs follow AgentCircuitData.UnpackAgentCircuitData at Pin8,
 // c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// Child throttle scale follows ScenePresence.UpdateChildAgent(AgentPosition)
+// 5170–5187 and CopyFrom 5332–5333 at
+// 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // At pin 1d7abb8337,
 // Scene.CheckLandPositionAccess admits a god or an estate manager before the
 // root-agent count. Those extra roots share region.root-bypass.
@@ -650,6 +653,11 @@ impl SimulationState {
     /// A second call keeps the first listener.
     pub fn bind_circuit(&self, circuit: CircuitServer) {
         let _ = self.circuit.set(circuit);
+    }
+
+    /// `GetThrottlesPacked(1)` when this agent's circuit has published its tree.
+    pub(crate) fn packed_throttles(&self, agent: Uuid) -> Option<[u8; 28]> {
+        self.circuit.get()?.pack_agent_throttles(agent)
     }
 
     /// Capabilities for the root whose child events this process queues.
@@ -1874,6 +1882,15 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     ) {
         return false;
     }
+    // `CopyFrom` (`ScenePresence.cs` 5332–5333) applies a nonempty blob at
+    // factor 1 once the presence exists (`Scene.cs` 4805–4809). The PUT can
+    // arrive before `UseCircuitCode`, so the blob stays on the slot and the
+    // serve applies it when it publishes the tree. A tree that already exists
+    // is updated now.
+    if let Some(blob) = json_throttle_blob(args.get("throttles")) {
+        slot.store_child_throttles(blob);
+    }
+    apply_child_throttles(state, agent, args, [0.0; 3], true);
     if args.get("wait_for_root").and_then(Value::as_bool) == Some(true) {
         slot.wait_root(ROOT_WAIT).await
     } else {
@@ -1888,7 +1905,7 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
 /// does not move; the connector ignores that result. An unparseable or
 /// missing position is `Vector3.Zero` (`ChildAgentDataUpdate.cs` 165–166).
 /// `UpdateChildAgent` then runs through the seed map (`ScenePresence.cs`
-/// 5141–5168). The throttle scale at 5170–5187 stays with Q85. God data is
+/// 5141–5168) and scales a nonempty throttle blob (`5170–5187`). God data is
 /// not applied.
 async fn apply_agent_position(
     state: &SimulationState,
@@ -1962,7 +1979,51 @@ async fn apply_agent_position(
     if !seeds.is_empty() {
         replace_known_seeds(state, agent, seeds);
     }
+    apply_child_throttles(state, agent, args, stored_position, false);
     true
+}
+
+/// `SetChildAgentThrottle`. An empty or short blob leaves the rates unchanged.
+/// `factor_one` is `CopyFrom`. Otherwise the scale uses the shifted position
+/// and this region's size, divided by the fixed 256-metre constant.
+fn apply_child_throttles(
+    state: &SimulationState,
+    agent: Uuid,
+    args: &Map<String, Value>,
+    position: [f32; 3],
+    factor_one: bool,
+) {
+    let Some(blob) = json_throttle_blob(args.get("throttles")) else {
+        return;
+    };
+    let Some(circuit) = state.circuit.get() else {
+        return;
+    };
+    let factor = if factor_one {
+        1.0
+    } else {
+        ferroan_client::child_throttle_factor(
+            position,
+            state.region_size[0] as f32,
+            state.region_size[1] as f32,
+        )
+    };
+    circuit.set_agent_throttles(agent, &blob, factor);
+}
+
+/// The first 28 byte values of a JSON array. Anything shorter, or a value
+/// that is not a byte, is not a throttle blob.
+fn json_throttle_blob(value: Option<&Value>) -> Option<[u8; 28]> {
+    let items = value?.as_array()?;
+    if items.len() < 28 {
+        return None;
+    }
+    let mut blob = [0u8; 28];
+    for (slot, item) in blob.iter_mut().zip(items) {
+        let number = item.as_u64()?;
+        *slot = u8::try_from(number).ok()?;
+    }
+    Some(blob)
 }
 
 /// `(source cell − this cell) × Constants.RegionSize` on X and Y.
@@ -5989,5 +6050,249 @@ mod tests {
                 .to_vec(),
         )
         .unwrap()
+    }
+
+    /// Inbound child throttles use the Pin9 distance scale. A root and a short
+    /// blob do not. `AgentData` applies the same blob at factor one.
+    #[tokio::test]
+    async fn inbound_child_throttles_follow_the_csharp_scale() {
+        let document: Value =
+            serde_json::from_str(include_str!("../../../fixtures/throttle/child.json")).unwrap();
+        let blob = decode_throttle_hex(document["packed_viewer"].as_str().unwrap());
+        let region = Uuid::from_u128(5);
+        let config = test_config("http://127.0.0.1:9", region);
+        let home = config.handle();
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let mut state = SimulationState::new(&config, caps, sender);
+        let circuit = CircuitServer::bind().await.unwrap();
+        state.bind_circuit(circuit.clone());
+        let peer = "127.0.0.1:9".parse().unwrap();
+
+        let mut child = synthetic_agent();
+        child.child = true;
+        child.via_login = false;
+        child.teleport_flags = 0;
+        state.accept(child.clone()).unwrap();
+        let _child_admission = receiver.recv().await.unwrap();
+        let _child_lease = circuit.open_agent_throttle(child.agent_id);
+        let defaults = circuit.agent_throttle_drips(child.agent_id).unwrap();
+        let answer = put_position_throttles(&state, peer, &child, home, [10.0, 10.0], &[]).await;
+        assert_eq!(answer, "True");
+        assert_eq!(
+            circuit.agent_throttle_drips(child.agent_id).unwrap(),
+            defaults
+        );
+        let answer =
+            put_position_throttles(&state, peer, &child, home, [10.0, 10.0], &[1, 2, 3, 4]).await;
+        assert_eq!(answer, "True");
+        assert_eq!(
+            circuit.agent_throttle_drips(child.agent_id).unwrap(),
+            defaults
+        );
+
+        let mut root = synthetic_agent();
+        root.agent_id = Uuid::from_u128(31);
+        root.session_id = Uuid::from_u128(32);
+        root.circuit_code = 31;
+        root.caps_path = Uuid::from_u128(33).to_string();
+        state.accept(root.clone()).unwrap();
+        let _root_admission = receiver.recv().await.unwrap();
+        let _root_lease = circuit.open_agent_throttle(root.agent_id);
+        assert!(circuit.set_agent_throttles(root.agent_id, &blob, 1.0));
+        let rooted = circuit.agent_throttle_drips(root.agent_id).unwrap();
+        assert_ne!(rooted, defaults);
+        state.region_size = [256, 256];
+        let answer = put_position_throttles(&state, peer, &root, home, [400.0, 30.0], &blob).await;
+        assert_eq!(answer, "True");
+        assert_eq!(circuit.agent_throttle_drips(root.agent_id).unwrap(), rooted);
+
+        for row in document["positions"].as_array().unwrap() {
+            let name = row["name"].as_str().unwrap();
+            state.region_size = [
+                row["size_x"].as_f64().unwrap() as u32,
+                row["size_y"].as_f64().unwrap() as u32,
+            ];
+            let (handle, position) = if name == "shifted_varregion" {
+                (home.wrapping_add(256_u64 << 32), [10.0, 10.0])
+            } else {
+                (
+                    home,
+                    [
+                        row["x"].as_f64().unwrap() as f32,
+                        row["y"].as_f64().unwrap() as f32,
+                    ],
+                )
+            };
+            let answer =
+                put_position_throttles(&state, peer, &child, handle, position, &blob).await;
+            assert_eq!(answer, "True", "{name}");
+            assert_requested_drips(&circuit, child.agent_id, &row["categories"], name);
+        }
+
+        let answer = put_raw(
+            &state,
+            peer,
+            child.agent_id,
+            json!({
+                "message_type": "AgentData",
+                "agent_uuid": child.agent_id.to_string(),
+                "session_uuid": child.session_id.to_string(),
+                "position": "<10, 10, 30>",
+                "region_id": region.to_string(),
+                "throttles": blob,
+            }),
+        )
+        .await;
+        assert_eq!(answer, "True");
+        assert_requested_drips(
+            &circuit,
+            child.agent_id,
+            &document["arrival"]["categories"],
+            "arrival",
+        );
+    }
+
+    /// `UpdateAgent` can arrive before `UseCircuitCode`. C# waits for the
+    /// presence (`Scene.cs` 4805–4809) and then applies the blob at factor 1.
+    /// The blob stays on the child slot, and this serve applies it before any
+    /// viewer datagram. A later `AgentThrottle` replaces the live rates.
+    #[tokio::test]
+    async fn an_agent_data_blob_waits_for_the_circuit_tree() {
+        let document: Value =
+            serde_json::from_str(include_str!("../../../fixtures/throttle/child.json")).unwrap();
+        let packed = decode_throttle_hex(document["packed_viewer"].as_str().unwrap());
+        let blob: [u8; 28] = packed.as_slice().try_into().unwrap();
+        let defaults = decode_throttle_hex(document["packed_defaults"].as_str().unwrap());
+        let region = Uuid::from_u128(5);
+        let config = test_config("http://127.0.0.1:9", region);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let (sender, mut receiver) = mpsc::channel(4);
+        let state = SimulationState::new(&config, caps, sender);
+        let circuit = CircuitServer::bind().await.unwrap();
+        state.bind_circuit(circuit.clone());
+        let peer = "127.0.0.1:9".parse().unwrap();
+
+        let mut child = synthetic_agent();
+        child.child = true;
+        child.via_login = false;
+        child.teleport_flags = 0;
+        state.accept(child.clone()).unwrap();
+        let accepted = receiver.recv().await.unwrap();
+        assert!(circuit.agent_throttle_drips(child.agent_id).is_none());
+        assert!(accepted.return_slot.child_throttles().is_none());
+
+        let answer = put_raw(
+            &state,
+            peer,
+            child.agent_id,
+            json!({
+                "message_type": "AgentData",
+                "agent_uuid": child.agent_id.to_string(),
+                "session_uuid": child.session_id.to_string(),
+                "position": "<10, 10, 30>",
+                "region_id": region.to_string(),
+                "throttles": packed,
+            }),
+        )
+        .await;
+        assert_eq!(answer, "True");
+        assert!(
+            circuit.agent_throttle_drips(child.agent_id).is_none(),
+            "no tree is published before the serve"
+        );
+        assert_eq!(accepted.return_slot.child_throttles(), Some(blob));
+
+        let mut arrival = config.arrival([10.0, 10.0, 30.0]);
+        arrival.return_slot = Some(accepted.return_slot.clone());
+        let expect = CircuitExpect {
+            agent_id: child.agent_id,
+            session_id: child.session_id,
+            circuit_code: child.circuit_code,
+            region_id: region,
+        };
+        let serving_circuit = circuit.clone();
+        let serving = tokio::spawn(async move {
+            let _ = serving_circuit
+                .serve_one_with_arrival(expect, arrival)
+                .await;
+        });
+        let published = tokio::time::timeout(Duration::from_secs(2), async {
+            while circuit.agent_throttle_drips(child.agent_id).is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(published.is_ok(), "the serve did not apply the stored blob");
+        assert_requested_drips(
+            &circuit,
+            child.agent_id,
+            &document["arrival"]["categories"],
+            "early-arrival",
+        );
+        assert_eq!(accepted.return_slot.child_throttles(), Some(blob));
+        assert!(circuit.set_agent_throttles(child.agent_id, &defaults, 1.0));
+        let replaced = circuit.agent_throttle_drips(child.agent_id).unwrap();
+        let arrival_drip = document["arrival"]["categories"][0]["requested_drip"]
+            .as_u64()
+            .unwrap() as u32;
+        assert_ne!(replaced[0].to_bits(), arrival_drip);
+        accepted.return_slot.arm_child();
+        assert!(accepted.return_slot.child_throttles().is_none());
+        serving.abort();
+    }
+
+    async fn put_position_throttles(
+        state: &SimulationState,
+        peer: SocketAddr,
+        fields: &AgentFields,
+        handle: u64,
+        position: [f32; 2],
+        throttles: &[u8],
+    ) -> String {
+        put_raw(
+            state,
+            peer,
+            fields.agent_id,
+            json!({
+                "message_type": "AgentPosition",
+                "agent_uuid": fields.agent_id.to_string(),
+                "session_uuid": fields.session_id.to_string(),
+                "region_handle": handle.to_string(),
+                "position": format!("<{}, {}, 0>", position[0], position[1]),
+                "throttles": throttles,
+            }),
+        )
+        .await
+    }
+
+    fn assert_requested_drips(
+        circuit: &CircuitServer,
+        agent: Uuid,
+        categories: &Value,
+        label: &str,
+    ) {
+        let drips = circuit.agent_throttle_drips(agent).unwrap();
+        let rows = categories.as_array().unwrap();
+        assert!(rows.len() >= drips.len(), "{label}");
+        for (index, drip) in drips.into_iter().enumerate() {
+            let expected = rows[index]["requested_drip"].as_u64().unwrap() as u32;
+            assert_eq!(drip.to_bits(), expected, "{label} category {index}");
+        }
+    }
+
+    fn decode_throttle_hex(text: &str) -> Vec<u8> {
+        let bytes = text.as_bytes();
+        assert_eq!(bytes.len() % 2, 0);
+        (0..bytes.len() / 2)
+            .map(|index| {
+                let nibble = |byte: u8| match byte {
+                    b'0'..=b'9' => byte - b'0',
+                    b'a'..=b'f' => byte - b'a' + 10,
+                    _ => panic!("bad hex"),
+                };
+                (nibble(bytes[index * 2]) << 4) | nibble(bytes[index * 2 + 1])
+            })
+            .collect()
     }
 }

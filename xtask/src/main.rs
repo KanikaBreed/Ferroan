@@ -27,7 +27,9 @@
 //! runs `verify` and `status-verify`.
 //!
 //! `throttle generate` and `throttle verify` read the pinned category token
-//! buckets and compare `fixtures/throttle/rates.json`. Neither starts a region.
+//! buckets and compare `fixtures/throttle/rates.json`. They also record the
+//! child-agent distance scale in `fixtures/throttle/child.json`. Neither
+//! starts a region.
 //!
 //! `jolt substeps` and `jolt substeps-verify` run the pinned
 //! `SubstepAccumulator` and compare `fixtures/jolt/substeps.json`. `jolt

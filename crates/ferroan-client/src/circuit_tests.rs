@@ -2117,6 +2117,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 chat: None,
                 login_scene: None,
                 names: None,
+                throttles: None,
             },
         )
         .await
@@ -3540,4 +3541,70 @@ async fn the_feed_is_asked_only_below_five_waiting_task_packets() {
     state.maintain(&io).await.unwrap();
     assert_eq!(source.budgets.lock().unwrap().len(), 1);
     assert!(io.sent.lock().unwrap().is_empty());
+}
+
+/// The serve publishes the circuit tree before it reads a datagram. A child
+/// blob stored ahead of that publish is applied at factor 1. No viewer packet
+/// is sent. A later throttle write replaces the live rates, and `arm_child`
+/// drops the stored blob.
+#[tokio::test]
+async fn a_stored_child_blob_is_applied_when_the_serve_publishes() {
+    let document: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/throttle/child.json")).unwrap();
+    let blob = throttle_fixture_blob(document["packed_viewer"].as_str().unwrap());
+    let defaults = throttle_fixture_blob(document["packed_defaults"].as_str().unwrap());
+    let slot = crate::return_hop::ReturnSlot::new(true);
+    slot.store_child_throttles(blob);
+    let arrival = ArrivalConfig {
+        return_slot: Some(slot.clone()),
+        ..ArrivalConfig::default()
+    };
+    let expect = identity(Uuid::from_u128(9));
+    let circuit = CircuitServer::bind().await.unwrap();
+    let serving_circuit = circuit.clone();
+    let serving = tokio::spawn(async move {
+        let _ = serving_circuit
+            .serve_one_with_arrival(expect, arrival)
+            .await;
+    });
+    let published = tokio::time::timeout(Duration::from_secs(2), async {
+        while circuit.agent_throttle_drips(expect.agent_id).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        published.is_ok(),
+        "the serve did not apply the stored blob before any datagram"
+    );
+    let drips = circuit.agent_throttle_drips(expect.agent_id).unwrap();
+    let rows = document["arrival"]["categories"].as_array().unwrap();
+    assert!(rows.len() >= drips.len());
+    for (index, drip) in drips.into_iter().enumerate() {
+        let expected = rows[index]["requested_drip"].as_u64().unwrap() as u32;
+        assert_eq!(drip.to_bits(), expected, "category {index}");
+    }
+    assert_eq!(slot.child_throttles(), Some(blob));
+    assert!(circuit.set_agent_throttles(expect.agent_id, &defaults, 1.0));
+    let replaced = circuit.agent_throttle_drips(expect.agent_id).unwrap();
+    let arrival_drip = rows[0]["requested_drip"].as_u64().unwrap() as u32;
+    assert_ne!(replaced[0].to_bits(), arrival_drip);
+    slot.arm_child();
+    assert!(slot.child_throttles().is_none());
+    serving.abort();
+}
+
+fn throttle_fixture_blob(text: &str) -> [u8; 28] {
+    let bytes = text.as_bytes();
+    assert_eq!(bytes.len(), 56);
+    let mut out = [0u8; 28];
+    for (index, byte) in out.iter_mut().enumerate() {
+        let nibble = |value: u8| match value {
+            b'0'..=b'9' => value - b'0',
+            b'a'..=b'f' => value - b'a' + 10,
+            _ => panic!("bad hex"),
+        };
+        *byte = (nibble(bytes[index * 2]) << 4) | nibble(bytes[index * 2 + 1]);
+    }
+    out
 }

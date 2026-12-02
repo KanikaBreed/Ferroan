@@ -27,10 +27,12 @@
 //   Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs
 //     (EnableChildAgents, InformClientOfNeighbourAsync, CloseChildAgents)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
-//     (CheckForSignificantMovement child half, CloseChildAgents)
+//     (CheckForSignificantMovement child half, CloseChildAgents, GetThrottlesPacked)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs (GetThrottlesPacked)
 //   Source/OpenSim.Region.Framework/Scenes/SceneCommunicationService.cs
 //     (SendChildAgentDataUpdate)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   GetThrottlesPacked rechecked at 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -284,6 +286,7 @@ impl EnableHttp {
                 }
                 EnableStep::Stay(end) => {
                     let _ = put_position(
+                        &self.simulation,
                         &self.client,
                         &self.config,
                         &self.notice,
@@ -396,7 +399,7 @@ async fn send_open_positions(
         if only.is_none() && !sent_servers.insert(child.end.server_uri.clone()) {
             continue;
         }
-        if put_position(client, config, notice, identity, &child.end).await {
+        if put_position(simulation, client, config, notice, identity, &child.end).await {
             updated = true;
         }
     }
@@ -404,6 +407,7 @@ async fn send_open_positions(
 }
 
 async fn put_position(
+    simulation: &SimulationState,
     client: &SimulationClient,
     config: &RegionConfig,
     notice: &ChildNotice,
@@ -423,8 +427,8 @@ async fn put_position(
         far: notice.draw_distance,
         // Ferroan does not store a changing viewer-UI god. The hop sends false.
         viewer_ui_is_god: Some(false),
-        // Q85 owns the packed viewer throttles.
-        throttles: None,
+        // `CheckForSignificantMovement` (`ScenePresence.cs` 4819).
+        throttles: simulation.packed_throttles(notice.agent),
     };
     match client.update_child_position(end, data).await {
         Ok(sent) => sent,
@@ -635,6 +639,11 @@ mod tests {
         let (accepted_tx, accepted_rx) = mpsc::channel(1);
         let config = region_config(&home_base, region);
         let state = SimulationState::new(&config, caps.clone(), accepted_tx);
+        let circuit = ferroan_client::CircuitServer::bind().await.unwrap();
+        state.bind_circuit(circuit.clone());
+        let _throttle = circuit.open_agent_throttle(agent);
+        assert!(circuit.set_agent_throttles(agent, &viewer_throttle_bits(), 1.0));
+        let captured_throttles = captured_position_throttles();
         let app = state.clone().router().merge(caps.router()).route(
             "/presence",
             axum::routing::post(move || {
@@ -780,6 +789,7 @@ mod tests {
         assert_eq!(path, format!("/agent/{agent}/"));
         let posted: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(posted["message_type"], "AgentPosition");
+        assert_eq!(posted["throttles"], captured_throttles);
         assert!(recorded_rx.try_recv().is_err());
 
         let mut position = enable.clone();
@@ -792,6 +802,7 @@ mod tests {
         assert_eq!(path, format!("/agent/{agent}/"));
         let posted: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(posted["message_type"], "AgentPosition");
+        assert_eq!(posted["throttles"], captured_throttles);
         assert_eq!(posted["session_uuid"], json!(session.to_string()));
         assert_eq!(posted["size"], "<0.45, 0.6, 1.9>");
         assert!(recorded_rx.try_recv().is_err());
@@ -807,6 +818,33 @@ mod tests {
         drop(accepted_rx);
         home_server.abort();
         neighbour_server.abort();
+    }
+
+    fn viewer_throttle_bits() -> [u8; 28] {
+        let kbps = [600.0f32, 400.0, 80.0, 80.0, 2_050.0, 2_050.0, 740.0];
+        let mut blob = [0u8; 28];
+        for (index, rate) in kbps.into_iter().enumerate() {
+            blob[index * 4..index * 4 + 4].copy_from_slice(&(rate * 1_024.0).to_le_bytes());
+        }
+        blob
+    }
+
+    fn captured_position_throttles() -> Value {
+        let trace: Value =
+            serde_json::from_str(include_str!("../../../fixtures/child-view/trace.json")).unwrap();
+        let mut found = None;
+        for request in trace["requests"].as_array().unwrap() {
+            if request["method"] != "PUT" {
+                continue;
+            }
+            let throttles = request["fields"]["throttles"].clone();
+            assert_eq!(throttles.as_array().unwrap().len(), 28);
+            if let Some(previous) = &found {
+                assert_eq!(previous, &throttles);
+            }
+            found = Some(throttles);
+        }
+        found.expect("child-view PUTs carry throttles")
     }
 
     fn enable_notice(agent: Uuid) -> ChildNotice {
