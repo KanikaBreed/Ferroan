@@ -151,6 +151,7 @@ var cases = new (string Name, Scene Scene, string[] Args)[]
     C("bundle-md-equals", scene, "load", "oar", "-md=x"),
     C("bundle-dm-colon", scene, "load", "oar", "-dm:x"),
     C("bundle-ms-equals", scene, "load", "oar", "-ms=x", "f.oar"),
+    C("double-dash-path", scene, "load", "oar", "--", "--", "f.oar"),
 };
 
 var sb = new StringBuilder();

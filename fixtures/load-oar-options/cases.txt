@@ -1731,4 +1731,30 @@ arg f.oar
 result option
 message Cannot bundle unregistered option '-='.
 end
+case double-dash-path
+region 256 256
+arg load
+arg oar
+arg --
+arg --
+arg f.oar
+result ready
+path f.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
 

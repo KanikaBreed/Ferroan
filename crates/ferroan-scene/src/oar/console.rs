@@ -160,10 +160,11 @@ pub fn parse_load_oar(
     let mut positionals: Vec<String> = Vec::new();
     let mut options_open = true;
     for argument in args {
-        // NDesk tests for `--` before it feeds a value that is still waiting.
-        // Later arguments are positionals, so the missing value is reported
-        // at the end of the line and the load does not start.
-        if options_open && *argument == "--" {
+        // NDesk tests `argument == "--"` on every argument, before it feeds a
+        // value that is still waiting and before it keeps a positional. Every
+        // `--` is dropped, so `load oar -- -- f.oar` loads `f.oar`. A required
+        // value that never arrives is reported at the end of the line.
+        if *argument == "--" {
             options_open = false;
             continue;
         }
