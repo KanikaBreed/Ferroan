@@ -11,7 +11,12 @@
 //    HoldSelected 1968-1976, ApplyCollisionLayer 2257-2267)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
-//   (DrainPendingActivation before the step, 2748-2811)
+//   (DrainPendingActivation before the step, 2748-2811,
+//    contact gather across substeps 3135-3154,
+//    distinct pairs before the subscription filter 3295-3309)
+//   and
+//   Source/OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs
+//   (CountContact 113-120)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -30,7 +35,10 @@
 //! The step reads pose, activation and raw contact from the Jolt system.
 //! It does not integrate the overlap itself. A heartbeat whose step count
 //! is zero drains pending activation and does not move a body. A count of
-//! N calls the backend N times. The live set stops at `physics.max-bodies`.
+//! N calls the backend N times, each for one fixed step. The sensor score
+//! is the number of distinct sensor pairs gathered after those steps.
+//! Pairs are not walked when the scene has no sensor. The live set stops
+//! at `physics.max-bodies`.
 
 /// What the body collides with. `JoltPrim.BodyLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +190,7 @@ pub struct StepView {
     pub awake: bool,
     /// Still waiting for `DrainPendingActivation`.
     pub pending: bool,
-    /// Raw overlap score. Script events are not this score.
+    /// Distinct sensor pairs this heartbeat. Script events are not this score.
     pub score: f32,
     /// Script collision callbacks. This owner never subscribes, so this stays 0.
     pub events: u32,
@@ -364,13 +372,18 @@ impl StepOwner {
             return;
         }
         let slices = i32::try_from(self.collision_steps).unwrap_or(i32::MAX);
+        let watch = self.sensor_detection && self.bodies.iter().any(|body| body.created.sensor);
+        let mut pairs = std::collections::BTreeSet::new();
         for _ in 0..steps {
             if let Some(world) = self.world.as_mut() {
                 let _ = world.step(step_seconds, slices);
             }
+            if watch {
+                pairs.extend(self.sensor_pairs());
+            }
         }
         self.read_poses();
-        self.score_contacts();
+        self.apply_pair_scores(&pairs);
     }
 
     /// Views in insert order.
@@ -442,32 +455,52 @@ impl StepOwner {
         }
     }
 
-    fn score_contacts(&mut self) {
+    /// Pairs that touch a sensor on the step that just finished.
+    ///
+    /// The walk starts at each sensor. A scene with no sensor does not call
+    /// this. The same pair in a later step of this heartbeat is one score.
+    fn sensor_pairs(&self) -> std::collections::BTreeSet<(usize, usize)> {
+        let mut pairs = std::collections::BTreeSet::new();
+        let Some(world) = self.world.as_ref() else {
+            return pairs;
+        };
+        let count = self.bodies.len();
+        for i in 0..count {
+            if !self.bodies[i].created.sensor {
+                continue;
+            }
+            for j in 0..count {
+                if j == i {
+                    continue;
+                }
+                if world.in_contact(self.bodies[i].id, self.bodies[j].id) {
+                    let pair = if i < j { (i, j) } else { (j, i) };
+                    pairs.insert(pair);
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Each body scores the distinct sensor pairs that named it.
+    fn apply_pair_scores(&mut self, pairs: &std::collections::BTreeSet<(usize, usize)>) {
         for body in &mut self.bodies {
             body.score = 0.0;
         }
         if !self.sensor_detection {
             return;
         }
-        let hits: Vec<(usize, usize)> = {
-            let Some(world) = self.world.as_ref() else {
-                return;
-            };
-            let mut hits = Vec::new();
-            let count = self.bodies.len();
-            for i in 0..count {
-                for j in (i + 1)..count {
-                    let sensor = self.bodies[i].created.sensor || self.bodies[j].created.sensor;
-                    if sensor && world.in_contact(self.bodies[i].id, self.bodies[j].id) {
-                        hits.push((i, j));
-                    }
-                }
+        let mut counts = vec![0u32; self.bodies.len()];
+        for &(i, j) in pairs {
+            if let Some(count) = counts.get_mut(i) {
+                *count = count.saturating_add(1);
             }
-            hits
-        };
-        for (i, j) in hits {
-            self.bodies[i].score = 1.0;
-            self.bodies[j].score = 1.0;
+            if let Some(count) = counts.get_mut(j) {
+                *count = count.saturating_add(1);
+            }
+        }
+        for (body, count) in self.bodies.iter_mut().zip(counts) {
+            body.score = u16::try_from(count).map_or(f32::from(u16::MAX), f32::from);
         }
     }
 }
@@ -518,6 +551,9 @@ mod tests {
         assert!(text.contains("source_scene JoltScene.cs 2798-2819\n"));
         assert!(text.contains("source_select JoltPrim.cs 1856-1894\n"));
         assert!(text.contains("source_layer JoltPrim.cs 2257-2267\n"));
+        assert!(text.contains("source_score JoltScene.cs 3135-3154\n"));
+        assert!(text.contains("source_pairs JoltScene.cs 3295-3309\n"));
+        assert!(text.contains("source_count CollisionFrameTracker.cs 113-120\n"));
         assert_eq!(value(&text, "subscribed_required "), "0");
         let gravity = hex3(value(&text, "gravity "));
         let damping = hex1(value(&text, "linear_damping "));
@@ -575,11 +611,15 @@ mod tests {
         let overlap1 = state(&text, "overlap", 1);
         expect_created("detect", &detect0);
         expect_created("overlap", &overlap0);
-        assert!(detect1.score > 0.0 && overlap1.score > 0.0);
-        assert!(!detect1.subscribed && !overlap1.subscribed);
+        let overlap_b1 = state(&text, "overlap-b", 1);
+        assert_eq!(detect1.score, 2.0);
+        assert_eq!(overlap1.score, 1.0);
+        assert_eq!(overlap_b1.score, 1.0);
+        assert!(!detect1.subscribed && !overlap1.subscribed && !overlap_b1.subscribed);
         assert!(!detect1.wants && !overlap1.wants);
         assert_eq!(detect1.events, 0);
         assert_eq!(overlap1.events, 0);
+        assert_eq!(overlap_b1.events, 0);
         let detect_wake = activate_pending(create_body(flags_of(&detect0)));
         assert!(!detect_wake.pending && !detect_wake.awake);
 
@@ -615,18 +655,21 @@ mod tests {
         assert_eq!(born[3].motion, BodyMotion::Dynamic);
         assert_eq!(born[5].layer, BodyLayer::Phantom);
         assert_eq!(born[6].layer, BodyLayer::Sensor);
-        assert_eq!(born[8].motion, BodyMotion::Kinematic);
+        assert_eq!(born[9].motion, BodyMotion::Kinematic);
         assert_eq!(born[3].events, 0);
         assert!(!born[3].subscribed);
 
         owner.heartbeat();
         let beat1 = owner.views();
-        assert!(beat1[6].score > 0.0 && beat1[7].score > 0.0);
+        assert_eq!(beat1[6].score, 2.0);
+        assert_eq!(beat1[7].score, 1.0);
+        assert_eq!(beat1[8].score, 1.0);
         assert_eq!(beat1[6].events, 0);
         assert_eq!(beat1[7].events, 0);
-        assert!(!beat1[6].subscribed && !beat1[7].subscribed);
-        assert!(!beat1[8].awake);
-        assert_eq!(beat1[8].position[2].to_bits(), 30.5f32.to_bits());
+        assert_eq!(beat1[8].events, 0);
+        assert!(!beat1[6].subscribed && !beat1[7].subscribed && !beat1[8].subscribed);
+        assert!(!beat1[9].awake);
+        assert_eq!(beat1[9].position[2].to_bits(), 30.5f32.to_bits());
 
         for _ in 0..8 {
             owner.heartbeat();
@@ -643,9 +686,9 @@ mod tests {
             beat9[5].position[2]
         );
         assert!(beat9[5].position[2] < beat9[3].position[2]);
-        assert_eq!(beat9[8].position[2].to_bits(), 30.5f32.to_bits());
-        assert_eq!(beat9[8].velocity, [0.0, 0.0, 0.0]);
-        assert!(!beat9[8].awake);
+        assert_eq!(beat9[9].position[2].to_bits(), 30.5f32.to_bits());
+        assert_eq!(beat9[9].velocity, [0.0, 0.0, 0.0]);
+        assert!(!beat9[9].awake);
         assert_eq!(beat9[5].events, 0);
         assert!(!beat9[5].subscribed);
 
@@ -656,6 +699,7 @@ mod tests {
         let missed = quiet.views();
         assert_eq!(missed[6].score, 0.0);
         assert_eq!(missed[7].score, 0.0);
+        assert_eq!(missed[8].score, 0.0);
         assert_eq!(missed[6].events, 0);
 
         let mut blocking = scene(gravity, damping, heartbeat, steps);
@@ -809,6 +853,19 @@ mod tests {
                     kinematic: false,
                 },
                 position: [40.0, 120.0, 40.0],
+                half: [0.25, 0.25, 0.25],
+            })
+            .expect("placed");
+        owner
+            .insert(PlacedBody {
+                flags: FlagBody {
+                    physical: true,
+                    phantom: false,
+                    volume_detect: false,
+                    selected: false,
+                    kinematic: false,
+                },
+                position: [41.0, 120.0, 40.0],
                 half: [0.25, 0.25, 0.25],
             })
             .expect("placed");

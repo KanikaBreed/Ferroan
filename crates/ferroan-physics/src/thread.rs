@@ -1020,6 +1020,54 @@ mod tests {
         assert!(moved[0].position[2] < held[0].position[2]);
     }
 
+    /// One heartbeat that owes several fixed steps matches the same steps
+    /// delivered one at a time. N steps of `dt` is not one step of `N * dt`.
+    #[test]
+    fn several_steps_in_one_heartbeat_match_single_steps() {
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(ini).expect("ini");
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        let burst = Physics::start(&config, 0.0909).expect("burst");
+        burst.create_placed(placed).expect("placed");
+        let owed = burst.heartbeat(f64::from(0.0909f32)).expect("several");
+        assert!(owed.count > 1, "heartbeat owed {}", owed.count);
+        let burst_views = burst.placed_views().expect("burst views");
+        let paced = Physics::start(&config, 0.0909).expect("paced");
+        paced.create_placed(placed).expect("placed");
+        let rate = paced.effective_rate();
+        let step_seconds = f64::from((1.0 / f64::from(rate)) as f32);
+        for _ in 0..owed.count {
+            let one = paced.heartbeat(step_seconds).expect("one");
+            assert_eq!(one.count, 1);
+        }
+        let paced_views = paced.placed_views().expect("paced views");
+        assert_eq!(burst_views.len(), paced_views.len());
+        for (left, right) in burst_views.iter().zip(paced_views.iter()) {
+            for axis in 0..3 {
+                assert_eq!(
+                    left.position[axis].to_bits(),
+                    right.position[axis].to_bits(),
+                    "position {axis}"
+                );
+                assert_eq!(
+                    left.velocity[axis].to_bits(),
+                    right.velocity[axis].to_bits(),
+                    "velocity {axis}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_configured_body_table_refuses_and_releases() {
         let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nMaxBodies = 2\n";

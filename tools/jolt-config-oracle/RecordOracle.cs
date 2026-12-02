@@ -8,7 +8,8 @@
 // free-flight position and velocity after each of the first two heartbeats.
 // It also writes body-flags.txt: create-time layer, the inert wake, a selected
 // body held still, a phantom falling through a static box, and a volume-detect
-// overlap scored without a collision subscription.
+// overlap scored without a collision subscription. A second dynamic box, one
+// metre from the first and still inside the detector, makes that score 2.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -214,6 +215,7 @@ static partial class RecordOracle
                 detect.Phantom = true;
                 detect.SetVolumeDetect(1);
                 PhysicsActor overlap = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(40f, 120f, 40f), Quaternion.Identity, true, 5108);
+                PhysicsActor overlapB = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(41f, 120f, 40f), Quaternion.Identity, true, 5110);
                 PhysicsActor held = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 120f, 30.5f), Quaternion.Identity, true, 5109);
                 held.Selected = true;
                 Watch("stay", stay);
@@ -224,6 +226,7 @@ static partial class RecordOracle
                 Watch("phantom", phantom);
                 Watch("detect", detect);
                 Watch("overlap", overlap);
+                Watch("overlap-b", overlapB);
                 Watch("held", held);
                 run.Actor = stay;
                 run.ActorSize = stay.Size;
@@ -264,6 +267,9 @@ static partial class RecordOracle
         text.Append("source_layer JoltPrim.cs 2257-2267\n");
         text.Append("source_body JoltPrim.cs 241-245\n");
         text.Append("source_wake JoltPrim.cs 664-668\n");
+        text.Append("source_score JoltScene.cs 3135-3154\n");
+        text.Append("source_pairs JoltScene.cs 3295-3309\n");
+        text.Append("source_count CollisionFrameTracker.cs 113-120\n");
         text.Append("rate_hz 11\n");
         text.Append("physics_rate_hz 0\n");
         text.Append("samples ").Append(result.Samples.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
@@ -314,13 +320,17 @@ static partial class RecordOracle
         FlagSnap detect0 = Need(snaps, "detect", 0);
         FlagSnap detect1 = Need(snaps, "detect", 1);
         FlagSnap overlap1 = Need(snaps, "overlap", 1);
+        FlagSnap overlapB1 = Need(snaps, "overlap-b", 1);
         if (detect0.Layer != "Sensor" || !detect0.Volume || detect0.Wants)
             throw new InvalidOperationException("volume detect was not a sensor");
-        if (detect1.Score <= 0f || overlap1.Score <= 0f || detect1.Subscribed || overlap1.Subscribed || detect1.Events != 0 || overlap1.Events != 0)
+        if (detect1.Score != 2f || overlap1.Score != 1f || overlapB1.Score != 1f
+            || detect1.Subscribed || overlap1.Subscribed || overlapB1.Subscribed
+            || detect1.Events != 0 || overlap1.Events != 0 || overlapB1.Events != 0)
             throw new InvalidOperationException(
-                "sensor score " + F(detect1.Score) + " " + F(overlap1.Score)
+                "sensor score " + F(detect1.Score) + " " + F(overlap1.Score) + " " + F(overlapB1.Score)
                 + " events " + detect1.Events.ToString(CultureInfo.InvariantCulture)
-                + " " + overlap1.Events.ToString(CultureInfo.InvariantCulture));
+                + " " + overlap1.Events.ToString(CultureInfo.InvariantCulture)
+                + " " + overlapB1.Events.ToString(CultureInfo.InvariantCulture));
 
         FlagSnap held0 = Need(snaps, "held", 0);
         FlagSnap held1 = Need(snaps, "held", 1);
