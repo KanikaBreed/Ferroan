@@ -41,7 +41,7 @@
 //! MySQL does the same (`MySQLEstateData.cs` 100). PostgreSQL stores `RegionID`
 //! as uuid (`PGSQLEstateData.cs` 103). Managers are `estate_managers.uuid`.
 //! `Constants.MaxEstateManagers` is 20. This read stops there. It does not
-//! create an estate.
+//! create an estate. The full settings write is [`crate::estate_store`].
 
 use ferroan_db::{Backend, Pool};
 use uuid::Uuid;
@@ -66,24 +66,45 @@ pub struct EstateAccess {
     pub allow_environment_override: bool,
 }
 
+/// A refused estate request, a missing settings row, or a store read that
+/// cannot be used. `Database` keeps the driver message.
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct EstateError(String);
+pub enum EstateError {
+    /// Estate id 0, an id past `i32::MAX`, a backend this call does not open,
+    /// or a link that wrote no row.
+    #[error("the estate store refused the request")]
+    Refused,
+    /// SQLite and PostgreSQL update a settings row and do not insert one.
+    /// The lists for that id were still replaced.
+    #[error("no row")]
+    Missing,
+    #[error("estate store database error: {0}")]
+    Database(#[source] sqlx::Error),
+    #[error("estate store cell {table}.{column} is not usable")]
+    BadCell {
+        table: &'static str,
+        column: &'static str,
+    },
+    #[error("estate store exceeded {0}")]
+    Limit(&'static str),
+}
 
 /// `None` when the file is absent or this region has no `estate_map` row.
-/// A missing `EstateStore`, a non-SQLite string, or a version mismatch is an error.
+/// A string that is not a SQLite file is [`EstateError::Refused`].
+/// A pool that will not open, including a missing `EstateStore` or a version
+/// mismatch, is [`EstateError::Database`] and keeps the driver message.
 pub async fn open_estate(
     connection: &str,
     region: Uuid,
 ) -> Result<Option<EstateAccess>, EstateError> {
-    let path =
-        ferroan_db::sqlite_filename(connection).map_err(|error| EstateError(error.to_string()))?;
+    let path = ferroan_db::sqlite_filename(connection).map_err(|_| EstateError::Refused)?;
     if !path.exists() {
         return Ok(None);
     }
+    // `InvalidArgument` prints its string as itself, so the driver text stays.
     let pool = Pool::open(Backend::Sqlite, connection, &["EstateStore"])
         .await
-        .map_err(|error| EstateError(error.to_string()))?;
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
     let result = read_estate(&pool, region).await;
     pool.close().await;
     result
@@ -106,7 +127,7 @@ pub async fn open_estate_on(
     };
     let pool = Pool::open(backend, connection, &["EstateStore"])
         .await
-        .map_err(|error| EstateError(error.to_string()))?;
+        .map_err(|error| EstateError::Database(sqlx::Error::InvalidArgument(error.to_string())))?;
     let result = read_remote_estate(&pool, kind, region).await;
     pool.close().await;
     result
@@ -117,12 +138,10 @@ async fn read_remote_estate(
     kind: ObjectStoreKind,
     region: Uuid,
 ) -> Result<Option<EstateAccess>, EstateError> {
-    let failed = |error: sqlx::Error| EstateError(error.to_string());
+    let failed = EstateError::Database;
     let limit = i64::try_from(MAX_ESTATE_MANAGERS).unwrap_or(i64::MAX);
     if kind == ObjectStoreKind::Mysql {
-        let mysql = pool
-            .mysql()
-            .ok_or_else(|| EstateError("connection is not MySQL".to_owned()))?;
+        let mysql = pool.mysql().ok_or(EstateError::Refused)?;
         let Some(row) = sqlx::query(MYSQL_ESTATE_SQL)
             .bind(region.as_hyphenated().to_string())
             .fetch_optional(mysql)
@@ -142,9 +161,7 @@ async fn read_remote_estate(
             .map_err(failed)?;
         return access_from(&row, &managers);
     }
-    let postgres = pool
-        .postgres()
-        .ok_or_else(|| EstateError("connection is not PostgreSQL".to_owned()))?;
+    let postgres = pool.postgres().ok_or(EstateError::Refused)?;
     let Some(row) = sqlx::query(POSTGRES_ESTATE_SQL)
         .bind(region)
         .fetch_optional(postgres)
@@ -156,8 +173,7 @@ async fn read_remote_estate(
     let Some(estate_id) = estate_id(&row)? else {
         return Ok(None);
     };
-    let estate_id =
-        i32::try_from(estate_id).map_err(|_| EstateError("EstateID does not fit".to_owned()))?;
+    let estate_id = i32::try_from(estate_id).map_err(|_| EstateError::Refused)?;
     let managers = sqlx::query(POSTGRES_MANAGERS_SQL)
         .bind(estate_id)
         .bind(limit)
@@ -168,10 +184,17 @@ async fn read_remote_estate(
 }
 
 fn estate_id(row: &impl CellRow) -> Result<Option<i64>, EstateError> {
-    Ok(match row.read_cell("EstateID").map_err(EstateError)? {
-        Cell::Int(value) if value > 0 => Some(value),
-        _ => None,
-    })
+    Ok(
+        match row
+            .read_cell("EstateID")
+            .map_err(|_| EstateError::BadCell {
+                table: "estate_settings",
+                column: "EstateID",
+            })? {
+            Cell::Int(value) if value > 0 => Some(value),
+            _ => None,
+        },
+    )
 }
 
 fn access_from<R: CellRow, M: CellRow>(
@@ -206,26 +229,43 @@ const POSTGRES_MANAGERS_SQL: &str =
     "SELECT uuid FROM estate_managers WHERE \"EstateID\" = $1 ORDER BY uuid LIMIT $2";
 
 fn estate_owner(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
-    match row.read_cell("EstateOwner").map_err(EstateError)? {
+    match row
+        .read_cell("EstateOwner")
+        .map_err(|_| EstateError::BadCell {
+            table: "estate_settings",
+            column: "EstateOwner",
+        })? {
         Cell::Text(text) => Ok(parse_agent(&text)),
         Cell::Null => Ok(None),
-        _ => Err(EstateError("EstateOwner could not be read".to_owned())),
+        _ => Err(EstateError::BadCell {
+            table: "estate_settings",
+            column: "EstateOwner",
+        }),
     }
 }
 
 fn estate_flag(row: &impl CellRow, name: &'static str) -> Result<bool, EstateError> {
-    match row.read_cell(name).map_err(EstateError)? {
+    match row.read_cell(name).map_err(|_| EstateError::BadCell {
+        table: "estate_settings",
+        column: name,
+    })? {
         Cell::Bool(value) => Ok(value),
         Cell::Int(value) => Ok(value != 0),
         Cell::Text(text) if text == "1" || text.eq_ignore_ascii_case("true") => Ok(true),
         Cell::Text(text) if text == "0" || text.eq_ignore_ascii_case("false") => Ok(false),
         Cell::Null => Ok(false),
-        _ => Err(EstateError(format!("{name} could not be read"))),
+        _ => Err(EstateError::BadCell {
+            table: "estate_settings",
+            column: name,
+        }),
     }
 }
 
 fn manager_id(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
-    match row.read_cell("uuid").map_err(EstateError)? {
+    match row.read_cell("uuid").map_err(|_| EstateError::BadCell {
+        table: "estate_managers",
+        column: "uuid",
+    })? {
         Cell::Text(text) => Ok(parse_agent(&text)),
         Cell::Null => Ok(None),
         _ => Ok(None),
@@ -234,14 +274,14 @@ fn manager_id(row: &impl CellRow) -> Result<Option<Uuid>, EstateError> {
 
 async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, EstateError> {
     let Some(sqlite) = pool.sqlite() else {
-        return Err(EstateError("connection is not SQLite".to_owned()));
+        return Err(EstateError::Refused);
     };
     let estate: Option<(i64,)> =
         sqlx::query_as("SELECT EstateID FROM estate_map WHERE lower(RegionID) = ?1 LIMIT 1")
             .bind(region.as_hyphenated().to_string())
             .fetch_optional(sqlite)
             .await
-            .map_err(|error| EstateError(error.to_string()))?;
+            .map_err(EstateError::Database)?;
     let Some((estate,)) = estate else {
         return Ok(None);
     };
@@ -251,7 +291,7 @@ async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, 
     .bind(estate)
     .fetch_optional(sqlite)
     .await
-    .map_err(|error| EstateError(error.to_string()))?;
+    .map_err(EstateError::Database)?;
     let (owner, tax_free, allow_environment_override) = match settings {
         Some((text, tax, environment)) => (parse_agent(&text), tax != 0, environment != 0),
         None => (None, false, false),
@@ -263,7 +303,7 @@ async fn read_estate(pool: &Pool, region: Uuid) -> Result<Option<EstateAccess>, 
     .bind(i64::try_from(MAX_ESTATE_MANAGERS).unwrap_or(i64::MAX))
     .fetch_all(sqlite)
     .await
-    .map_err(|error| EstateError(error.to_string()))?;
+    .map_err(EstateError::Database)?;
     let mut managers = Vec::new();
     for (text,) in rows {
         let Some(id) = parse_agent(&text) else {
@@ -319,6 +359,18 @@ mod tests {
         let connection = format!("Data Source={};Version=3", path.display());
         let access = open_estate(&connection, Uuid::from_u128(1)).await.unwrap();
         assert!(access.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_pool_that_will_not_open_keeps_the_driver_message() {
+        let connection = format!("Data Source={};Version=3", std::env::temp_dir().display());
+        let error = open_estate(&connection, Uuid::from_u128(1))
+            .await
+            .unwrap_err();
+        let text = error.to_string();
+        assert!(matches!(error, EstateError::Database(_)));
+        assert!(text.starts_with("estate store database error: "));
+        assert!(text.len() > "estate store database error: ".len());
     }
 
     #[tokio::test]

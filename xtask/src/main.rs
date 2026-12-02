@@ -61,6 +61,13 @@
 //! containers, then removes the containers. None of them starts a server or
 //! the live harness.
 //!
+//! `estate cross` has Pin8 store one estate on SQLite and on throwaway MySQL
+//! and PostgreSQL containers, Ferroan read it, Ferroan write a decoy, Pin8
+//! read that decoy, Ferroan write the settings and lists and link the region,
+//! and Pin8 read that store. The MySQL and PostgreSQL phases are the evidence
+//! for those two backends. The command removes the containers. It does not
+//! start a server or the live harness.
+//!
 //! `raw32 verify` rebuilds the RAW32 oracle at the pin and diffs
 //! `fixtures/oar-raw32`. It starts the in-process scene that oracle uses and
 //! does not start the live harness.
@@ -115,6 +122,7 @@ mod console_forms;
 mod diag_fetch;
 mod docker;
 mod dotnet_ci;
+mod estate;
 mod ferrobot;
 mod ferrobot_build;
 mod fixture_oracle;
@@ -228,6 +236,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore bulk <db> <region-uuid> <count>
        cargo xtask oar generate
        cargo xtask oar verify
+       cargo xtask estate cross
        cargo xtask pin3 generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
@@ -407,6 +416,7 @@ fn main() -> ExitCode {
         ["regionstore", "bulk", db, region, count] => regionstore::bulk(db, region, count),
         ["oar", "generate"] => oar::generate(),
         ["oar", "verify"] => oar::verify(),
+        ["estate", "cross"] => estate::cross(),
         ["docker", "build"] => docker::build(),
         ["docker", "smoke"] => docker::smoke(),
         ["console-client"] => console_client::run(),
