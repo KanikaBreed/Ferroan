@@ -42,8 +42,9 @@
 //! `ActiveScripts` is the harness count, stored as a float with no rounding.
 //! The three blocks are the id and the float, little-endian, in viewer-slot
 //! order. [`script_sim_stats_packet`] places those three floats in the
-//! `SimStats` datagram `LLClientView.SendSimStats` writes, with
-//! `SimPhysicsStepMs` at 20 and every other viewer stat at 0.
+//! `SimStats` datagram `LLClientView.SendSimStats` writes. The region block
+//! and time dilation, sim FPS and physics FPS come from the region's report.
+//! `SimPhysicsStepMs` stays 20. A counter the reporter does not assign stays 0.
 //!
 //! `llGetRegionFPS` returns the sim FPS last copied from the region report.
 //! `llGetRegionTimeDilation` returns the physics dilation last copied from
@@ -67,8 +68,20 @@ pub const VIEWER_SLOT_SCRIPT_EPS: u32 = 28;
 /// `StatsIndex.ScriptMS`.
 pub const VIEWER_SLOT_SCRIPT_MS: u32 = 37;
 
+/// `StatsIndex.TimeDilation`.
+pub const VIEWER_SLOT_TIME_DILATION: usize = 0;
+
+/// `StatsIndex.SimFPS`.
+pub const VIEWER_SLOT_SIM_FPS: usize = 1;
+
+/// `StatsIndex.PhysicsFPS`.
+pub const VIEWER_SLOT_PHYSICS_FPS: usize = 2;
+
 /// `StatsIndex.SimPhysicsStepMs`. The reporter writes 20.
 pub const VIEWER_SLOT_PHYSICS_STEP_MS: usize = 22;
+
+/// `RegionInfo.ObjectCapacity` on `new RegionInfo()`. `RegionInfo.cs` line 83.
+pub const REGION_OBJECT_CAPACITY: u32 = 15_000;
 
 /// `SimPhysicsStepMs` in the viewer packet. `SimStatsReporter` assigns 20.
 pub const PHYSICS_STEP_MS: f32 = 20.0;
@@ -176,13 +189,41 @@ pub fn script_stat_blocks(wire: &ScriptWire) -> [u8; 24] {
     out
 }
 
-/// The `SimStats` datagram `SendSimStats` queues before the circuit stamps a sequence.
+/// Region words and the viewer stats the reporter fills beside the script fields.
 ///
-/// The header sequence is 0. Region words are 0. Forty-one stats follow in
-/// `StatsIndex` order. `SimPhysicsStepMs` is [`PHYSICS_STEP_MS`]. The three
-/// script floats come from `wire`. The extended region block is present and empty.
-pub fn script_sim_stats_packet(wire: &ScriptWire) -> Vec<u8> {
+/// `LLClientView.SendSimStats` copies `ObjectCapacity` and the stats array.
+/// Time dilation, sim FPS and physics FPS are `SimStatsReporter` lines 368–370.
+/// Script fields are written over that array. Every other viewer stat stays 0,
+/// which is the fresh array for a counter this report does not measure.
+/// `UnAckedBytes` is already the on-wire value: the sender divides by 1024,
+/// and a zero stays zero.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RegionReport {
+    /// `RegionInfo.RegionLocX`. The short constructor leaves this 0.
+    pub region_x: u32,
+    /// `RegionInfo.RegionLocY`. The short constructor leaves this 0.
+    pub region_y: u32,
+    /// Estate flags. The oracle's short scene has no estate module, so this is 0.
+    pub region_flags: u32,
+    /// `RegionInfo.ObjectCapacity`.
+    pub object_capacity: u32,
+    /// `StatsIndex.TimeDilation`, already rounded.
+    pub time_dilation: f32,
+    /// `StatsIndex.SimFPS`, already rounded. This is also `LastReportedSimFPS`.
+    pub sim_fps: f32,
+    /// `StatsIndex.PhysicsFPS`, already rounded.
+    pub physics_fps: f32,
+}
+
+/// The `SimStats` body `SendSimStats` writes, before the circuit stamps a sequence.
+pub fn sim_stats_message(
+    region: &RegionReport,
+    wire: &ScriptWire,
+) -> ferroan_protocol::msgs::SimStats {
     let mut values = [0.0_f32; VIEWER_STAT_IDS.len()];
+    values[VIEWER_SLOT_TIME_DILATION] = region.time_dilation;
+    values[VIEWER_SLOT_SIM_FPS] = region.sim_fps;
+    values[VIEWER_SLOT_PHYSICS_FPS] = region.physics_fps;
     values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
     values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
     values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
@@ -197,18 +238,27 @@ pub fn script_sim_stats_packet(wire: &ScriptWire) -> Vec<u8> {
             },
         )
         .collect();
-    let message = ferroan_protocol::msgs::SimStats {
+    ferroan_protocol::msgs::SimStats {
         region: ferroan_protocol::msgs::sim_stats::Region {
-            region_x: 0,
-            region_y: 0,
-            region_flags: 0,
-            object_capacity: 0,
+            region_x: region.region_x,
+            region_y: region.region_y,
+            region_flags: region.region_flags,
+            object_capacity: region.object_capacity,
         },
         stat,
         pid_stat: ferroan_protocol::msgs::sim_stats::PidStat { pid: 0 },
         region_info: Vec::new(),
         omitted_trailing_blocks: 0,
-    };
+    }
+}
+
+/// The `SimStats` datagram `SendSimStats` queues before the circuit stamps a sequence.
+///
+/// The header sequence is 0. Forty-one stats follow in `StatsIndex` order.
+/// [`PHYSICS_STEP_MS`] is slot 22. The three script floats come from `wire`.
+/// The extended region block is present and empty.
+pub fn script_sim_stats_packet(region: &RegionReport, wire: &ScriptWire) -> Vec<u8> {
+    let message = sim_stats_message(region, wire);
     let mut out = Vec::new();
     ferroan_protocol::build_packet(&message, 0, false, false, &[], &mut out);
     out

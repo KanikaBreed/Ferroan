@@ -17,7 +17,9 @@
 //! removes the presence, so a later login starts fresh.
 //!
 //! Each tick posts one physics heartbeat and reads the pose only after that
-//! reply. The pose is not written onto avatars. The stand-in still steps them.
+//! reply. That heartbeat also records a dilation sample and copies the
+//! reported sim FPS and the unrounded dilation onto the script thread. The
+//! pose is not written onto avatars. The stand-in still steps them.
 //! A cached position read must not call `Physics::sample`: that call waits
 //! for the step, as `TryGetBodyState` does.
 //!
@@ -53,7 +55,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, refuse};
-use ferroan_physics::{Physics, Pose};
+use ferroan_physics::{
+    DilationWindow, Physics, Pose, StatsInputs, accumulate_frame, report_stats,
+    statistics_fps_factor,
+};
+use ferroan_scripting::{RegionClock, ScriptThread};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -602,6 +608,16 @@ enum Request {
         query: crate::parcels::PropertiesRequest,
         reply: oneshot::Sender<()>,
     },
+    /// Read the pair the last heartbeat stored. This does not write it.
+    ScriptClock {
+        reply: oneshot::Sender<RegionClock>,
+    },
+    /// Hold the frame so the next heartbeat's gap is this long. Tests only.
+    #[cfg(test)]
+    Stall {
+        duration: Duration,
+        reply: oneshot::Sender<()>,
+    },
     Wake,
     Stop,
     /// Tests hold the rez follow-up so a drain can see the first block alone.
@@ -744,6 +760,34 @@ struct Scene {
     /// While set, only an explicit schedule sends the follow-up.
     #[cfg(test)]
     rez_follow_hold: bool,
+    /// Dilation window, stats accumulators and the script thread they update.
+    script_clock: FrameScriptClock,
+}
+
+/// Measurements the frame already has, copied onto the script thread.
+///
+/// `Normalized55FPS` is unread here, as on `new Scene(RegionInfo)`, so the
+/// FPS factor is 1. A successful heartbeat contributes physics 1.
+struct FrameScriptClock {
+    thread: Option<ScriptThread>,
+    window: DilationWindow,
+    frames: u32,
+    dilation_sum: f32,
+    physics_sum: f32,
+    last: Option<Instant>,
+}
+
+impl FrameScriptClock {
+    fn idle() -> Self {
+        Self {
+            thread: None,
+            window: DilationWindow::default(),
+            frames: 0,
+            dilation_sum: 0.0,
+            physics_sum: 0.0,
+            last: None,
+        }
+    }
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -865,6 +909,7 @@ impl TerrainFrame {
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
+            script_clock: FrameScriptClock::idle(),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -947,6 +992,21 @@ impl TerrainFrame {
     pub fn set_parcel_sender(&self, send: ParcelSender) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::ParcelOut { send, reply })?;
+        Ok(answer)
+    }
+
+    /// The sim FPS and dilation the last heartbeat stored on the script thread.
+    pub fn script_clock(&self) -> Result<Pending<RegionClock>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptClock { reply })?;
+        Ok(answer)
+    }
+
+    /// Block the frame thread. The next heartbeat measures the gap this leaves.
+    #[cfg(test)]
+    pub fn stall(&self, duration: Duration) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Stall { duration, reply })?;
         Ok(answer)
     }
 
@@ -1852,6 +1912,25 @@ fn answer(
             scene.water_height = height;
             let _ = reply.send(());
         }
+        Request::ScriptClock { reply } => {
+            let clock = match scene.script_clock.thread.as_mut() {
+                Some(thread) => RegionClock {
+                    sim_fps: thread.region_fps().unwrap_or(0.0),
+                    time_dilation: thread.region_time_dilation().unwrap_or(0.0),
+                },
+                None => RegionClock {
+                    sim_fps: 0.0,
+                    time_dilation: 0.0,
+                },
+            };
+            let _ = reply.send(clock);
+        }
+        #[cfg(test)]
+        Request::Stall { duration, reply } => {
+            let bounded = duration.min(Duration::from_secs(2));
+            std::thread::sleep(bounded);
+            let _ = reply.send(());
+        }
         Request::ParcelProperties {
             agent,
             query,
@@ -2461,6 +2540,10 @@ fn run(
     let Ok(physics) = Physics::start(&config, FRAME_TIME) else {
         return;
     };
+    match ScriptThread::start() {
+        Ok(thread) => scene.script_clock.thread = Some(thread),
+        Err(error) => log::error!("ferroan-scene: script thread: {error}"),
+    }
     if ready.send(()).is_err() {
         return;
     }
@@ -2480,7 +2563,10 @@ fn run(
             // P3.76 is what removes the stand-in. A refused heartbeat is logged.
             // The time is not dropped without a trace.
             match physics.frame_tick(f64::from(FRAME_TIME)) {
-                Ok(pose) => physics_pose = pose,
+                Ok(pose) => {
+                    physics_pose = pose;
+                    note_script_clock(&mut scene);
+                }
                 Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
             }
             frames = tick(&mut scene, map.as_ref(), frames);
@@ -2506,6 +2592,56 @@ fn run(
         }
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
+    }
+}
+
+/// One heartbeat. `JoltScene.NoteDilationSample` then `AddFrameStats`, and the
+/// pair `llGetRegionFPS` / `llGetRegionTimeDilation` read is stored on the
+/// script thread. A zero gap is not a sample: the reporter divides by the
+/// elapsed window.
+fn note_script_clock(scene: &mut Scene) {
+    let now = Instant::now();
+    let gap = match scene.script_clock.last {
+        Some(then) => now.saturating_duration_since(then),
+        None => frame_wait(),
+    };
+    scene.script_clock.last = Some(now);
+    if gap.is_zero() {
+        return;
+    }
+    let gap_ticks = i64::try_from(gap.as_nanos()).unwrap_or(i64::MAX);
+    scene
+        .script_clock
+        .window
+        .note_sample(FRAME_TIME, gap_ticks, 1_000_000_000);
+    accumulate_frame(
+        &mut scene.script_clock.frames,
+        &mut scene.script_clock.dilation_sum,
+        &mut scene.script_clock.physics_sum,
+        scene.script_clock.window.time_dilation(),
+        1.0,
+    );
+    let update_elapsed = gap.as_secs_f32();
+    if !(update_elapsed.is_finite() && update_elapsed > 0.0) {
+        return;
+    }
+    let report = report_stats(StatsInputs {
+        frames: scene.script_clock.frames,
+        dilation_sum: scene.script_clock.dilation_sum,
+        physics_sum: scene.script_clock.physics_sum,
+        frame_elapsed_seconds: update_elapsed,
+        update_elapsed_seconds: update_elapsed,
+        factor: statistics_fps_factor(false, FRAME_TIME),
+    });
+    let clock = crate::script_clock::region_clock(&scene.script_clock.window, &report);
+    scene.script_clock.frames = 0;
+    scene.script_clock.dilation_sum = 0.0;
+    scene.script_clock.physics_sum = 0.0;
+    let Some(thread) = scene.script_clock.thread.as_mut() else {
+        return;
+    };
+    if let Err(error) = crate::script_clock::observe_region_clock(thread, clock) {
+        log::error!("ferroan-scene: script clock: {error}");
     }
 }
 
@@ -4719,6 +4855,7 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            script_clock: FrameScriptClock::idle(),
         }
     }
 

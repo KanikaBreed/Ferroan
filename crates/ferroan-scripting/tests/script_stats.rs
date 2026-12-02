@@ -4,12 +4,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use ferroan_protocol::msgs::SimStats;
 use ferroan_protocol::parse_packet;
 use ferroan_scripting::{
-    FrameTicks, ScriptInputs, ScriptThread, VIEWER_STAT_IDS, script_stat_blocks, script_stats,
+    FrameTicks, ScriptInputs, ScriptThread, VIEWER_STAT_IDS, script_sim_stats_packet,
+    script_stat_blocks, script_stats,
 };
 use sha2::{Digest, Sha256};
 
@@ -52,18 +52,32 @@ fn inputs(case: &serde_json::Value) -> ScriptInputs {
     }
 }
 
-fn row_packet(name: &str) -> String {
-    let literals: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(fixture("literals.json")).unwrap()).unwrap();
-    literals["cases"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["name"] == name)
-        .unwrap()["packet"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+/// The oracle's `new Scene(new RegionInfo())`: factor 1, one
+/// `AddFrameStats(1, 1, 0, 0, 0, 0, 0, scriptMs)` per case frame, and a forced
+/// one-second frame window. The update window is `1 / update_factor`.
+fn short_scene(case: &serde_json::Value) -> ferroan_scripting::RegionReport {
+    use ferroan_physics::{StatsInputs, report_stats, statistics_fps_factor};
+    use ferroan_scripting::{REGION_OBJECT_CAPACITY, RegionReport};
+
+    let frames = u32::try_from(case["frames"].as_array().unwrap().len()).unwrap();
+    let update = bits(case["update_bits"].as_str().unwrap());
+    let stats = report_stats(StatsInputs {
+        frames,
+        dilation_sum: frames as f32,
+        physics_sum: frames as f32,
+        frame_elapsed_seconds: 1.0,
+        update_elapsed_seconds: 1.0 / update,
+        factor: statistics_fps_factor(false, 0.0),
+    });
+    RegionReport {
+        region_x: 0,
+        region_y: 0,
+        region_flags: 0,
+        object_capacity: REGION_OBJECT_CAPACITY,
+        time_dilation: stats.time_dilation,
+        sim_fps: stats.sim_fps,
+        physics_fps: stats.physics_fps,
+    }
 }
 
 fn canonical(cases: &[serde_json::Value]) -> String {
@@ -72,7 +86,7 @@ fn canonical(cases: &[serde_json::Value]) -> String {
     for case in cases {
         let wire = script_stats(&inputs(case));
         let block = script_stat_blocks(&wire);
-        let packet = row_packet(case["name"].as_str().unwrap());
+        let packet = script_sim_stats_packet(&short_scene(case), &wire);
         out.push_str(&format!(
             "{} active={:08x} ms={:08x} eps={:08x} block={} packet={}\n",
             case["name"].as_str().unwrap(),
@@ -80,7 +94,7 @@ fn canonical(cases: &[serde_json::Value]) -> String {
             wire.script_ms.to_bits(),
             wire.script_eps.to_bits(),
             hex(&block),
-            packet,
+            hex(&packet),
         ));
     }
     out
@@ -123,11 +137,31 @@ fn script_stats_match_dotnet_digest_and_literals() {
             row["block"].as_str().unwrap(),
             hex(&script_stat_blocks(&wire))
         );
-        let packet = decode_packet(row["packet"].as_str().unwrap());
+        let region = short_scene(case);
+        let emitted = script_sim_stats_packet(&region, &wire);
+        assert_eq!(
+            hex(&emitted),
+            row["packet"].as_str().unwrap(),
+            "{} packet",
+            case["name"].as_str().unwrap()
+        );
+        let packet = decode_packet(&hex(&emitted));
         assert_eq!(packet.flags & 0x80, 0, "SendSimStats does not zerocode");
         assert_eq!(packet.sequence, 0);
         let message = packet.decode::<SimStats>().unwrap();
+        assert_eq!(message.region.object_capacity, region.object_capacity);
+        assert_eq!(message.region.region_x, 0);
+        assert_eq!(message.region.region_flags, 0);
         assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
+        assert_eq!(
+            stat_value(&message, 0).to_bits(),
+            region.time_dilation.to_bits()
+        );
+        assert_eq!(stat_value(&message, 1).to_bits(), region.sim_fps.to_bits());
+        assert_eq!(
+            stat_value(&message, 2).to_bits(),
+            region.physics_fps.to_bits()
+        );
         assert_eq!(
             stat_value(&message, 15).to_bits(),
             wire.active_scripts.to_bits()
@@ -162,50 +196,20 @@ fn stat_value(message: &SimStats, id: u32) -> f32 {
 fn script_time_moves_between_a_running_script_and_none() {
     let mut thread = ScriptThread::start().unwrap();
     let caller = std::thread::current().id();
-    let idle = received(&thread.sim_stats_datagram(1.0, 1.0).unwrap());
-    assert_eq!(idle.active, 0.0);
-    assert_eq!(idle.script_ms, 0.0);
-    assert_eq!(idle.script_eps, 0.0);
+    let life = thread.run_lifecycle().unwrap();
+    assert_eq!(life.worker, thread.worker_id());
+    assert_ne!(life.worker, caller);
     assert_eq!(thread.last_thread(), thread.worker_id());
-    assert_ne!(thread.last_thread(), caller);
-
-    thread.set_running(1).unwrap();
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_millis(2) {
-        std::hint::spin_loop();
-    }
-    let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap();
-    thread.add_execution(ticks, 1_000_000_000, 1).unwrap();
-    let busy = received(&thread.sim_stats_datagram(1.0, 1.0).unwrap());
-    assert_eq!(busy.active, 1.0);
-    assert_ne!(busy.script_ms, 0.0);
-    assert_ne!(busy.script_eps, 0.0);
-    assert_eq!(thread.last_thread(), thread.worker_id());
-
-    thread.set_running(0).unwrap();
-    let done = received(&thread.sim_stats_datagram(1.0, 1.0).unwrap());
-    assert_eq!(done.active, 0.0);
-    assert_eq!(done.script_ms, 0.0);
-    assert_eq!(done.script_eps, 0.0);
+    assert_eq!(life.idle.active_scripts, 0.0);
+    assert_eq!(life.idle.script_ms, 0.0);
+    assert_eq!(life.idle.script_eps, 0.0);
+    assert_eq!(life.running.active_scripts, 1.0);
+    assert_ne!(life.running.script_ms, 0.0);
+    assert_ne!(life.running.script_eps, 0.0);
+    assert_eq!(life.idle_again.active_scripts, 0.0);
+    assert_eq!(life.idle_again.script_ms, 0.0);
+    assert_eq!(life.idle_again.script_eps, 0.0);
     thread.stop().unwrap();
-}
-
-struct Received {
-    active: f32,
-    script_ms: f32,
-    script_eps: f32,
-}
-
-fn received(bytes: &[u8]) -> Received {
-    let packet = parse_packet(bytes).unwrap();
-    assert_eq!(packet.sequence, 0);
-    assert_eq!(packet.flags & 0xc0, 0);
-    let message = packet.decode::<SimStats>().unwrap();
-    Received {
-        active: stat_value(&message, 15),
-        script_ms: stat_value(&message, 10),
-        script_eps: stat_value(&message, 31),
-    }
 }
 
 #[test]

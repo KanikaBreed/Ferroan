@@ -35,7 +35,8 @@
 //!
 //! `llGetRegionFPS` reads `LastReportedSimFPS`. `llGetRegionTimeDilation`
 //! reads `PhysicsScene.TimeDilation`. Those are the stats transform and the
-//! dilation window. This module does not compute a second pair.
+//! dilation window. The region frame calls [`observe_region_clock`] after
+//! each heartbeat. This module does not compute a second pair.
 
 use ferroan_physics::{DilationWindow, StatsReport};
 use ferroan_scripting::{RegionClock, ScriptThread, ThreadError};
@@ -58,15 +59,17 @@ pub fn observe_region_clock(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use ferroan_physics::{
         DilationWindow, StatsInputs, accumulate_frame, report_stats, statistics_fps_factor,
     };
-    use ferroan_scripting::ScriptThread;
 
-    use super::{observe_region_clock, region_clock};
+    use super::region_clock;
+    use crate::frame::TerrainFrame;
 
     #[test]
-    fn a_changed_frame_reaches_the_script() {
+    fn region_clock_reads_the_report_and_the_unrounded_window() {
         let mut window = DilationWindow::default();
         let mut frames = 0_u32;
         let mut dilation_sum = 0.0;
@@ -79,17 +82,12 @@ mod tests {
             1.0,
         );
         let first = report_stats(inputs(frames, dilation_sum, physics_sum));
-        let mut thread = ScriptThread::start().expect("script thread");
-        observe_region_clock(&mut thread, region_clock(&window, &first)).expect("observe");
+        let copied = region_clock(&window, &first);
+        assert_eq!(copied.sim_fps.to_bits(), first.sim_fps.to_bits());
         assert_eq!(
-            thread.region_fps().expect("fps").to_bits(),
-            first.sim_fps.to_bits()
-        );
-        assert_eq!(
-            thread.region_time_dilation().expect("dilation").to_bits(),
+            copied.time_dilation.to_bits(),
             window.time_dilation().to_bits()
         );
-        assert_eq!(thread.last_thread(), thread.worker_id());
 
         window.note_sample(0.0908, 2_000_000, 10_000_000);
         accumulate_frame(
@@ -102,16 +100,67 @@ mod tests {
         let second = report_stats(inputs(frames, dilation_sum, physics_sum));
         assert_ne!(second.sim_fps.to_bits(), first.sim_fps.to_bits());
         assert_ne!(window.time_dilation().to_bits(), 1.0_f32.to_bits());
-        observe_region_clock(&mut thread, region_clock(&window, &second)).expect("observe again");
+        let again = region_clock(&window, &second);
+        assert_eq!(again.sim_fps.to_bits(), second.sim_fps.to_bits());
         assert_eq!(
-            thread.region_fps().expect("fps").to_bits(),
-            second.sim_fps.to_bits()
-        );
-        assert_eq!(
-            thread.region_time_dilation().expect("dilation").to_bits(),
+            again.time_dilation.to_bits(),
             window.time_dilation().to_bits()
         );
-        thread.stop().expect("stop");
+    }
+
+    /// The frame heartbeat is what stores the pair. This test does not call
+    /// `set_region_clock`.
+    #[test]
+    fn a_frame_heartbeat_moves_the_script_clock() {
+        let frame = TerrainFrame::start_without_map().expect("frame");
+        let before = wait_for(&frame, Duration::from_secs(2), |clock| clock.sim_fps != 0.0);
+        assert!(before.sim_fps.is_finite());
+        frame
+            .stall(Duration::from_millis(300))
+            .expect("stall")
+            .blocking_wait()
+            .expect("stalled");
+        let after = wait_for(&frame, Duration::from_secs(2), |clock| {
+            clock.time_dilation < 1.0
+                && (clock.time_dilation.to_bits() != before.time_dilation.to_bits()
+                    || clock.sim_fps.to_bits() != before.sim_fps.to_bits())
+        });
+        assert!(
+            after.time_dilation < 1.0,
+            "dilation stayed {}",
+            after.time_dilation
+        );
+        assert!(
+            after.time_dilation.to_bits() != before.time_dilation.to_bits()
+                || after.sim_fps.to_bits() != before.sim_fps.to_bits()
+        );
+    }
+
+    fn wait_for(
+        frame: &TerrainFrame,
+        budget: Duration,
+        ready: impl Fn(ferroan_scripting::RegionClock) -> bool,
+    ) -> ferroan_scripting::RegionClock {
+        let deadline = Instant::now() + budget;
+        let mut last = ferroan_scripting::RegionClock {
+            sim_fps: 0.0,
+            time_dilation: 0.0,
+        };
+        while Instant::now() < deadline {
+            last = frame
+                .script_clock()
+                .expect("request")
+                .blocking_wait()
+                .expect("clock");
+            if ready(last) {
+                return last;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!(
+            "script clock fps {} dilation {}",
+            last.sim_fps, last.time_dilation
+        );
     }
 
     fn inputs(frames: u32, dilation_sum: f32, physics_sum: f32) -> StatsInputs {

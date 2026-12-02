@@ -507,6 +507,107 @@ async fn a_task_flood_stays_within_the_viewer_task_rate() {
     );
 }
 
+/// The script thread measures the slice. The viewer reads the datagram the
+/// circuit actually sent, including the region's object capacity and frame rates.
+#[tokio::test(start_paused = true)]
+async fn a_script_lifecycle_is_read_on_the_circuit() {
+    use ferroan_physics::{StatsInputs, report_stats, statistics_fps_factor};
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::SimStats;
+    use ferroan_scripting::{
+        REGION_OBJECT_CAPACITY, RegionReport, ScriptThread, sim_stats_message,
+    };
+
+    let mut thread = ScriptThread::start().unwrap();
+    let life = thread.run_lifecycle().unwrap();
+    assert_ne!(life.worker, std::thread::current().id());
+    let stats = report_stats(StatsInputs {
+        frames: 1,
+        dilation_sum: 1.0,
+        physics_sum: 1.0,
+        frame_elapsed_seconds: 1.0,
+        update_elapsed_seconds: 1.0,
+        factor: statistics_fps_factor(false, 0.0),
+    });
+    let region = RegionReport {
+        region_x: 0,
+        region_y: 0,
+        region_flags: 0,
+        object_capacity: REGION_OBJECT_CAPACITY,
+        time_dilation: stats.time_dilation,
+        sim_fps: stats.sim_fps,
+        physics_fps: stats.physics_fps,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    for wire in [life.idle, life.running, life.idle_again] {
+        let mut payload = encode_payload(&sim_stats_message(&region, &wire)).unwrap();
+        payload.reliable = false;
+        state.pending_task.push_back(payload);
+    }
+    let io = FakeIo::default();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let stats_packets: Vec<_> = sent
+        .iter()
+        .filter_map(|bytes| {
+            let packet = parse_packet(bytes).unwrap();
+            (packet.id == SimStats::ID).then_some(packet)
+        })
+        .collect();
+    assert_eq!(stats_packets.len(), 3);
+    let decoded: Vec<SimStats> = stats_packets
+        .iter()
+        .map(|packet| {
+            assert_eq!(packet.flags & PacketFlags::ZEROCODED, 0);
+            assert_eq!(packet.flags & PacketFlags::RELIABLE, 0);
+            packet.decode::<SimStats>().unwrap()
+        })
+        .collect();
+    let wires = [life.idle, life.running, life.idle_again];
+    for (message, wire) in decoded.iter().zip(wires) {
+        assert_eq!(message.region.object_capacity, REGION_OBJECT_CAPACITY);
+        assert_eq!(
+            stat_of(message, 0).to_bits(),
+            region.time_dilation.to_bits()
+        );
+        assert_eq!(stat_of(message, 1).to_bits(), region.sim_fps.to_bits());
+        assert_eq!(stat_of(message, 2).to_bits(), region.physics_fps.to_bits());
+        assert_eq!(stat_of(message, 27).to_bits(), 20.0_f32.to_bits());
+        assert_wire(message, wire);
+    }
+    assert_eq!(stat_of(&decoded[0], 15), 0.0);
+    assert_eq!(stat_of(&decoded[1], 15), 1.0);
+    assert_eq!(stat_of(&decoded[2], 15), 0.0);
+    assert_eq!(stat_of(&decoded[0], 10), 0.0);
+    assert_ne!(stat_of(&decoded[1], 10), 0.0);
+    assert_eq!(stat_of(&decoded[2], 10), 0.0);
+    assert_eq!(stat_of(&decoded[0], 31), 0.0);
+    assert_ne!(stat_of(&decoded[1], 31), 0.0);
+    assert_eq!(stat_of(&decoded[2], 31), 0.0);
+    thread.stop().unwrap();
+}
+
+fn stat_of(message: &ferroan_protocol::msgs::SimStats, id: u32) -> f32 {
+    message
+        .stat
+        .iter()
+        .find(|stat| stat.stat_id == id)
+        .unwrap()
+        .stat_value
+}
+
+fn assert_wire(message: &ferroan_protocol::msgs::SimStats, wire: ferroan_scripting::ScriptWire) {
+    assert_eq!(
+        stat_of(message, 15).to_bits(),
+        wire.active_scripts.to_bits()
+    );
+    assert_eq!(stat_of(message, 31).to_bits(), wire.script_eps.to_bits());
+    assert_eq!(stat_of(message, 10).to_bits(), wire.script_ms.to_bits());
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_ack_backlog_holds_land_and_task_but_not_resends() {
     let mut state = State::new(captured_config(), ArrivalConfig::default());

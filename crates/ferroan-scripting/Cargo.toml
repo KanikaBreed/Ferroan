@@ -13,6 +13,7 @@ ferroan-protocol = { path = "../ferroan-protocol" }
 md-5 = "0.10.6"
 
 [dev-dependencies]
+ferroan-physics = { path = "../ferroan-physics" }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 

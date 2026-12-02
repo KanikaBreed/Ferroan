@@ -414,8 +414,10 @@ dependencies = [
  "ferroan-diag",
  "ferroan-http",
  "ferroan-llsd",
+ "ferroan-physics",
  "ferroan-protocol",
  "ferroan-scene",
+ "ferroan-scripting",
  "ferroan-types",
  "glam",
  "serde_json",
@@ -606,6 +608,7 @@ name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
  "ferroan-diag",
+ "ferroan-physics",
  "ferroan-protocol",
  "md-5",
  "serde_json",

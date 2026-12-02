@@ -6,4 +6,4 @@
 MSBUILDDISABLENODEREUSE=1 dotnet run --project tools/script-stats-oracle -- fixtures/script-stats/cases.json fixtures/script-stats/digest.json fixtures/script-stats/literals.json
 ```
 
-The command is not part of `cargo xtask check`. `cargo test -p ferroan-scripting --test script_stats` rebuilds the canonical text and compares the digest and the literals. The live smoke checks that `ScriptMS` and `ScriptEps` move when a script runs and return to zero when none does. It does not compare those live numbers bit for bit.
+The command is not part of `cargo xtask check`. `cargo test -p ferroan-scripting --test script_stats` rebuilds the canonical text and compares the digest and the literals. The live smoke runs an idle, running, then idle slice on the script thread and reads the active count and the direction of script time and events from the datagram the circuit sends. It does not compare those live numbers bit for bit. The digest test builds each packet from the short scene's report plus the three script fields and compares that packet with the oracle datagram.

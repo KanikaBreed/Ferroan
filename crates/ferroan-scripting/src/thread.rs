@@ -15,7 +15,7 @@ use std::fmt;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread::{self, JoinHandle, ThreadId};
 
-use crate::stats::{RegionClock, ScriptAccount, ScriptWire, script_sim_stats_packet};
+use crate::stats::{RegionClock, RegionReport, ScriptAccount, ScriptWire, script_sim_stats_packet};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -66,7 +66,28 @@ enum Job {
     },
     Fps(SyncSender<(f32, ThreadId)>),
     Dilation(SyncSender<(f32, ThreadId)>),
+    /// Idle, one measured slice, then idle again. The worker records the time.
+    Lifecycle(SyncSender<(ScriptLifecycle, ThreadId)>),
     Stop,
+}
+
+/// One idle, running, then idle pass measured on the script thread.
+///
+/// The running report is taken before the count returns to zero, so script
+/// time and the event count are still the slice that just finished. The
+/// following report is after that reset. Live milliseconds are not a fixture:
+/// the slice waits until at least two milliseconds have elapsed on this
+/// thread, and it stops by fifty milliseconds even if the clock does not move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScriptLifecycle {
+    /// No running script, and no time or events stored.
+    pub idle: ScriptWire,
+    /// One running script, after the slice.
+    pub running: ScriptWire,
+    /// The script has stopped. Time and events are zero again.
+    pub idle_again: ScriptWire,
+    /// The thread that ran the slice.
+    pub worker: ThreadId,
 }
 
 /// One script thread.
@@ -200,14 +221,28 @@ impl ScriptThread {
     /// Report, then the `SimStats` datagram a viewer would parse.
     ///
     /// The returned bytes are the packet `SendSimStats` queues. The circuit
-    /// has not stamped a sequence.
+    /// has not stamped a sequence. `region` is the report the frame already
+    /// computed; this method only fills the three script fields.
     pub fn sim_stats_datagram(
         &mut self,
+        region: &RegionReport,
         per_frame_factor: f32,
         update_time_factor: f32,
     ) -> Result<Vec<u8>, ThreadError> {
         let wire = self.report(per_frame_factor, update_time_factor)?;
-        Ok(script_sim_stats_packet(&wire))
+        Ok(script_sim_stats_packet(region, &wire))
+    }
+
+    /// Run one idle, running, then idle slice on the script thread.
+    ///
+    /// The elapsed time is read on that thread. The caller does not pass a
+    /// duration or an active count.
+    pub fn run_lifecycle(&mut self) -> Result<ScriptLifecycle, ThreadError> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        self.send(Job::Lifecycle(reply_tx))?;
+        let (life, id) = reply_rx.recv().map_err(|_| ThreadError::Stopped)?;
+        self.last = id;
+        Ok(life)
     }
 
     /// The name the running thread reported.
@@ -240,6 +275,38 @@ impl ScriptThread {
             .ok_or(ThreadError::Stopped)?
             .send(job)
             .map_err(|_| ThreadError::Stopped)
+    }
+}
+
+/// `Stopwatch.Frequency` on the runtime that built the script-stats fixture.
+const SLICE_FREQUENCY: i64 = 1_000_000_000;
+
+/// Wait until the slice has used two milliseconds, and never past fifty.
+const SLICE_FLOOR: std::time::Duration = std::time::Duration::from_millis(2);
+const SLICE_CEILING: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn measure_slice(account: &mut ScriptAccount) -> ScriptLifecycle {
+    let idle = account.report(1.0, 1.0);
+    account.set_running(1);
+    let started = std::time::Instant::now();
+    let mut sink = 0_u64;
+    while started.elapsed() < SLICE_FLOOR {
+        sink = std::hint::black_box(sink.wrapping_add(1));
+        if started.elapsed() >= SLICE_CEILING {
+            break;
+        }
+    }
+    let elapsed = started.elapsed();
+    let ticks = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
+    account.add_execution(ticks, SLICE_FREQUENCY, 1);
+    let running = account.report(1.0, 1.0);
+    account.set_running(0);
+    let idle_again = account.report(1.0, 1.0);
+    ScriptLifecycle {
+        idle,
+        running,
+        idle_again,
+        worker: thread::current().id(),
     }
 }
 
@@ -286,6 +353,10 @@ fn worker(ready: mpsc::Sender<(String, ThreadId)>, jobs: Receiver<Job>) {
             }
             Ok(Job::Dilation(reply)) => {
                 let _ = reply.send((account.region_time_dilation(), thread::current().id()));
+            }
+            Ok(Job::Lifecycle(reply)) => {
+                let life = measure_slice(&mut account);
+                let _ = reply.send((life, thread::current().id()));
             }
             Ok(Job::Stop) | Err(_) => break,
         }
