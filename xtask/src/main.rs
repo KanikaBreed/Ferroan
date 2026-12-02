@@ -783,6 +783,8 @@ mod tests {
             "       cargo xtask live run parcel-properties grid --physics basicphysics\n",
             "       cargo xtask live run parcel-properties grid --region ferroan\n",
             "       cargo xtask live parcel-properties-fixtures <capture-dir>\n",
+            "       cargo xtask live run parcel-hide grid --physics basicphysics\n",
+            "       cargo xtask live run parcel-hide grid --region ferroan\n",
             "       cargo xtask live run parcel-empty|parcel-multi|parcel-lone|parcel-legacy grid --physics basicphysics\n",
             "       cargo xtask live run prim-load grid --physics basicphysics\n",
             "       cargo xtask live run store-handoff grid --physics basicphysics\n",
