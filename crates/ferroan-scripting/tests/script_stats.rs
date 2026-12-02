@@ -54,8 +54,8 @@ fn inputs(case: &serde_json::Value) -> ScriptInputs {
 
 /// The oracle's `new Scene(new RegionInfo())`: factor 1, one
 /// `AddFrameStats(1, 1, 0, 0, 0, 0, 0, scriptMs)` per case frame, and a forced
-/// one-second frame window. The update window is `1 / update_factor`.
-fn short_scene(case: &serde_json::Value) -> ferroan_scripting::RegionReport {
+/// frame window (one second unless specified). The update window is `1 / update_factor`.
+fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f32) {
     use ferroan_physics::{StatsInputs, report_stats, statistics_fps_factor};
     use ferroan_scripting::{REGION_OBJECT_CAPACITY, RegionReport};
 
@@ -65,19 +65,27 @@ fn short_scene(case: &serde_json::Value) -> ferroan_scripting::RegionReport {
         frames,
         dilation_sum: frames as f32,
         physics_sum: frames as f32,
-        frame_elapsed_seconds: 1.0,
+        frame_elapsed_seconds: (case["frame_ms"].as_f64().unwrap_or(1000.0) / 1000.0) as f32,
         update_elapsed_seconds: 1.0 / update,
         factor: statistics_fps_factor(false, 0.0),
     });
-    RegionReport {
-        region_x: 0,
-        region_y: 0,
-        region_flags: 0,
-        object_capacity: REGION_OBJECT_CAPACITY,
-        time_dilation: stats.time_dilation,
-        sim_fps: stats.sim_fps,
-        physics_fps: stats.physics_fps,
-    }
+    let mut viewer_stats = [0.0; ferroan_scripting::VIEWER_STAT_IDS.len()];
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_TIME_DILATION] = stats.time_dilation;
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_SIM_FPS] = stats.sim_fps;
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_FPS] = stats.physics_fps;
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_STEP_MS] = stats.physics_step_ms;
+    viewer_stats[3] = case["agent_updates"].as_u64().unwrap_or(0) as f32 * update;
+
+    (
+        RegionReport {
+            region_x: 0,
+            region_y: 0,
+            region_flags: 0,
+            object_capacity: REGION_OBJECT_CAPACITY,
+            viewer_stats,
+        },
+        stats.last_reported_sim_fps,
+    )
 }
 
 fn canonical(cases: &[serde_json::Value]) -> String {
@@ -86,7 +94,7 @@ fn canonical(cases: &[serde_json::Value]) -> String {
     for case in cases {
         let wire = script_stats(&inputs(case));
         let block = script_stat_blocks(&wire);
-        let packet = script_sim_stats_packet(&short_scene(case), &wire);
+        let packet = script_sim_stats_packet(&short_scene(case).0, &wire);
         out.push_str(&format!(
             "{} active={:08x} ms={:08x} eps={:08x} block={} packet={}\n",
             case["name"].as_str().unwrap(),
@@ -137,7 +145,11 @@ fn script_stats_match_dotnet_digest_and_literals() {
             row["block"].as_str().unwrap(),
             hex(&script_stat_blocks(&wire))
         );
-        let region = short_scene(case);
+        let (region, raw_fps) = short_scene(case);
+        assert_eq!(
+            row["last_reported_sim_fps"],
+            format!("{:08x}", raw_fps.to_bits())
+        );
         let emitted = script_sim_stats_packet(&region, &wire);
         assert_eq!(
             hex(&emitted),
@@ -155,12 +167,15 @@ fn script_stats_match_dotnet_digest_and_literals() {
         assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
         assert_eq!(
             stat_value(&message, 0).to_bits(),
-            region.time_dilation.to_bits()
+            region.viewer_stats[0].to_bits()
         );
-        assert_eq!(stat_value(&message, 1).to_bits(), region.sim_fps.to_bits());
+        assert_eq!(
+            stat_value(&message, 1).to_bits(),
+            region.viewer_stats[1].to_bits()
+        );
         assert_eq!(
             stat_value(&message, 2).to_bits(),
-            region.physics_fps.to_bits()
+            region.viewer_stats[2].to_bits()
         );
         assert_eq!(
             stat_value(&message, 15).to_bits(),

@@ -193,10 +193,7 @@ pub fn script_stat_blocks(wire: &ScriptWire) -> [u8; 24] {
 ///
 /// `LLClientView.SendSimStats` copies `ObjectCapacity` and the stats array.
 /// Time dilation, sim FPS and physics FPS are `SimStatsReporter` lines 368–370.
-/// Script fields are written over that array. Every other viewer stat stays 0,
-/// which is the fresh array for a counter this report does not measure.
-/// `UnAckedBytes` is already the on-wire value: the sender divides by 1024,
-/// and a zero stays zero.
+/// Values are in the reporter's viewer-slot order and wire units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegionReport {
     /// `RegionInfo.RegionLocX`. The short constructor leaves this 0.
@@ -207,12 +204,8 @@ pub struct RegionReport {
     pub region_flags: u32,
     /// `RegionInfo.ObjectCapacity`.
     pub object_capacity: u32,
-    /// `StatsIndex.TimeDilation`, already rounded.
-    pub time_dilation: f32,
-    /// `StatsIndex.SimFPS`, already rounded. This is also `LastReportedSimFPS`.
-    pub sim_fps: f32,
-    /// `StatsIndex.PhysicsFPS`, already rounded.
-    pub physics_fps: f32,
+    /// Complete viewer report before adding the script account.
+    pub viewer_stats: [f32; VIEWER_STAT_IDS.len()],
 }
 
 /// The `SimStats` body `SendSimStats` writes, before the circuit stamps a sequence.
@@ -220,14 +213,10 @@ pub fn sim_stats_message(
     region: &RegionReport,
     wire: &ScriptWire,
 ) -> ferroan_protocol::msgs::SimStats {
-    let mut values = [0.0_f32; VIEWER_STAT_IDS.len()];
-    values[VIEWER_SLOT_TIME_DILATION] = region.time_dilation;
-    values[VIEWER_SLOT_SIM_FPS] = region.sim_fps;
-    values[VIEWER_SLOT_PHYSICS_FPS] = region.physics_fps;
+    let mut values = region.viewer_stats;
     values[VIEWER_SLOT_ACTIVE_SCRIPTS as usize] = wire.active_scripts;
     values[VIEWER_SLOT_SCRIPT_EPS as usize] = wire.script_eps;
     values[VIEWER_SLOT_SCRIPT_MS as usize] = wire.script_ms;
-    values[VIEWER_SLOT_PHYSICS_STEP_MS] = PHYSICS_STEP_MS;
     let stat = VIEWER_STAT_IDS
         .iter()
         .zip(values)

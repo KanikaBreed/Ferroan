@@ -44,7 +44,7 @@ use ferroan_scripting::{RegionClock, ScriptThread, ThreadError};
 /// The FPS the reporter stored and the dilation the physics scene stores.
 pub fn region_clock(window: &DilationWindow, report: &StatsReport) -> RegionClock {
     RegionClock {
-        sim_fps: report.sim_fps,
+        sim_fps: report.last_reported_sim_fps,
         time_dilation: window.time_dilation(),
     }
 }
@@ -81,9 +81,13 @@ mod tests {
             window.time_dilation(),
             1.0,
         );
-        let first = report_stats(inputs(frames, dilation_sum, physics_sum));
+        let first = report_stats(StatsInputs {
+            frame_elapsed_seconds: 0.901,
+            ..inputs(frames, dilation_sum, physics_sum)
+        });
         let copied = region_clock(&window, &first);
-        assert_eq!(copied.sim_fps.to_bits(), first.sim_fps.to_bits());
+        assert_eq!(copied.sim_fps, 1.0_f32 / 0.901);
+        assert_eq!(first.sim_fps, 1.1);
         assert_eq!(
             copied.time_dilation.to_bits(),
             window.time_dilation().to_bits()
@@ -113,7 +117,7 @@ mod tests {
     #[test]
     fn a_frame_heartbeat_moves_the_script_clock() {
         let frame = TerrainFrame::start_without_map().expect("frame");
-        let before = wait_for(&frame, Duration::from_secs(2), |clock| clock.sim_fps != 0.0);
+        let before = wait_for(&frame, Duration::from_secs(8), |clock| clock.sim_fps > 20.0);
         assert!(before.sim_fps.is_finite());
         frame
             .stall(Duration::from_millis(300))
@@ -121,19 +125,14 @@ mod tests {
             .blocking_wait()
             .expect("stalled");
         let after = wait_for(&frame, Duration::from_secs(2), |clock| {
-            clock.time_dilation < 1.0
-                && (clock.time_dilation.to_bits() != before.time_dilation.to_bits()
-                    || clock.sim_fps.to_bits() != before.sim_fps.to_bits())
+            clock.time_dilation < 0.95
         });
         assert!(
             after.time_dilation < 1.0,
             "dilation stayed {}",
             after.time_dilation
         );
-        assert!(
-            after.time_dilation.to_bits() != before.time_dilation.to_bits()
-                || after.sim_fps.to_bits() != before.sim_fps.to_bits()
-        );
+        assert!(after.time_dilation < before.time_dilation);
     }
 
     fn wait_for(

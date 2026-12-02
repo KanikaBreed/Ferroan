@@ -1,6 +1,8 @@
 [
   {
     "name": "idle",
+    "agent_updates": 8,
+    "frame_ms": 901,
     "active": 0,
     "frames": [{ "ticks": 0, "frequency": 1000000000 }],
     "per_frame_bits": "3f800000",

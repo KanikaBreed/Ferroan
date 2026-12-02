@@ -34,65 +34,29 @@ fn crate_is_a_member_and_links_nothing() {
     assert!(workspace_text.contains("unsafe_code = \"forbid\""));
     assert!(workspace_text.contains("\"crates/ferroan-scripting\""));
 
-    let root = manifest.join("../..");
-    let mut found = Vec::new();
-    collect_cargo(&root, &mut found);
-    let own_cargo = manifest.join("Cargo.toml");
-    for path in found {
-        if same_file(&path, &own_cargo) || same_file(&path, &workspace) {
+    // Cargo resolves target-specific, renamed, workspace and table-form
+    // declarations before reporting the dependency's package name and kind.
+    let metadata = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
+        .current_dir(manifest)
+        .output()
+        .unwrap();
+    assert!(
+        metadata.status.success(),
+        "{}",
+        String::from_utf8_lossy(&metadata.stderr)
+    );
+    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+    for package in metadata["packages"].as_array().unwrap() {
+        if package["name"] == "ferroan-scene" {
             continue;
         }
-        // The scene crate copies the region clock onto the script thread.
-        if same_file(&path, &root.join("crates/ferroan-scene/Cargo.toml")) {
-            continue;
-        }
-        let text = fs::read_to_string(&path).unwrap();
-        // A dev-dependency is a test. The client circuit test reads the
-        // worker's report that way. Production dependencies still fail here.
-        let mut dev = false;
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some(header) = trimmed.strip_prefix('[') {
-                dev = header.contains("dev-dependencies");
-                continue;
-            }
-            if dev {
-                continue;
-            }
+        for dep in package["dependencies"].as_array().unwrap() {
             assert!(
-                !trimmed.contains("ferroan-scripting"),
-                "{} depends on ferroan-scripting",
-                path.display()
+                dep["name"] != "ferroan-scripting" || dep["kind"] == "dev",
+                "{} has a production dependency on ferroan-scripting",
+                package["name"]
             );
-        }
-    }
-}
-
-fn same_file(left: &Path, right: &Path) -> bool {
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
-}
-
-fn collect_cargo(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let entries = fs::read_dir(dir).unwrap();
-    for entry in entries {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == ".git" || name == "target" || name == ".scratch" {
-            continue;
-        }
-        let path = entry.path();
-        if name == "Cargo.toml" {
-            out.push(path);
-            continue;
-        }
-        if path.is_dir() {
-            collect_cargo(&path, out);
         }
     }
 }

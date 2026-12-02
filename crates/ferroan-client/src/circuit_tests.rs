@@ -529,14 +529,18 @@ async fn a_script_lifecycle_is_read_on_the_circuit() {
         update_elapsed_seconds: 1.0,
         factor: statistics_fps_factor(false, 0.0),
     });
+    let mut viewer_stats = [0.0; ferroan_scripting::VIEWER_STAT_IDS.len()];
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_TIME_DILATION] = stats.time_dilation;
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_SIM_FPS] = stats.sim_fps;
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_FPS] = stats.physics_fps;
+    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_STEP_MS] = stats.physics_step_ms;
+
     let region = RegionReport {
         region_x: 0,
         region_y: 0,
         region_flags: 0,
         object_capacity: REGION_OBJECT_CAPACITY,
-        time_dilation: stats.time_dilation,
-        sim_fps: stats.sim_fps,
-        physics_fps: stats.physics_fps,
+        viewer_stats,
     };
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
@@ -571,10 +575,16 @@ async fn a_script_lifecycle_is_read_on_the_circuit() {
         assert_eq!(message.region.object_capacity, REGION_OBJECT_CAPACITY);
         assert_eq!(
             stat_of(message, 0).to_bits(),
-            region.time_dilation.to_bits()
+            region.viewer_stats[0].to_bits()
         );
-        assert_eq!(stat_of(message, 1).to_bits(), region.sim_fps.to_bits());
-        assert_eq!(stat_of(message, 2).to_bits(), region.physics_fps.to_bits());
+        assert_eq!(
+            stat_of(message, 1).to_bits(),
+            region.viewer_stats[1].to_bits()
+        );
+        assert_eq!(
+            stat_of(message, 2).to_bits(),
+            region.viewer_stats[2].to_bits()
+        );
         assert_eq!(stat_of(message, 27).to_bits(), 20.0_f32.to_bits());
         assert_wire(message, wire);
     }

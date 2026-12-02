@@ -148,6 +148,8 @@ foreach (var item in document.RootElement.EnumerateArray())
         SetField(scene.SceneGraph, "m_activeScripts", active);
         SetField(reporter, "m_scriptEventsPerSecond", 0);
         reporter.addScriptEvents(events);
+        if (item.TryGetProperty("agent_updates", out var agentUpdates))
+            reporter.AddAgentUpdates(agentUpdates.GetInt32());
         foreach (var frame in frameInputs)
         {
             SetField(scene, "m_scriptExecutionTime", frame.Ticks);
@@ -155,7 +157,7 @@ foreach (var item in document.RootElement.EnumerateArray())
             reporter.AddFrameStats(1f, 1f, 0f, 0f, 0f, 0f, 0f, frameMs);
         }
         SetField(reporter, "m_prevFrameStatsTS", 0.0d);
-        SetField(reporter, "m_FrameStatsTS", 1000.0d);
+        SetField(reporter, "m_FrameStatsTS", item.TryGetProperty("frame_ms", out var ms) ? ms.GetDouble() : 1000.0d);
         double now = Util.GetTimeStampMS();
         double centerMs = FloatBinCenterSeconds(updateSeconds) * 1000.0;
         double timeTmp = now + overheadMs - centerMs;
@@ -224,6 +226,7 @@ foreach (var item in document.RootElement.EnumerateArray())
     literals.Add(new
     {
         name,
+        last_reported_sim_fps = Hex(reporter.LastReportedSimFPS),
         active = activeHex,
         script_ms = msHex,
         script_eps = epsHex,

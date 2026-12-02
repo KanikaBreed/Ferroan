@@ -90,6 +90,8 @@ impl Error for Refusal {}
 /// One heartbeat the physics thread has finished.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Step {
+    /// Jolt scene dilation measured at the start of this heartbeat.
+    pub time_dilation: f32,
     /// Physics steps this heartbeat. From [`SubstepAccumulator`] when the
     /// effective rate is above zero, otherwise one step, as `Simulate` does
     /// when `_substeps` is null (`JoltScene.cs` 2795–2833).
@@ -209,6 +211,8 @@ struct Share {
 }
 
 struct Engine {
+    dilation: crate::DilationWindow,
+    last_heartbeat: Option<std::time::Instant>,
     accumulator: Option<SubstepAccumulator>,
     total_steps: i64,
     last_count: i32,
@@ -275,12 +279,21 @@ impl Physics {
     /// thread serves first, and take the pose from that reply. The heartbeat
     /// does not use [`REQUEST_QUEUE`]. The sample is not sent first.
     pub fn frame_tick(&self, frame_seconds: f64) -> Result<Pose, Refusal> {
+        self.frame_tick_with_dilation(frame_seconds)
+            .map(|(pose, _)| pose)
+    }
+
+    /// The post-step pose and the same physics scene's current dilation.
+    pub fn frame_tick_with_dilation(&self, frame_seconds: f64) -> Result<(Pose, f32), Refusal> {
         let step = self.heartbeat(frame_seconds)?;
-        Ok(Pose {
-            ready: true,
-            last_count: step.count,
-            total_steps: step.total_steps,
-        })
+        Ok((
+            Pose {
+                ready: true,
+                last_count: step.count,
+                total_steps: step.total_steps,
+            },
+            step.time_dilation,
+        ))
     }
 
     /// Post one heartbeat and wait for its step count.
@@ -335,6 +348,8 @@ impl Drop for Physics {
 impl Engine {
     fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>) -> Self {
         Self {
+            dilation: crate::DilationWindow::default(),
+            last_heartbeat: None,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
             total_steps: 0,
             last_count: 0,
@@ -354,6 +369,12 @@ impl Engine {
     }
 
     fn take_steps(&mut self, frame_seconds: f64) -> Step {
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_heartbeat.replace(now) {
+            let gap = i64::try_from(now.duration_since(last).as_nanos()).unwrap_or(i64::MAX);
+            self.dilation
+                .note_sample(frame_seconds as f32, gap, 1_000_000_000);
+        }
         let count = if let Some(accumulator) = self.accumulator.as_mut() {
             accumulator.advance(frame_seconds)
         } else {
@@ -364,6 +385,7 @@ impl Engine {
         self.last_count = count;
         self.ready = true;
         Step {
+            time_dilation: self.dilation.time_dilation(),
             count,
             total_steps: self.total_steps,
             effective_rate: self.effective_rate,

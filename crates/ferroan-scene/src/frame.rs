@@ -56,8 +56,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, refuse};
 use ferroan_physics::{
-    DilationWindow, Physics, Pose, StatsInputs, accumulate_frame, report_stats,
-    statistics_fps_factor,
+    Physics, Pose, StatsInputs, accumulate_frame, report_stats, statistics_fps_factor,
 };
 use ferroan_scripting::{RegionClock, ScriptThread};
 use tokio::sync::oneshot;
@@ -766,26 +765,58 @@ struct Scene {
 
 /// Measurements the frame already has, copied onto the script thread.
 ///
-/// `Normalized55FPS` is unread here, as on `new Scene(RegionInfo)`, so the
-/// FPS factor is 1. A successful heartbeat contributes physics 1.
 struct FrameScriptClock {
     thread: Option<ScriptThread>,
-    window: DilationWindow,
+    factor: f32,
+    fps: f32,
     frames: u32,
     dilation_sum: f32,
     physics_sum: f32,
-    last: Option<Instant>,
+    report_start: Instant,
 }
 
 impl FrameScriptClock {
     fn idle() -> Self {
         Self {
             thread: None,
-            window: DilationWindow::default(),
+            factor: statistics_fps_factor(true, FRAME_TIME),
+            fps: 0.0,
             frames: 0,
             dilation_sum: 0.0,
             physics_sum: 0.0,
-            last: None,
+            report_start: Instant::now(),
+        }
+    }
+    /// Keep the reporter's last FPS between reports and return the current physics dilation.
+    fn observe(&mut self, now: Instant, dilation: f32) -> RegionClock {
+        accumulate_frame(
+            &mut self.frames,
+            &mut self.dilation_sum,
+            &mut self.physics_sum,
+            dilation,
+            1.0,
+        );
+        let elapsed = now.duration_since(self.report_start);
+        // SimStatsReporter defaults to a three-second reporting interval.
+        if elapsed >= Duration::from_secs(3) {
+            let seconds = elapsed.as_secs_f32();
+            let report = report_stats(StatsInputs {
+                frames: self.frames,
+                dilation_sum: self.dilation_sum,
+                physics_sum: self.physics_sum,
+                frame_elapsed_seconds: seconds,
+                update_elapsed_seconds: seconds,
+                factor: self.factor,
+            });
+            self.fps = report.last_reported_sim_fps;
+            self.frames = 0;
+            self.dilation_sum = 0.0;
+            self.physics_sum = 0.0;
+            self.report_start = now;
+        }
+        RegionClock {
+            sim_fps: self.fps,
+            time_dilation: dilation,
         }
     }
 }
@@ -2540,6 +2571,11 @@ fn run(
     let Ok(physics) = Physics::start(&config, FRAME_TIME) else {
         return;
     };
+    let normalized = config
+        .get("Startup", "Normalized55FPS")
+        .is_none_or(|raw| !raw.trim().eq_ignore_ascii_case("false"));
+    scene.script_clock.factor = statistics_fps_factor(normalized, FRAME_TIME);
+    scene.script_clock.report_start = Instant::now();
     match ScriptThread::start() {
         Ok(thread) => scene.script_clock.thread = Some(thread),
         Err(error) => log::error!("ferroan-scene: script thread: {error}"),
@@ -2562,10 +2598,10 @@ fn run(
             // Pose after the reply, then the stand-in. P3.64 reads a box pose.
             // P3.76 is what removes the stand-in. A refused heartbeat is logged.
             // The time is not dropped without a trace.
-            match physics.frame_tick(f64::from(FRAME_TIME)) {
-                Ok(pose) => {
+            match physics.frame_tick_with_dilation(f64::from(FRAME_TIME)) {
+                Ok((pose, dilation)) => {
                     physics_pose = pose;
-                    note_script_clock(&mut scene);
+                    note_script_clock(&mut scene, dilation);
                 }
                 Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
             }
@@ -2599,44 +2635,8 @@ fn run(
 /// pair `llGetRegionFPS` / `llGetRegionTimeDilation` read is stored on the
 /// script thread. A zero gap is not a sample: the reporter divides by the
 /// elapsed window.
-fn note_script_clock(scene: &mut Scene) {
-    let now = Instant::now();
-    let gap = match scene.script_clock.last {
-        Some(then) => now.saturating_duration_since(then),
-        None => frame_wait(),
-    };
-    scene.script_clock.last = Some(now);
-    if gap.is_zero() {
-        return;
-    }
-    let gap_ticks = i64::try_from(gap.as_nanos()).unwrap_or(i64::MAX);
-    scene
-        .script_clock
-        .window
-        .note_sample(FRAME_TIME, gap_ticks, 1_000_000_000);
-    accumulate_frame(
-        &mut scene.script_clock.frames,
-        &mut scene.script_clock.dilation_sum,
-        &mut scene.script_clock.physics_sum,
-        scene.script_clock.window.time_dilation(),
-        1.0,
-    );
-    let update_elapsed = gap.as_secs_f32();
-    if !(update_elapsed.is_finite() && update_elapsed > 0.0) {
-        return;
-    }
-    let report = report_stats(StatsInputs {
-        frames: scene.script_clock.frames,
-        dilation_sum: scene.script_clock.dilation_sum,
-        physics_sum: scene.script_clock.physics_sum,
-        frame_elapsed_seconds: update_elapsed,
-        update_elapsed_seconds: update_elapsed,
-        factor: statistics_fps_factor(false, FRAME_TIME),
-    });
-    let clock = crate::script_clock::region_clock(&scene.script_clock.window, &report);
-    scene.script_clock.frames = 0;
-    scene.script_clock.dilation_sum = 0.0;
-    scene.script_clock.physics_sum = 0.0;
+fn note_script_clock(scene: &mut Scene, dilation: f32) {
+    let clock = scene.script_clock.observe(Instant::now(), dilation);
     let Some(thread) = scene.script_clock.thread.as_mut() else {
         return;
     };
@@ -3787,7 +3787,30 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            script_clock: FrameScriptClock::idle(),
         }
+    }
+
+    #[test]
+    fn script_clock_keeps_unrounded_report_fps_between_intervals() {
+        let mut clock = FrameScriptClock::idle();
+        clock.factor = 1.0;
+        let start = clock.report_start;
+        for i in 1..=3 {
+            assert_eq!(
+                clock
+                    .observe(start + Duration::from_millis(901 * i), 0.75)
+                    .sim_fps,
+                0.0
+            );
+        }
+        let due = start + Duration::from_millis(3604);
+        let snapshot = clock.observe(due, 0.625);
+        assert_eq!(snapshot.sim_fps, 4.0_f32 / 3.604);
+        assert_eq!(snapshot.time_dilation, 0.625);
+        let next = clock.observe(due + Duration::from_millis(90), 0.875);
+        assert_eq!(next.sim_fps, snapshot.sim_fps);
+        assert_eq!(next.time_dilation, 0.875);
     }
 
     fn cube(uuid: u128, position: [f32; 3]) -> crate::ObjectGroup {
