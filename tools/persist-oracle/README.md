@@ -8,8 +8,9 @@ task inventory, and one default parcel, then prints the `LoadObjects` and
 `LoadLandObjects` snapshot. `read` prints that snapshot for a file this program
 or Ferroan already closed. `remove` calls `RemoveObject` for the seeded group
 and prints the snapshot again. `schema` only creates an empty region store.
-`edit` takes a UTC tick count and assigns its low 32 bits to every part of the
-backup copy.
+`edit` takes a UTC tick count and assigns its low 32 bits to every part. That
+single assignment is the column comparison. Pin9's `Copy` reads the clock
+inside each part (`SceneObjectPart.cs` 2475).
 
 The parcel is a `LandData` from the constructor, with the 256 m full-region
 bitmap (512 bytes of `0xFF`), area 65536, local id 1, and the caller's owner,

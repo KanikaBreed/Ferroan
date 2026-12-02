@@ -2408,11 +2408,13 @@ mod tests {
                 .iter()
                 .any(|part| part.name == "edited root")
         );
-        let crc = stored[0].parts[0].pseudo_crc;
-        assert_eq!(stored[0].parts[1].pseudo_crc, crc);
-        assert!(crc.is_some());
-        assert_ne!(crc, Some(7401));
-        assert_ne!(crc, Some(7402));
+        // Each part copy reads the clock. Two real readings can share a low
+        // 32 bits, so this reopen does not require the CRCs to differ.
+        for part in &stored[0].parts {
+            assert!(part.pseudo_crc.is_some());
+            assert_ne!(part.pseudo_crc, Some(7401));
+            assert_ne!(part.pseudo_crc, Some(7402));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

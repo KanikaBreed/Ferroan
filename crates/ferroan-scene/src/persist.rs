@@ -154,10 +154,10 @@ pub struct DefaultParcel {
     pub local_id: i32,
 }
 
-/// Frozen `DateTime.UtcNow.Ticks` for the persist fixture. `ProcessBackup`
-/// copies the group and assigns `(int)DateTime.UtcNow.Ticks` on every part
-/// before `StoreObject`. The live part keeps its stored revision. The oracle
-/// and the fixture writer both use this clock.
+/// Frozen `DateTime.UtcNow.Ticks` for the column fixture. Pin9's `edit`
+/// comparison assigns this one value to every part. A live backup reads the
+/// clock inside each part copy (`SceneObjectPart.cs` 2475) and leaves the
+/// live revision unchanged.
 pub const BACKUP_COPY_TICKS: i64 = 6_380_000_000_000_740_200;
 
 /// Low 32 bits, the same truncation as an unchecked C# `(int)` cast of a `long`.
@@ -165,12 +165,12 @@ pub fn backup_copy_crc(ticks: i64) -> i32 {
     ticks as i32
 }
 
-/// Assign that revision on a backup copy. The caller does not write it back
-/// onto the live part.
-pub fn stamp_backup_copy(group: &mut ObjectGroup, ticks: i64) {
-    let crc = Some(backup_copy_crc(ticks));
+/// Assign one revision per part copy. Each call reads the clock, matching
+/// `SceneObjectPart.Copy` (`SceneObjectPart.cs` 2475). The caller does not
+/// write the revision back onto the live part.
+pub fn stamp_backup_copy(group: &mut ObjectGroup, mut clock: impl FnMut() -> i64) {
     for part in &mut group.parts {
-        part.pseudo_crc = crc;
+        part.pseudo_crc = Some(backup_copy_crc(clock()));
     }
 }
 
@@ -1003,7 +1003,7 @@ mod tests {
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
         let group = groups.first_mut().unwrap();
         group.parts[0].name = "edited root".to_owned();
-        stamp_backup_copy(group, BACKUP_COPY_TICKS);
+        stamp_backup_copy(group, || BACKUP_COPY_TICKS);
         assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
         assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
         let connection = format!("Data Source={}/store.db;Version=3", dir.display());
@@ -1026,6 +1026,50 @@ mod tests {
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(dump, expected);
+    }
+
+    #[tokio::test]
+    async fn a_backup_copy_reopens_a_separate_clock_reading_for_each_part() {
+        let (dir, pool) = open_copy("per-part-crc").await;
+        let region = Uuid::parse_str(REGION).unwrap();
+        let mut groups = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let live = groups.clone();
+        let group = groups.first_mut().unwrap();
+        let first = BACKUP_COPY_TICKS;
+        let second = BACKUP_COPY_TICKS + 1;
+        let mut step = 0i64;
+        stamp_backup_copy(group, || {
+            let tick = if step == 0 { first } else { second };
+            step += 1;
+            tick
+        });
+        assert_eq!(step, 2);
+        assert_eq!(live[0].parts[0].pseudo_crc, Some(7401));
+        assert_eq!(live[0].parts[1].pseudo_crc, Some(7402));
+        let connection = format!("Data Source={}/store.db;Version=3", dir.display());
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        save_groups(&pool, region, &groups).await.unwrap();
+        pool.close().await;
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let reloaded = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            reloaded[0].parts[0].pseudo_crc,
+            Some(backup_copy_crc(first))
+        );
+        assert_eq!(
+            reloaded[0].parts[1].pseudo_crc,
+            Some(backup_copy_crc(second))
+        );
+        assert_ne!(backup_copy_crc(first), backup_copy_crc(second));
     }
 
     #[tokio::test]
@@ -1151,7 +1195,7 @@ mod tests {
             }),
         });
         assert!(scene.take_pending_deletes().is_empty());
-        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true);
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(prepared.batch.delete.is_empty());
         let stored = reopen_batch(&dir, &prepared.batch).await;
         assert_eq!(stored.len(), 1);
@@ -1193,7 +1237,7 @@ mod tests {
         });
         assert!(scene.set_text(id, Some("edited root".to_owned()), None));
         scene.restore_deletes(&queued);
-        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true);
+        let prepared = scene.collect_backup(i64::MAX, &forced_policy(), true, true, &mut || 0);
         assert!(!prepared.batch.delete.contains(&uuid));
         assert_eq!(prepared.batch.save[0].parts[0].name, "edited root");
         let stored = reopen_batch(&dir, &prepared.batch).await;

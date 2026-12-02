@@ -1997,11 +1997,13 @@ fn answer(
         Request::ForcedBackup { reply } => {
             scene.backup_stopped = true;
             scene.note_occupancy();
+            let mut clock = crate::viewer_cache::utc_ticks;
             let prepared = scene.objects.collect_backup(
                 crate::viewer_cache::utc_ticks(),
                 &scene.backup,
                 true,
                 true,
+                &mut clock,
             );
             for id in &prepared.full {
                 scene.offer_edit(&[Offer::Full(*id)]);
@@ -3580,11 +3582,13 @@ impl Scene {
         if !crate::persist::periodic_due(self.backup.periodic, frames, self.backup.every_n_frames) {
             return;
         }
+        let mut clock = crate::viewer_cache::utc_ticks;
         let prepared = self.objects.collect_backup(
             crate::viewer_cache::utc_ticks(),
             &self.backup,
             false,
             false,
+            &mut clock,
         );
         let full = prepared.full.clone();
         self.enqueue_backup(prepared);

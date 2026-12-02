@@ -1781,6 +1781,7 @@ impl StoredScene {
         policy: &crate::persist::BackupPolicy,
         forced: bool,
         shutting_down: bool,
+        clock: &mut impl FnMut() -> i64,
     ) -> crate::persist::PreparedBackup {
         let (roots, deletes) = {
             let mut runtime = self.runtime();
@@ -1840,7 +1841,7 @@ impl StoredScene {
                 continue;
             }
             let rewritten = self.rewrite_attach_state(root, &mut group);
-            crate::persist::stamp_backup_copy(&mut group, now);
+            crate::persist::stamp_backup_copy(&mut group, &mut *clock);
             prepared.full.extend(rewritten);
             prepared.batch.save.push(group);
             prepared.roots.push(root);
@@ -2374,13 +2375,53 @@ mod backup_tests {
         let scene = admit(vec![root]);
         let id = scene.groups[0].parts[0].local_id;
         assert!(scene.set_text(id, Some("after".to_owned()), None));
-        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true);
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
         assert_eq!(prepared.batch.save.len(), 1);
         assert_eq!(prepared.batch.save[0].parts[0].name, "after");
         assert_eq!(prepared.roots, vec![id]);
         scene.commit_backup(&prepared.roots);
-        let again = scene.collect_backup(i64::MAX, &policy(), true, true);
+        let again = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
         assert!(again.batch.save.is_empty());
+    }
+
+    #[test]
+    fn a_backup_copy_reads_the_clock_once_per_part_and_leaves_the_live_revision() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(21);
+        root.pseudo_crc = Some(7401);
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(22);
+        child.pseudo_crc = Some(7402);
+        let scene = admit(vec![root, child]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        assert!(scene.set_text(root_id, Some("edited root".to_owned()), None));
+        let first = 6_380_000_000_000_740_200_i64;
+        let mut step = 0i64;
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || {
+            let tick = first + step;
+            step += 1;
+            tick
+        });
+        assert_eq!(step, 2);
+        let saved = &prepared.batch.save[0].parts;
+        assert_eq!(
+            saved[0].pseudo_crc,
+            Some(crate::persist::backup_copy_crc(first))
+        );
+        assert_eq!(
+            saved[1].pseudo_crc,
+            Some(crate::persist::backup_copy_crc(first + 1))
+        );
+        assert_ne!(saved[0].pseudo_crc, saved[1].pseudo_crc);
+        assert_eq!(
+            scene.view(root_id).expect("root").part.pseudo_crc,
+            Some(7401)
+        );
+        assert_eq!(
+            scene.view(child_id).expect("child").part.pseudo_crc,
+            Some(7402)
+        );
     }
 
     #[test]
@@ -2396,7 +2437,7 @@ mod backup_tests {
         let root_id = scene.groups[0].parts[0].local_id;
         let child_id = scene.groups[0].parts[1].local_id;
         assert!(scene.set_text(root_id, Some("worn".to_owned()), None));
-        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true);
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
         assert_eq!(prepared.full, vec![root_id, child_id]);
         let live = scene.view(root_id).expect("root");
         assert_eq!(live.part.shape.state, 0);
@@ -2422,7 +2463,7 @@ mod backup_tests {
         });
         assert!(effect.stored);
         assert_eq!(scene.take_pending_deletes(), vec![uuid::Uuid::from_u128(8)]);
-        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true);
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
         assert!(prepared.batch.save.is_empty());
         assert!(prepared.batch.delete.is_empty());
 
@@ -2486,7 +2527,7 @@ mod backup_tests {
         assert!(scene.take_pending_deletes().is_empty());
         scene.restore_deletes(&queued);
         assert!(scene.set_text(id, Some("permanent".to_owned()), None));
-        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true);
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
         assert!(prepared.batch.delete.is_empty());
         assert_eq!(prepared.batch.save.len(), 1);
         assert_eq!(prepared.batch.save[0].parts[0].name, "permanent");
@@ -2503,12 +2544,12 @@ mod backup_tests {
         scene.set_empty_region(true);
         assert!(scene.set_text(id, Some("one".to_owned()), None));
         let first = scene.changed_ticks_for_test(id);
-        let withheld = scene.collect_backup(first + 150, &policy(), false, false);
+        let withheld = scene.collect_backup(first + 150, &policy(), false, false, &mut || 0);
         assert!(withheld.batch.save.is_empty());
         scene.set_empty_region(false);
         assert!(scene.set_text(id, Some("two".to_owned()), None));
         let last = scene.changed_ticks_for_test(id);
-        let saved = scene.collect_backup(last + 150, &policy(), false, false);
+        let saved = scene.collect_backup(last + 150, &policy(), false, false, &mut || 0);
         assert_eq!(saved.batch.save.len(), 1);
         assert_eq!(saved.batch.save[0].parts[0].name, "two");
     }
