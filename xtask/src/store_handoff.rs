@@ -359,9 +359,11 @@ pub(super) fn run(
     let parents = roots(&db, count)?;
     let login = format!("http://{}:{robust_public}/", super::ROBUST_BIND);
     let private = format!("http://{}:{}", super::ADVERTISED, spec.private_proxy);
+    let basic_physics = spec.basic_physics;
     let observe = |proc: &Proc, ferroan| {
         super::run_bot(
             scenario,
+            basic_physics,
             &login,
             estate,
             chat,

@@ -2251,11 +2251,28 @@ mod tests {
                 let i = words.iter().position(|&w| w == key).unwrap();
                 u32::from_str_radix(words[i + 1], 16).unwrap()
             };
-            assert_eq!(
-                bits3(&falling[beat][index].0),
-                (["px", "py", "pz"].map(field), ["vx", "vy", "vz"].map(field)),
-                "{row}"
-            );
+            let state = &falling[beat][index].0;
+            let position = ["px", "py", "pz"].map(field);
+            let velocity = ["vx", "vy", "vz"].map(field);
+            // Only the full- and half-gravity boxes have bounced by beat 45.
+            // D150 pins the solver and MathF.Log rebound bits on Linux x64.
+            if beat == 45 && words[1] != "seam" {
+                for axis in 0..3 {
+                    assert!(
+                        (state.position[axis] - f32::from_bits(position[axis])).abs() <= 0.001,
+                        "{row}: position {axis} was {}",
+                        state.position[axis]
+                    );
+                    assert!(
+                        (state.velocity[axis] - f32::from_bits(velocity[axis])).abs() <= 0.01,
+                        "{row}: velocity {axis} was {}",
+                        state.velocity[axis]
+                    );
+                }
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                continue;
+            }
+            assert_eq!(bits3(state), (position, velocity), "{row}");
         }
         let rest = include_str!("../../../fixtures/jolt-record/rest.txt");
         let ground = run_scene(move |scene| {
