@@ -288,6 +288,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            cache,
             || {
                 let id = next;
                 next += 1;
@@ -352,6 +353,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            cache,
             || {
                 let id = next;
                 next += 1;

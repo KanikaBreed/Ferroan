@@ -3188,6 +3188,7 @@ mod tests {
             None,
             crate::stored_scene::PhysicsScaleLimits::default(),
             true,
+            interest.viewer_cache,
             || {
                 let id = next;
                 next += 1;
