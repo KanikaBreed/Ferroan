@@ -558,10 +558,7 @@ mod tests {
                 } else {
                     worker.memory_fault(source).map(|_| ())
                 };
-                let _ = done_tx.send(match result {
-                    Err(ExecError::Mailbox) => true,
-                    _ => false,
-                });
+                let _ = done_tx.send(matches!(result, Err(ExecError::Mailbox)));
             }));
         }
         drop(done_tx);
