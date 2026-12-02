@@ -209,6 +209,11 @@ pub async fn rewrite_object_asset<L: OwnerLookups>(
     data: &[u8],
 ) -> Option<Vec<u8>> {
     let xml = crate::xml::sanitize_object_xml(&bytes_to_string(data));
+    // Pin9 `CheckCharacters` throws on U+0000 while the reader is still inside
+    // the root. Bytes after the root, including a leftover NUL, are not read.
+    if nul_before_root_end(&xml) {
+        return None;
+    }
     if let Some(mut groups) = crate::xml::from_coalesced_xml(&xml) {
         if groups.is_empty() {
             return None;
@@ -402,10 +407,122 @@ fn try_parse_asset_id(text: &str) -> Option<Uuid> {
     Uuid::try_parse(&digits).ok()
 }
 
-/// `Utils.BytesToString`: UTF-8, dropping one trailing NUL. An embedded NUL stays.
+/// `Utils.BytesToString`: UTF-8, dropping one trailing NUL. An embedded NUL stays
+/// in the string. [`nul_before_root_end`] is what fails the object read.
 fn bytes_to_string(data: &[u8]) -> String {
     let data = data.strip_suffix(&[0]).unwrap_or(data);
     String::from_utf8_lossy(data).into_owned()
+}
+
+/// True when a NUL occurs before the root element has closed.
+fn nul_before_root_end(xml: &str) -> bool {
+    let Some(nul) = xml.find('\0') else {
+        return false;
+    };
+    !root_closed(&xml.as_bytes()[..nul])
+}
+
+fn root_closed(bytes: &[u8]) -> bool {
+    let mut index = 0;
+    let mut depth = 0i32;
+    while index < bytes.len() {
+        if bytes[index] != b'<' {
+            index += 1;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<!--") {
+            let Some(end) = find_slice(bytes, index + 4, b"-->") else {
+                return false;
+            };
+            index = end + 3;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<![CDATA[") {
+            let Some(end) = find_slice(bytes, index + 9, b"]]>") else {
+                return false;
+            };
+            index = end + 3;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<?") {
+            let Some(end) = find_slice(bytes, index + 2, b"?>") else {
+                return false;
+            };
+            index = end + 2;
+            continue;
+        }
+        if bytes[index..].starts_with(b"<!") {
+            let Some(end) = find_byte(bytes, index + 2, b'>') else {
+                return false;
+            };
+            index = end + 1;
+            continue;
+        }
+        if bytes[index..].starts_with(b"</") {
+            let Some(end) = find_byte(bytes, index + 2, b'>') else {
+                return false;
+            };
+            depth -= 1;
+            index = end + 1;
+            if depth == 0 {
+                return true;
+            }
+            continue;
+        }
+        let Some((next, empty)) = finish_tag(bytes, index) else {
+            return false;
+        };
+        if empty {
+            if depth == 0 {
+                return true;
+            }
+        } else {
+            depth += 1;
+        }
+        index = next;
+    }
+    false
+}
+
+fn finish_tag(bytes: &[u8], open: usize) -> Option<(usize, bool)> {
+    let mut index = open + 1;
+    let mut quote = 0u8;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if quote != 0 {
+            if byte == quote {
+                quote = 0;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'"' | b'\'' => {
+                quote = byte;
+                index += 1;
+            }
+            b'/' if index + 1 < bytes.len() && bytes[index + 1] == b'>' => {
+                return Some((index + 2, true));
+            }
+            b'>' => return Some((index + 1, false)),
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn find_slice(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    bytes[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|pos| from + pos)
+}
+
+fn find_byte(bytes: &[u8], from: usize, byte: u8) -> Option<usize> {
+    bytes[from..]
+        .iter()
+        .position(|item| *item == byte)
+        .map(|pos| from + pos)
 }
 
 /// `Utils.StringToBytes`: empty stays empty. Any other string is UTF-8 plus a NUL.
@@ -492,6 +609,21 @@ mod tests {
         xml[start..start + end].to_string()
     }
 
+    #[test]
+    fn a_nul_inside_the_root_fails_and_one_after_the_root_does_not() {
+        assert!(nul_before_root_end(
+            "<SceneObjectGroup><Name>\0x</Name></SceneObjectGroup>"
+        ));
+        assert!(!nul_before_root_end(
+            "<SceneObjectGroup><Name>boxed</Name></SceneObjectGroup>\0x"
+        ));
+        assert!(!nul_before_root_end("<SceneObjectGroup/>\0"));
+        assert!(nul_before_root_end("<CoalescedObject>\0</CoalescedObject>"));
+        assert!(!nul_before_root_end(
+            "<SceneObjectGroup><Name>boxed</Name></SceneObjectGroup>"
+        ));
+    }
+
     #[tokio::test]
     async fn pin9_asset_uploads_match_the_recorded_batches() {
         let path =
@@ -532,6 +664,14 @@ mod tests {
                         } else {
                             file["text"].as_str().unwrap().as_bytes().to_vec()
                         };
+                        if file.get("embed").and_then(Value::as_str) == Some("after-name") {
+                            let marker = b"<Name>";
+                            let at = data
+                                .windows(marker.len())
+                                .position(|window| window == marker)
+                                .expect("object xml has no Name");
+                            data.insert(at + marker.len(), 0);
+                        }
                         if let Some(suffix) = file.get("suffix").and_then(Value::as_array) {
                             for byte in suffix {
                                 data.push(u8::try_from(byte.as_u64().unwrap()).unwrap());

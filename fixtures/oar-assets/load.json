@@ -22,43 +22,50 @@
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1_texture.jp2",
           "text": "texture-1",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2_notecard.txt",
           "text": "note-2",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/abc_texture.jp2",
           "text": "short",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4_unknown.bin",
           "text": "nope",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzz5_texture.jp2",
           "text": "bad-id",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6_object.xml",
           "text": "",
           "object": true,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1x_texture.jp2",
           "text": "trailing-unit",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         }
       ],
       "successful": 2,
@@ -113,43 +120,50 @@
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1_texture.jp2",
           "text": "texture-1",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2_notecard.txt",
           "text": "note-2",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/abc_texture.jp2",
           "text": "short",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4_unknown.bin",
           "text": "nope",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzz5_texture.jp2",
           "text": "bad-id",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6_object.xml",
           "text": "",
           "object": true,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1x_texture.jp2",
           "text": "trailing-unit",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         }
       ],
       "successful": 3,
@@ -210,13 +224,15 @@
           "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1_texture.jp2",
           "text": "one",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2_sound.ogg",
           "text": "two",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         }
       ],
       "successful": 0,
@@ -245,13 +261,15 @@
           "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1_texture.jp2",
           "text": "one",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2_sound.ogg",
           "text": "two",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         }
       ],
       "successful": 0,
@@ -280,7 +298,8 @@
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7_object.xml",
           "text": "\u003Cnot-xml",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         }
       ],
       "successful": 0,
@@ -311,7 +330,8 @@
           "suffix": [
             0,
             0
-          ]
+          ],
+          "embed": ""
         }
       ],
       "successful": 1,
@@ -341,6 +361,35 @@
       ]
     },
     {
+      "name": "embedded-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [],
+          "embed": "after-name"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab"
+        ]
+      ],
+      "stored": []
+    },
+    {
       "name": "empty-coalesced",
       "mode": "existence-reply",
       "forceCache": false,
@@ -352,7 +401,8 @@
           "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8_object.xml",
           "text": "\u003CCoalescedObject\u003E\u003C/CoalescedObject\u003E",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         }
       ],
       "successful": 0,
@@ -380,199 +430,232 @@
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000000_texture.jp2",
           "text": "A",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000001_texture.jp2",
           "text": "B",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000002_texture.jp2",
           "text": "C",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000003_texture.jp2",
           "text": "D",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000004_texture.jp2",
           "text": "E",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000005_texture.jp2",
           "text": "F",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000006_texture.jp2",
           "text": "G",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000007_texture.jp2",
           "text": "H",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000008_texture.jp2",
           "text": "I",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000009_texture.jp2",
           "text": "J",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000a_texture.jp2",
           "text": "K",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000b_texture.jp2",
           "text": "L",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000c_texture.jp2",
           "text": "M",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000d_texture.jp2",
           "text": "N",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000e_texture.jp2",
           "text": "O",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000f_texture.jp2",
           "text": "P",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000010_texture.jp2",
           "text": "Q",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000011_texture.jp2",
           "text": "R",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000012_texture.jp2",
           "text": "S",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000013_texture.jp2",
           "text": "T",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000014_texture.jp2",
           "text": "U",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000015_texture.jp2",
           "text": "V",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000016_texture.jp2",
           "text": "W",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000017_texture.jp2",
           "text": "X",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000018_texture.jp2",
           "text": "Y",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000019_texture.jp2",
           "text": "Z",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001a_texture.jp2",
           "text": "A",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001b_texture.jp2",
           "text": "B",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001c_texture.jp2",
           "text": "C",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001d_texture.jp2",
           "text": "D",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001e_texture.jp2",
           "text": "E",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001f_texture.jp2",
           "text": "F",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         },
         {
           "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000020_texture.jp2",
           "text": "G",
           "object": false,
-          "suffix": []
+          "suffix": [],
+          "embed": ""
         }
       ],
       "successful": 33,
