@@ -8,6 +8,9 @@
 //! reads `[Jolt]` and warns once when `[Startup] physics` is not `Jolt`.
 //! P3.1 binds Jolt through `oxijolt-sys` from this crate only. P3.2a pads the
 //! heightfield samples the way `SetTerrain` does, before the native cook.
+//! P3.63 compares the stock drop's pre-contact samples with free flight until
+//! the first land-start. A terrain body the backend cannot allocate is counted
+//! and leaves the terrain missing.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
 //! and reads the pose after the reply. P3.3b replays the dilation window and
 //! the stats
@@ -72,7 +75,7 @@ pub use native::{
     JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
-pub use terrain::pad_heightfield;
+pub use terrain::{TerrainOwner, pad_heightfield};
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
 
 #[cfg(test)]

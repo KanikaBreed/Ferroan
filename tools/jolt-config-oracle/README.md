@@ -187,7 +187,11 @@ name is `det-886e0886-linux-x64`, which must equal `BaselineCheck.KeyFor` of
 the loaded build. Any other native prints `SKIPPED` and exits 3, and that
 result does not pass.
 The command clears `JOLT_HARNESS_PHYSICS_RATE` before it builds the harness
-options. It does not patch the pin and it does not start a region.
+options. After the drop and the analytic envelope, it initialises a backend
+with `MaxBodies` 16, fills that table, and calls `SetTerrain` twice. Both
+calls leave the terrain missing. A second backend with room stores the
+terrain body. That text is `terrain-refusal.txt`. It does not patch the pin
+and it does not start a region.
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.
