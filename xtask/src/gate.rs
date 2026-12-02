@@ -402,7 +402,9 @@ pub(crate) fn run() -> ExitCode {
 }
 
 /// A Ferroan [`Compare::Finish`](ferroan_bot::register::Compare) run whose child
-/// observation is missing must not inherit the login compare.
+/// observation is missing must not inherit the login compare. The live caller
+/// is Linux-only; the unit tests keep the predicate on every host.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn ferroan_finish_without_observation(
     compare: ferroan_bot::register::Compare,
     ferroan: bool,
