@@ -19,8 +19,7 @@
 //! ignores case, and lookaround and an atomic group keep their child.
 //! [`Node::cover`] prints the atoms `Reduce` leaves in the interpreter: a
 //! singleton class is `one` or `not`, adjacent characters are one `multi`,
-//! and a quantified character is omitted the way `Oneloop` omits it. Matching
-//! is a later row.
+//! and a quantified character is omitted the way `Oneloop` omits it.
 
 use std::fmt;
 
@@ -62,7 +61,8 @@ pub enum Node {
     Class(Vec<u16>),
     /// An anchor.
     Anchor(Anchor),
-    /// A backreference. `ignore_case` is set when it was parsed under `(?i)`.
+    /// A backreference. The number is the capture slot. `ignore_case` is set
+    /// when the backreference was parsed under `(?i)`.
     Backref { slot: i32, ignore_case: bool },
     /// Pieces in order. Two or more, after empty pieces are dropped.
     Concat(Vec<Node>),
@@ -77,8 +77,11 @@ pub enum Node {
     },
     /// A capturing group. `number` is the declared slot.
     Capture { number: i32, child: Box<Node> },
-    /// An expression conditional or a balancing group. The inside is kept.
+    /// `(?(condition)yes|no)`. The child is the condition, the yes branch and
+    /// the optional no branch, in that order.
     Hold(Box<Node>),
+    /// A balancing group. The names are not kept. The match refuses it.
+    Balance(Box<Node>),
     /// Lookahead or lookbehind. The tag in [`Node::cover`] follows the child.
     Look {
         behind: bool,
@@ -122,6 +125,7 @@ impl Node {
             Node::Quant { child, .. }
             | Node::Capture { child, .. }
             | Node::Hold(child)
+            | Node::Balance(child)
             | Node::Look { child, .. }
             | Node::Atomic(child) => child.depth().saturating_add(1),
             Node::Cond { yes, no, .. } => {
@@ -209,6 +213,7 @@ impl Node {
                 out.push(')');
             }
             Node::Hold(child) => write_wrapped(out, "hold", child),
+            Node::Balance(child) => write_wrapped(out, "balance", child),
             Node::Look {
                 behind,
                 negative,
@@ -251,7 +256,9 @@ impl Node {
                 }
             }
             Node::Quant { child, .. } => child.collect_quantified(tags),
-            Node::Capture { child, .. } | Node::Hold(child) => child.collect_cover(tags),
+            Node::Capture { child, .. } | Node::Hold(child) | Node::Balance(child) => {
+                child.collect_cover(tags);
+            }
             Node::Look {
                 behind,
                 negative,

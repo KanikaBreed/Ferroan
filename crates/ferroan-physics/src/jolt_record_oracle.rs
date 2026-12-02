@@ -190,6 +190,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     );
 
     assert!(manifest.lines().any(|line| line == "analytic-envelope"));
+    assert!(manifest.lines().any(|line| line == "terrain-refusal"));
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");
