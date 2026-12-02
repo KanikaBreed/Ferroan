@@ -14,7 +14,10 @@ private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
 `CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls
 `TryGetPrimProfileRings` for one cut box and writes `fixtures/jolt-file/rings`.
-A later row can add its own fixture in this producer. The producer compiles the Jolt
+It calls the `jolt` console formatters and the `charframe` handler and writes
+`fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
+A later row
+can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
 Neither command copies those sources, loads joltc, or starts a region. The

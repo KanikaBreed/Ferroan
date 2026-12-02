@@ -14,6 +14,7 @@ mod object_culling;
 mod object_culling_edge;
 mod object_properties;
 mod observer;
+mod parcel_hide;
 mod parcel_properties;
 mod prim_arrival;
 mod rez_prim;
@@ -234,6 +235,10 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::Animations) => {
             let line = animations::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::ParcelHide) => {
+            let line = parcel_hide::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(

@@ -25,6 +25,10 @@
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
 //! P3.7a extrudes one cut box's profile and path rings and its indexed
 //! triangles. Vertices and triangles stop at `physics.prim-points`.
+//! P3.27 records the twelve `jolt` command names, capacity text and metrics
+//! text from fixed counts. Process RSS and the process thread count are
+//! masked. `charframe` keeps a step window. Body queries are later rows. No
+//! command is added to the Ferroan console.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -34,6 +38,7 @@
 mod analytic;
 mod character;
 mod collision;
+mod console_cmds;
 mod dilation;
 mod gravity;
 mod jolt_config;
@@ -60,6 +65,10 @@ pub use character::{
 pub use collision::{
     Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
+};
+pub use console_cmds::{
+    JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,
+    RegionMetric, jolt_console_text, metrics_report,
 };
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
