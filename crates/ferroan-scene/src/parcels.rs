@@ -490,7 +490,8 @@ fn bitmap_cells(
 }
 
 /// Load just this SQLite region. A missing file or absent store has no parcels.
-/// The generated default exists only in memory (the database write is P2.9a).
+/// When the file has no land row, the generated default still exists only in
+/// this map. `store_default_parcel_if_absent` writes that parcel once.
 /// Its claim time is the unix seconds of this call.
 pub async fn open_parcels(
     connection: Option<&str>,

@@ -1,0 +1,820 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs
+//     (StoreObject, RemoveObject, fillPrimRow, fillShapeRow, fillItemRow,
+//      StorePrimInventory, StoreLandObject, fillLandRow)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (HasGroupChanged, isTimeToPersist, ProcessBackup)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs
+//     (PeriodicBackup, UseBackup, the backup frame, Backup)
+//   Source/OpenSim.Framework/LandData.cs
+//   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
+//     (CreateDefaultParcel)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! SQLite backup of one region's prims and its default parcel.
+//!
+//! [`persists`] and [`periodic_due`] are the shutdown save and the frame
+//! trigger. The frame does not run SQL. [`save_groups`] replaces one group's
+//! prim, shape and task-inventory rows. [`remove_group`] deletes that group.
+//! [`store_default_parcel_if_absent`] writes the whole-region parcel when the
+//! region has no land row, and no other land.
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use ferroan_db::Pool;
+use ferroan_diag::{
+    Kind, OBJECT_TASK_ITEMS, REGION_BACKUP_FRAMES, REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse,
+};
+use uuid::Uuid;
+
+use crate::error::ObjectError;
+use crate::objects::{
+    InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, MAX_TASK_ITEMS, ObjectGroup, ObjectPart,
+};
+
+/// `Scene.cs` `DEFAULT_MIN_TIME_FOR_PERSISTENCE`, in seconds.
+pub const DEFAULT_MIN_SECONDS: i64 = 60;
+/// `Scene.cs` `DEFAULT_MAX_TIME_FOR_PERSISTENCE`, in seconds.
+pub const DEFAULT_MAX_SECONDS: i64 = 600;
+/// One second in `DateTime` ticks. The scene multiplies the second counts by this.
+pub const TICKS_PER_SECOND: i64 = 10_000_000;
+/// `Scene.cs` `m_update_backup`.
+pub const DEFAULT_BACKUP_FRAMES: u64 = 200;
+/// Largest accepted `UpdateStorageEveryNFrames`. Zero is refused because the frame test divides by it.
+pub const MAX_BACKUP_FRAMES: u64 = 1_000_000;
+
+const DEFAULT_PARCEL_FLAGS: u32 = 1 | 2 | 8 | 64 | (1 << 13) | (1 << 27) | (1 << 29);
+const DEFAULT_PARCEL_AREA: i64 = 65_536;
+const DEFAULT_BITMAP_LEN: usize = 512;
+
+/// The inputs of `ProcessBackup` and `isTimeToPersist`. Times are ticks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupFacts {
+    pub backup: bool,
+    pub deleted: bool,
+    pub in_transit: bool,
+    pub uuid_zero: bool,
+    pub temporary: bool,
+    pub selected: bool,
+    pub attachment: bool,
+    pub dirty: bool,
+    pub use_backup: bool,
+    pub forced: bool,
+    pub shutting_down: bool,
+    pub min_ticks: i64,
+    pub max_ticks: i64,
+    pub now: i64,
+    pub last_changed: i64,
+    pub first_changed: i64,
+}
+
+/// The parcel identity for one default-parcel write. The other fields are the
+/// `LandData` constructor and `CreateDefaultParcel`'s 256 m bitmap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultParcel {
+    pub id: Uuid,
+    pub owner: Uuid,
+    pub claim_date: i32,
+    pub local_id: i32,
+}
+
+/// `HasGroupChanged` scales the scene window by `2.0f` when the region has no
+/// root agent. The multiply is a float multiply. An occupied region keeps the
+/// scene ticks.
+pub fn persist_window(min_ticks: i64, max_ticks: i64, empty_region: bool) -> (i64, i64) {
+    if !empty_region {
+        return (min_ticks, max_ticks);
+    }
+    let factor = 2.0f32;
+    (
+        (min_ticks as f32 * factor) as i64,
+        (max_ticks as f32 * factor) as i64,
+    )
+}
+
+/// `UpdateStorageEveryNFrames`. Zero and a value past [`MAX_BACKUP_FRAMES`] are refused.
+pub fn backup_interval(configured: i64) -> Result<u64, ObjectError> {
+    let observed = u64::try_from(configured).unwrap_or(0);
+    if configured < 1 || observed > MAX_BACKUP_FRAMES {
+        refuse(
+            REGION_BACKUP_FRAMES,
+            Kind::Hard,
+            MAX_BACKUP_FRAMES,
+            observed,
+            "backup",
+        );
+        return Err(ObjectError::Store(format!(
+            "backup interval {configured} is outside 1..={MAX_BACKUP_FRAMES}"
+        )));
+    }
+    Ok(observed)
+}
+
+/// The frame counter has already moved. Due when periodic backup is on and the
+/// frame divides the interval. An interval of zero is not due.
+pub fn periodic_due(periodic_backup: bool, frame: u64, every_n_frames: u64) -> bool {
+    periodic_backup && every_n_frames != 0 && frame.is_multiple_of(every_n_frames)
+}
+
+/// `ProcessBackup`'s decision to call `StoreObject`. A forced save still stores
+/// a selected group and an attachment that is already marked for backup. It
+/// does not store a temporary, deleted, in-transit or zero-uuid group, a group
+/// that is not marked for backup, a clean group, or any group when backup is off.
+pub fn persists(facts: &BackupFacts) -> bool {
+    if !facts.backup || facts.deleted || facts.in_transit || facts.uuid_zero || facts.temporary {
+        return false;
+    }
+    if !facts.dirty || !facts.use_backup {
+        return false;
+    }
+    facts.forced || time_to_persist(facts)
+}
+
+fn time_to_persist(facts: &BackupFacts) -> bool {
+    if facts.selected || facts.deleted || facts.attachment || !facts.dirty {
+        return false;
+    }
+    if facts.shutting_down {
+        return true;
+    }
+    let (min_ticks, max_ticks) = if facts.min_ticks == 0 || facts.max_ticks == 0 {
+        (
+            DEFAULT_MIN_SECONDS * TICKS_PER_SECOND,
+            DEFAULT_MAX_SECONDS * TICKS_PER_SECOND,
+        )
+    } else {
+        (facts.min_ticks, facts.max_ticks)
+    };
+    let last = if facts.last_changed == 0 {
+        facts.now
+    } else {
+        facts.last_changed
+    };
+    let first = if facts.first_changed == 0 {
+        facts.now
+    } else {
+        facts.first_changed
+    };
+    facts.now.saturating_sub(last) > min_ticks || facts.now.saturating_sub(first) > max_ticks
+}
+
+/// Replace each group's prim, shape and task-inventory rows. `parts[0]` is the
+/// root, and its uuid is the scene group id. A group is deleted and inserted,
+/// so a part that left the group does not remain.
+pub async fn save_groups(
+    pool: &Pool,
+    region: Uuid,
+    groups: &[ObjectGroup],
+) -> Result<(), ObjectError> {
+    check_counts(groups)?;
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let region_text = uuid_text(region);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    for group in groups {
+        let Some(root) = group.parts.first() else {
+            continue;
+        };
+        let group_id = uuid_text(root.uuid);
+        delete_group(&mut tx, &group_id, &region_text).await?;
+        for (index, part) in group.parts.iter().enumerate() {
+            let start = if index == 0 {
+                group.rez_parameter.as_deref()
+            } else {
+                None
+            };
+            insert_prim(&mut tx, part, &group_id, &region_text, start).await?;
+            insert_shape(&mut tx, part).await?;
+            for item in &part.items {
+                insert_item(&mut tx, part, item).await?;
+            }
+        }
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// `RemoveObject`. The group's prims, shapes and task items are deleted. Land is left in place.
+pub async fn remove_group(pool: &Pool, region: Uuid, group: Uuid) -> Result<(), ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    delete_group(&mut tx, &uuid_text(group), &uuid_text(region)).await?;
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+/// `StoreLandObject` for the default whole-region parcel, and only when this
+/// region has no land row. A second call does not write another parcel, and
+/// this path writes no access row. The bitmap is the 256 m square.
+pub async fn store_default_parcel_if_absent(
+    pool: &Pool,
+    region: Uuid,
+    parcel: &DefaultParcel,
+) -> Result<(), ObjectError> {
+    let Some(sqlite) = pool.sqlite() else {
+        return Err(ObjectError::Store("connection is not SQLite".to_owned()));
+    };
+    let region_text = uuid_text(region);
+    let mut tx = sqlite.begin().await.map_err(store)?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM land WHERE RegionUUID = ?1 COLLATE NOCASE")
+            .bind(&region_text)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(store)?;
+    if count == 0 {
+        insert_default_parcel(&mut tx, &region_text, parcel).await?;
+    }
+    tx.commit().await.map_err(store)?;
+    Ok(())
+}
+
+fn check_counts(groups: &[ObjectGroup]) -> Result<(), ObjectError> {
+    let mut prims = 0u64;
+    for group in groups {
+        let count = group.parts.len() as u64;
+        prims = prims.saturating_add(count);
+        if count > MAX_LINKSET_PRIMS {
+            refuse(
+                REGION_LINKSET_PRIMS,
+                Kind::Hard,
+                MAX_LINKSET_PRIMS,
+                count,
+                "backup",
+            );
+            return Err(ObjectError::Linkset {
+                configured: MAX_LINKSET_PRIMS,
+                observed: count,
+            });
+        }
+        for part in &group.parts {
+            let items = part.items.len() as u64;
+            if items > MAX_TASK_ITEMS {
+                refuse(
+                    OBJECT_TASK_ITEMS,
+                    Kind::Hard,
+                    MAX_TASK_ITEMS,
+                    items,
+                    "backup",
+                );
+                return Err(ObjectError::TaskItems {
+                    configured: MAX_TASK_ITEMS,
+                    observed: items,
+                });
+            }
+        }
+    }
+    if prims > MAX_REGION_OBJECTS {
+        refuse(
+            REGION_OBJECTS,
+            Kind::Hard,
+            MAX_REGION_OBJECTS,
+            prims,
+            "backup",
+        );
+        return Err(ObjectError::Objects {
+            configured: MAX_REGION_OBJECTS,
+            observed: prims,
+        });
+    }
+    Ok(())
+}
+
+async fn delete_group(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    group: &str,
+    region: &str,
+) -> Result<(), ObjectError> {
+    sqlx::query(
+        "DELETE FROM primitems WHERE primID IN (SELECT UUID FROM prims WHERE SceneGroupID = ?1 AND RegionUUID = ?2)",
+    )
+    .bind(group)
+    .bind(region)
+    .execute(&mut **tx)
+    .await
+    .map_err(store)?;
+    sqlx::query(
+        "DELETE FROM primshapes WHERE UUID IN (SELECT UUID FROM prims WHERE SceneGroupID = ?1 AND RegionUUID = ?2)",
+    )
+    .bind(group)
+    .bind(region)
+    .execute(&mut **tx)
+    .await
+    .map_err(store)?;
+    sqlx::query("DELETE FROM prims WHERE SceneGroupID = ?1 AND RegionUUID = ?2")
+        .bind(group)
+        .bind(region)
+        .execute(&mut **tx)
+        .await
+        .map_err(store)?;
+    Ok(())
+}
+
+async fn insert_prim(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    part: &ObjectPart,
+    group: &str,
+    region: &str,
+    start: Option<&str>,
+) -> Result<(), ObjectError> {
+    let (sound, gain) = if part.sound.is_nil() {
+        (uuid_text(Uuid::nil()), 0.0)
+    } else {
+        (uuid_text(part.sound), part.sound_gain)
+    };
+    let keyframe = part.raw.keyframe_motion.clone().unwrap_or_default();
+    let animations = part.raw.sopanims.clone().unwrap_or_default();
+    let vehicle = part
+        .raw
+        .vehicle
+        .clone()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_default();
+    let inertia = part
+        .raw
+        .phys_inertia
+        .clone()
+        .filter(|text| !text.is_empty())
+        .unwrap_or_default();
+    sqlx::query(
+        "INSERT INTO prims (
+            UUID, RegionUUID, CreationDate, Name, LinkNumber, SceneGroupID, Text, Description,
+            SitName, TouchName, ObjectFlags, CreatorID, OwnerID, GroupID, LastOwnerID, RezzerID,
+            OwnerMask, NextOwnerMask, GroupMask, EveryoneMask, BaseMask,
+            PositionX, PositionY, PositionZ, GroupPositionX, GroupPositionY, GroupPositionZ,
+            VelocityX, VelocityY, VelocityZ, AngularVelocityX, AngularVelocityY, AngularVelocityZ,
+            AccelerationX, AccelerationY, AccelerationZ, RotationX, RotationY, RotationZ, RotationW,
+            SitTargetOffsetX, SitTargetOffsetY, SitTargetOffsetZ,
+            SitTargetOrientW, SitTargetOrientX, SitTargetOrientY, SitTargetOrientZ, SitTargetActive,
+            standtargetx, standtargety, standtargetz, sitactrange,
+            ColorR, ColorG, ColorB, ColorA, PayPrice, PayButton1, PayButton2, PayButton3, PayButton4,
+            TextureAnimation, ParticleSystem,
+            CameraEyeOffsetX, CameraEyeOffsetY, CameraEyeOffsetZ,
+            CameraAtOffsetX, CameraAtOffsetY, CameraAtOffsetZ,
+            LoopedSound, LoopedSoundGain, ForceMouselook, ScriptAccessPin, AllowedDrop, DieAtEdge,
+            SalePrice, SaleType, ClickAction, Material, CollisionSound, CollisionSoundVolume,
+            VolumeDetect, MediaURL, AttachedPosX, AttachedPosY, AttachedPosZ, DynAttrs,
+            PhysicsShapeType, Density, GravityModifier, Friction, Restitution, KeyframeMotion,
+            PassTouches, PassCollisions, RotationAxisLocks, Vehicle, PhysInertia, pseudocrc,
+            sopanims, linksetdata, StartStr
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+            ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32,
+            ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48,
+            ?49, ?50, ?51, ?52, ?53, ?54, ?55, ?56, ?57, ?58, ?59, ?60, ?61, ?62, ?63, ?64,
+            ?65, ?66, ?67, ?68, ?69, ?70, ?71, ?72, ?73, ?74, ?75, ?76, ?77, ?78, ?79, ?80,
+            ?81, ?82, ?83, ?84, ?85, ?86, ?87, ?88, ?89, ?90, ?91, ?92, ?93, ?94, ?95, ?96,
+            ?97, ?98, ?99, ?100, ?101, ?102
+        )",
+    )
+    .bind(uuid_text(part.uuid))
+    .bind(region)
+    .bind(i64::from(part.creation_date))
+    .bind(&part.name)
+    .bind(i64::from(part.link_num))
+    .bind(group)
+    .bind(&part.text)
+    .bind(&part.description)
+    .bind(&part.sit_name)
+    .bind(&part.touch_name)
+    .bind(i64::from(part.flags))
+    .bind(&part.creator_id)
+    .bind(uuid_text(part.owner_id))
+    .bind(uuid_text(part.group_id))
+    .bind(uuid_text(part.last_owner_id))
+    .bind(uuid_text(part.rezzer_id))
+    .bind(i64::from(part.owner_mask))
+    .bind(i64::from(part.next_owner_mask))
+    .bind(i64::from(part.group_mask))
+    .bind(i64::from(part.everyone_mask))
+    .bind(i64::from(part.base_mask))
+    .bind(f64::from(part.offset[0]))
+    .bind(f64::from(part.offset[1]))
+    .bind(f64::from(part.offset[2]))
+    .bind(f64::from(part.group_position[0]))
+    .bind(f64::from(part.group_position[1]))
+    .bind(f64::from(part.group_position[2]))
+    .bind(f64::from(part.velocity[0]))
+    .bind(f64::from(part.velocity[1]))
+    .bind(f64::from(part.velocity[2]))
+    .bind(f64::from(part.angular_velocity[0]))
+    .bind(f64::from(part.angular_velocity[1]))
+    .bind(f64::from(part.angular_velocity[2]))
+    .bind(f64::from(part.acceleration[0]))
+    .bind(f64::from(part.acceleration[1]))
+    .bind(f64::from(part.acceleration[2]))
+    .bind(f64::from(part.rotation[0]))
+    .bind(f64::from(part.rotation[1]))
+    .bind(f64::from(part.rotation[2]))
+    .bind(f64::from(part.rotation[3]))
+    .bind(f64::from(part.sit_target_position[0]))
+    .bind(f64::from(part.sit_target_position[1]))
+    .bind(f64::from(part.sit_target_position[2]))
+    .bind(f64::from(part.sit_target_rotation[3]))
+    .bind(f64::from(part.sit_target_rotation[0]))
+    .bind(f64::from(part.sit_target_rotation[1]))
+    .bind(f64::from(part.sit_target_rotation[2]))
+    .bind(explicit_sit(part))
+    .bind(f64::from(part.stand_offset[0]))
+    .bind(f64::from(part.stand_offset[1]))
+    .bind(f64::from(part.stand_offset[2]))
+    .bind(f64::from(part.sit_active_range))
+    .bind(channel(part.color, 16))
+    .bind(channel(part.color, 8))
+    .bind(channel(part.color, 0))
+    .bind(channel(part.color, 24))
+    .bind(i64::from(part.pay_price[0]))
+    .bind(i64::from(part.pay_price[1]))
+    .bind(i64::from(part.pay_price[2]))
+    .bind(i64::from(part.pay_price[3]))
+    .bind(i64::from(part.pay_price[4]))
+    .bind(STANDARD.encode(&part.texture_animation))
+    .bind(STANDARD.encode(&part.particles))
+    .bind(f64::from(part.camera_eye[0]))
+    .bind(f64::from(part.camera_eye[1]))
+    .bind(f64::from(part.camera_eye[2]))
+    .bind(f64::from(part.camera_at[0]))
+    .bind(f64::from(part.camera_at[1]))
+    .bind(f64::from(part.camera_at[2]))
+    .bind(sound)
+    .bind(gain)
+    .bind(bit(part.force_mouselook))
+    .bind(i64::from(part.script_access_pin))
+    .bind(bit(part.allowed_drop))
+    .bind(bit(part.die_at_edge))
+    .bind(i64::from(part.sale_price))
+    .bind(i64::from(part.sale_type))
+    .bind(i64::from(part.click_action))
+    .bind(i64::from(part.material))
+    .bind(uuid_text(part.collision_sound))
+    .bind(f64::from(part.collision_sound_volume))
+    .bind(bit(part.volume_detect))
+    .bind(&part.media_url)
+    .bind(f64::from(part.attached_pos[0]))
+    .bind(f64::from(part.attached_pos[1]))
+    .bind(f64::from(part.attached_pos[2]))
+    .bind(part.raw.dyn_attrs.as_deref())
+    .bind(i64::from(part.physics_shape_type))
+    .bind(f64::from(part.density))
+    .bind(f64::from(part.gravity_modifier))
+    .bind(f64::from(part.friction))
+    .bind(f64::from(part.restitution))
+    .bind(keyframe)
+    .bind(bit(part.pass_touches))
+    .bind(bit(part.pass_collisions))
+    .bind(i64::from(part.rotation_axis_locks))
+    .bind(vehicle)
+    .bind(inertia)
+    .bind(i64::from(part.pseudo_crc.unwrap_or(0)))
+    .bind(animations)
+    .bind(part.raw.linkset_data.as_deref())
+    .bind(start)
+    .execute(&mut **tx)
+    .await
+    .map_err(store)?;
+    Ok(())
+}
+
+async fn insert_shape(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    part: &ObjectPart,
+) -> Result<(), ObjectError> {
+    let shape = &part.shape;
+    sqlx::query(
+        "INSERT INTO primshapes (
+            UUID, Shape, ScaleX, ScaleY, ScaleZ, PCode, PathBegin, PathEnd, PathScaleX, PathScaleY,
+            PathShearX, PathShearY, PathSkew, PathCurve, PathRadiusOffset, PathRevolutions,
+            PathTaperX, PathTaperY, PathTwist, PathTwistBegin, ProfileBegin, ProfileEnd,
+            ProfileCurve, ProfileHollow, State, LastAttachPoint, Texture, ExtraParams, Media, MatOvrd
+        ) VALUES (
+            ?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+            ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29
+        )",
+    )
+    .bind(uuid_text(part.uuid))
+    .bind(f64::from(shape.scale[0]))
+    .bind(f64::from(shape.scale[1]))
+    .bind(f64::from(shape.scale[2]))
+    .bind(i64::from(shape.pcode))
+    .bind(i64::from(shape.path_begin))
+    .bind(i64::from(shape.path_end))
+    .bind(i64::from(shape.path_scale_x))
+    .bind(i64::from(shape.path_scale_y))
+    .bind(i64::from(shape.path_shear_x))
+    .bind(i64::from(shape.path_shear_y))
+    .bind(i64::from(shape.path_skew))
+    .bind(i64::from(shape.path_curve))
+    .bind(i64::from(shape.path_radius_offset))
+    .bind(i64::from(shape.path_revolutions))
+    .bind(i64::from(shape.path_taper_x))
+    .bind(i64::from(shape.path_taper_y))
+    .bind(i64::from(shape.path_twist))
+    .bind(i64::from(shape.path_twist_begin))
+    .bind(i64::from(shape.profile_begin))
+    .bind(i64::from(shape.profile_end))
+    .bind(i64::from(shape.profile_curve))
+    .bind(i64::from(shape.profile_hollow))
+    .bind(i64::from(shape.state))
+    .bind(i64::from(shape.last_attach_point))
+    .bind(&shape.texture)
+    .bind(&shape.extra_params)
+    .bind(part.raw.media.as_deref())
+    .bind(part.raw.mat_ovrd.as_deref())
+    .execute(&mut **tx)
+    .await
+    .map_err(store)?;
+    Ok(())
+}
+
+async fn insert_item(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    part: &ObjectPart,
+    item: &InventoryItem,
+) -> Result<(), ObjectError> {
+    sqlx::query(
+        "INSERT INTO primitems (
+            itemID, primID, assetID, parentFolderID, invType, assetType, name, description,
+            creationDate, creatorID, ownerID, lastOwnerID, groupID, nextPermissions,
+            currentPermissions, basePermissions, everyonePermissions, groupPermissions, flags,
+            experienceID
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20
+        )",
+    )
+    .bind(uuid_text(item.item_id))
+    .bind(uuid_text(part.uuid))
+    .bind(uuid_text(item.asset_id))
+    .bind(uuid_text(item.parent_id))
+    .bind(i64::from(item.inv_type))
+    .bind(i64::from(item.asset_type))
+    .bind(&item.name)
+    .bind(&item.description)
+    .bind(i64::from(item.creation_date))
+    .bind(&item.creator_id)
+    .bind(uuid_text(item.owner_id))
+    .bind(uuid_text(item.last_owner_id))
+    .bind(uuid_text(item.group_id))
+    .bind(i64::from(item.next_permissions))
+    .bind(i64::from(item.current_permissions))
+    .bind(i64::from(item.base_permissions))
+    .bind(i64::from(item.everyone_permissions))
+    .bind(i64::from(item.group_permissions))
+    .bind(i64::from(item.flags))
+    .bind(uuid_text(item.experience_id))
+    .execute(&mut **tx)
+    .await
+    .map_err(store)?;
+    Ok(())
+}
+
+async fn insert_default_parcel(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    region: &str,
+    parcel: &DefaultParcel,
+) -> Result<(), ObjectError> {
+    let bitmap = vec![0xff_u8; DEFAULT_BITMAP_LEN];
+    let zero = uuid_text(Uuid::nil());
+    sqlx::query(
+        "INSERT INTO land (
+            UUID, RegionUUID, LocalLandID, Bitmap, Name, Desc, OwnerUUID, IsGroupOwned, Area,
+            AuctionID, Category, ClaimDate, ClaimPrice, GroupUUID, SalePrice, LandStatus, LandFlags,
+            LandingType, MediaAutoScale, MediaTextureUUID, MediaURL, MusicURL, PassHours, PassPrice,
+            SnapshotUUID, UserLocationX, UserLocationY, UserLocationZ, UserLookAtX, UserLookAtY,
+            UserLookAtZ, AuthbuyerID, OtherCleanTime, Dwell, MediaType, MediaDescription, MediaSize,
+            MediaLoop, ObscureMusic, ObscureMedia, SeeAVs, AnyAVSounds, GroupAVSounds, environment
+        ) VALUES (
+            ?1, ?2, ?3, ?4, 'Your Parcel', '', ?5, ?6, ?7, 0, 0, ?8, 0, ?9, 0, 0, ?10,
+            2, 0, ?11, '', '', 0, 0, ?12, 0, 0, 0, 0, 0, 0, ?13, 0, 0, 'none/none', '', '0,0',
+            0, 0, 0, 1, 1, 1, ''
+        )",
+    )
+    .bind(uuid_text(parcel.id))
+    .bind(region)
+    .bind(i64::from(parcel.local_id))
+    .bind(&bitmap)
+    .bind(uuid_text(parcel.owner))
+    .bind("False")
+    .bind(DEFAULT_PARCEL_AREA)
+    .bind(i64::from(parcel.claim_date))
+    .bind(&zero)
+    .bind(i64::from(DEFAULT_PARCEL_FLAGS))
+    .bind(&zero)
+    .bind(&zero)
+    .bind(&zero)
+    .execute(&mut **tx)
+    .await
+    .map_err(store)?;
+    Ok(())
+}
+
+/// NULL when the stored flag matches the offset and rotation. An active target
+/// at a zero offset is the state those columns do not give, so it is stored.
+fn explicit_sit(part: &ObjectPart) -> Option<i32> {
+    let derived = part.sit_target_position.iter().any(|value| *value != 0.0)
+        || part.sit_target_rotation[0] != 0.0
+        || part.sit_target_rotation[1] != 0.0
+        || part.sit_target_rotation[2] != 0.0;
+    if part.sit_target_active == derived {
+        None
+    } else if part.sit_target_active {
+        Some(1)
+    } else {
+        Some(0)
+    }
+}
+
+fn bit(value: bool) -> i64 {
+    i64::from(u8::from(value))
+}
+
+fn channel(color: u32, shift: u32) -> i64 {
+    i64::from(((color >> shift) & 0xff) as u8)
+}
+
+fn uuid_text(id: Uuid) -> String {
+    id.as_hyphenated().to_string()
+}
+
+fn store(error: sqlx::Error) -> ObjectError {
+    ObjectError::Store(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quiet() -> BackupFacts {
+        BackupFacts {
+            backup: true,
+            deleted: false,
+            in_transit: false,
+            uuid_zero: false,
+            temporary: false,
+            selected: false,
+            attachment: false,
+            dirty: true,
+            use_backup: true,
+            forced: false,
+            shutting_down: false,
+            min_ticks: 100,
+            max_ticks: 1_000,
+            now: 100,
+            last_changed: 100,
+            first_changed: 100,
+        }
+    }
+
+    #[test]
+    fn the_frame_trigger_is_the_two_hundred_frame_default() {
+        assert!(periodic_due(
+            true,
+            DEFAULT_BACKUP_FRAMES,
+            DEFAULT_BACKUP_FRAMES
+        ));
+        assert!(!periodic_due(
+            true,
+            DEFAULT_BACKUP_FRAMES - 1,
+            DEFAULT_BACKUP_FRAMES
+        ));
+        assert!(periodic_due(
+            true,
+            DEFAULT_BACKUP_FRAMES * 2,
+            DEFAULT_BACKUP_FRAMES
+        ));
+        assert!(!periodic_due(
+            false,
+            DEFAULT_BACKUP_FRAMES,
+            DEFAULT_BACKUP_FRAMES
+        ));
+        assert!(!periodic_due(true, DEFAULT_BACKUP_FRAMES, 0));
+        assert_eq!(
+            backup_interval(i64::try_from(DEFAULT_BACKUP_FRAMES).unwrap()).unwrap(),
+            DEFAULT_BACKUP_FRAMES
+        );
+        assert!(backup_interval(0).is_err());
+        assert!(backup_interval(-1).is_err());
+        assert!(backup_interval(i64::try_from(MAX_BACKUP_FRAMES).unwrap() + 1).is_err());
+    }
+
+    #[test]
+    fn a_forced_save_is_not_the_periodic_window() {
+        let mut facts = quiet();
+        assert!(!persists(&facts));
+        facts.now = 201;
+        assert!(persists(&facts));
+        facts.forced = true;
+        facts.now = 100;
+        assert!(persists(&facts));
+        facts.use_backup = false;
+        assert!(!persists(&facts));
+        facts.use_backup = true;
+        facts.dirty = false;
+        assert!(!persists(&facts));
+        facts.dirty = true;
+        facts.temporary = true;
+        assert!(!persists(&facts));
+        facts.temporary = false;
+        facts.backup = false;
+        assert!(!persists(&facts));
+        facts.backup = true;
+        facts.deleted = true;
+        assert!(!persists(&facts));
+        facts.deleted = false;
+        facts.in_transit = true;
+        assert!(!persists(&facts));
+        facts.in_transit = false;
+        facts.uuid_zero = true;
+        assert!(!persists(&facts));
+    }
+
+    #[test]
+    fn selected_and_attached_groups_wait_for_the_forced_save() {
+        let mut facts = quiet();
+        facts.now = 10_000;
+        facts.selected = true;
+        assert!(!persists(&facts));
+        facts.forced = true;
+        assert!(persists(&facts));
+        facts.forced = false;
+        facts.selected = false;
+        facts.attachment = true;
+        assert!(!persists(&facts));
+        facts.forced = true;
+        assert!(persists(&facts));
+        facts.forced = false;
+        facts.attachment = false;
+        facts.shutting_down = true;
+        facts.now = 100;
+        assert!(persists(&facts));
+        facts.selected = true;
+        assert!(!persists(&facts));
+    }
+
+    #[test]
+    fn an_empty_region_uses_the_float_factor_of_two() {
+        let min = DEFAULT_MIN_SECONDS * TICKS_PER_SECOND;
+        let max = DEFAULT_MAX_SECONDS * TICKS_PER_SECOND;
+        assert_eq!(persist_window(min, max, false), (min, max));
+        let (empty_min, empty_max) = persist_window(min, max, true);
+        assert_eq!(empty_min, (min as f32 * 2.0) as i64);
+        assert_eq!(empty_max, (max as f32 * 2.0) as i64);
+        let mut facts = quiet();
+        facts.min_ticks = empty_min;
+        facts.max_ticks = empty_max;
+        facts.last_changed = 0;
+        facts.first_changed = 0;
+        facts.now = empty_min + 1;
+        assert!(!persists(&facts));
+        facts.last_changed = 1;
+        facts.first_changed = 1;
+        facts.now = empty_min + 1;
+        assert!(!persists(&facts));
+        facts.now = empty_min + 2;
+        assert!(persists(&facts));
+        facts.min_ticks = 0;
+        facts.max_ticks = 0;
+        facts.last_changed = 1;
+        facts.first_changed = 1;
+        facts.now = min + 1;
+        assert!(!persists(&facts));
+        facts.now = min + 2;
+        assert!(persists(&facts));
+    }
+
+    #[test]
+    fn the_default_parcel_is_the_256_metre_constructor() {
+        assert_eq!(DEFAULT_PARCEL_FLAGS, 671_096_907);
+        assert_eq!(DEFAULT_PARCEL_AREA, 65_536);
+        assert_eq!(DEFAULT_BITMAP_LEN, 512);
+    }
+}
