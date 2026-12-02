@@ -1,0 +1,4 @@
+pin9: Source/OpenSim.Capabilities.Handlers/GetTexture/GetTextureHandler.cs:47-63
+scenario: texture
+observe: texture: pass with the uploaded size and the library texture size
+member: texture
