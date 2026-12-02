@@ -139,7 +139,9 @@ pub(crate) struct AppearanceEffect {
     pub stored: bool,
     /// `ScheduleFullUpdate` or `ScheduleUpdate(Textures)`.
     pub full: bool,
-    /// `SendPartPhysicsProprieties`.
+    /// `ScheduleFullAnimUpdate` kept `FullUpdatewithAnim`.
+    pub anim: bool,
+    /// `SendPartPhysicsProprieties` for the editing client.
     pub physics: bool,
     /// A non-root shape edit. The caller stamps the root rez clock.
     pub child_shape: bool,
@@ -150,10 +152,18 @@ impl AppearanceEffect {
         Self {
             stored: false,
             full: false,
+            anim: false,
             physics: false,
             child_shape: false,
         }
     }
+}
+
+/// `ScheduleFullAnimUpdate` (`SceneObjectPart.cs` 3416–3428).
+/// The full update carries animations only when this part has an animation
+/// collection and the root shape has the mesh-flags entry.
+pub(crate) fn extra_full_with_anim(part_has_animations: bool, root_mesh_flags: bool) -> bool {
+    part_has_animations && root_mesh_flags
 }
 
 /// `GetNumberOfSides`. A sculpt that is not a mesh is one side. A mesh whose
@@ -522,6 +532,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 AppearanceEffect {
                     stored: true,
                     full: true,
+                    anim: false,
                     physics: false,
                     child_shape: false,
                 }
@@ -533,6 +544,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
             AppearanceEffect {
                 stored: true,
                 full: true,
+                anim: false,
                 physics: false,
                 child_shape: true,
             }
@@ -542,9 +554,11 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
         } => match apply_extra(&part.shape.extra_params, *kind, *in_use, data) {
             Ok(next) => {
                 part.shape.extra_params = next;
+                // The caller sets `anim` from the root mesh-flags entry.
                 AppearanceEffect {
                     stored: true,
                     full: true,
+                    anim: false,
                     physics: false,
                     child_shape: false,
                 }
@@ -556,6 +570,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
             AppearanceEffect {
                 stored: true,
                 full: false,
+                anim: false,
                 physics: false,
                 child_shape: false,
             }
@@ -567,6 +582,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 return AppearanceEffect {
                     stored: true,
                     full: false,
+                    anim: false,
                     physics: true,
                     child_shape: false,
                 };
@@ -580,6 +596,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
             AppearanceEffect {
                 stored: true,
                 full: changed,
+                anim: false,
                 physics: true,
                 child_shape: false,
             }

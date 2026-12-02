@@ -993,6 +993,16 @@ impl StoredScene {
         .cachable_at(now)
     }
 
+    /// Mesh-flags entry on the root after `edited` has taken this extra write.
+    fn root_mesh_flags(&self, local_id: u32, edited: &ObjectPart) -> bool {
+        let root_id = self.root_local(local_id).unwrap_or(local_id);
+        if root_id == local_id {
+            return crate::xml::shape_update_entries(&edited.shape.extra_params).0;
+        }
+        self.parts_of(root_id)
+            .is_some_and(|(root, _)| crate::xml::shape_update_entries(&root.shape.extra_params).0)
+    }
+
     fn root_local(&self, local_id: u32) -> Option<u32> {
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
@@ -1235,6 +1245,7 @@ impl StoredScene {
         let none = crate::prim_appearance::AppearanceEffect {
             stored: false,
             full: false,
+            anim: false,
             physics: false,
             child_shape: false,
         };
@@ -1245,7 +1256,14 @@ impl StoredScene {
             return none;
         };
         let mut part = (*self.with_text(Arc::clone(&view.part))).clone();
-        let effect = crate::prim_appearance::apply_edit(&mut part, edit);
+        let mut effect = crate::prim_appearance::apply_edit(&mut part, edit);
+        // `UpdateExtraParam` calls `ScheduleFullAnimUpdate` after the shape write.
+        if matches!(edit, crate::prim_appearance::AppearanceEdit::Extra { .. }) && effect.full {
+            effect.anim = crate::prim_appearance::extra_full_with_anim(
+                part.animations.is_some(),
+                self.root_mesh_flags(local_id, &part),
+            );
+        }
         if !effect.stored {
             return none;
         }
@@ -1642,5 +1660,75 @@ mod appearance_tests {
         );
         assert!(effect.stored && effect.child_shape);
         assert_eq!(scene.rezzed_for_test(root_id), 0);
+    }
+
+    fn light_edit(local_id: u32) -> AppearanceEdit {
+        AppearanceEdit::Extra {
+            local_id,
+            kind: 0x20,
+            in_use: true,
+            data: vec![0; 16],
+        }
+    }
+
+    #[test]
+    fn an_extra_edit_carries_animations_only_for_an_animesh_root() {
+        let mesh = vec![1, 0x70, 0, 4, 0, 0, 0, 1, 0, 0, 0];
+        let (scene, root_id, _) = linkset();
+        let effect = scene.apply_appearance(root_id, &light_edit(root_id));
+        assert!(effect.full && !effect.anim);
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.animations = Some(Vec::new());
+        root.shape.extra_params = mesh.clone();
+        let mut child = crate::xml::blank_part();
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.animations = Some(Vec::new());
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let root_effect = scene.apply_appearance(root_id, &light_edit(root_id));
+        assert!(root_effect.full && root_effect.anim);
+        let child_effect = scene.apply_appearance(child_id, &light_edit(child_id));
+        assert!(child_effect.full && child_effect.anim);
+
+        let mut plain = crate::xml::blank_part();
+        plain.uuid = uuid::Uuid::from_u128(3);
+        plain.animations = Some(Vec::new());
+        let mut next = 20u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![plain],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let id = scene.groups[0].parts[0].local_id;
+        let effect = scene.apply_appearance(id, &light_edit(id));
+        assert!(effect.full && !effect.anim);
     }
 }

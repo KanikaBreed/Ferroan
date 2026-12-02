@@ -83,8 +83,8 @@ use uuid::Uuid;
 use crate::avatars::{AvatarPacket, AvatarPackets};
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FieldPacket, KILL, QUEUE_COUNT, QueuedUpdate,
-    TERSE_UPDATE, UPDATE_PROBE, classify,
+    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FULL_UPDATE_WITH_ANIM, FieldPacket, KILL,
+    QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PHYSICS, PHYSICS_COST, PropertyDrain, PropertyQueue,
@@ -942,6 +942,17 @@ impl ViewerFeed {
     /// One full prim update.
     pub fn offer_full(&self, priority: u8, local_id: u32) {
         let queued = self.queue().enqueue(priority, local_id, FULL_UPDATE);
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// `ScheduleFullAnimUpdate` when the part has animations and the root
+    /// carries the mesh-flags entry.
+    pub fn offer_full_anim(&self, priority: u8, local_id: u32) {
+        let queued = self
+            .queue()
+            .enqueue(priority, local_id, FULL_UPDATE_WITH_ANIM);
         if queued {
             self.wake.notify_one();
         }

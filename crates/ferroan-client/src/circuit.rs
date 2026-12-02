@@ -694,9 +694,14 @@ struct Payload {
     /// False only for a task packet C# sends unreliable.
     reliable: bool,
 }
+/// Distinct `ObjectImage` local ids remembered on one circuit.
+/// C# `objImageSeqs` is unbounded. This matches `region.objects`.
+const MAX_IMAGE_SEQUENCES: usize = 100_000;
+
 /// `objImageSeqs` in `HandleObjectImage`. A packet sequence that is not
 /// greater than the last one for that local id is ignored. The map clears
-/// when 30 seconds have passed since the last image packet.
+/// when 30 seconds have passed since the last image packet. A new local id
+/// past [`MAX_IMAGE_SEQUENCES`] is refused.
 #[derive(Clone)]
 struct ImageSequences {
     last: HashMap<u32, u32>,
@@ -731,6 +736,16 @@ impl ImageSequences {
             .get(&local_id)
             .is_some_and(|previous| sequence <= *previous)
         {
+            return false;
+        }
+        if !self.last.contains_key(&local_id) && self.last.len() >= MAX_IMAGE_SEQUENCES {
+            ferroan_diag::refuse(
+                ferroan_diag::UDP_IMAGE_SEQUENCES,
+                Kind::Hard,
+                MAX_IMAGE_SEQUENCES as u64,
+                self.last.len() as u64 + 1,
+                "object-image",
+            );
             return false;
         }
         self.last.insert(local_id, sequence);
@@ -4520,5 +4535,18 @@ mod image_seq_tests {
         assert!(seq.accept(20_000, 7, 7));
         assert!(!seq.accept(31_001, 7, 1));
         assert!(seq.accept(61_002, 7, 1));
+    }
+
+    #[test]
+    fn a_new_image_local_id_past_the_cap_is_refused() {
+        let mut seq = ImageSequences::default();
+        for id in 0..super::MAX_IMAGE_SEQUENCES as u32 {
+            assert!(seq.accept(1_000, id, 1));
+        }
+        assert!(!seq.accept(1_000, super::MAX_IMAGE_SEQUENCES as u32, 1));
+        assert_eq!(seq.last.len(), super::MAX_IMAGE_SEQUENCES);
+        assert!(seq.accept(1_000, 0, 2));
+        assert!(seq.accept(31_001, 7, 1));
+        assert_eq!(seq.last.len(), 1);
     }
 }
