@@ -573,7 +573,7 @@ separately from its texture and inventory comparisons.
 
 The worker resize replay reads `fixtures/jolt-record/resize.txt` and checks live shape mass, the held body handle, the released linkset and rejection of a non-finite size. The same recording covers a selected and an independently held root, a rotation followed by a heartbeat, a falling linkset, and a 2 × 1 × 1 m ellipsoid. The scene cost test queries an ordinary part and a NONE part against that live worker. The hold replay compares native linear and angular velocity against Pin9 after resizing, toggling physics, and releasing the hold on a physical or static root.
 
-The Pin9 pose recorder also advances a 45 Hz scene by 10 µs and records the rotated actor before its first solver update. At 11 Hz it leaves scaled quaternions on occupied supports through the next step. Run `cargo test -p ferroan-physics --lib pose::` to compare activation, body motion, actor rotation and rider velocities with these samples.
+The Pin9 pose recorder also advances a 45 Hz scene by 10 µs and records the rotated actor before its first solver update. At 11 Hz it records the scaled actor edit on a moving support and supplies the corresponding unit target before stepping Pin9. Run `cargo test -p ferroan-physics --lib pose::` to compare activation, body motion, actor rotation and rider velocities with these samples.
 
 The Q123 recorder applies unit yaw and tilt edits to a static support with rider carrying disabled. The replay checks the native pose and the rider's first stepped position, velocity and awake flag. The same unit recordings exercise normalization of scaled Rust inputs under [D156](DECISIONS.md). The historical half-length Pin9 result is recorded in [Q123](found/Q123.md).
 
