@@ -1488,7 +1488,6 @@ mod tests {
         ));
         let ids: Vec<u32> = scene
             .initial_parts()
-            .into_iter()
             .map(|(_, id, _)| id)
             .collect();
         let root_id = ids[0];
