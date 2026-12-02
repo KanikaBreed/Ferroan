@@ -544,7 +544,7 @@ pub const SCENARIOS: &[Scenario] = &[
     row("all", Flags::Any, Ferroan::Deny, Bot::All, Compare::Finish)
         .sequence(Sequence::Append(&["neighbour"]))
         .standalone()
-        .help(110, HELP_ALL),
+        .help(113, HELP_ALL),
     row(
         "caps",
         Flags::Any,
