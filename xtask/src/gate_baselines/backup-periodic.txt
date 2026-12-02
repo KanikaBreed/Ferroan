@@ -1,0 +1,4 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/Scene.cs:1879-1879
+scenario: backup-periodic
+observe: the periodic backup
+member: backup-periodic

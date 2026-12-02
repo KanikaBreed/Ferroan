@@ -1,0 +1,9 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs:2935-3019
+pin9: Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs:3269-3285
+scenario: inventory
+observe: inventory: pass, take, delete, and both cross-server rez directions
+member: window
+member: take
+member: delete
+member: rez-csharp
+member: rez-ferroan

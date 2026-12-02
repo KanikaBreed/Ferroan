@@ -1,0 +1,14 @@
+pin9: Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs:698-707
+pin9: Source/OpenSim.Region.CoreModules/World/Archiver/ArchiverModule.cs:117-117
+scenario: oar-merge
+pin9: Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs:367-380
+pin9: Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs:383-408
+observe: plain merge keeps pre-existing terrain, parcels, settings, and colliding objects, and loads assets in either forced-cache or existence-reply mode
+member: survivors
+member: terrain-rows
+member: about-land
+member: restart
+member: loaded-asset
+asset: loaded-asset
+mode: loaded-asset forced-cache
+mode: loaded-asset existence-reply
