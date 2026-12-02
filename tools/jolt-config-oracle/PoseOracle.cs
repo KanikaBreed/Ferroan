@@ -22,7 +22,8 @@ static partial class RecordOracle
 {
     const float PoseField = 20f;
     const int PoseAsleep = 60;
-    const int PoseAfter = 61;
+    const int PoseAfter = PoseAsleep + 1;
+    const int PoseRestored = PoseAsleep + 6;
 
     static string PoseText()
     {
@@ -80,7 +81,7 @@ static partial class RecordOracle
         var scenario = new Scenario
         {
             Name = "pose",
-            DefaultDuration = _ => (PoseAfter + 1) / 11f,
+            DefaultDuration = _ => (PoseRestored + 1) / 11f,
             Setup = run =>
             {
                 if (run.PhysicsScene is not JoltScene scene)
@@ -123,6 +124,9 @@ static partial class RecordOracle
                     turned = Quaternion.CreateFromAxisAngle(0f, 0f, 1f, 0.1f);
                     support.Orientation = turned;
                     SupportLine("turned");
+                    support.Orientation = new Quaternion(turned.X * 2, turned.Y * 2, turned.Z * 2, turned.W * 2);
+                    SupportLine("scaled");
+                    support.Orientation = turned;
                     Vector3 kept = support.Position;
                     support.Position = new Vector3(float.NaN, kept.Y, kept.Z);
                     if (support.Position != kept)
@@ -135,13 +139,17 @@ static partial class RecordOracle
                     SupportLine("stepped");
                     BoxLine("after");
                 }
+                else if (run.Heartbeats == PoseRestored - 1)
+                    SupportLine("quiet5");
+                else if (run.Heartbeats == PoseRestored)
+                    SupportLine("quiet6");
             },
         };
         var options = new HarnessOptions
         {
             RateHz = 11.0,
             PhysicsRateHz = 0.0,
-            Duration = (PoseAfter + 1) / 11f,
+            Duration = (PoseRestored + 1) / 11f,
             WarmUpStep = false,
         };
         options.Jolt["MovedPrimsCarryRiders"] = "true";

@@ -5,7 +5,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // Ported from Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs,
-// JoltPrim.Kinematic.cs and JoltScene.cs, KanikaBreed/OpenSim-Tranquillity
+// JoltPrim.Kinematic.cs, JoltScene.cs and NonFiniteGuard.cs, KanikaBreed/OpenSim-Tranquillity
 // at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
@@ -20,7 +20,7 @@ pub(super) struct SupportMove {
     from_rotation: [f32; 4],
     duration: f32,
     elapsed: f32,
-    quiet: f32,
+    quiet: f64,
     settled: bool,
 }
 
@@ -74,21 +74,33 @@ impl StepOwner {
         index: usize,
         body: Live,
         position: [f32; 3],
-        rotation: [f32; 4],
+        actor_rotation: [f32; 4],
     ) -> bool {
-        let norm = dot(rotation, rotation);
-        if !position.iter().all(|n| n.is_finite()) || !norm.is_finite() || norm < 1.0e-8 {
+        let norm = dot(actor_rotation, actor_rotation);
+        if !position
+            .iter()
+            .chain(&actor_rotation)
+            .all(|n| n.is_finite())
+            || norm < 1.0e-8
+        {
             return false;
         }
-        let rotation = if (norm - 1.0).abs() > 1.0e-6 {
-            rotation.map(|n| n / norm.sqrt())
-        } else {
-            rotation
-        };
         let old = body.view();
-        if old.actor_position == position && old.actor_rotation == rotation {
+        if old.actor_position == position && old.actor_rotation == actor_rotation {
             return true;
         }
+        // The actor keeps the accepted bits. Only the quaternion sent to Jolt
+        // must be unit length, even when a finite input's squared norm overflows.
+        let rotation = if !norm.is_finite() {
+            let max = actor_rotation.into_iter().map(f32::abs).fold(0.0, f32::max);
+            let scaled = actor_rotation.map(|n| n / max);
+            let length = dot(scaled, scaled).sqrt();
+            scaled.map(|n| n / length)
+        } else if (norm - 1.0).abs() > 1.0e-6 {
+            actor_rotation.map(|n| n / norm.sqrt())
+        } else {
+            actor_rotation
+        };
         if let Some(support) = self.bodies[index].support.as_mut() {
             support.target = position;
             support.rotation = rotation;
@@ -97,6 +109,7 @@ impl StepOwner {
             support.elapsed = 0.0;
             support.quiet = 0.0;
             support.settled = false;
+            self.bodies[index].actor_rotation = actor_rotation;
             return true;
         }
         let Some(world) = self.world.as_ref() else {
@@ -145,6 +158,7 @@ impl StepOwner {
             self.bodies[index].position = position;
             self.bodies[index].rotation = rotation;
         }
+        self.bodies[index].actor_rotation = actor_rotation;
         if !body.flags.physical {
             self.wake_near(body, body.position, body.rotation);
             self.wake_near(body, position, rotation);
@@ -184,7 +198,10 @@ impl StepOwner {
             let Some(mut pose) = body.support else {
                 continue;
             };
-            if pose.quiet > 0.5 {
+            let pending = pose.quiet == 0.0;
+            pose.quiet += f64::from(seconds);
+            let segment_active = !pose.settled && pose.elapsed < pose.duration;
+            if !pending && !segment_active && pose.quiet > 0.5 {
                 let mut fixed = body.flags;
                 fixed.kinematic = false;
                 let at = Live {
@@ -219,7 +236,6 @@ impl StepOwner {
                 pose.settled = true;
             }
             if pose.settled {
-                pose.quiet += seconds;
                 self.bodies[index].support = Some(pose);
                 continue;
             }
@@ -240,7 +256,6 @@ impl StepOwner {
                 )
             };
             world.move_kinematic(body.id, position, rotation, seconds);
-            pose.quiet += seconds;
             self.bodies[index].support = Some(pose);
         }
     }

@@ -44,8 +44,8 @@ fn check_support(worker: &Physics, phase: &str) -> (u32, u32) {
         "{phase} target"
     );
     assert_eq!(
-        s.actor_rotation,
-        floats(line, ["qx", "qy", "qz", "qw"]),
+        s.actor_rotation.map(f32::to_bits),
+        floats(line, ["qx", "qy", "qz", "qw"]).map(f32::to_bits),
         "{phase} target rotation"
     );
     assert_eq!(
@@ -122,6 +122,16 @@ fn the_support_pose_matches_the_recording() {
             .applied
     );
     assert_eq!(moved, check_support(&worker, "turned"));
+    let rotation = [0.0, 0.0, sin, cos];
+    for (value, phase) in [(rotation.map(|n| n * 2.0), "scaled"), (rotation, "turned")] {
+        assert!(
+            worker
+                .edit_body(0, BodyEdit::Rotation(value))
+                .unwrap()
+                .applied
+        );
+        assert_eq!(moved, check_support(&worker, phase));
+    }
     assert!(
         !worker
             .edit_body(0, BodyEdit::Position([f32::NAN, 128.0, 25.0]))
@@ -139,6 +149,14 @@ fn the_support_pose_matches_the_recording() {
         asleep,
         check_rider(worker.placed_views().unwrap()[1], "after")
     );
+    for _ in 1..5 {
+        worker.heartbeat(dt).unwrap();
+    }
+    assert_eq!(moved, check_support(&worker, "quiet5"));
+    worker.heartbeat(dt).unwrap();
+    let fixed = check_support(&worker, "quiet6");
+    assert_ne!(fixed.0, moved.0);
+    assert_ne!(fixed.1, moved.1);
 }
 
 #[test]

@@ -7,7 +7,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (BodyLayer 241-245, create-time inert body 594-640,
-//    ActivatePending 664-668, selection 1856-1894,
+//    ActivatePending 664-668, ApplyStepState 679-720, selection 1856-1894,
 //    HoldStill 1898-1906, ReleaseHold 1949-1962, HoldSelected 1968-1976, IsPhysical 1168-1218,
 //    ApplyCollisionLayer 2257-2267,
 //    CheckPhysicalSize 338-363, Size 1141-1153, Shape 1155-1164,
@@ -272,7 +272,9 @@ struct Live {
     support: Option<SupportMove>,
     flags: FlagBody,
     half: [f32; 3],
-    /// xyzw. Identity until a rotation is stored for the size check.
+    /// The prim orientation visible through the actor's getter.
+    actor_rotation: [f32; 4],
+    /// Native body orientation used for motion and size checks.
     rotation: [f32; 4],
     shape: PrimShape,
     cost: ShapeCost,
@@ -333,7 +335,7 @@ impl Live {
         StepView {
             id: self.id,
             actor_position: self.support.map_or(self.position, |s| s.target),
-            actor_rotation: self.support.map_or(self.rotation, |s| s.rotation),
+            actor_rotation: self.actor_rotation,
             position: self.position,
             velocity: self.velocity,
             angular: self.angular,
@@ -482,6 +484,7 @@ impl StepOwner {
             velocity: [0.0; 3],
             angular: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            actor_rotation: [0.0, 0.0, 0.0, 1.0],
             awake: false,
             pending: created.activation_pending,
             score: 0.0,
@@ -703,6 +706,7 @@ impl StepOwner {
         };
         if wrote && let Some(body) = self.bodies.get_mut(index) {
             body.rotation = rotation;
+            body.actor_rotation = rotation;
         }
         wrote
     }
@@ -1231,6 +1235,11 @@ impl StepOwner {
         for (body, pose) in self.bodies.iter_mut().zip(poses) {
             body.position = pose.position;
             body.rotation = pose.rotation;
+            // Pin9 drains active dynamic bodies and their final sleep update.
+            // A kinematic support keeps the orientation supplied by its actor.
+            if body.created.motion == BodyMotion::Dynamic && (pose.active || body.awake) {
+                body.actor_rotation = pose.rotation;
+            }
             // A static body has no motion properties. Pin9 keeps the actor's
             // last drained velocity across that recreate (`JoltPrim.Velocity`
             // and `JoltPrim.RotationalVelocity`).
