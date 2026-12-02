@@ -238,6 +238,19 @@ static partial class RecordOracle
                 actor.PIDTarget = new Vector3(130f, 128f, 40f);
                 actor.PIDActive = true;
             }, F(130f) + " " + F(128f) + " " + F(40f) + " tau " + F(0.2f)),
+            // The settle stays the InWorldz move. These steps are after it.
+            // Water is raised above the flat ground and the hover measures water.
+            ("cancel", 1, (actor, _) => actor.PIDActive = false, ""),
+            ("mode", 1, (_, scene) => SetBasicForces(scene, "SecondLife"), "SecondLife"),
+            ("hover", 2, (actor, scene) =>
+            {
+                scene.SetWaterLevel(30f);
+                actor.PIDHoverType = PIDHoverType.Water;
+                actor.PIDHoverRepel = false;
+                actor.PIDHoverTau = 0.5f;
+                actor.PIDHoverHeight = 2f;
+                actor.PIDHoverActive = true;
+            }, F(2f) + " tau " + F(0.5f) + " repel 0 water " + F(30f)),
         };
         int counted = 0;
         foreach (var phase in phases)

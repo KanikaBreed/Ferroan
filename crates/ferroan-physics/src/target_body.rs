@@ -71,14 +71,16 @@ pub enum TargetCommand {
     },
     /// `PIDActive` false. Hover is left as it was.
     CancelMove,
-    /// Ground hover or ground repel. The height is metres above the supplied ground.
+    /// Ground hover or ground repel. The height is metres above the measured surface.
     Hover {
-        /// Metres above the ground, or the repel ceiling.
+        /// Metres above the surface, or the repel ceiling.
         height: f32,
         /// Seconds.
         tau: f32,
         /// Ground repel. InWorldz only.
         repel: bool,
+        /// Water level for a water hover. Absent keeps the armed surface.
+        water: Option<f32>,
     },
     /// The move is a drag, so InWorldz hover does not act.
     Grab,
@@ -112,6 +114,8 @@ pub struct TargetSettings {
     pub linear_damping: f32,
     /// What the hover measures.
     pub measure: HoverMeasure,
+    /// Volume detect may hover below the ground. A solid prim may not.
+    pub volume_detect: bool,
 }
 
 /// Pose at the start of a heartbeat or a collision slice.
@@ -157,6 +161,12 @@ pub struct TargetFlags {
 #[derive(Clone, Debug)]
 pub struct TargetDrive {
     inworldz: bool,
+    /// `JoltScene._targeted` (`JoltScene.cs` 2604–2636). `StepTargets` runs
+    /// only while this is set, and that is the only write of the plan flag.
+    targeted: bool,
+    /// `BasicForcesStepProvider.InWorldz`, copied from the mode when
+    /// `StepTargets` runs (`JoltPrim.Targets.cs` 187), not when it is skipped.
+    reported_inworldz: bool,
     move_on: bool,
     hover_on: bool,
     grab: bool,
@@ -187,6 +197,8 @@ impl TargetDrive {
     pub fn new(settings: TargetSettings) -> Self {
         Self {
             inworldz: true,
+            targeted: false,
+            reported_inworldz: true,
             move_on: false,
             hover_on: false,
             grab: false,
@@ -224,14 +236,26 @@ impl TargetDrive {
                 self.move_on = true;
             }
             TargetCommand::CancelMove => self.move_on = false,
-            TargetCommand::Hover { height, tau, repel } => {
-                if !height.is_finite() || !tau.is_finite() {
+            TargetCommand::Hover {
+                height,
+                tau,
+                repel,
+                water,
+            } => {
+                if !height.is_finite()
+                    || !tau.is_finite()
+                    || water.is_some_and(|level| !level.is_finite())
+                {
                     return false;
                 }
                 self.hover_height = height;
                 self.hover_tau = tau;
                 self.repel = repel;
                 self.hover_on = true;
+                if let Some(level) = water {
+                    self.settings.measure = HoverMeasure::Water;
+                    self.settings.water = level;
+                }
             }
             TargetCommand::Grab => {
                 self.move_on = true;
@@ -249,6 +273,18 @@ impl TargetDrive {
                 self.grab = true;
             }
         }
+        // PIDActive, PIDHoverActive and Grabbed add the prim (`JoltPrim.Targets.cs`
+        // 116 and 171, `JoltPrim.cs` 1841). A mode change does not.
+        if matches!(
+            command,
+            TargetCommand::Move { .. }
+                | TargetCommand::Hover { .. }
+                | TargetCommand::Grab
+                | TargetCommand::Release
+                | TargetCommand::SpinGrab { .. }
+        ) {
+            self.targeted = true;
+        }
         self.changed = true;
         true
     }
@@ -260,6 +296,9 @@ impl TargetDrive {
         self.plan_move = false;
         self.plan_hover = false;
         self.plan_grab = false;
+        if self.targeted {
+            self.reported_inworldz = self.inworldz;
+        }
         let changed = self.changed;
         self.changed = false;
 
@@ -280,6 +319,11 @@ impl TargetDrive {
         };
         if !moving && !hovering {
             self.let_go(pose, &mut write);
+            // `PrepareLinearTargets` returns `move || hover` here, and the scene
+            // drops the prim when that is false (`JoltScene.cs` 2635–2636).
+            if !self.move_on && !self.hover_on {
+                self.targeted = false;
+            }
             return write;
         }
         if !self.held || moving != self.last_was_move {
@@ -338,7 +382,7 @@ impl TargetDrive {
             move_on: self.plan_move,
             hover: self.plan_hover,
             grab: self.plan_grab,
-            inworldz: self.inworldz,
+            inworldz: self.reported_inworldz,
         }
     }
 
@@ -506,14 +550,25 @@ impl TargetDrive {
         write.velocity = Some(velocity);
     }
 
-    /// Second Life hover on level ground. The supplied ground does not rise, and
-    /// script acceleration on this row is zero, so `StepHoverSpring` keeps the
-    /// horizontal velocity and replaces Z.
+    /// Second Life hover. Script acceleration on this row is zero, so
+    /// `StepHoverSpring` keeps the horizontal velocity and replaces Z.
+    ///
+    /// The surface is the hover type (`HoverTargetAt`). A flat supplied ground
+    /// and water make the projected sample the same height, so the rise is zero.
     fn step_hover_spring(&mut self, pose: TargetPose, step_seconds: f32, write: &mut TargetWrite) {
         self.set_gravity(false, write);
-        let target = self.settings.ground + self.hover_height;
-        let error = f64::from(pose.position[2] - target);
-        let rate = f64::from(pose.velocity[2] + self.hover_carry);
+        let target_now = hover_target(
+            &self.settings,
+            pose.position[0],
+            pose.position[1],
+            self.hover_height,
+        );
+        let ahead_x = pose.position[0] + pose.velocity[0] * step_seconds;
+        let ahead_y = pose.position[1] + pose.velocity[1] * step_seconds;
+        let target_next = hover_target(&self.settings, ahead_x, ahead_y, self.hover_height);
+        let rise = (target_next - target_now) / step_seconds;
+        let error = f64::from(pose.position[2] - target_now);
+        let rate = f64::from(pose.velocity[2] + self.hover_carry - rise);
         let (move_z, carry_z) = move_over(
             error,
             rate,
@@ -521,13 +576,34 @@ impl TargetDrive {
             f64::from(step_seconds),
         );
         let damp = damping_q(self.settings.linear_damping, step_seconds);
-        let mut vertical = (move_z as f32) / damp;
-        self.hover_carry = (move_z + carry_z) as f32 - vertical * damp;
+        let mut vertical = rise + (move_z as f32) / damp;
+        self.hover_carry = (move_z + carry_z) as f32 + rise - vertical * damp;
         if vertical.abs() > self.settings.max_linear_speed {
-            vertical = vertical.copysign(self.settings.max_linear_speed);
+            // Magnitude from the cap, sign from the requested velocity.
+            vertical = self.settings.max_linear_speed.copysign(vertical);
             self.hover_carry = 0.0;
         }
         write.velocity = Some([pose.velocity[0], pose.velocity[1], vertical]);
+    }
+}
+
+/// Height the Second Life spring holds, at one horizontal position.
+///
+/// `HoverTargetAt`: water, ground, the higher of the two, or the region's zero,
+/// plus the hover height. A solid prim does not go below the ground.
+fn hover_target(settings: &TargetSettings, x: f32, y: f32, height: f32) -> f32 {
+    let _ = (x, y);
+    let base = match settings.measure {
+        HoverMeasure::GroundAndWater => settings.ground.max(settings.water),
+        HoverMeasure::Water => settings.water,
+        HoverMeasure::Absolute => 0.0,
+        HoverMeasure::Ground => settings.ground,
+    };
+    let target = base + height;
+    if !settings.volume_detect && target < settings.ground {
+        settings.ground
+    } else {
+        target
     }
 }
 
@@ -623,6 +699,212 @@ mod tests {
     const MAX_SLICES: u32 = 16;
     const MAX_SAMPLES: usize = 128;
 
+    fn settings(measure: HoverMeasure, cap: f32) -> TargetSettings {
+        TargetSettings {
+            ground: 10.0,
+            water: 30.0,
+            script_gravity: 1.0,
+            max_linear_speed: cap,
+            linear_damping: 0.0,
+            measure,
+            volume_detect: false,
+        }
+    }
+
+    #[test]
+    fn water_above_ground_is_the_hover_surface() {
+        let water = settings(HoverMeasure::Water, 500.0);
+        // Ground 10, water 30, height 2. The centre is held at 32.
+        assert_eq!(super::hover_target(&water, 128.0, 128.0, 2.0), 32.0);
+        let ahead = super::hover_target(&water, 128.0 + 1.0, 128.0, 2.0);
+        assert_eq!(ahead, 32.0, "flat water does not rise");
+        let ground = settings(HoverMeasure::Ground, 500.0);
+        assert_eq!(super::hover_target(&ground, 0.0, 0.0, -5.0), 10.0);
+        let mut volume = ground;
+        volume.volume_detect = true;
+        assert_eq!(super::hover_target(&volume, 0.0, 0.0, -5.0), 5.0);
+    }
+
+    #[test]
+    fn hover_speed_cap_keeps_ascent_and_descent() {
+        let down = capped_vertical(40.0, 2.0);
+        let up = capped_vertical(10.0, 40.0);
+        assert!(down < 0.0, "descent {down}");
+        assert!(up > 0.0, "ascent {up}");
+        assert_eq!(
+            down.abs().to_bits(),
+            0.25f32.to_bits(),
+            "capped descent {down}"
+        );
+        assert_eq!(up.to_bits(), 0.25f32.to_bits(), "capped ascent {up}");
+    }
+
+    fn capped_vertical(z: f32, height: f32) -> f32 {
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 0.25));
+        assert!(drive.apply(TargetCommand::SecondLife));
+        assert!(drive.apply(TargetCommand::Hover {
+            height,
+            tau: 0.2,
+            repel: false,
+            water: None,
+        }));
+        let pose = super::TargetPose {
+            position: [128.0, 128.0, z],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            awake: true,
+        };
+        let _prepared = drive.prepare(pose);
+        assert!(drive.armed(), "hover is armed");
+        drive.on_slice(pose, 0.015).velocity.expect("velocity")[2]
+    }
+
+    fn placed(position: [f32; 3], physical: bool, volume_detect: bool) -> PlacedBody {
+        PlacedBody {
+            flags: FlagBody {
+                physical,
+                phantom: false,
+                volume_detect,
+                selected: false,
+                kinematic: false,
+            },
+            position,
+            half: [0.5, 0.5, 0.5],
+        }
+    }
+
+    fn start_physics(rate: &str) -> Physics {
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nGravity = -9.8\nCollisionSteps = 1\nPhysicsStepRate = {rate}\n"
+        );
+        let config = ferroan_config::Config::parse(&ini).expect("ini");
+        Physics::start(&config, 1.0 / 45.0).expect("physics")
+    }
+
+    #[test]
+    fn a_move_addresses_one_body_and_dies_with_it() {
+        let physics = start_physics("0");
+        physics
+            .create_placed(placed([128.0, 128.0, 40.0], true, false))
+            .expect("first");
+        physics
+            .create_placed(placed([140.0, 128.0, 40.0], true, false))
+            .expect("second");
+        assert!(
+            physics
+                .arm_target(1, settings(HoverMeasure::Ground, 500.0))
+                .expect("arm")
+        );
+        assert!(
+            !physics
+                .arm_target(4, settings(HoverMeasure::Ground, 500.0))
+                .expect("missing"),
+            "a missing body is not armed"
+        );
+        assert!(
+            physics
+                .command_target(
+                    1,
+                    TargetCommand::Move {
+                        target: [160.0, 128.0, 40.0],
+                        tau: 0.5,
+                    },
+                )
+                .expect("command")
+        );
+        let step = physics.heartbeat(1.0 / 45.0).expect("heartbeat");
+        assert_eq!(step.count, 1);
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views[0].velocity[0], 0.0, "the other body is not driven");
+        assert!(
+            views[1].velocity[0] > 1.0,
+            "the addressed body moves, vx {}",
+            views[1].velocity[0]
+        );
+        assert!(physics.remove_body().expect("remove").changed);
+        physics
+            .create_placed(placed([140.0, 128.0, 40.0], true, false))
+            .expect("replacement");
+        let _ = physics
+            .heartbeat(1.0 / 45.0)
+            .expect("replacement heartbeat");
+        let replaced = physics.placed_views().expect("views");
+        assert_eq!(
+            replaced[1].velocity[0], 0.0,
+            "the replacement does not inherit the move"
+        );
+        drop(physics);
+    }
+
+    #[test]
+    fn removing_the_only_moving_body_does_not_drive_the_replacement() {
+        let physics = start_physics("0");
+        physics
+            .create_placed(placed([128.0, 128.0, 40.0], true, false))
+            .expect("box");
+        assert!(
+            physics
+                .arm_target(0, settings(HoverMeasure::Ground, 500.0))
+                .expect("arm")
+        );
+        assert!(
+            physics
+                .command_target(
+                    0,
+                    TargetCommand::Move {
+                        target: [160.0, 128.0, 40.0],
+                        tau: 0.5,
+                    },
+                )
+                .expect("command")
+        );
+        let _ = physics.heartbeat(1.0 / 45.0).expect("move");
+        assert!(physics.remove_body().expect("remove").changed);
+        physics
+            .create_placed(placed([128.0, 128.0, 40.0], true, false))
+            .expect("replacement");
+        let _ = physics.heartbeat(1.0 / 45.0).expect("next");
+        let view = physics.placed_views().expect("views");
+        assert_eq!(view.len(), 1);
+        assert_eq!(
+            view[0].velocity[0], 0.0,
+            "replacement vx {}",
+            view[0].velocity[0]
+        );
+        drop(physics);
+    }
+
+    #[test]
+    fn an_idle_target_keeps_a_sensor_pair_for_the_heartbeat() {
+        let bare = crossing_score(false);
+        let idle = crossing_score(true);
+        assert_eq!(bare, 1.0, "ordinary heartbeat scores the crossing");
+        assert_eq!(idle, bare, "an idle target scores the same crossing");
+    }
+
+    fn crossing_score(idle_target: bool) -> f32 {
+        let _guard = crate::thread::OwnerGuard::enter();
+        let mut owner = crate::body_flags::StepOwner::new([0.0, 0.0, -9.8], 0.0, 1.0 / 45.0, 1, 64);
+        owner
+            .insert(placed([128.0, 128.0, 20.0], false, true))
+            .expect("sensor");
+        owner
+            .insert(placed([128.0, 128.0, 21.2], true, false))
+            .expect("box");
+        assert!(owner.set_linear_velocity(1, [0.0, 0.0, -8.0]));
+        if idle_target {
+            assert!(owner.arm_at(1, settings(HoverMeasure::Ground, 500.0)));
+            let mut pairs = std::collections::BTreeSet::new();
+            for _ in 0..15 {
+                owner.drive_scene(1.0 / 45.0, &mut pairs);
+            }
+            owner.publish_scores(&pairs);
+        } else {
+            owner.simulate(15, 1.0 / 45.0);
+        }
+        owner.views()[0].score
+    }
+
     #[test]
     fn a_body_follows_the_pinned_target_trajectory() {
         let path = concat!(
@@ -681,14 +963,18 @@ mod tests {
             .expect("insert");
         assert!(
             physics
-                .arm_target(TargetSettings {
-                    ground,
-                    water,
-                    script_gravity,
-                    max_linear_speed: max_linear,
-                    linear_damping: damping,
-                    measure: HoverMeasure::Ground,
-                })
+                .arm_target(
+                    0,
+                    TargetSettings {
+                        ground,
+                        water,
+                        script_gravity,
+                        max_linear_speed: max_linear,
+                        linear_damping: damping,
+                        measure: HoverMeasure::Ground,
+                        volume_detect: false,
+                    },
+                )
                 .expect("arm"),
             "arm"
         );
@@ -703,7 +989,7 @@ mod tests {
                     && let Some(command) = phase.command
                 {
                     assert!(
-                        physics.command_target(command).expect("command"),
+                        physics.command_target(0, command).expect("command"),
                         "apply {}",
                         phase.name
                     );
@@ -712,7 +998,7 @@ mod tests {
                 assert_eq!(stepped.count, 1, "one backend step");
                 let got = &physics.placed_views().expect("views")[0];
                 let gravity_factor = physics.placed_gravity(0).expect("gravity").expect("factor");
-                let flags = physics.target_flags().expect("flags");
+                let flags = physics.target_flags(0).expect("flags");
                 let want = &samples[index];
                 assert_eq!(want.phase, phase.name, "sample {index} phase");
                 assert_eq!(
@@ -791,7 +1077,11 @@ mod tests {
                 index += 1;
             }
         }
-        let last = samples.last().expect("last sample");
+        let last = samples
+            .iter()
+            .rev()
+            .find(|sample| sample.phase == "move")
+            .expect("settled move");
         let target = settle_target.expect("settle target");
         let speed = (last.velocity[0] * last.velocity[0]
             + last.velocity[1] * last.velocity[1]
@@ -897,15 +1187,22 @@ mod tests {
         }
         if let Some(rest) = body.strip_prefix("hover ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
-            assert_eq!(parts.len(), 5);
+            assert!(parts.len() == 5 || parts.len() == 7, "hover {body}");
             assert_eq!(parts[1], "tau");
             assert_eq!(parts[3], "repel");
+            let water = if parts.len() == 7 {
+                assert_eq!(parts[5], "water");
+                Some(hex1(parts[6]))
+            } else {
+                None
+            };
             return (
                 "hover",
                 Some(TargetCommand::Hover {
                     height: hex1(parts[0]),
                     tau: hex1(parts[2]),
                     repel: parts[4] == "1",
+                    water,
                 }),
             );
         }

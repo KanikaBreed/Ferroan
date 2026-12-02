@@ -266,6 +266,8 @@ pub enum InsertError {
 /// count a script event. A selected body stays kinematic and asleep.
 pub struct StepOwner {
     bodies: Vec<Live>,
+    /// One controller per stored body, in insert order. Removal drops that slot.
+    targets: Vec<Option<crate::target_body::TargetDrive>>,
     world: Option<crate::native::FlagWorld>,
     gravity: [f32; 3],
     damping: f32,
@@ -292,6 +294,7 @@ impl StepOwner {
     ) -> Self {
         Self {
             bodies: Vec::new(),
+            targets: Vec::new(),
             world: None,
             gravity,
             damping,
@@ -355,18 +358,84 @@ impl StepOwner {
         };
         let view = body.view();
         self.bodies.push(body);
+        self.targets.push(None);
         Ok(view)
     }
 
     /// Drops the most recently stored body and frees its backend slot.
+    ///
+    /// The controller for that slot goes with it. A body stored afterwards
+    /// does not inherit the move.
     pub fn remove_last(&mut self) -> bool {
         let Some(body) = self.bodies.pop() else {
             return false;
         };
+        self.targets.pop();
         if let Some(world) = self.world.as_mut() {
             world.remove(body.id);
         }
         true
+    }
+
+    /// True when any stored body has a controller.
+    #[must_use]
+    pub(crate) fn has_target(&self) -> bool {
+        self.targets.iter().any(Option::is_some)
+    }
+
+    /// Attach a controller to one stored body. A missing index stores nothing.
+    pub(crate) fn arm_at(
+        &mut self,
+        index: usize,
+        settings: crate::target_body::TargetSettings,
+    ) -> bool {
+        let Some(slot) = self.targets.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(crate::target_body::TargetDrive::new(settings));
+        true
+    }
+
+    /// Store one script request on the body that was armed.
+    ///
+    /// False means that body has no controller, or the request was not finite.
+    /// A spin grab also writes that angular velocity on this body.
+    pub(crate) fn command_at(
+        &mut self,
+        index: usize,
+        command: crate::target_body::TargetCommand,
+    ) -> bool {
+        let Some(drive) = self.targets.get_mut(index).and_then(Option::as_mut) else {
+            return false;
+        };
+        let spin = match &command {
+            crate::target_body::TargetCommand::SpinGrab { angular } => Some(*angular),
+            _ => None,
+        };
+        let applied = drive.apply(command);
+        if applied && let Some(angular) = spin {
+            let _ = self.set_angular_velocity(index, angular);
+        }
+        applied
+    }
+
+    /// The controller's plan after the last heartbeat. A missing controller is idle.
+    #[must_use]
+    pub(crate) fn target_flags_at(&self, index: usize) -> crate::target_body::TargetFlags {
+        match self.targets.get(index).and_then(Option::as_ref) {
+            Some(drive) => drive.flags(),
+            None => crate::target_body::TargetFlags {
+                move_on: false,
+                hover: false,
+                grab: false,
+                inworldz: true,
+            },
+        }
+    }
+
+    /// Publish the pairs gathered across one heartbeat.
+    pub(crate) fn publish_scores(&mut self, pairs: &std::collections::BTreeSet<(usize, usize)>) {
+        self.apply_pair_scores(pairs);
     }
 
     /// One rate-0 simulate: drain activation, then one backend step of `heartbeat`.
@@ -551,17 +620,17 @@ impl StepOwner {
         }
     }
 
-    /// One heartbeat of a body the worker is driving.
+    /// One backend step while at least one body has a controller.
     ///
-    /// An armed drive runs one backend update of every collision slice. The
-    /// controller is a step listener, as `BasicForcesStepProvider.OnStep` is,
-    /// so Jolt tests sleep only on the last slice. An unarmed drive keeps one
-    /// update per slice and no listener. A scene with no drive keeps
-    /// [`Self::simulate`].
-    pub(crate) fn drive_heartbeat(
+    /// Each controller writes only its own body. An armed controller is a step
+    /// listener, as `BasicForcesStepProvider.OnStep` is, so Jolt tests sleep
+    /// only on the last slice. An unarmed controller keeps one update per
+    /// slice and no listener. Contact reports are added to `pairs` and are
+    /// not published here: the heartbeat publishes once.
+    pub(crate) fn drive_scene(
         &mut self,
-        drive: &mut crate::target_body::TargetDrive,
         duration: f32,
+        pairs: &mut std::collections::BTreeSet<(usize, usize)>,
     ) {
         if self.bodies.is_empty() || !duration.is_finite() || duration <= 0.0 {
             let steps = if duration.is_finite() && duration > 0.0 {
@@ -573,91 +642,92 @@ impl StepOwner {
             return;
         }
         self.begin_target_step();
-        let prepared = drive.prepare(self.target_pose(0));
-        let _ = self.apply_target_write(0, prepared);
+        let mut drives = std::mem::take(&mut self.targets);
+        for (index, slot) in drives.iter_mut().enumerate() {
+            let Some(drive) = slot else {
+                continue;
+            };
+            let Some(pose) = self
+                .bodies
+                .get(index)
+                .map(|body| crate::target_body::TargetPose {
+                    position: body.position,
+                    velocity: body.velocity,
+                    angular: body.angular,
+                    awake: body.awake,
+                })
+            else {
+                continue;
+            };
+            let prepared = drive.prepare(pose);
+            let _ = self.apply_target_write(index, prepared);
+        }
         self.refresh_poses();
         let slices = self.collision_steps.max(1);
         let slice = duration / slices as f32;
-        let watch = self.sensor_detection && self.bodies.iter().any(|body| body.created.sensor);
-        let mut pairs = std::collections::BTreeSet::new();
-        let armed = drive.armed();
+        let armed = drives
+            .iter()
+            .any(|slot| slot.as_ref().is_some_and(|drive| drive.armed()));
         if armed {
-            let id = self.bodies[0].id;
-            let sensors: Vec<(usize, u32)> = self
-                .bodies
-                .iter()
-                .enumerate()
-                .filter(|(_, body)| body.created.sensor)
-                .map(|(index, body)| (index, body.id))
-                .collect();
-            let indexed: Vec<(usize, u32)> = self
+            let ids: Vec<(usize, u32)> = self
                 .bodies
                 .iter()
                 .enumerate()
                 .map(|(index, body)| (index, body.id))
                 .collect();
-            let (handle, contacts) = match self.world.as_ref() {
-                Some(world) => (world.nolock(), world.contacts()),
-                None => {
-                    self.apply_pair_scores(&pairs);
-                    return;
-                }
-            };
-            let mut seen = false;
             if let Some(world) = self.world.as_mut() {
                 let steps = i32::try_from(slices).unwrap_or(i32::MAX);
-                let _ = world.step_with_listener(duration, steps, &mut |step_seconds| {
-                    if watch && seen {
-                        pairs.extend(Self::sensor_pairs_of(&sensors, &indexed, contacts));
-                    }
-                    seen = true;
-                    let pose = handle.pose(id);
-                    if !pose.active || !drive.armed() {
-                        return;
-                    }
-                    let written = drive.on_slice(
-                        crate::target_body::TargetPose {
-                            position: pose.position,
-                            velocity: pose.velocity,
-                            angular: pose.angular,
-                            awake: true,
-                        },
-                        step_seconds,
-                    );
-                    if let Some(velocity) = written.velocity {
-                        let _ = handle.set_linear_velocity(id, velocity);
-                    }
-                    if let Some(angular) = written.angular {
-                        let _ = handle.set_angular_velocity(id, angular);
-                    }
-                    if let Some(factor) = written.gravity {
-                        let _ = handle.set_gravity_factor(id, factor);
+                let _ = world.step_with_listener(duration, steps, |step_seconds, access| {
+                    for &(index, id) in &ids {
+                        let Some(drive) = drives.get_mut(index).and_then(Option::as_mut) else {
+                            continue;
+                        };
+                        let pose = access.pose(id);
+                        if !pose.active || !drive.armed() {
+                            continue;
+                        }
+                        let written = drive.on_slice(
+                            crate::target_body::TargetPose {
+                                position: pose.position,
+                                velocity: pose.velocity,
+                                angular: pose.angular,
+                                awake: true,
+                            },
+                            step_seconds,
+                        );
+                        if let Some(velocity) = written.velocity {
+                            let _ = access.set_linear_velocity(id, velocity);
+                        }
+                        if let Some(angular) = written.angular {
+                            let _ = access.set_angular_velocity(id, angular);
+                        }
+                        if let Some(factor) = written.gravity {
+                            let _ = access.set_gravity_factor(id, factor);
+                        }
                     }
                 });
             }
-            if watch {
-                pairs.extend(Self::sensor_pairs_of(&sensors, &indexed, contacts));
-            }
+            self.note_reports(pairs);
             self.refresh_poses();
         } else {
             for _ in 0..slices {
                 self.integrate_slice(slice);
-                if watch {
-                    pairs.extend(self.sensor_pairs());
-                }
+                self.note_reports(pairs);
             }
         }
-        self.apply_pair_scores(&pairs);
+        self.targets = drives;
     }
 
-    fn target_pose(&self, index: usize) -> crate::target_body::TargetPose {
-        let body = &self.bodies[index];
-        crate::target_body::TargetPose {
-            position: body.position,
-            velocity: body.velocity,
-            angular: body.angular,
-            awake: body.awake,
+    /// Contact reports from the update that just returned, kept for the heartbeat.
+    fn note_reports(&mut self, pairs: &mut std::collections::BTreeSet<(usize, usize)>) {
+        if !self.sensor_detection {
+            return;
         }
+        let Some(world) = self.world.as_mut() else {
+            return;
+        };
+        let reports = world.drain_contacts();
+        self.collect_reports(&reports, pairs);
     }
 
     fn apply_target_write(&mut self, index: usize, write: crate::target_body::TargetWrite) -> bool {
@@ -677,59 +747,6 @@ impl StepOwner {
             return false;
         }
         !write.wake || self.activate_stored(index)
-    }
-
-    /// Pairs that touch a sensor, from a contact query the listener can hold.
-    fn sensor_pairs_of(
-        sensors: &[(usize, u32)],
-        bodies: &[(usize, u32)],
-        contacts: crate::native::ContactQuery,
-    ) -> std::collections::BTreeSet<(usize, usize)> {
-        let mut pairs = std::collections::BTreeSet::new();
-        for &(sensor_index, sensor_id) in sensors {
-            for &(other_index, other_id) in bodies {
-                if other_index == sensor_index {
-                    continue;
-                }
-                if contacts.in_contact(sensor_id, other_id) {
-                    let pair = if sensor_index < other_index {
-                        (sensor_index, other_index)
-                    } else {
-                        (other_index, sensor_index)
-                    };
-                    pairs.insert(pair);
-                }
-            }
-        }
-        pairs
-    }
-
-    /// Pairs that touch a sensor on the step that just finished.
-    ///
-    /// The walk starts at each sensor. A scene with no sensor does not call
-    /// this. The same pair in a later step of this heartbeat is one score.
-    fn sensor_pairs(&self) -> std::collections::BTreeSet<(usize, usize)> {
-        let mut pairs = std::collections::BTreeSet::new();
-        let Some(world) = self.world.as_ref() else {
-            return pairs;
-        };
-        let contacts = world.contacts();
-        let count = self.bodies.len();
-        for i in 0..count {
-            if !self.bodies[i].created.sensor {
-                continue;
-            }
-            for j in 0..count {
-                if j == i {
-                    continue;
-                }
-                if contacts.in_contact(self.bodies[i].id, self.bodies[j].id) {
-                    let pair = if i < j { (i, j) } else { (j, i) };
-                    pairs.insert(pair);
-                }
-            }
-        }
-        pairs
     }
 
     /// Distinct pairs named by this step's reports.

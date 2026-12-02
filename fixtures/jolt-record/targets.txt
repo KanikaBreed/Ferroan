@@ -26,7 +26,7 @@ half 3F000000 3F000000 3F000000
 terrain not_off_grid
 vehicle not_used
 native stepped
-phases 17
+phases 20
 phase wake steps 1
 phase move 43020000 43000000 42200000 tau 3F000000 steps 2
 phase cancel steps 1
@@ -44,7 +44,10 @@ phase mode InWorldz steps 1
 phase cancel-hover steps 1
 phase release steps 1
 phase move 43020000 43000000 42200000 tau 3E4CCCCD steps 90
-samples 117
+phase cancel steps 1
+phase mode SecondLife steps 1
+phase hover 40000000 tau 3F000000 repel 0 water 41F00000 steps 2
+samples 121
 sample 0 phase wake
 position 43000000 43000000 421FFD1B
 velocity 00000000 00000000 BE5F1912
@@ -1098,3 +1101,39 @@ move 1
 hover 0
 grab 0
 inworldz 1
+sample 117 phase cancel
+position 4301FFCA 43000000 421FFCDD
+velocity 3B9CECA5 00000000 BE5DA6A0
+angular 00000000 00000000 380648AE
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 118 phase mode
+position 4301FFD0 43000000 421FF50C
+velocity 3B9CDAC9 00000000 BEDE533C
+angular 00000000 00000000 38062280
+gravity 3F800000
+move 0
+hover 0
+grab 0
+inworldz 1
+sample 119 phase hover
+position 4301FFD6 43000000 421FE3C0
+velocity 3B9CC8F1 00000000 BF832DC9
+angular 00000000 00000000 3805FC5D
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 0
+sample 120 phase hover
+position 4301FFDC 43000000 421FC47F
+velocity 3B9CB71B 00000000 BFCEAF8E
+angular 00000000 00000000 3805D644
+gravity 00000000
+move 0
+hover 1
+grab 0
+inworldz 0

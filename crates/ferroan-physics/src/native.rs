@@ -39,8 +39,10 @@
 // native call. Each call site that enters them is one `unsafe` block whose
 // `SAFETY` comment covers that whole call.
 #![allow(unsafe_op_in_unsafe_fn)]
+use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
+use std::marker::PhantomData;
 use std::os::raw::c_void;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
@@ -91,14 +93,13 @@ use oxijolt_sys::{
     JPH_PhysicsSystem_GetBodyLockInterface, JPH_PhysicsSystem_GetNarrowPhaseQuery,
     JPH_PhysicsSystem_GetPhysicsSettings, JPH_PhysicsSystem_RemoveStepListener,
     JPH_PhysicsSystem_SetContactListener, JPH_PhysicsSystem_SetGravity,
-    JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2,
-    JPH_PhysicsSystem_WereBodiesInContact, JPH_PhysicsSystemSettings, JPH_PhysicsUpdateError_None,
-    JPH_Quat, JPH_RayCastResult, JPH_RayCastSettings, JPH_RotatedTranslatedShapeSettings_Create2,
-    JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
-    JPH_Shape_GetVolume, JPH_ShapeSettings_Destroy, JPH_SphereShape_Create, JPH_SubShapeIDPair,
-    JPH_SubShapeIDPair_GetBody1ID, JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator,
-    JPH_TempAllocator_Create, JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4,
-    JobSystemThreadPoolConfig,
+    JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2, JPH_PhysicsSystemSettings,
+    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RayCastResult, JPH_RayCastSettings,
+    JPH_RotatedTranslatedShapeSettings_Create2, JPH_RotatedTranslatedShapeSettings_CreateShape,
+    JPH_Shape, JPH_Shape_Destroy, JPH_Shape_GetVolume, JPH_ShapeSettings_Destroy,
+    JPH_SphereShape_Create, JPH_SubShapeIDPair, JPH_SubShapeIDPair_GetBody1ID,
+    JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator, JPH_TempAllocator_Create,
+    JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
 };
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
@@ -2383,41 +2384,20 @@ impl FlagWorld {
         self.sink.log().map(ContactLog::drain).unwrap_or_default()
     }
 
-    /// Position, linear velocity and the active flag. An invalid id is still.
-
-    /// The no-lock body interface. Valid for the life of this system.
+    /// One backend update of `collision_steps` slices.
     ///
-    /// A step listener must use this interface. The locking interface can
-    /// deadlock inside `Update`.
-    pub(crate) fn nolock(&self) -> BodyHandle {
-        let bodies = {
-            // SAFETY:
-            // Ownership: the interface belongs to the system. The handle does not
-            // destroy it.
-            // Lifetime: the system lives until `Drop`.
-            // Threading: the pointer is read from the physics thread. The listener
-            // uses it only while `step_with_listener` is on the stack.
-            // Bounds: one system pointer.
-            unsafe { JPH_PhysicsSystem_GetBodyInterfaceNoLock(self.system) }
-        };
-        BodyHandle { bodies }
-    }
-
-    /// Contact query for the listener. It reads the previous collision step.
-    pub(crate) fn contacts(&self) -> ContactQuery {
-        ContactQuery {
-            system: self.system,
-        }
-    }
-
-    /// One backend update of `collision_steps` slices. `on_slice` runs before
-    /// each slice, on this thread or a Jolt worker, and must use [`Self::nolock`].
-    pub(crate) fn step_with_listener(
+    /// `on_slice` runs before each slice, on this thread or a Jolt worker.
+    /// It must be [`Send`]: the worker is a different thread. Body access is
+    /// the [`StepAccess`] argument, which cannot leave the call.
+    pub(crate) fn step_with_listener<F>(
         &mut self,
         dt: f32,
         collision_steps: i32,
-        on_slice: &mut dyn FnMut(f32),
-    ) -> bool {
+        mut on_slice: F,
+    ) -> bool
+    where
+        F: FnMut(f32, StepAccess<'_>) + Send,
+    {
         if !dt.is_finite() || dt <= 0.0 {
             return false;
         }
@@ -2426,15 +2406,32 @@ impl FlagWorld {
         } else {
             1
         };
+        // Reports left from a removal are not this update's contacts.
+        let _ = self.drain_contacts();
         install_step_procs();
-        let mut hook = SliceHook { callback: on_slice };
+        let bodies = {
+            // SAFETY:
+            // Ownership: the interface belongs to the system. The hook does not
+            // destroy it.
+            // Lifetime: the system lives until `Drop`. The pointer is copied into
+            // the hook, which stays on this stack until `Update2` returns.
+            // Threading: the pointer is read from the physics thread. The listener
+            // uses it only through `StepAccess` during the callback.
+            // Bounds: one system pointer.
+            unsafe { JPH_PhysicsSystem_GetBodyInterfaceNoLock(self.system) }
+        };
+        let mut hook = SliceHook {
+            callback: &mut on_slice,
+            bodies,
+        };
         // SAFETY:
         // Ownership: the listener is created here and `ListenerGuard` destroys
         // it, including when `on_slice` unwinds. The procs live for the process.
         // Lifetime: `hook` and `on_slice` stay on this stack until `Update2`
         // returns. The listener stores only the hook pointer.
-        // Threading: `Update2` may call the listener on a job-pool worker. The
-        // callback must not take the locking body interface.
+        // Threading: `Update2` may call the listener on a job-pool worker.
+        // `on_slice` is `Send`. The callback must not take the locking body
+        // interface. `StepAccess` is not `Send` and its lifetime is the call.
         // Bounds: `slices` is at least 1. `dt` is finite and positive.
         unsafe {
             let listener = JPH_PhysicsStepListener_Create(
@@ -2571,15 +2568,18 @@ impl FlagWorld {
     }
 }
 
-/// No-lock body reads and writes for a step listener.
-#[derive(Clone, Copy)]
-pub(crate) struct BodyHandle {
+/// No-lock body access for one step-listener call.
+///
+/// Not [`Send`] and not [`Copy`]. The lifetime is the callback, so a worker
+/// cannot keep the pointer after it returns.
+pub(crate) struct StepAccess<'a> {
     bodies: *mut JPH_BodyInterface,
+    _scope: PhantomData<&'a Cell<()>>,
 }
 
-impl BodyHandle {
+impl StepAccess<'_> {
     /// Position, linear and angular velocity, and whether the body is active.
-    pub(crate) fn pose(self, id: u32) -> BodyPose {
+    pub(crate) fn pose(&self, id: u32) -> BodyPose {
         if id == INVALID_BODY || self.bodies.is_null() {
             return BodyPose {
                 position: [0.0; 3],
@@ -2591,6 +2591,7 @@ impl BodyHandle {
         // SAFETY:
         // Ownership: the reads do not take the body.
         // Lifetime: the interface belongs to the system that issued `id`.
+        // This value's lifetime is the listener call.
         // Threading: this is the no-lock interface, used from a step listener.
         // Bounds: the id is one that system issued.
         unsafe {
@@ -2623,7 +2624,7 @@ impl BodyHandle {
     }
 
     /// Replaces linear velocity. A non-finite component is refused.
-    pub(crate) fn set_linear_velocity(self, id: u32, velocity: [f32; 3]) -> bool {
+    pub(crate) fn set_linear_velocity(&self, id: u32, velocity: [f32; 3]) -> bool {
         if id == INVALID_BODY
             || self.bodies.is_null()
             || !velocity.iter().all(|part| part.is_finite())
@@ -2643,7 +2644,7 @@ impl BodyHandle {
     }
 
     /// Replaces angular velocity. A non-finite component is refused.
-    pub(crate) fn set_angular_velocity(self, id: u32, angular: [f32; 3]) -> bool {
+    pub(crate) fn set_angular_velocity(&self, id: u32, angular: [f32; 3]) -> bool {
         if id == INVALID_BODY
             || self.bodies.is_null()
             || !angular.iter().all(|part| part.is_finite())
@@ -2663,7 +2664,7 @@ impl BodyHandle {
     }
 
     /// Replaces the gravity factor. A non-finite value is refused.
-    pub(crate) fn set_gravity_factor(self, id: u32, factor: f32) -> bool {
+    pub(crate) fn set_gravity_factor(&self, id: u32, factor: f32) -> bool {
         if id == INVALID_BODY || self.bodies.is_null() || !factor.is_finite() {
             return false;
         }
@@ -2675,29 +2676,22 @@ impl BodyHandle {
     }
 }
 
-/// Previous-step contact query. Safe to call from a step listener.
-#[derive(Clone, Copy)]
-pub(crate) struct ContactQuery {
-    system: *mut JPH_PhysicsSystem,
+trait StepCallback: Send {
+    fn on_slice(&mut self, dt: f32, access: StepAccess<'_>);
 }
 
-impl ContactQuery {
-    /// True when the last finished collision step left these bodies in contact.
-    pub(crate) fn in_contact(self, left: u32, right: u32) -> bool {
-        if left == INVALID_BODY || right == INVALID_BODY || self.system.is_null() {
-            return false;
-        }
-        // SAFETY:
-        // Ownership: the query does not take either body.
-        // Lifetime: `system` lives until `FlagWorld`'s `Drop`.
-        // Threading: the contact cache is the previous step's. No body lock.
-        // Bounds: both ids were issued by this system.
-        unsafe { JPH_PhysicsSystem_WereBodiesInContact(self.system, left, right) }
+impl<F> StepCallback for F
+where
+    F: FnMut(f32, StepAccess<'_>) + Send,
+{
+    fn on_slice(&mut self, dt: f32, access: StepAccess<'_>) {
+        self(dt, access);
     }
 }
 
 struct SliceHook<'a> {
-    callback: &'a mut dyn FnMut(f32),
+    callback: &'a mut dyn StepCallback,
+    bodies: *mut JPH_BodyInterface,
 }
 
 struct ListenerGuard {
@@ -2744,6 +2738,7 @@ fn install_step_procs() {
 /// for the update that is running, or null. `context` is Jolt's step context
 /// for this call, or null. Both are valid only until this function returns.
 /// The hook stays on `step_with_listener`'s stack until `Update2` returns.
+/// The callback is [`Send`]. [`StepAccess`] lasts for this call only.
 unsafe extern "C" fn drive_step_listener(
     user: *mut std::os::raw::c_void,
     context: *const JPH_PhysicsStepListenerContext,
@@ -2768,11 +2763,16 @@ unsafe extern "C" fn drive_step_listener(
         // Ownership: `user` is the `SliceHook` created in `step_with_listener`.
         // Lifetime: that hook stays on the update's stack until `Update2`
         // returns. The `'static` cast lasts only for this call.
-        // Threading: the same update that installed the listener.
+        // Threading: the same update that installed the listener. The callback
+        // is `Send`.
         // Bounds: one hook pointer, checked non-null above.
         unsafe { &mut *(user as *mut SliceHook<'static>) }
     };
-    (hook.callback)(dt);
+    let access = StepAccess {
+        bodies: hook.bodies,
+        _scope: PhantomData,
+    };
+    hook.callback.on_slice(dt, access);
 }
 
 impl Drop for FlagWorld {
