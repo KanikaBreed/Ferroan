@@ -611,6 +611,11 @@ fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
 }
 
 enum Request {
+    CameraReply {
+        agent: Uuid,
+        viewer: u32,
+        ray: ferroan_physics::CameraReply,
+    },
     Height {
         x: f32,
         y: f32,
@@ -964,6 +969,7 @@ struct Avatar {
 
 /// An attached viewer, the terse state of its avatar, and its minimap state.
 struct Viewer {
+    camera: crate::avatars::CameraConstraint,
     local_id: u32,
     link: ViewerLink,
     initial: InitialData,
@@ -1741,6 +1747,16 @@ impl TerrainFrame {
         self.push(Inbound::Child { agent, child })
     }
 
+    /// Deliver a completed camera query to the viewer for which it was issued.
+    pub fn camera_ray_reply(
+        &self,
+        agent: Uuid,
+        viewer: u32,
+        ray: ferroan_physics::CameraReply,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::CameraReply { agent, viewer, ray })
+    }
+
     /// One forwarded `AgentUpdate`. A missing avatar is dropped. One inbound
     /// slot, no answer.
     pub fn agent_update(&self, agent: Uuid, update: MotionUpdate) -> Result<(), TerrainError> {
@@ -2126,6 +2142,20 @@ fn answer(
     };
     let presences = &mut scene.presences;
     match request {
+        Request::CameraReply { agent, viewer, ray } => {
+            if let Some(to) = scene.viewers.get_mut(&agent)
+                && to.local_id == viewer
+            {
+                let solid = scene.objects.parts_of(ray.id).is_some_and(|(part, _)| {
+                    !part.volume_detect && part.flags & crate::stored_scene::VOLUME_DETECT == 0
+                });
+                if let Some(plane) = to.camera.callback(ray, viewer, solid) {
+                    to.link
+                        .feed
+                        .send_avatar_packet(AvatarPacket::CameraConstraint(plane));
+                }
+            }
+        }
         Request::Height { x, y, reply } => {
             let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
             let _ = reply.send(height);
@@ -2228,6 +2258,7 @@ fn answer(
             scene.viewers.insert(
                 agent,
                 Viewer {
+                    camera: Default::default(),
                     local_id,
                     link,
                     initial: InitialData::default(),
@@ -6299,7 +6330,9 @@ mod tests {
                 AvatarPacket::Animations { agent, .. } => Some(('M', agent.as_u128())),
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
                 // The frame thread's clock decides when a minimap list falls.
-                AvatarPacket::Coarse(_) | AvatarPacket::Alert(_) => None,
+                AvatarPacket::CameraConstraint(_)
+                | AvatarPacket::Coarse(_)
+                | AvatarPacket::Alert(_) => None,
             })
             .collect()
     }

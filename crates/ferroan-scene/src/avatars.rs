@@ -33,6 +33,8 @@
 //     (SendEntityFullUpdateImmediate, CreateAvatarUpdateBlock's live values,
 //      SendKillObject)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+// Camera constraints also follow ScenePresence.cs 2688–2738 at Pin9
+// 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -123,10 +125,110 @@ pub enum AvatarPacket {
     Animations { agent: Uuid, animations: Vec<Anim> },
     /// `SendKillObject`.
     Kill(Vec<u32>),
+    /// The controlling viewer’s camera collision plane.
+    CameraConstraint([f32; 4]),
     /// `SendCoarseLocationUpdate`.
     Coarse(CoarseLocations),
     /// `SendAlertMessage`. The text is the dialog body.
     Alert(String),
+}
+
+// Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+/*
+ * Copyright (c) 2006-2016, openmetaverse.co
+ * All rights reserved.
+ *
+ * - Redistribution and use in source and binary forms, with or without
+ *   modification, are permitted provided that the following conditions are met:
+ *
+ * - Redistributions of source code must retain the above copyright notice, this
+ *   list of conditions and the following disclaimer.
+ * - Neither the name of the openmetaverse.co nor the names
+ *   of its contributors may be used to endorse or promote products derived from
+ *   this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+/// Per-viewer state of ScenePresence.RayCastCameraCallback.
+pub(crate) struct CameraConstraint {
+    active: bool,
+    last: [f32; 4],
+}
+
+impl Default for CameraConstraint {
+    fn default() -> Self {
+        Self {
+            active: false,
+            last: [0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+impl CameraConstraint {
+    pub(crate) fn callback(
+        &mut self,
+        ray: ferroan_physics::CameraReply,
+        viewer: u32,
+        solid: bool,
+    ) -> Option<[f32; 4]> {
+        let plane = if ray.hit && ray.id != viewer {
+            if ray.id != 0 && !solid {
+                return None;
+            }
+            let point = ray.position_bits.map(f32::from_bits);
+            let normal = ray.normal_bits.map(f32::from_bits);
+            if !point.into_iter().chain(normal).all(f32::is_finite) {
+                return None;
+            }
+            let round =
+                |x: f32, scale: f64| ((f64::from(x) * scale).round_ties_even() / scale) as f32;
+            let point = point.map(|x| round(x, 10.0));
+            let normal = normal.map(|x| round(x, 100.0));
+            let squared = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+            let n = camera_normal(normal, squared);
+            self.active = true;
+            [
+                n[0],
+                n[1],
+                n[2],
+                point[0] * n[0] + point[1] * n[1] + point[2] * n[2],
+            ]
+        } else if self.active {
+            self.active = false;
+            [0.9, 0.0, 0.361, -9000.0]
+        } else {
+            return None;
+        };
+        if plane == self.last {
+            return None;
+        }
+        self.last = plane;
+        Some(plane)
+    }
+}
+
+fn camera_normal(normal: [f32; 3], squared: f32) -> [f32; 3] {
+    if squared <= 1e-6 {
+        return [0.0; 3];
+    }
+    let length = squared.sqrt();
+    // Vector3.Normalize uses DIVPS when .NET's Sse41.IsSupported.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::is_x86_feature_detected!("sse4.1") {
+        return normal.map(|x| x / length);
+    }
+    let reciprocal = 1.0 / length;
+    normal.map(|x| x * reciprocal)
 }
 
 /// The packets waiting for one viewer's circuit.

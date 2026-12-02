@@ -32,6 +32,7 @@
 //     (DequeueOutgoing's empty categories, BeginFireQueueEmpty,
 //      GetCatBytesCanSend)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+// CameraConstraint follows LLClientView.cs 6965–6974 at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -58,7 +59,7 @@ use std::time::Duration;
 
 use ferroan_protocol::msgs::improved_terse_object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{
-    AlertMessage, AvatarAnimation, AvatarAppearance, CoarseLocationUpdate,
+    AlertMessage, AvatarAnimation, AvatarAppearance, CameraConstraint, CoarseLocationUpdate,
     ImprovedTerseObjectUpdate, KillObject, ObjectUpdate, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
@@ -95,6 +96,8 @@ pub enum AvatarPacket {
     Kill(KillObject),
     /// `SendAnimations`: reliable, not zero-coded.
     Animation(AvatarAnimation),
+    /// `SendCameraConstraint`: reliable, zero-coded task packet.
+    CameraConstraint(CameraConstraint),
     /// `SendCoarseLocationUpdate`: unreliable, not zero-coded.
     Coarse(CoarseLocationUpdate),
     /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
@@ -109,6 +112,14 @@ pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
     message.alert_data.message = str_field(text);
     message
+}
+
+impl AvatarPacket {
+    pub fn camera_constraint(plane: [f32; 4]) -> Self {
+        let mut packet = CameraConstraint::default();
+        packet.camera_collide_plane.plane = plane.into();
+        Self::CameraConstraint(packet)
+    }
 }
 
 /// `SendAnimations` (`LLClientView.cs` 4666–4732) of `source`'s set to

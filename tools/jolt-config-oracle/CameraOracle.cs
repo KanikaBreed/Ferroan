@@ -4,12 +4,15 @@
 // Calls pinned RaycastWorld (JoltScene.cs 2681-2690), DrainCameraRays
 // (2693-2705), AnswerCameraRay (2707-2724) and Dispose (3721-3724). The base
 // miss is PhysicsScene.cs 327-329. The filter is AllPrims. The viewer
-// constraint plane is not called. Foundation.Init is not called.
+// constraint case records SendCameraConstraint from the real presence callback.
 
 using System.Globalization;
 using System.Reflection;
 using System.Text;
 using OpenMetaverse;
+using OpenSim.Framework;
+using OpenSim.Region.Framework.Scenes;
+using System.Runtime.CompilerServices;
 using OpenSim.Region.PhysicsModules.Jolt;
 using OpenSim.Region.PhysicsModules.Jolt.Backend;
 using OpenSim.Region.PhysicsModules.SharedBase;
@@ -44,7 +47,7 @@ static class CameraOracle
         text.Append("terrain excluded\n");
         text.Append("avatar excluded\n");
         text.Append("native not_called\n");
-        text.Append("constraint_plane pending ScenePresence.cs 2683-2692 and 2716-2737\n");
+        Constraint(text);
 
         Closest(text);
         None(text);
@@ -53,6 +56,41 @@ static class CameraOracle
         Teardown(text);
         NullCallback(text);
         return text.ToString();
+    }
+
+    static void Constraint(StringBuilder text)
+    {
+        var scene = PhysicsEnabledOracle.OpenScene("CameraPlane", true);
+        var part = new SceneObjectPart(UUID.Zero, PrimitiveBaseShape.CreateBox(), new Vector3(4f), Quaternion.Identity, Vector3.Zero);
+        _ = new SceneObjectGroup(part);
+        var parts = (Dictionary<uint, SceneObjectPart>)typeof(SceneGraph)
+            .GetField("m_scenePartsByLocalID", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(scene.SceneGraph);
+        parts.Add(42, part);
+        var presence = (ScenePresence)RuntimeHelpers.GetUninitializedObject(typeof(ScenePresence));
+        GC.SuppressFinalize(presence);
+        typeof(EntityBase).GetField("m_scene", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(presence, scene);
+        var client = DispatchProxy.Create<IClientAPI, CameraPlaneClient>();
+        presence.ControllingClient = client;
+        var planes = ((CameraPlaneClient)client).Planes;
+        var point = new Vector3(12.35f, 10.16f, 9.75f);
+        var normal = new Vector3(0.504f, 0.865f, 0.004f);
+        presence.RayCastCameraCallback(true, point, 42, 3f, normal);
+        presence.RayCastCameraCallback(true, point, 42, 3f, normal);
+        presence.RayCastCameraCallback(false, Vector3.Zero, 0, 0f, Vector3.Zero);
+        presence.RayCastCameraCallback(false, Vector3.Zero, 0, 0f, Vector3.Zero);
+        if (planes.Count != 2)
+            throw new InvalidOperationException("expected a hit plane and one reset");
+        text.Append("constraint_hit");
+        Append(text, point);
+        Append(text, normal);
+        text.Append('\n');
+        foreach (var plane in planes)
+        {
+            var packet = new OpenMetaverse.Packets.CameraConstraintPacket();
+            packet.CameraCollidePlane.Plane = plane;
+            text.Append($"constraint_body {Convert.ToHexString(packet.ToBytes().AsSpan(7))}\n");
+            text.Append($"constraint_plane {Bits(plane.X)} {Bits(plane.Y)} {Bits(plane.Z)} {Bits(plane.W)}\n");
+        }
     }
 
     static void Closest(StringBuilder text)
@@ -265,4 +303,17 @@ static class CameraOracle
 
     static string Bits(float value)
         => BitConverter.SingleToInt32Bits(value).ToString("X8", CultureInfo.InvariantCulture);
+}
+
+
+public class CameraPlaneClient : DispatchProxy
+{
+    public List<Vector4> Planes { get; } = new();
+    protected override object Invoke(MethodInfo method, object[] args)
+    {
+        if (method.Name != nameof(IClientAPI.SendCameraConstraint))
+            throw new InvalidOperationException("unexpected client call " + method.Name);
+        Planes.Add((Vector4)args[0]);
+        return null;
+    }
 }

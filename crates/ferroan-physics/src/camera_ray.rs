@@ -23,7 +23,7 @@
 //! (2707–2724) keeps the closest hit. `AnswerQueuedCameraRaysWithMisses`
 //! (2737–2741, called from `Dispose` at 3721–3724) answers a miss. The
 //! filter is `RayFilterFlags.AllPrims`, which is static, dynamic and sensor.
-//! The viewer constraint plane is not this queue.
+//! The scene frame delivers completed replies to the controlling viewer.
 
 use std::sync::mpsc::Sender;
 
@@ -221,9 +221,6 @@ mod tests {
         assert!(text.contains("terrain excluded\n"));
         assert!(text.contains("avatar excluded\n"));
         assert!(text.contains("native not_called\n"));
-        assert!(
-            text.contains("constraint_plane pending ScenePresence.cs 2683-2692 and 2716-2737\n")
-        );
         assert_eq!(CAMERA_FILTER_BITS, 22);
 
         let cases = cases(&text);

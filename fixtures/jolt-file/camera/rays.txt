@@ -12,7 +12,11 @@ phantom included
 terrain excluded
 avatar excluded
 native not_called
-constraint_plane pending ScenePresence.cs 2683-2692 and 2716-2737
+constraint_hit 4145999A 41228F5C 411C0000 3F010625 3F5D70A4 3B83126F
+constraint_body 101FFF3EA0F45D3F000000002F5B7041
+constraint_plane 3EFF1F10 3F5DF4A0 00000000 41705B2F
+constraint_body 6666663F00000000FED4B83E00A00CC6
+constraint_plane 3F666666 00000000 3EB8D4FE C60CA000
 
 case closest
 cast

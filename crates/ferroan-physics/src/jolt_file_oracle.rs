@@ -157,7 +157,18 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     let rays = std::fs::read_to_string(root.join("camera/rays.txt")).expect("camera");
     assert!(rays.contains("method RaycastWorld\n"));
     assert!(rays.contains("filter_bits 22\n"));
-    assert!(rays.contains("constraint_plane pending ScenePresence.cs 2683-2692 and 2716-2737\n"));
+    assert_eq!(
+        rays.lines()
+            .filter(|line| line.starts_with("constraint_plane "))
+            .count(),
+        2
+    );
+    assert_eq!(
+        rays.lines()
+            .filter(|line| line.starts_with("constraint_body "))
+            .count(),
+        2
+    );
     assert!(
         manifest
             .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n")
