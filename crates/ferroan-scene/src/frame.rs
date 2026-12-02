@@ -6207,10 +6207,10 @@ mod tests {
         let frame = TerrainFrame::start_without_map().unwrap();
         let _started = wait_for_physics_steps(&frame, 1);
         let feed = frame.new_feed();
+        assert!(!frame.set_physics("false").unwrap().blocking_wait().unwrap());
         let kept = 0.75f32.to_bits();
         frame.time_dilation.store(kept, Ordering::Release);
         assert_eq!(feed.time_dilation().to_bits(), kept);
-        assert!(!frame.set_physics("false").unwrap().blocking_wait().unwrap());
         let frames_at_disable = frames(&frame);
         std::thread::sleep(Duration::from_millis(400));
         let frames_after = frames(&frame);
