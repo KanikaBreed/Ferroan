@@ -49,8 +49,6 @@ use ferroan_protocol::{
 /// `LLUDPServer.MAXPAYLOAD`. Property packets split at this absolute position.
 const MAX_PAYLOAD: usize = 1200;
 
-/// One callback's Task sends: full packets, terse blocks, material bodies, then kills.
-
 /// `LLClientView` splits a probe packet after the block that passes
 /// `MAXPAYLOAD - 13`. Position starts at 18 and each record is 12 bytes, so
 /// that block is the 98th and it stays in the packet.

@@ -1264,7 +1264,7 @@ mod tests {
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let seed = serve_seed(hit).await;
-        let region = tokio::spawn(fake_region(sim, true));
+        let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS));
         let http = crate::login::http_client().unwrap();
         let mut session = Session::connect(sim_addr, agent()).await.unwrap();
         session
