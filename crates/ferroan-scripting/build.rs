@@ -23,6 +23,8 @@ use std::process::Command;
 
 use sha2::{Digest, Sha256};
 
+include!("archive_mri.rs");
+
 /// `docs/REFERENCES.md` pins `secondlife/slua` here.
 const PIN: &str = "a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1";
 
@@ -593,21 +595,7 @@ fn combine_archives(
 ) -> Result<(), Fail> {
     replace(combined)?;
     match layout.kind {
-        HostKind::Linux | HostKind::WindowsGnu => {
-            let mut script = String::from("CREATE libferroan_slua.a\n");
-            for lib in libs {
-                script.push_str("ADDLIB ");
-                script.push_str(&lib.display().to_string());
-                script.push('\n');
-            }
-            script.push_str("SAVE\nEND\n");
-            let path = out.join("ferroan_slua.mri");
-            fs::write(&path, script)
-                .map_err(|error| Fail(format!("could not write the archive script: {error}")))?;
-            let file = fs::File::open(&path)
-                .map_err(|error| Fail(format!("could not read the archive script: {error}")))?;
-            run(Command::new("ar").arg("-M").current_dir(out).stdin(file))
-        }
+        HostKind::Linux | HostKind::WindowsGnu => combine_mri(out, combined, libs).map_err(Fail),
         HostKind::Macos => {
             let mut cmd = Command::new("libtool");
             cmd.arg("-static").arg("-o").arg(combined);

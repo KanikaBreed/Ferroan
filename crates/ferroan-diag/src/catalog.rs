@@ -164,3 +164,4 @@ pub const EMAIL_QUEUE: &str = "email.queue";
 pub const EMAIL_THROTTLE_KEYS: &str = "email.throttle-keys";
 pub const EMAIL_MAILBOXES: &str = "email.mailboxes";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
+pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";

@@ -31,6 +31,8 @@ pub enum ExecError {
     Open,
     /// The chunk is longer than [`CHUNK_BYTES`].
     Chunk,
+    /// The script thread already holds its one command.
+    Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
     Engine(String),
 }
@@ -40,6 +42,7 @@ impl fmt::Display for ExecError {
         match self {
             Self::Open => formatter.write_str("script engine did not open"),
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
+            Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
         }
     }
