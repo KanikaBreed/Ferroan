@@ -73,8 +73,9 @@
 //! the same gate to its physics worker. A separate scene that was never
 //! disabled does simulate. The same estate request and the same console key
 //! turn the flag back on. The next simulate drains the held ray and advances
-//! the pose. The ray counter is the capture's stand-in, not a queued
-//! simulator ray.
+//! the pose. The ray counter in this capture is the stand-in. The region
+//! frame queues a real script ray and a real body, and a failed heartbeat
+//! leaves both queued.
 
 /// One scene frame. `simulate_calls` is `UpdatePhysics`. `physics_steps` is
 /// the step that simulate would have taken. Object and presence updates are

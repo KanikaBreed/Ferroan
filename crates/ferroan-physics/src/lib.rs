@@ -64,7 +64,9 @@
 //! does not run. Scheduled object updates and presence updates still run.
 //! Pending rays and the pose stay as they were. That frame is not one physics
 //! step. P3.59 turns the flag back on through the same estate request and the
-//! same console key. The next simulate drains the held ray and advances the pose.
+//! same console key. The next simulate answers a queued script ray and inserts
+//! a queued body before the step, then advances the pose. A failed heartbeat
+//! leaves both queued.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -155,7 +157,9 @@ pub use sculpt::{
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::{TerrainOwner, pad_heightfield};
-pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
+pub use thread::{
+    BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step,
+};
 pub use vehicle_params::{VehicleLimits, VehicleParams};
 
 #[cfg(test)]

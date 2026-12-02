@@ -21,8 +21,10 @@
 //!
 //! Each tick posts one physics heartbeat while physics is enabled and reads
 //! the pose only after that reply. A disabled interval skips the heartbeat.
-//! Objects, presences and the frame count still run, and a pending ray stays.
-//! A sample still reaches the worker. Draining those rays is P3.59. The pose
+//! Objects, presences and the frame count still run. A script ray and a body
+//! insert stay queued, and a sample still reaches the worker. The next
+//! successful simulate answers that ray and inserts that body before the step
+//! (`JoltScene.cs` 2802–2811). A failed heartbeat leaves both queued. The pose
 //! is not written onto avatars. The stand-in still steps them.
 //! A cached position read must not call `Physics::sample`: that call waits
 //! for the step, as `TryGetBodyState` does.
@@ -60,12 +62,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, SCRIPT_CHAT_BYTES,
-    SCRIPT_CHAT_NAME, hit, refuse,
+    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, hit, refuse,
 };
-#[cfg(test)]
-use ferroan_physics::Refusal;
-use ferroan_physics::{Physics, Pose, console_physics};
+use ferroan_physics::{
+    HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
+    console_physics,
+};
 use ferroan_protocol::msgs::ChatFromSimulator;
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -642,6 +645,16 @@ enum Request {
     PhysicsFlag {
         reply: oneshot::Sender<bool>,
     },
+    /// One script ray for the next simulate. The answer waits for that step.
+    QueueRay {
+        reply: oneshot::Sender<Result<RayReply, Refusal>>,
+    },
+    /// One body inserted before the next simulate. The answer is the view
+    /// after that step.
+    QueueBody {
+        placed: PlacedBody,
+        reply: oneshot::Sender<Result<StepView, Refusal>>,
+    },
     /// Count one ray that simulate has not taken. Tests only.
     #[cfg(test)]
     NotePendingRay {
@@ -988,8 +1001,13 @@ struct Scene {
     /// `Scene.PhysicsEnabled`. The constructor default is true. The estate
     /// and console keys change it through [`console_physics`].
     physics_enabled: bool,
-    /// Stand-in rays waiting for simulate. A disabled frame leaves them. The
-    /// next enabled heartbeat clears them. This is not a queued simulator ray.
+    /// Script rays waiting for the next simulate (`JoltScene.cs` 2802–2811).
+    /// A disabled frame leaves them. A failed heartbeat puts them back.
+    held_rays: Vec<oneshot::Sender<Result<RayReply, Refusal>>>,
+    /// Bodies inserted before that simulate. The reply is the post-step view.
+    held_bodies: Vec<(PlacedBody, oneshot::Sender<Result<StepView, Refusal>>)>,
+    /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
+    /// a successful heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]
     pending_rays: u32,
     /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
@@ -1141,6 +1159,8 @@ impl TerrainFrame {
             #[cfg(test)]
             rez_follow_hold: false,
             physics_enabled: true,
+            held_rays: Vec::new(),
+            held_bodies: Vec::new(),
             #[cfg(test)]
             pending_rays: 0,
             time_dilation: Arc::clone(&time_dilation),
@@ -1834,6 +1854,31 @@ impl TerrainFrame {
         }
     }
 
+    /// Queue one script ray for the next simulate (`JoltScene.cs` 2802–2811).
+    ///
+    /// A disabled interval leaves it queued. The reply arrives on the first
+    /// successful heartbeat, which answers before the step. This owner does
+    /// not cast, so the ray misses. Past [`REQUEST_QUEUE`] held rays and
+    /// bodies, the reply is [`Refusal::Full`] and the ray is not stored.
+    pub fn queue_script_ray(&self) -> Result<Pending<Result<RayReply, Refusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::QueueRay { reply })?;
+        Ok(answer)
+    }
+
+    /// Queue one body for the next simulate. It is inserted before the step,
+    /// and the reply is the view after that step. A disabled interval leaves
+    /// it queued. A failed heartbeat puts it back. Past [`REQUEST_QUEUE`]
+    /// held rays and bodies, the reply is [`Refusal::Full`].
+    pub fn queue_body(
+        &self,
+        placed: PlacedBody,
+    ) -> Result<Pending<Result<StepView, Refusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::QueueBody { placed, reply })?;
+        Ok(answer)
+    }
+
     /// Note one stand-in ray that the next enabled heartbeat clears. The
     /// disabled frame leaves it. This counter is not a queued simulator ray.
     #[cfg(test)]
@@ -2033,6 +2078,22 @@ fn answer(
         }
         Request::PhysicsFlag { reply } => {
             let _ = reply.send(scene.physics_enabled);
+        }
+        Request::QueueRay { reply } => {
+            if held_len(scene) >= REQUEST_QUEUE {
+                refuse_held(scene);
+                let _ = reply.send(Err(Refusal::Full));
+            } else {
+                scene.held_rays.push(reply);
+            }
+        }
+        Request::QueueBody { placed, reply } => {
+            if held_len(scene) >= REQUEST_QUEUE {
+                refuse_held(scene);
+                let _ = reply.send(Err(Refusal::Full));
+            } else {
+                scene.held_bodies.push((placed, reply));
+            }
         }
         #[cfg(test)]
         Request::NotePendingRay { reply } => {
@@ -2994,6 +3055,113 @@ fn default_jolt_config() -> Result<Config, TerrainError> {
     Config::parse("[Startup]\nphysics = Jolt\n").map_err(|_| TerrainError::Thread)
 }
 
+struct HeldSlot<T> {
+    inbox: mpsc::Receiver<Result<T, Refusal>>,
+    reply: oneshot::Sender<Result<T, Refusal>>,
+}
+
+fn held_len(scene: &Scene) -> usize {
+    scene
+        .held_rays
+        .len()
+        .saturating_add(scene.held_bodies.len())
+}
+
+fn refuse_held(scene: &Scene) {
+    refuse(
+        PHYSICS_REQUEST_QUEUE,
+        Kind::Hard,
+        REQUEST_QUEUE as u64,
+        u64::try_from(held_len(scene).saturating_add(1)).unwrap_or(u64::MAX),
+        "physics",
+    );
+}
+
+/// Post one heartbeat with the rays and bodies the frame is holding.
+///
+/// Success forwards each reply and, in tests, clears the stand-in counter.
+/// A post that does not reach the worker puts the list back. A worker that
+/// already took the list answers whatever it sent and closes the rest.
+fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, Refusal> {
+    let rays = std::mem::take(&mut scene.held_rays);
+    let bodies = std::mem::take(&mut scene.held_bodies);
+    let mut held = Vec::with_capacity(rays.len().saturating_add(bodies.len()));
+    let mut ray_wait = Vec::with_capacity(rays.len());
+    for reply in rays {
+        let (tx, rx) = mpsc::channel();
+        held.push(HeldWork::Ray(tx));
+        ray_wait.push(HeldSlot { inbox: rx, reply });
+    }
+    let mut body_wait = Vec::with_capacity(bodies.len());
+    for (placed, reply) in bodies {
+        let (tx, rx) = mpsc::channel();
+        held.push(HeldWork::Body { placed, reply: tx });
+        body_wait.push(HeldSlot { inbox: rx, reply });
+    }
+    match physics.frame_tick_held(f64::from(FRAME_TIME), held) {
+        Ok(pose) => {
+            finish_held(ray_wait);
+            finish_held(body_wait);
+            #[cfg(test)]
+            {
+                scene.pending_rays = 0;
+            }
+            Ok(pose)
+        }
+        Err((refusal, returned)) => {
+            if returned.is_empty() {
+                finish_held(ray_wait);
+                finish_held(body_wait);
+            } else {
+                restore_held(scene, returned, ray_wait, body_wait);
+            }
+            Err(refusal)
+        }
+    }
+}
+
+fn finish_held<T>(wait: Vec<HeldSlot<T>>) {
+    for slot in wait {
+        let answer = match slot.inbox.recv() {
+            Ok(answer) => answer,
+            Err(_) => Err(Refusal::Stopped),
+        };
+        let _ = slot.reply.send(answer);
+    }
+}
+
+fn restore_held(
+    scene: &mut Scene,
+    returned: Vec<HeldWork>,
+    ray_wait: Vec<HeldSlot<RayReply>>,
+    body_wait: Vec<HeldSlot<StepView>>,
+) {
+    let mut rays = ray_wait.into_iter();
+    let mut bodies = body_wait.into_iter();
+    for work in returned {
+        match work {
+            HeldWork::Ray(_) => {
+                if let Some(slot) = rays.next() {
+                    scene.held_rays.push(slot.reply);
+                }
+            }
+            HeldWork::Body { placed, .. } => {
+                if let Some(slot) = bodies.next() {
+                    scene.held_bodies.push((placed, slot.reply));
+                }
+            }
+        }
+    }
+    for slot in rays {
+        let answer = slot.inbox.try_recv().unwrap_or(Err(Refusal::Stopped));
+        let _ = slot.reply.send(answer);
+    }
+    for slot in bodies {
+        let answer = slot.inbox.try_recv().unwrap_or(Err(Refusal::Stopped));
+        let _ = slot.reply.send(answer);
+    }
+}
+
 fn run(
     map: Option<Heightmap>,
     mut scene: Scene,
@@ -3027,13 +3195,14 @@ fn run(
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
             // Pose after the reply, then the stand-in. P3.64 reads a box pose.
-            // P3.76 is what removes the stand-in. A refused heartbeat is logged.
-            // The time is not dropped without a trace. Physics off skips the
-            // worker and keeps the last dilation word. Objects and presences
-            // still run. The next enabled heartbeat is the simulate: it clears
-            // the stand-in ray counter. That counter is not a queued simulator ray.
+            // P3.76 is what removes the stand-in. A refused heartbeat is logged
+            // and leaves the queued ray and body in place. The time is not
+            // dropped without a trace. Physics off skips the worker and keeps
+            // the last dilation word. Objects and presences still run. The
+            // next successful heartbeat answers the queued ray and inserts the
+            // queued body before the step.
             if scene.physics_enabled {
-                match physics.frame_tick(f64::from(FRAME_TIME)) {
+                match take_physics_heartbeat(&physics, &mut scene) {
                     Ok(pose) => {
                         scene
                             .time_dilation
@@ -3041,12 +3210,6 @@ fn run(
                         physics_pose = pose;
                     }
                     Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
-                }
-                // The counter exists only in the frame test. Production has
-                // no simulator ray queue on this row.
-                #[cfg(test)]
-                {
-                    scene.pending_rays = 0;
                 }
             }
             frames = tick(&mut scene, map.as_ref(), frames);
@@ -4884,6 +5047,8 @@ mod tests {
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
+            held_rays: Vec::new(),
+            held_bodies: Vec::new(),
             pending_rays: 0,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
@@ -6264,6 +6429,8 @@ mod tests {
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
+            held_rays: Vec::new(),
+            held_bodies: Vec::new(),
             pending_rays: 0,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
@@ -7975,8 +8142,9 @@ mod tests {
         assert!(resumed.total_steps >= frozen.total_steps + 2);
     }
 
-    /// The off interval holds the stand-in ray and the pose. The estate
-    /// request turns physics on, and the next heartbeat clears the ray.
+    /// The off interval holds a real ray, a real body and the old pose. The
+    /// estate request turns physics on. The next successful simulate answers
+    /// the ray and inserts the body before the step.
     #[test]
     fn an_enabled_heartbeat_clears_the_ray_the_off_interval_held() {
         let frame = TerrainFrame::start_without_map().unwrap();
@@ -7992,9 +8160,30 @@ mod tests {
             frame.note_pending_ray().unwrap().blocking_wait().unwrap(),
             1
         );
+        let placed = PlacedBody {
+            flags: ferroan_physics::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        let ray = frame.queue_script_ray().unwrap();
+        let body = frame.queue_body(placed).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((ray.blocking_wait(), body.blocking_wait()));
+        });
         std::thread::sleep(Duration::from_millis(300));
         let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
         assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 1);
+        assert!(
+            rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "queued work answered while physics was off"
+        );
         assert_eq!(
             frame
                 .last_physics_pose()
@@ -8011,9 +8200,41 @@ mod tests {
                 .blocking_wait()
                 .unwrap()
         );
+        let (ray_answer, body_answer) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("replies after re-enable");
+        let ray_answer = ray_answer.expect("ray").expect("ray answer");
+        assert!(!ray_answer.hit);
+        let view = body_answer.expect("body").expect("body answer");
+        assert!(view.position[2] < 30.5, "z {}", view.position[2]);
         let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 1);
         assert!(resumed.total_steps > frozen.total_steps);
         assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 0);
+    }
+
+    #[test]
+    fn a_held_queue_past_the_request_bound_is_refused() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        assert!(
+            !frame
+                .estate_debug(true, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        for _ in 0..REQUEST_QUEUE {
+            frame.queue_script_ray().unwrap();
+        }
+        let pending = frame.queue_script_ray().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(pending.blocking_wait());
+        });
+        let refused = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("refusal")
+            .expect("frame");
+        assert_eq!(refused, Err(Refusal::Full));
     }
 
     #[test]
