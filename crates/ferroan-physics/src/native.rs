@@ -86,11 +86,11 @@ use oxijolt_sys::{
     JPH_ContactSettings, JPH_CylinderShapeSettings_Create, JPH_CylinderShapeSettings_CreateShape,
     JPH_HeightFieldShapeSettings_Create, JPH_HeightFieldShapeSettings_CreateShape, JPH_Init,
     JPH_JobSystem, JPH_JobSystem_Destroy, JPH_JobSystemThreadPool_Create, JPH_MassProperties,
-    JPH_Mat4, JPH_MotionProperties_GetLinearDamping, JPH_MotionProperties_SetInverseMass,
-    JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic, JPH_MotionType_Kinematic,
-    JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay3,
-    JPH_ObjectLayer, JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy,
-    JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
+    JPH_Mat4, JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete,
+    JPH_MotionType_Dynamic, JPH_MotionType_Kinematic, JPH_MotionType_Static,
+    JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer,
+    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
+    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
     JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
     JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
     JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
@@ -2740,7 +2740,7 @@ impl FlagWorld {
 
     /// Mass from the shape volume times `density`, the `SetBodyDensity` record.
     ///
-    /// A dynamic body also receives that inverse mass. A kinematic body keeps
+    /// A dynamic body receives the shape inertia scaled to that mass. A kinematic body keeps
     /// the recorded mass and does not rewrite motion properties, matching
     /// `SetBodyDensity` when the motion type is not dynamic.
     pub(crate) fn apply_density(&mut self, id: u32, density: f32) -> Option<f32> {
@@ -2749,8 +2749,8 @@ impl FlagWorld {
         }
         // SAFETY:
         // Ownership: the lock is taken and released here. The shape pointer is
-        // the body's and is not destroyed. Inverse mass is a write on the
-        // motion properties the body already owns.
+        // the body's and is not destroyed. Jolt fills a local mass tensor and
+        // copies it into the motion properties the body already owns.
         // Lifetime: the lock is a local. `system` and `bodies` live until `Drop`.
         // Threading: the caller is the physics thread, outside `step`.
         // Bounds: the id is one this system issued. `density` is finite and positive.
@@ -2764,8 +2764,11 @@ impl FlagWorld {
                 return None;
             }
             let mass = (volume * density).max(1.0e-3);
+            if !mass.is_finite() {
+                return None;
+            }
             // The body-interface read takes its own lock. Only the owner can
-            // change motion type between this read and the inverse-mass write.
+            // change motion type between this read and the mass-properties write.
             if JPH_BodyInterface_GetMotionType(self.bodies, id) != JPH_MotionType_Dynamic {
                 return Some(mass);
             }
@@ -2779,14 +2782,24 @@ impl FlagWorld {
                 body: std::ptr::null_mut(),
             };
             JPH_BodyLockInterface_LockWrite(lock_iface, id, &mut held);
+            let mut applied = None;
             if !held.body.is_null() {
                 let properties = JPH_Body_GetMotionProperties(held.body);
                 if !properties.is_null() {
-                    JPH_MotionProperties_SetInverseMass(properties, 1.0 / mass);
+                    let mut mp = std::mem::MaybeUninit::uninit();
+                    oxijolt_sys::JPH_Shape_GetMassProperties(shape, mp.as_mut_ptr());
+                    oxijolt_sys::JPH_MassProperties_ScaleToMass(mp.as_mut_ptr(), mass);
+                    let dofs = oxijolt_sys::JPH_MotionProperties_GetAllowedDOFs(properties);
+                    oxijolt_sys::JPH_MotionProperties_SetMassProperties(
+                        properties,
+                        dofs,
+                        mp.as_ptr(),
+                    );
+                    applied = Some(mass);
                 }
             }
             JPH_BodyLockInterface_UnlockWrite(lock_iface, &mut held);
-            Some(mass)
+            applied
         }
     }
 
