@@ -74,7 +74,8 @@
 //! volume-detect cell sets bit `0x4000`, which viewers read as volume detect.
 //! A null media URL loads as an empty string. A stored pseudo-CRC of 0 is
 //! absent: the part's clock value is not kept. An animation sequence number is
-//! a clock and is absent too. Q65 sends both.
+//! the clock assigned when the blob is read, and the stored blob does not
+//! contain it. The object-animation packet sends that clock.
 //!
 //! Each loaded prim keeps the task-inventory rows stored for its id, in the
 //! order they were stored. A repeated item id keeps the first. A null

@@ -31,14 +31,21 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! ProcessEntityUpdates at Pin8, LLClientView.cs 4996–5431 and LLUDPZeroEncoder.cs.
-//! Dequeue estimates and the encoded packet split are independent. Material
-//! bodies ride along after the full and terse lists and do not spend the budget.
+//! ProcessEntityUpdates at Pin9, LLClientView.cs 4996–5431, 5685–5727 and
+//! LLUDPZeroEncoder.cs. Dequeue estimates and the encoded packet split are
+//! independent. An object-animation body follows the terse list and does not
+//! spend another budget: the full update already reserved `24 + 20 * count`.
+//! Material bodies ride along after that and do not spend the budget.
 
 use crate::AVATAR_TERSE_LEN;
+use ferroan_diag::{Kind, UDP_DATAGRAM};
 use ferroan_protocol::{
     Msg, Writer,
-    msgs::{ObjectProperties, ObjectUpdate, object_update::ObjectData},
+    msgs::{
+        ObjectAnimation, ObjectProperties, ObjectUpdate,
+        object_animation::{AnimationList, Sender},
+        object_update::ObjectData,
+    },
     packet::{HEADER_SIZE, MAX_DATAGRAM},
 };
 
@@ -50,6 +57,8 @@ pub struct TaskPackets {
     pub full: Vec<Vec<u8>>,
     pub terse: Vec<Vec<u8>>,
     pub materials: Vec<Vec<u8>>,
+    /// Reliable unencoded `ObjectAnimation` bodies, after terse and before materials.
+    pub animations: Vec<Vec<u8>>,
     /// Local ids recorded from `PrimUpdateFlags.Kill` during this drain.
     pub kills: Vec<u32>,
 }
@@ -62,6 +71,7 @@ pub struct TaskBatch {
     full: Option<FullPackets>,
     terse: Vec<Vec<u8>>,
     materials: Vec<Vec<u8>>,
+    animations: Vec<Vec<u8>>,
     kills: Vec<u32>,
 }
 
@@ -86,6 +96,7 @@ impl TaskBatch {
             full: None,
             terse: Vec::new(),
             materials: Vec::new(),
+            animations: Vec::new(),
             kills: Vec::new(),
         }
     }
@@ -138,11 +149,17 @@ impl TaskBatch {
         self.materials.push(body);
     }
 
+    /// One `ObjectAnimation` body. The full update already reserved its bytes.
+    pub fn push_animation(&mut self, body: Vec<u8>) {
+        self.animations.push(body);
+    }
+
     fn finish(self) -> TaskPackets {
         TaskPackets {
             full: self.full.map(FullPackets::finish).unwrap_or_default(),
             terse: self.terse,
             materials: self.materials,
+            animations: self.animations,
             kills: self.kills,
         }
     }
@@ -151,6 +168,43 @@ impl TaskBatch {
     pub(crate) fn budget(&self) -> i32 {
         self.budget
     }
+}
+
+/// `ProcessEntityUpdates` writes one reliable unencoded High 30 body.
+/// The count byte holds at most 255, and the finished datagram stays inside
+/// `udp.datagram`. A longer collection is reported and the tail is left out.
+pub fn object_animation_payload(part: uuid::Uuid, anims: &[(uuid::Uuid, i32)]) -> Vec<u8> {
+    let prefix = 1 + 16 + 1;
+    let room = MAX_DATAGRAM.saturating_sub(HEADER_SIZE + prefix);
+    let cap = (room / 20).min(255).min(anims.len());
+    if cap < anims.len() {
+        let observed = HEADER_SIZE
+            .saturating_add(prefix)
+            .saturating_add(anims.len().saturating_mul(20));
+        ferroan_diag::refuse(
+            UDP_DATAGRAM,
+            Kind::Hard,
+            MAX_DATAGRAM as u64,
+            observed as u64,
+            "udp",
+        );
+    }
+    let message = ObjectAnimation {
+        sender: Sender { id: part },
+        animation_list: anims
+            .iter()
+            .take(cap)
+            .map(|(id, sequence)| AnimationList {
+                anim_id: *id,
+                anim_sequence_id: *sequence,
+            })
+            .collect(),
+        omitted_trailing_blocks: 0,
+    };
+    let mut writer = Writer::new();
+    ObjectAnimation::ID.encode(&mut writer.buf);
+    message.encode_body(&mut writer);
+    writer.buf
 }
 
 /// LLUDPZeroEncoder.Position excludes the open run until Finish. Payloads
@@ -416,6 +470,30 @@ mod tests {
         let mut flush = TaskBatch::new(7, 0, 1);
         flush.push_terse(&[0; AVATAR_TERSE_LEN]);
         assert!(!flush.has_room());
+    }
+
+    #[test]
+    fn one_known_animation_is_a_reliable_unencoded_object_animation() {
+        use ferroan_protocol::{PacketFlags, parse_packet};
+
+        let part = uuid::Uuid::from_u128(0x1111);
+        let anim = uuid::Uuid::from_u128(0x2222);
+        let body = object_animation_payload(part, &[(anim, 41)]);
+        let mut wire = vec![PacketFlags::RELIABLE, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&body);
+        let packet = parse_packet(&wire).unwrap();
+        assert!(packet.reliable());
+        assert_eq!(packet.flags & PacketFlags::ZEROCODED, 0);
+        assert_eq!(packet.id, ObjectAnimation::ID);
+        let message = packet.decode::<ObjectAnimation>().unwrap();
+        assert_eq!(message.sender.id, part);
+        assert_eq!(message.animation_list.len(), 1);
+        assert_eq!(message.animation_list[0].anim_id, anim);
+        assert_eq!(message.animation_list[0].anim_sequence_id, 41);
+
+        let empty = object_animation_payload(part, &[]);
+        assert_eq!(empty.len(), 18);
+        assert_eq!(empty[17], 0);
     }
 
     #[test]
