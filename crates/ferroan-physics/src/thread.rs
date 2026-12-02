@@ -40,7 +40,7 @@ use ferroan_config::Config;
 use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
 
 use crate::dilation::DilationWindow;
-use crate::jolt_config::{self, JoltLoad};
+use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
 
@@ -264,6 +264,44 @@ enum Job {
     Work {
         work: Box<dyn FnOnce() + Send>,
         done: Sender<()>,
+    },
+    /// Size, shape, rotation or a linked child, on the step owner.
+    EditBody {
+        index: usize,
+        edit: BodyEdit,
+        reply: Sender<Result<crate::body_flags::ResizeReply, Refusal>>,
+    },
+    /// Collision-shape count of one stored prim.
+    ShapeCount {
+        index: usize,
+        reply: Sender<Result<Option<f32>, Refusal>>,
+    },
+}
+
+/// A resize edit posted to the physics thread.
+#[derive(Clone, Copy, Debug)]
+pub enum BodyEdit {
+    /// `JoltPrim.Size`. Full size, metres.
+    Size([f32; 3]),
+    /// `JoltPrim.Shape` for a uniform sphere at the current size.
+    Sphere,
+    /// Prim orientation, xyzw, used by the size check.
+    Rotation([f32; 4]),
+    /// One child of this root. The child has no body of its own.
+    Link {
+        /// World position, metres.
+        position: [f32; 3],
+        /// xyzw.
+        rotation: [f32; 4],
+        /// Full size, metres.
+        size: [f32; 3],
+    },
+    /// Resize the `part`th child of this root.
+    LinkedSize {
+        /// Index among this root's children, in link order.
+        part: usize,
+        /// Full size, metres.
+        size: [f32; 3],
     },
 }
 
@@ -541,6 +579,20 @@ impl Physics {
             .call(move |reply| Job::TargetFlags { index, reply })
     }
 
+    /// Runs a size, shape or link edit on the physics thread.
+    pub fn edit_body(
+        &self,
+        index: usize,
+        edit: BodyEdit,
+    ) -> Result<crate::body_flags::ResizeReply, Refusal> {
+        self.share.edit_body(index, edit)
+    }
+
+    /// Shapes a stored prim adds. A box or a sphere is 1.
+    pub fn shape_count(&self, index: usize) -> Result<Option<f32>, Refusal> {
+        self.share.shape_count(index)
+    }
+
     /// Drop the most recently stored body and free its slot.
     pub fn remove_body(&self) -> Result<BodyReply, Refusal> {
         self.share.body(false)
@@ -718,15 +770,20 @@ impl Engine {
             effective_rate: loaded.effective_step_rate,
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
+            owner: {
+                let mut owner = crate::body_flags::StepOwner::new(
+                    [0.0, 0.0, loaded.config.gravity],
+                    loaded.config.prim_linear_damping,
+                    loaded.heartbeat_seconds,
+                    u32::try_from(loaded.config.collision_steps).unwrap_or(0),
+                    body_budget(loaded.config.max_bodies),
+                );
+                owner.inworldz_sizes =
+                    loaded.config.basic_forces_behaviour == BasicForces::InWorldz;
+                owner
+            },
             dilation: DilationWindow::default(),
             last_simulate: None,
-            owner: crate::body_flags::StepOwner::new(
-                [0.0, 0.0, loaded.config.gravity],
-                loaded.config.prim_linear_damping,
-                loaded.heartbeat_seconds,
-                u32::try_from(loaded.config.collision_steps).unwrap_or(0),
-                body_budget(loaded.config.max_bodies),
-            ),
             stock,
             stock_index: None,
             stock_cache: None,
@@ -938,6 +995,18 @@ impl Share {
 
     fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
         self.call(|reply| Job::ReadPlaced { reply })
+    }
+
+    fn edit_body(
+        &self,
+        index: usize,
+        edit: BodyEdit,
+    ) -> Result<crate::body_flags::ResizeReply, Refusal> {
+        self.call(|reply| Job::EditBody { index, edit, reply })
+    }
+
+    fn shape_count(&self, index: usize) -> Result<Option<f32>, Refusal> {
+        self.call(|reply| Job::ShapeCount { index, reply })
     }
 
     fn create_and_drop_system(&self) -> Result<(), NativeError> {
@@ -1153,6 +1222,27 @@ fn dispatch(engine: &mut Engine, job: Job) {
             debug_assert!(on_physics_thread());
             work();
             let _ = done.send(());
+        }
+        Job::EditBody { index, edit, reply } => {
+            debug_assert!(on_physics_thread());
+            let result = match edit {
+                BodyEdit::Size(size) => engine.owner.set_size(index, size),
+                BodyEdit::Sphere => engine.owner.set_sphere(index),
+                BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
+                BodyEdit::Link {
+                    position,
+                    rotation,
+                    size,
+                } => engine.owner.link_part(index, position, rotation, size),
+                BodyEdit::LinkedSize { part, size } => {
+                    engine.owner.set_linked_size(index, part, size)
+                }
+            };
+            let _ = reply.send(Ok(result));
+        }
+        Job::ShapeCount { index, reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.shape_count(index)));
         }
     }
 }

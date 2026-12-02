@@ -320,6 +320,289 @@ mod tests {
         assert!(small3.position[2] < small2.position[2]);
     }
 
+    #[test]
+    fn the_worker_resize_matches_the_recording() {
+        use crate::{BodyEdit, BodyMotion, FlagBody, Physics, PlacedBody};
+
+        let text = std::fs::read_to_string(fixture()).unwrap();
+        let heartbeat = hex_line(&text, "heartbeat ");
+        let gravity_z = hex_line(&text, "gravity_z ");
+        let damping = hex_line(&text, "linear_damping ");
+        let steps: u32 = text
+            .lines()
+            .find(|line| line.starts_with("collision_steps "))
+            .unwrap()
+            .rsplit(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("resize ini");
+
+        let mass_owner = Physics::start(&config, heartbeat).expect("mass worker");
+        mass_owner
+            .create_placed(physical_at([40.0, 40.0, 40.0], [0.5; 3]))
+            .expect("mass body");
+        let box1 = mass_owner
+            .edit_body(0, BodyEdit::Size([1.0; 3]))
+            .expect("box1");
+        assert!(box1.applied);
+        assert_eq!(box1.mass.to_bits(), mass_bits(&text, "box1"));
+        let box2 = mass_owner
+            .edit_body(0, BodyEdit::Size([2.0; 3]))
+            .expect("box2");
+        assert_eq!(box2.id, box1.id);
+        assert_eq!(box2.mass.to_bits(), mass_bits(&text, "box2"));
+        let sphere = mass_owner.edit_body(0, BodyEdit::Sphere).expect("sphere");
+        assert_eq!(sphere.id, box1.id);
+        assert_eq!(sphere.mass.to_bits(), mass_bits(&text, "sphere"));
+        let refused = mass_owner
+            .edit_body(0, BodyEdit::Size([f32::NAN, 1.0, 1.0]))
+            .expect("nan");
+        assert!(!refused.applied);
+        assert_eq!(refused.id, box1.id);
+        assert_eq!(refused.size[0].to_bits(), 2.0f32.to_bits());
+        assert_eq!(refused.size[1].to_bits(), 2.0f32.to_bits());
+        assert_eq!(refused.size[2].to_bits(), 2.0f32.to_bits());
+        let count = mass_owner.shape_count(0).expect("cost").expect("prim");
+        let actor_cost = field(line_starting(&text, "cost actor "), "actor ");
+        let prim_cost = field(line_starting(&text, "cost prim "), "prim ");
+        let none_cost = field(line_starting(&text, "cost none "), "none ");
+        assert_eq!(count.to_bits(), actor_cost.to_bits());
+        assert_eq!(
+            reported_shape_cost(false, count).to_bits(),
+            prim_cost.to_bits()
+        );
+        assert_eq!(
+            reported_shape_cost(true, count).to_bits(),
+            none_cost.to_bits()
+        );
+        assert_eq!(none_cost.to_bits(), 0);
+        drop(mass_owner);
+
+        let small = Physics::start(&config, heartbeat).expect("small worker");
+        let small0 = actor(&text, "small", 0);
+        small
+            .create_placed(physical_at(small0.position, [0.5; 3]))
+            .expect("small body");
+        let held = small
+            .edit_body(0, BodyEdit::Size(small0.size))
+            .expect("hold");
+        assert!(held.applied);
+        assert!(held.held);
+        assert!(held.physical);
+        assert_eq!(held.motion, BodyMotion::Kinematic);
+        assert_eq!(held.position[2].to_bits(), small0.position[2].to_bits());
+        small.heartbeat(f64::from(heartbeat)).expect("held step");
+        let stayed = small
+            .edit_body(0, BodyEdit::Size(small0.size))
+            .expect("stayed");
+        let small1 = actor(&text, "small", 1);
+        assert!(stayed.held);
+        assert_eq!(stayed.id, held.id);
+        assert_eq!(stayed.position[2].to_bits(), small1.position[2].to_bits());
+        let small2 = actor(&text, "small", 2);
+        let released = small
+            .edit_body(0, BodyEdit::Size(small2.size))
+            .expect("release");
+        assert!(!released.held);
+        assert!(released.physical);
+        assert_eq!(released.motion, BodyMotion::Dynamic);
+        assert_eq!(released.id, held.id);
+        assert_eq!(released.position[2].to_bits(), small2.position[2].to_bits());
+        small.heartbeat(f64::from(heartbeat)).expect("fall");
+        let fallen = small
+            .edit_body(0, BodyEdit::Size(small2.size))
+            .expect("fallen");
+        let small3 = actor(&text, "small", 3);
+        assert_eq!(fallen.id, held.id);
+        assert!(within(fallen.position, small3.position, POSITION_M));
+        assert!(within(fallen.velocity, small3.velocity, VELOCITY_MPS));
+        let flight = free_flight(
+            released.position,
+            released.velocity,
+            [0.0, 0.0, gravity_z],
+            damping,
+            heartbeat,
+            steps,
+            1,
+        );
+        assert!(within(fallen.position, flight.position, POSITION_M));
+        drop(small);
+
+        let wide_snap = actor(&text, "wide", 0);
+        let wide = Physics::start(&config, heartbeat).expect("wide worker");
+        wide.create_placed(physical_at(wide_snap.position, [0.5; 3]))
+            .expect("wide body");
+        let wide_held = wide
+            .edit_body(0, BodyEdit::Size(wide_snap.size))
+            .expect("wide hold");
+        assert!(wide_held.held);
+        assert!(wide_held.physical);
+        assert_eq!(wide_held.motion, BodyMotion::Kinematic);
+        drop(wide);
+
+        let turned_snap = actor(&text, "turned", 0);
+        let include = text
+            .lines()
+            .find(|line| line.starts_with("include "))
+            .unwrap();
+        let turned = Physics::start(&config, heartbeat).expect("turned worker");
+        turned
+            .create_placed(physical_at(turned_snap.position, [0.5; 3]))
+            .expect("turned body");
+        turned
+            .edit_body(
+                0,
+                BodyEdit::Rotation([
+                    field(include, "qx "),
+                    field(include, "qy "),
+                    field(include, "qz "),
+                    field(include, "qw "),
+                ]),
+            )
+            .expect("yaw");
+        let turned_held = turned
+            .edit_body(0, BodyEdit::Size(turned_snap.size))
+            .expect("turned hold");
+        assert!(turned_held.held);
+        assert!(turned_held.physical);
+        assert_eq!(turned_held.motion, BodyMotion::Kinematic);
+        drop(turned);
+
+        assert_eq!(
+            word(line_starting(&text, "link alone root "), "root "),
+            "Ok"
+        );
+        assert_eq!(
+            word(line_starting(&text, "link alone child "), "child "),
+            "Ok"
+        );
+        assert_eq!(
+            word(line_starting(&text, "link combined "), "combined "),
+            "TooLarge"
+        );
+        let link0 = link_root(&text, 0);
+        let child = line_starting(&text, "link child ");
+        let link = Physics::start(&config, heartbeat).expect("link worker");
+        link.create_placed(physical_at(
+            link0.position,
+            [
+                link0.size[0] * 0.5,
+                link0.size[1] * 0.5,
+                link0.size[2] * 0.5,
+            ],
+        ))
+        .expect("link root");
+        let linked = link
+            .edit_body(
+                0,
+                BodyEdit::Link {
+                    position: link0.position,
+                    rotation: [
+                        field(child, "qx "),
+                        field(child, "qy "),
+                        field(child, "qz "),
+                        field(child, "qw "),
+                    ],
+                    size: [
+                        field(child, "sx "),
+                        field(child, "sy "),
+                        field(child, "sz "),
+                    ],
+                },
+            )
+            .expect("link");
+        assert!(linked.held);
+        assert!(linked.physical);
+        assert_eq!(linked.motion, BodyMotion::Kinematic);
+        let link2 = link_root(&text, 2);
+        let released_link = link
+            .edit_body(
+                0,
+                BodyEdit::LinkedSize {
+                    part: 0,
+                    size: [10.0, 10.0, 10.0],
+                },
+            )
+            .expect("unlink hold");
+        assert!(!released_link.held);
+        assert!(released_link.physical);
+        assert_eq!(released_link.motion, BodyMotion::Dynamic);
+        assert_eq!(released_link.id, linked.id);
+        assert_eq!(
+            released_link.position[2].to_bits(),
+            link2.position[2].to_bits()
+        );
+        link.heartbeat(f64::from(heartbeat)).expect("link fall");
+        let fallen_link = link
+            .edit_body(
+                0,
+                BodyEdit::LinkedSize {
+                    part: 0,
+                    size: [10.0, 10.0, 10.0],
+                },
+            )
+            .expect("link fallen");
+        let link3 = link_root(&text, 3);
+        assert_eq!(fallen_link.id, linked.id);
+        assert!(fallen_link.position[2] < released_link.position[2]);
+        assert!(within(fallen_link.position, link3.position, POSITION_M));
+        assert!(within(fallen_link.velocity, link3.velocity, VELOCITY_MPS));
+        drop(link);
+
+        let _ = FlagBody {
+            physical: true,
+            phantom: false,
+            volume_detect: false,
+            selected: false,
+            kinematic: false,
+        };
+        let _ = PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [0.0; 3],
+            half: [0.5; 3],
+        };
+    }
+
+    fn physical_at(position: [f32; 3], half: [f32; 3]) -> crate::PlacedBody {
+        crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position,
+            half,
+        }
+    }
+
+    fn link_root(text: &str, step: u32) -> ActorSnap {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(&format!("link actor root step {step} ")))
+            .unwrap_or_else(|| panic!("link {step}"));
+        ActorSnap {
+            held: word(line, "held ").parse().unwrap(),
+            physical: word(line, "physical ").parse().unwrap(),
+            motion: word(line, "motion ").to_string(),
+            size: [field(line, "sx "), field(line, "sy "), field(line, "sz ")],
+            position: [field(line, "px "), field(line, "py "), field(line, "pz ")],
+            velocity: [field(line, "vx "), field(line, "vy "), field(line, "vz ")],
+        }
+    }
+
     struct ActorSnap {
         held: u32,
         physical: u32,

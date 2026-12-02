@@ -9,7 +9,9 @@
 //   (BodyLayer 241-245, create-time inert body 594-640,
 //    ActivatePending 664-668, selection 1856-1894,
 //    HoldSelected 1968-1976, IsPhysical 1168-1218,
-//    ApplyCollisionLayer 2257-2267)
+//    ApplyCollisionLayer 2257-2267,
+//    CheckPhysicalSize 338-363, Size 1141-1153, Shape 1155-1164,
+//    Rebuild 962-983, SetLoneBodyMass 1326-1331)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (DrainPendingActivation before the step, 2748-2811,
@@ -212,22 +214,70 @@ pub struct StepView {
     pub motion: BodyMotion,
 }
 
+/// Box or sphere. A resize keeps the kind and rebuilds that shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrimShape {
+    Box,
+    Sphere,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Live {
     flags: FlagBody,
     half: [f32; 3],
+    /// xyzw. Identity until a rotation is stored for the size check.
+    rotation: [f32; 4],
+    shape: PrimShape,
+    /// `SetBodyDensity`'s recorded mass. 0 before a movable body exists.
+    mass: f32,
+    /// InWorldz size hold. The physical flag stays set.
+    size_held: bool,
     created: CreatedBody,
     id: u32,
     position: [f32; 3],
     velocity: [f32; 3],
     angular: [f32; 3],
-    rotation: [f32; 4],
     awake: bool,
     pending: bool,
     score: f32,
     events: u32,
     subscribed: bool,
 }
+
+/// One linked part of a root, used by the world-axis size check.
+#[derive(Clone, Copy, Debug)]
+struct LinkedPart {
+    root: usize,
+    position: [f32; 3],
+    rotation: [f32; 4],
+    size: [f32; 3],
+}
+
+/// What a size or shape edit did. A refused edit leaves the body as it was.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResizeReply {
+    /// The size or shape was written. A non-finite or non-positive size is false.
+    pub applied: bool,
+    /// Backend id. Unchanged when the edit keeps the body.
+    pub id: u32,
+    /// Held kinematic by the InWorldz size check. The physical flag can stay set.
+    pub held: bool,
+    /// `IsPhysical`.
+    pub physical: bool,
+    /// Motion after the hold or release.
+    pub motion: BodyMotion,
+    /// Mass read from the body after the edit. The refused edit keeps the old mass.
+    pub mass: f32,
+    /// Full size on each axis, metres.
+    pub size: [f32; 3],
+    /// World position.
+    pub position: [f32; 3],
+    /// Linear velocity.
+    pub velocity: [f32; 3],
+}
+
+/// Simulator density 1000 times `DensityScaleFactor` (`JoltPrim.cs` 64 and 1311).
+const PHYSICAL_DENSITY: f32 = 10.0;
 
 impl Live {
     fn view(self) -> StepView {
@@ -285,6 +335,9 @@ pub struct StepOwner {
     pub sensor_detection: bool,
     /// A phantom resolves against a solid the way a solid does.
     pub phantom_contact: bool,
+    /// `BasicForcesBehaviour` is InWorldz, so [`StepOwner::set_size`] may hold the body.
+    pub inworldz_sizes: bool,
+    links: Vec<LinkedPart>,
 }
 
 impl StepOwner {
@@ -310,6 +363,8 @@ impl StepOwner {
             max_bodies: max_bodies.max(1),
             sensor_detection: true,
             phantom_contact: false,
+            inworldz_sizes: true,
+            links: Vec::new(),
         }
     }
 
@@ -344,7 +399,14 @@ impl StepOwner {
             }));
         }
         let created = create_body(placed.flags);
-        let id = self.add_backend(&placed, created, [0.0; 3], [0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+        let (id, mass) = self.add_backend(
+            &placed,
+            created,
+            [0.0; 3],
+            [0.0; 3],
+            [0.0, 0.0, 0.0, 1.0],
+            PrimShape::Box,
+        );
         if id == crate::native::INVALID_BODY {
             return Err(InsertError::Backend);
         }
@@ -354,6 +416,9 @@ impl StepOwner {
         let body = Live {
             flags: placed.flags,
             half: placed.half,
+            shape: PrimShape::Box,
+            mass,
+            size_held: false,
             created,
             id,
             position: placed.position,
@@ -641,7 +706,7 @@ impl StepOwner {
         if let Some(world) = self.world.as_mut() {
             world.remove(current.id);
         }
-        let id = self.add_backend(
+        let (id, mass) = self.add_backend(
             &PlacedBody {
                 flags,
                 position: current.position,
@@ -651,6 +716,7 @@ impl StepOwner {
             current.velocity,
             current.angular,
             current.rotation,
+            current.shape,
         );
         let Some(body) = self.bodies.get_mut(index) else {
             return false;
@@ -658,6 +724,7 @@ impl StepOwner {
         body.flags = flags;
         body.created = created;
         body.id = id;
+        body.mass = mass;
         body.position = current.position;
         body.velocity = current.velocity;
         body.angular = current.angular;
@@ -686,6 +753,255 @@ impl StepOwner {
             return None;
         }
         self.world.as_ref().map(|world| world.is_sensor(id))
+    }
+
+    /// `Size`. A non-finite or non-positive component is refused and the body stays.
+    ///
+    /// A finite change rebuilds the shape on the same id, writes the mass from
+    /// that shape, then applies the InWorldz size hold to the link root.
+    pub fn set_size(&mut self, index: usize, size: [f32; 3]) -> ResizeReply {
+        let Some(current) = self.reply_at(index, false) else {
+            return self.missing_resize();
+        };
+        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+            return current;
+        }
+        let half = [size[0] * 0.5, size[1] * 0.5, size[2] * 0.5];
+        let shape = self.bodies[index].shape;
+        if half == self.bodies[index].half {
+            return self.reply_at(index, true).unwrap_or(current);
+        }
+        let id = self.bodies[index].id;
+        let wrote = match self.world.as_mut() {
+            Some(world) => match shape {
+                PrimShape::Box => world.replace_box(id, half),
+                PrimShape::Sphere => {
+                    let radius = half[0].max(half[1]).max(half[2]);
+                    world.replace_sphere(id, radius)
+                }
+            },
+            None => false,
+        };
+        if !wrote {
+            return current;
+        }
+        let mass = self
+            .world
+            .as_mut()
+            .and_then(|world| world.apply_density(id, PHYSICAL_DENSITY))
+            .unwrap_or(0.0);
+        if let Some(body) = self.bodies.get_mut(index) {
+            body.half = half;
+            body.mass = mass;
+        }
+        let root = self.link_root_of(index);
+        self.apply_size_hold(root);
+        self.reply_at(index, true).unwrap_or(current)
+    }
+
+    /// `Shape` for a uniform sphere. The body id stays and the mass is reread.
+    pub fn set_sphere(&mut self, index: usize) -> ResizeReply {
+        let Some(current) = self.reply_at(index, false) else {
+            return self.missing_resize();
+        };
+        let id = self.bodies[index].id;
+        let radius = self.bodies[index].half[0]
+            .max(self.bodies[index].half[1])
+            .max(self.bodies[index].half[2]);
+        let wrote = match self.world.as_mut() {
+            Some(world) => world.replace_sphere(id, radius),
+            None => false,
+        };
+        if !wrote {
+            return current;
+        }
+        let mass = self
+            .world
+            .as_mut()
+            .and_then(|world| world.apply_density(id, PHYSICAL_DENSITY))
+            .unwrap_or(0.0);
+        if let Some(body) = self.bodies.get_mut(index) {
+            body.shape = PrimShape::Sphere;
+            body.mass = mass;
+        }
+        let root = self.link_root_of(index);
+        self.apply_size_hold(root);
+        self.reply_at(index, true).unwrap_or(current)
+    }
+
+    /// Stores the prim orientation used by the size check. Identity is xyzw `0 0 0 1`.
+    pub fn set_rotation(&mut self, index: usize, rotation: [f32; 4]) -> ResizeReply {
+        let Some(current) = self.reply_at(index, false) else {
+            return self.missing_resize();
+        };
+        if !rotation.iter().all(|component| component.is_finite()) {
+            return current;
+        }
+        if let Some(body) = self.bodies.get_mut(index) {
+            body.rotation = rotation;
+        }
+        let root = self.link_root_of(index);
+        self.apply_size_hold(root);
+        self.reply_at(index, true).unwrap_or(current)
+    }
+
+    /// Records a child of `root` for `CheckPhysicalSize`. The child has no body of its own.
+    pub fn link_part(
+        &mut self,
+        root: usize,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        size: [f32; 3],
+    ) -> ResizeReply {
+        let Some(current) = self.reply_at(root, false) else {
+            return self.missing_resize();
+        };
+        if !position.iter().all(|axis| axis.is_finite())
+            || !rotation.iter().all(|component| component.is_finite())
+            || !size.iter().all(|axis| axis.is_finite() && *axis > 0.0)
+        {
+            return current;
+        }
+        self.links.push(LinkedPart {
+            root,
+            position,
+            rotation,
+            size,
+        });
+        self.apply_size_hold(root);
+        self.reply_at(root, true).unwrap_or(current)
+    }
+
+    /// Resizes one linked child and runs the root's size check again.
+    pub fn set_linked_size(&mut self, root: usize, part: usize, size: [f32; 3]) -> ResizeReply {
+        let Some(current) = self.reply_at(root, false) else {
+            return self.missing_resize();
+        };
+        if !size.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+            return current;
+        }
+        let Some(child) = self
+            .links
+            .iter_mut()
+            .filter(|child| child.root == root)
+            .nth(part)
+        else {
+            return current;
+        };
+        child.size = size;
+        self.apply_size_hold(root);
+        self.reply_at(root, true).unwrap_or(current)
+    }
+
+    /// Collision shapes this prim adds. A box or a sphere is 1. `NONE` is the part's 0.
+    #[must_use]
+    pub fn shape_count(&self, index: usize) -> Option<f32> {
+        self.bodies.get(index).map(|_| 1.0)
+    }
+
+    fn missing_resize(&self) -> ResizeReply {
+        ResizeReply {
+            applied: false,
+            id: crate::native::INVALID_BODY,
+            held: false,
+            physical: false,
+            motion: BodyMotion::Static,
+            mass: 0.0,
+            size: [0.0; 3],
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+        }
+    }
+
+    fn reply_at(&self, index: usize, applied: bool) -> Option<ResizeReply> {
+        let body = self.bodies.get(index)?;
+        Some(ResizeReply {
+            applied,
+            id: body.id,
+            held: body.size_held,
+            physical: body.flags.physical,
+            motion: body.created.motion,
+            mass: body.mass,
+            size: [body.half[0] * 2.0, body.half[1] * 2.0, body.half[2] * 2.0],
+            position: body.position,
+            velocity: body.velocity,
+        })
+    }
+
+    fn link_root_of(&self, index: usize) -> usize {
+        index
+    }
+
+    fn apply_size_hold(&mut self, root: usize) {
+        let held = self.extent_refused(root);
+        let Some(body) = self.bodies.get(root) else {
+            return;
+        };
+        if body.size_held == held {
+            return;
+        }
+        let id = body.id;
+        if let Some(world) = self.world.as_mut() {
+            let _ = world.set_kept_still(id, held);
+        }
+        let mass = if held {
+            None
+        } else {
+            self.world
+                .as_mut()
+                .and_then(|world| world.apply_density(id, PHYSICAL_DENSITY))
+        };
+        let Some(body) = self.bodies.get_mut(root) else {
+            return;
+        };
+        body.size_held = held;
+        body.created.motion = if held {
+            BodyMotion::Kinematic
+        } else {
+            BodyMotion::Dynamic
+        };
+        body.velocity = [0.0; 3];
+        body.awake = !held;
+        body.pending = false;
+        if let Some(mass) = mass {
+            body.mass = mass;
+        }
+    }
+
+    fn extent_refused(&self, root: usize) -> bool {
+        if !self.inworldz_sizes {
+            return false;
+        }
+        let Some(body) = self.bodies.get(root) else {
+            return false;
+        };
+        if !body.flags.physical {
+            return false;
+        }
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        crate::physical_limits::include_part(
+            body.position,
+            body.rotation,
+            [body.half[0] * 2.0, body.half[1] * 2.0, body.half[2] * 2.0],
+            &mut min,
+            &mut max,
+        );
+        for part in &self.links {
+            if part.root != root {
+                continue;
+            }
+            crate::physical_limits::include_part(
+                part.position,
+                part.rotation,
+                part.size,
+                &mut min,
+                &mut max,
+            );
+        }
+        let extent = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+        crate::physical_limits::check_extent(extent[0], extent[1], extent[2])
+            != crate::physical_limits::PhysicalVerdict::Ok
     }
 
     fn retarget_layer(&mut self, index: usize, change: impl FnOnce(&mut FlagBody)) -> bool {
@@ -730,12 +1046,13 @@ impl StepOwner {
         velocity: [f32; 3],
         angular: [f32; 3],
         rotation: [f32; 4],
-    ) -> u32 {
+        shape: PrimShape,
+    ) -> (u32, f32) {
         if self.world.is_none() {
             let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
             match opened {
                 Ok(world) => self.world = Some(world),
-                Err(_) => return crate::native::INVALID_BODY,
+                Err(_) => return (crate::native::INVALID_BODY, 0.0),
             }
         }
         let layer = object_layer(created, self.phantom_contact);
@@ -755,10 +1072,21 @@ impl StepOwner {
             angular,
             rotation,
         };
-        match self.world.as_mut() {
-            Some(world) => world.add_box(&desc),
-            None => crate::native::INVALID_BODY,
+        let Some(world) = self.world.as_mut() else {
+            return (crate::native::INVALID_BODY, 0.0);
+        };
+        let id = world.add_box(&desc);
+        if id == crate::native::INVALID_BODY || motion == 0 {
+            return (id, 0.0);
         }
+        if shape == PrimShape::Sphere {
+            let radius = placed.half[0].max(placed.half[1]).max(placed.half[2]);
+            if !world.replace_sphere(id, radius) {
+                return (id, 0.0);
+            }
+        }
+        let mass = world.apply_density(id, PHYSICAL_DENSITY).unwrap_or(0.0);
+        (id, mass)
     }
 
     fn drain_activation(&mut self) {

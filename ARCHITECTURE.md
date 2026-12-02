@@ -114,6 +114,8 @@ The current compatibility target is [KanikaBreed/OpenSim-Tranquillity](https://g
 - **Threads.** tokio runs networking and services. The region frame loop, Jolt and the SLua engine each get their own thread ([D6](docs/DECISIONS.md)). Linden's engine requires that each VM environment be used by one thread at a time.
 - **No plug-in loading.** Region modules are compiled in. Third-party C# modules cannot load into Ferroan.
 
+The physics worker applies uncut resize and sphere edits to the existing native body. Its rotated linkset bounds control the kinematic size hold, and release restores dynamic motion and mass.
+
 The region contact listener reads the gravity factor of each dynamic body through the native no-lock body interface during the step. Static and kinematic participants contribute zero gravitational pull to the bounce. The worker creates that scene from the region's `[Jolt] Gravity` and `MaxBodies`: the system's gravity and the contact law's pull use the configured gravity, the Jolt body table is the configured size (65,536 when 0), and the terrain holds one slot, so a box past `MaxBodies - 1` is refused as `physics.scene-bodies`.
 
 The physics worker exposes closest and all-hit scene rays over its persistent region. Each hit carries the retained body handle and the caller's user data. Ray collection removes coincident hits before applying the caller's output length.
