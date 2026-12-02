@@ -324,7 +324,7 @@ mod tests {
                 ViewerUpdate::Full { queued, part, .. } => {
                     fulls.push((part.local_id, queued.flags))
                 }
-                ViewerUpdate::Terse(_) => {}
+                ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {}
             }
         }
         (kills, fulls)
