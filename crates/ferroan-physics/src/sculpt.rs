@@ -227,6 +227,11 @@ fn sample_rows(image: &SculptImage, lod: i32, mirror: bool) -> Option<Vec<Vec<[f
 }
 
 /// `SKSamplingOptions.Default` at SkiaSharp 4.153.1 is nearest, no mipmap.
+///
+/// Pin9 draws the source into the scaled rectangle (`SculptMap.cs` 72–76).
+/// A destination pixel centre maps into source pixel space, and a tie takes
+/// the lower pixel: `floor((i + 0.5) * src / dst - 0.5)`. An integer
+/// `i * src / dst` matches that only while the scale is 2.
 fn nearest(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
     if dst_w == 0 || dst_h == 0 {
         return None;
@@ -238,16 +243,30 @@ fn nearest(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Option
     out.try_reserve(count).ok()?;
     for y in 0..dst_h {
         for x in 0..dst_w {
-            let sx = x * src_w / dst_w;
-            let sy = y * src_h / dst_h;
-            if sx >= src_w || sy >= src_h {
-                return None;
-            }
+            let sx = nearest_index(x, src_w, dst_w)?;
+            let sy = nearest_index(y, src_h, dst_h)?;
             let index = (sy as usize * src_w as usize + sx as usize) * 3;
             out.extend_from_slice(&src[index..index + 3]);
         }
     }
     Some(out)
+}
+
+/// Source pixel for one axis of a nearest `DrawBitmap` into a smaller rectangle.
+fn nearest_index(dst: u32, src_len: u32, dst_len: u32) -> Option<u32> {
+    if dst_len == 0 || src_len == 0 {
+        return None;
+    }
+    // Widths stay inside the pixel cap, so the `u32` to `f32` cast is exact.
+    let mapped = (dst as f32 + 0.5) * (src_len as f32) / (dst_len as f32) - 0.5;
+    if !mapped.is_finite() {
+        return None;
+    }
+    let index = mapped.floor();
+    if index < 0.0 || index >= src_len as f32 {
+        return None;
+    }
+    u32::try_from(index as u64).ok()
 }
 
 fn build_mesh(
@@ -473,7 +492,7 @@ mod tests {
             assert_eq!(mesh.faces[0], want_face, "{name}");
             assert_eq!(digest_mesh(&mesh), digest, "{name}");
         }
-        assert_eq!(seen, 6);
+        assert_eq!(seen, 7);
     }
 
     fn type_byte(kind: SculptKind, mirror: bool, invert: bool) -> u8 {

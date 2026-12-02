@@ -49,13 +49,14 @@ static class SculptOracle
         text.Append("cubic false\n");
         text.Append("pattern x*17+y*3 y*13+40 x*5+y*7+9\n");
         text.Append("byte_order little-endian\n");
-        text.Append("cases 6\n");
+        text.Append("cases 7\n");
         var size = new Vector3(2f, 3f, 4f);
         AppendMesh(text, "small-plane", 8, 8, SculptMesh.SculptType.plane, false, false, size);
         AppendMesh(text, "small-invert", 8, 8, SculptMesh.SculptType.plane, false, true, size);
         AppendMesh(text, "small-mirror", 8, 8, SculptMesh.SculptType.plane, true, false, size);
         AppendMesh(text, "stride-sphere", 64, 64, SculptMesh.SculptType.sphere, false, false, size);
         AppendMesh(text, "resize-torus", 128, 128, SculptMesh.SculptType.torus, false, false, size);
+        AppendMesh(text, "resize-plane", 256, 256, SculptMesh.SculptType.plane, false, false, size);
         AppendMissing(text, size);
         return text.ToString();
     }
