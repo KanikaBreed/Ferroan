@@ -223,6 +223,8 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
 
 /// Pin9 increments `PseudoCRC` inside `ScheduleFullUpdate` and
 /// `SendFullUpdateToAllClients`. A shape-type write does neither.
+/// `ClonePermissions` schedules a child only when the owner, group, everyone
+/// or next-owner mask changes. The base mask is stored and is not that test.
 fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -> Vec<(u32, u32)> {
     match *edit {
         PrimFlagEdit::Permissions { can_change, .. } => parts
@@ -231,7 +233,7 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
             .map(|(index, part)| {
                 let steps = if index == 0 {
                     if can_change { 2 } else { 1 }
-                } else if part != &before[index] {
+                } else if broadcast_masks_changed(&before[index], part) {
                     1
                 } else {
                     0
@@ -264,6 +266,15 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
             .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))
             .collect(),
     }
+}
+
+/// `ClonePermissions` (`SceneObjectPart.cs` 4883–4900). The base mask is copied
+/// for a god base edit and is not one of the four masks that schedule the child.
+fn broadcast_masks_changed(before: &ObjectPart, after: &ObjectPart) -> bool {
+    before.owner_mask != after.owner_mask
+        || before.group_mask != after.group_mask
+        || before.everyone_mask != after.everyone_mask
+        || before.next_owner_mask != after.next_owner_mask
 }
 
 /// Density, gravity, friction and restitution each call `ScheduleFullUpdate`
@@ -564,6 +575,45 @@ fn effective_object_flags(part: &ObjectPart) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_god_base_copy_does_not_schedule_a_child_whose_four_masks_stay() {
+        // The administrator base case, extended to a child that already holds
+        // the four masks `ClonePermissions` will write. Only the child's base
+        // mask changes. Pin9 steps the root by two and the child by zero.
+        let mut root = crate::xml::blank_part();
+        root.local_id = 10;
+        root.base_mask = 647_168;
+        root.owner_mask = 647_168;
+        root.next_owner_mask = 532_480;
+        let mut child = root.clone();
+        child.local_id = 11;
+        child.uuid = uuid::Uuid::from_u128(11);
+        child.owner_mask = 581_632;
+        let mut parts = vec![root, child];
+        let child_before = parts[1].clone();
+        let effect = apply_group(
+            &mut parts,
+            &PrimFlagEdit::Permissions {
+                local_id: 10,
+                field: 1,
+                set: 0,
+                mask: 65_536,
+                god: true,
+                can_change: true,
+            },
+        );
+        assert_eq!(parts[0].base_mask, 581_632);
+        assert_eq!(parts[1].base_mask, parts[0].base_mask);
+        assert_ne!(parts[1].base_mask, child_before.base_mask);
+        assert_eq!(parts[1].owner_mask, child_before.owner_mask);
+        assert_eq!(parts[1].group_mask, child_before.group_mask);
+        assert_eq!(parts[1].everyone_mask, child_before.everyone_mask);
+        assert_eq!(parts[1].next_owner_mask, child_before.next_owner_mask);
+        let steps: Vec<u32> = effect.crc_delta.iter().map(|(_, steps)| *steps).collect();
+        assert_eq!(steps, vec![2, 0]);
+        assert!(effect.full && effect.stored);
+    }
 
     #[test]
     fn volume_detect_forces_phantom_and_leaving_it_clears_phantom() {
