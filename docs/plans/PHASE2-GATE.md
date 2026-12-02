@@ -53,7 +53,7 @@ Q81's leaf checklist is every remaining gate leaf, once. It is written on the P2
 
 **P2.5d.** To do. Not queued. The `RenderMaterials` cap. D39 keeps Phase 2 to material ids in the texture entry and extra params. Critical path: no.
 
-**P2.10a2 / Q76b.** Reference-only, outside G3. D39 defers rider transfer. P2.10b's evidence is the riderless capture. The row can be captured beside the gate. It does not hold P2.12.
+**P2.10a2 / Q76b.** Reference-only, outside G3. D39 defers rider transfer. P2.10b's evidence is the riderless capture. The row can be captured beside the gate. It does not hold P2.12. Captured in [fixtures/seated-cross](../../fixtures/seated-cross/README.md).
 
 **Task-inventory rez, `DeRezAction.Return`, and `GodTakeCopy`.** Separate entry points. A passing take, delete, or user-inventory rez does not cover them. No new row is assigned for them.
 

@@ -163,9 +163,10 @@ pub struct EqMessage {
 
 /// What a crossing event says about the destination simulator.
 ///
-/// `EnableSimulator` and `TeleportFinish` carry a region handle.
-/// `EstablishAgentCommunication` carries the seed and `sim-ip-and-port`
-/// and no handle. `finish` is set only for `TeleportFinish`.
+/// `EnableSimulator`, `TeleportFinish` and `CrossedRegion` carry a region
+/// handle. `EstablishAgentCommunication` carries the seed and
+/// `sim-ip-and-port` and no handle. `finish` is set for `TeleportFinish`
+/// and `CrossedRegion`.
 pub struct CrossingHint {
     pub ip: [u8; 4],
     pub port: u16,
@@ -289,8 +290,10 @@ pub fn parse_event_queue(bytes: &[u8]) -> Result<EqBatch, String> {
     })
 }
 
-/// `EnableSimulator`, `EstablishAgentCommunication` or `TeleportFinish`.
-/// Other messages, and a destination with no port, are `None`.
+/// `EnableSimulator`, `EstablishAgentCommunication`, `TeleportFinish` or
+/// `CrossedRegion`. Other messages, and a destination with no port, are
+/// `None`. `finish` is set for `TeleportFinish` and for the event-queue
+/// `CrossedRegion` a border cross sends instead of a teleport.
 pub fn crossing_hint(message: &str, body: &Llsd) -> Option<CrossingHint> {
     match message {
         "EnableSimulator" => {
@@ -315,6 +318,18 @@ pub fn crossing_hint(message: &str, body: &Llsd) -> Option<CrossingHint> {
         }
         "TeleportFinish" => {
             let info = body.get("Info").at(0);
+            Some(CrossingHint {
+                ip: ipv4(info.get("SimIP"))?,
+                port: port_of(info.get("SimPort"))?,
+                handle: u64_binary(info.get("RegionHandle")),
+                seed: nonempty(info.get("SeedCapability")),
+                finish: true,
+            })
+        }
+        // EventQueueGetModule.CrossRegion. The UDP message is blacklisted;
+        // the live border cross enqueues this instead of TeleportFinish.
+        "CrossedRegion" => {
+            let info = body.get("RegionData").at(0);
             Some(CrossingHint {
                 ip: ipv4(info.get("SimIP"))?,
                 port: port_of(info.get("SimPort"))?,
@@ -396,5 +411,33 @@ mod tests {
         assert_eq!(batch.id, 7);
         assert_eq!(batch.events[0].message, "TeleportFinish");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn crossed_region_names_the_destination_and_finishes() {
+        let handle = (1001u64 << 40) | (1000u64 << 8);
+        let mut region = Llsd::new_map();
+        region.insert("RegionHandle", Llsd::Binary(handle.to_be_bytes().to_vec()));
+        region.insert("SimIP", Llsd::Binary(vec![127, 0, 0, 1]));
+        region.insert("SimPort", Llsd::Integer(14000));
+        region.insert(
+            "SeedCapability",
+            Llsd::String("http://127.0.0.1:14000/CAPS/seed".to_string()),
+        );
+        let mut body = Llsd::new_map();
+        body.insert("RegionData", Llsd::Array(vec![region]));
+        let hint = crossing_hint("CrossedRegion", &body).expect("hint");
+        assert!(hint.finish);
+        assert_eq!(hint.handle, Some(handle));
+        assert_eq!(hint.port, 14000);
+        assert_eq!(hint.ip, [127, 0, 0, 1]);
+        assert_eq!(
+            hint.seed.as_deref(),
+            Some("http://127.0.0.1:14000/CAPS/seed")
+        );
+        assert!(crossing_hint("ObjectUpdate", &body).is_none());
+        let mut nameless = Llsd::new_map();
+        nameless.insert("RegionData", Llsd::Array(vec![Llsd::new_map()]));
+        assert!(crossing_hint("CrossedRegion", &nameless).is_none());
     }
 }

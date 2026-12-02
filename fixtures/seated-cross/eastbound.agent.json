@@ -1,0 +1,19 @@
+{
+  "method": "PUT",
+  "path": "/agent/00000000-0000-0000-0000-000000000064/",
+  "status": 200,
+  "reply": "true",
+  "message_type": "AgentData",
+  "destination_name": "Ferroan Neighbour",
+  "destination_uuid": "c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33",
+  "destination_x": "256256",
+  "destination_y": "256000",
+  "position": "<8, 128, 27.94>",
+  "parent_part": "65000000-0000-4000-8000-000000000001",
+  "sit_offset": "<0, 0, 1.0499992>",
+  "crossingflags": 3,
+  "appearance": {
+    "sha256": "527e9327f5206b01bae122dc5f459150d8b66a484461afb3af37769311c11c22",
+    "bytes": 1909
+  }
+}

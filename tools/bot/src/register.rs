@@ -77,6 +77,7 @@ pub enum Bot {
     Roots,
     Uploads,
     ObjectCross,
+    SeatedCross,
     PrimArrival,
     MaterialOverride,
     ObjectProperties,
@@ -107,6 +108,7 @@ pub enum Compare {
     ParcelTiming,
     ParcelProperties,
     ObjectCross,
+    SeatedCross,
     PrimCapture,
     PrimArrival,
     MaterialOverride,
@@ -331,6 +333,11 @@ impl Scenario {
 const HELP_OBJECT_CROSS: &str = concat!(
     "       cargo xtask live run object-cross grid --physics basicphysics\n",
     "       cargo xtask live object-cross-fixtures <capture-dir>\n",
+);
+
+const HELP_SEATED_CROSS: &str = concat!(
+    "       cargo xtask live run seated-cross grid --physics basicphysics\n",
+    "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
 );
 
 const HELP_PARCEL_TIMING: &str = concat!(
@@ -635,6 +642,17 @@ pub const SCENARIOS: &[Scenario] = &[
     .neighbour(Store::EmptyPrim)
     .settle_second()
     .help(10, HELP_OBJECT_CROSS),
+    row(
+        "seated-cross",
+        Flags::Pin8,
+        Ferroan::Deny,
+        Bot::SeatedCross,
+        Compare::SeatedCross,
+    )
+    .home(Store::Prim)
+    .neighbour(Store::EmptyPrim)
+    .settle_second()
+    .help(11, HELP_SEATED_CROSS),
     row(
         "child-view",
         Flags::ChildView,

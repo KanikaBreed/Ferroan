@@ -1,0 +1,19 @@
+{
+  "method": "PUT",
+  "path": "/agent/00000000-0000-0000-0000-000000000064/",
+  "status": 200,
+  "reply": "true",
+  "message_type": "AgentData",
+  "destination_name": "Ferroan Test",
+  "destination_uuid": "6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01",
+  "destination_x": "256000",
+  "destination_y": "256000",
+  "position": "<248, 128, 27.94>",
+  "parent_part": "65000000-0000-4000-8000-000000000001",
+  "sit_offset": "<0, 0, 1.0499992>",
+  "crossingflags": 3,
+  "appearance": {
+    "sha256": "588e6169095cc8c039963a53bd0ecb6948f8bbd79eb97132a091495beb4c4c48",
+    "bytes": 2470
+  }
+}
