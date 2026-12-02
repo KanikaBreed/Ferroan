@@ -75,6 +75,7 @@ pub use jolt_config::{
 pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
     JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
+    SceneBodyState,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::{TerrainOwner, pad_heightfield};

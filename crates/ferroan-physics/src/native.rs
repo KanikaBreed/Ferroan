@@ -27,10 +27,6 @@
 // native call. Each call site that enters them is one `unsafe` block whose
 // `SAFETY` comment covers that whole call.
 #![allow(unsafe_op_in_unsafe_fn)]
-// The frame does not step the region scene on this row. The tests in this
-// file are the caller, so a library build has no use of that scene yet.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::error::Error;
 use std::fmt;
 use std::os::raw::c_void;
@@ -341,16 +337,9 @@ const SIM_DENSITY: f32 = 1000.0;
 const MIN_DYNAMIC_MASS: f32 = 1.0e-3;
 const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
 const MIN_VELOCITY_FOR_RESTITUTION: f32 = 1.0;
+#[cfg(test)]
 const HEARTBEAT_HZ: f64 = 11.0;
-const LEVEL_GROUND_M: f32 = 25.0;
-const REGION_METRES: i32 = 256;
-const DROP_HALF_M: f32 = 0.5;
-/// `Course.Ground + 5 + 0.5`.
-const DROP_Z: f32 = 30.5;
-/// The harness stops the drop well inside this. A longer request is refused.
-const MAX_DROP_HEARTBEATS: usize = 64;
-/// Rest's sleep sample and the slope box's last sample sit under this.
-const MAX_SCENE_HEARTBEATS: usize = 128;
+pub(crate) const REGION_METRES: usize = 256;
 
 /// A box kept beside the drop's single body.
 struct HeldBody {
@@ -361,8 +350,8 @@ struct HeldBody {
 
 /// One pose the body interface returns after a heartbeat.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct DropSample {
-    pub steps: i32,
+pub struct SceneBodyState {
+    pub active: bool,
     pub position: [f32; 3],
     pub velocity: [f32; 3],
     pub angular: [f32; 3],
@@ -426,17 +415,12 @@ pub(crate) struct RegionScene {
     law: Box<ContactLaw>,
     terrain_shape: *mut JPH_Shape,
     terrain_inner: *mut JPH_Shape,
-    box_shape: *mut JPH_Shape,
     terrain_body: JPH_BodyID,
-    box_body: JPH_BodyID,
-    activated: bool,
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
     deterministic: bool,
     calls: Vec<String>,
-    /// `Update2` calls on this scene. Past [`MAX_SCENE_HEARTBEATS`] is refused.
-    updates: usize,
 }
 
 impl RegionScene {
@@ -461,15 +445,11 @@ impl RegionScene {
             law: created.law,
             terrain_shape: std::ptr::null_mut(),
             terrain_inner: std::ptr::null_mut(),
-            box_shape: std::ptr::null_mut(),
             terrain_body: BODY_ID_INVALID,
-            box_body: BODY_ID_INVALID,
-            activated: false,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
             deterministic: created.deterministic,
             calls: Vec::new(),
-            updates: 0,
         };
         let deterministic = scene.deterministic;
         scene.note(format!(
@@ -486,77 +466,20 @@ impl RegionScene {
         Ok(scene)
     }
 
-    /// Level 256 m ground at 25 m, then the 1 m box at (128, 128, 30.5), stepped
-    /// the way the harness steps `drop`. `physics_rate_hz` 0 is one step per
-    /// heartbeat. A positive rate is `SimulateSubsteps`.
-    pub(crate) fn stepped_drop(
-        physics_rate_hz: f32,
-        heartbeats: usize,
-    ) -> Result<(Vec<DropSample>, Vec<String>), NativeError> {
-        if heartbeats > MAX_DROP_HEARTBEATS {
-            return Err(NativeError::Bounds);
-        }
-        let mut scene = Self::new()?;
-        scene.set_level_terrain()?;
-        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
-        let mut samples = Vec::with_capacity(heartbeats);
-        // Warm-up is the heartbeat before Setup. The box does not exist yet.
-        if physics_rate_hz > 0.0 {
-            let mut accumulator = crate::substep::SubstepAccumulator::new(physics_rate_hz)
-                .map_err(|_| NativeError::Bounds)?;
-            let collision = collision_steps_at(physics_rate_hz);
-            let warmup = accumulator.advance(f64::from(heartbeat));
-            scene.note(format!("warmup substeps={warmup} collision={collision}"));
-            for _ in 0..warmup {
-                scene.update(accumulator.step_seconds(), collision)?;
-            }
-            scene.add_drop_box()?;
-            for _ in 0..heartbeats {
-                scene.activate_box();
-                let n = accumulator.advance(f64::from(heartbeat));
-                for _ in 0..n {
-                    scene.update(accumulator.step_seconds(), collision)?;
-                }
-                let mut sample = scene.sample()?;
-                sample.steps = n;
-                samples.push(sample);
-            }
-        } else {
-            scene.note("warmup one_step collision=6");
-            scene.update(heartbeat, 6)?;
-            scene.add_drop_box()?;
-            for _ in 0..heartbeats {
-                scene.activate_box();
-                scene.update(heartbeat, 6)?;
-                let mut sample = scene.sample()?;
-                sample.steps = 1;
-                samples.push(sample);
-            }
-        }
-        let calls = scene.calls.clone();
-        Ok((samples, calls))
-    }
-
     fn note(&mut self, line: impl Into<String>) {
         if self.calls.len() < 256 {
             self.calls.push(line.into());
         }
     }
 
-    fn set_level_terrain(&mut self) -> Result<(), NativeError> {
-        let cell_count = REGION_METRES as usize;
-        let samples = vec![LEVEL_GROUND_M; cell_count * cell_count];
-        self.set_height_map(&samples)
-    }
-
     /// `SetTerrain` for a 256 m map. The pad is the one `pad_heightfield` stores.
-    fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
+    pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
         if self.terrain_body != BODY_ID_INVALID {
             return Err(NativeError::Bounds);
         }
-        let field = crate::pad_heightfield(REGION_METRES, REGION_METRES, samples)
+        let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
-        let n = REGION_METRES as usize + 1;
+        let n = REGION_METRES + 1;
         if field.len() != n * n {
             return Err(NativeError::Bounds);
         }
@@ -597,68 +520,20 @@ impl RegionScene {
         Ok(())
     }
 
-    fn add_drop_box(&mut self) -> Result<(), NativeError> {
-        let half = JPH_Vec3 {
-            x: DROP_HALF_M,
-            y: DROP_HALF_M,
-            z: DROP_HALF_M,
-        };
-        let convex = convex_radius(half);
-        let _guard = system_lock();
-        // SAFETY: half extents are 0.5 and the convex radius is the clamped
-        // `CreateBoxShape` value. The body is created inactive. Pointers are
-        // stored here and destroyed in `Drop`. The physics thread holds the lock.
-        unsafe {
-            let shape = JPH_BoxShape_Create(&half, convex);
-            if shape.is_null() {
-                return Err(NativeError::Cook);
-            }
-            self.box_shape = shape.cast();
-            let volume = JPH_Shape_GetVolume(self.box_shape);
-            let mass = (volume * SIM_DENSITY * DENSITY_SCALE).max(MIN_DYNAMIC_MASS);
-            self.box_body = add_dynamic_box(
-                self.bodies,
-                self.box_shape,
-                JPH_Vec3 {
-                    x: 128.0,
-                    y: 128.0,
-                    z: DROP_Z,
-                },
-                mass,
-                1.0,
-            )?;
-            self.note(format!(
-                "CreateBoxShape half={:08X} convex={:08X} volume={:08X} mass={:08X} body={:08X}",
-                DROP_HALF_M.to_bits(),
-                convex.to_bits(),
-                volume.to_bits(),
-                mass.to_bits(),
-                self.box_body
-            ));
+    pub(crate) fn advance(
+        &mut self,
+        steps: i32,
+        dt: f32,
+        collision_steps: i32,
+    ) -> Result<(), NativeError> {
+        self.activate_more();
+        for _ in 0..steps {
+            self.update(dt, collision_steps)?;
         }
         Ok(())
     }
 
-    fn activate_box(&mut self) {
-        if self.activated || self.box_body == BODY_ID_INVALID {
-            return;
-        }
-        let _guard = system_lock();
-        // SAFETY: `box_body` is the id `CreateAndAddBody` returned for this
-        // scene's box. `bodies` is the interface of `system`. The physics
-        // thread holds the lock. The call wakes that one body.
-        unsafe {
-            JPH_BodyInterface_ActivateBody(self.bodies, self.box_body);
-        }
-        self.activated = true;
-        self.note(format!("ActivateBody {:08X}", self.box_body));
-    }
-
     fn update(&mut self, delta_time: f32, collision_steps: i32) -> Result<(), NativeError> {
-        if self.updates >= MAX_SCENE_HEARTBEATS {
-            return Err(NativeError::Bounds);
-        }
-        self.updates += 1;
         self.law
             .set_step_seconds(delta_time / collision_steps.max(1) as f32);
         let _guard = system_lock();
@@ -680,45 +555,36 @@ impl RegionScene {
             "Update2 dt={:08X} collision_steps={collision_steps} error={error}",
             delta_time.to_bits()
         ));
-        Ok(())
-    }
-
-    fn sample(&self) -> Result<DropSample, NativeError> {
-        if self.box_body == BODY_ID_INVALID {
-            return Err(NativeError::Body);
-        }
-        let _guard = system_lock();
-        // SAFETY: `box_body` is live until `Drop`. The out-params are locals.
-        // The physics thread holds the lock. No index is computed.
-        unsafe {
-            let mut position = zero_vec();
-            let mut rotation = identity_quat();
-            let mut velocity = zero_vec();
-            let mut angular = zero_vec();
-            JPH_BodyInterface_GetPosition(self.bodies, self.box_body, &mut position);
-            JPH_BodyInterface_GetRotation(self.bodies, self.box_body, &mut rotation);
-            JPH_BodyInterface_GetLinearVelocity(self.bodies, self.box_body, &mut velocity);
-            JPH_BodyInterface_GetAngularVelocity(self.bodies, self.box_body, &mut angular);
-            Ok(DropSample {
-                steps: 0,
-                position: [position.x, position.y, position.z],
-                velocity: [velocity.x, velocity.y, velocity.z],
-                angular: [angular.x, angular.y, angular.z],
-                rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
-            })
+        if error == 0 {
+            Ok(())
+        } else {
+            Err(NativeError::System)
         }
     }
 
     /// A wood box. `dynamic` is false for the platform. The gravity factor is
     /// the script factor; a static box ignores it.
-    fn add_wood_box(
+    pub(crate) fn add_wood_box(
         &mut self,
         half: [f32; 3],
         position: [f32; 3],
         dynamic: bool,
         gravity_factor: f32,
     ) -> Result<usize, NativeError> {
-        if self.more_bodies.len() >= 8 {
+        if self.more_shapes.len() >= (REGION_MAX_BODIES - 1) as usize {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_BODIES,
+                ferroan_diag::Kind::Hard,
+                u64::from(REGION_MAX_BODIES - 1),
+                self.more_shapes.len() as u64 + 1,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        if !half.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !position.iter().all(|v| v.is_finite())
+            || !gravity_factor.is_finite()
+        {
             return Err(NativeError::Bounds);
         }
         let half_v = JPH_Vec3 {
@@ -729,7 +595,7 @@ impl RegionScene {
         let convex = convex_radius(half_v);
         let _guard = system_lock();
         // SAFETY: half extents are the caller's finite box, and the convex
-        // radius is the clamped `CreateBoxShape` value. At most eight boxes
+        // radius is the clamped `CreateBoxShape` value. At most REGION_MAX_BODIES - 1 boxes
         // are stored. The physics thread holds the lock. `Drop` removes the
         // body and destroys the shape.
         let id = unsafe {
@@ -738,8 +604,7 @@ impl RegionScene {
                 return Err(NativeError::Cook);
             }
             let shape = shape.cast();
-            self.more_shapes.push(shape);
-            if dynamic {
+            let result = if dynamic {
                 let volume = JPH_Shape_GetVolume(shape);
                 let mass = (volume * SIM_DENSITY * DENSITY_SCALE).max(MIN_DYNAMIC_MASS);
                 add_dynamic_box(
@@ -752,7 +617,7 @@ impl RegionScene {
                     },
                     mass,
                     gravity_factor,
-                )?
+                )
             } else {
                 add_static_body(
                     self.bodies,
@@ -765,8 +630,10 @@ impl RegionScene {
                     BOX_FRICTION,
                     BOX_RESTITUTION,
                     LAYER_STATIC,
-                )?
-            }
+                )
+            };
+            self.more_shapes.push(shape);
+            result?
         };
         self.more_bodies.push(HeldBody {
             id,
@@ -792,7 +659,7 @@ impl RegionScene {
         }
     }
 
-    fn read_more(&self) -> Result<Vec<(DropSample, bool)>, NativeError> {
+    pub(crate) fn read_more(&self) -> Result<Vec<(SceneBodyState, bool)>, NativeError> {
         let _guard = system_lock();
         let mut out = Vec::with_capacity(self.more_bodies.len());
         for held in &self.more_bodies {
@@ -813,8 +680,8 @@ impl RegionScene {
                 JPH_BodyInterface_GetAngularVelocity(self.bodies, held.id, &mut angular);
                 let active = JPH_BodyInterface_IsActive(self.bodies, held.id);
                 (
-                    DropSample {
-                        steps: 0,
+                    SceneBodyState {
+                        active,
                         position: [position.x, position.y, position.z],
                         velocity: [velocity.x, velocity.y, velocity.z],
                         angular: [angular.x, angular.y, angular.z],
@@ -845,9 +712,6 @@ impl Drop for RegionScene {
         // body and each extra body id. They do not index a layer.
         unsafe {
             if !self.bodies.is_null() {
-                if self.box_body != BODY_ID_INVALID {
-                    JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, self.box_body);
-                }
                 for held in &self.more_bodies {
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
                 }
@@ -860,9 +724,6 @@ impl Drop for RegionScene {
             }
             if !self.listener.is_null() {
                 JPH_ContactListener_Destroy(self.listener);
-            }
-            if !self.box_shape.is_null() {
-                JPH_Shape_Destroy(self.box_shape);
             }
             for shape in &self.more_shapes {
                 if !shape.is_null() {
@@ -1386,12 +1247,12 @@ fn broad_phase(layer: JPH_ObjectLayer) -> JPH_BroadPhaseLayer {
 
 /// `CollisionStepsAt`. Rate 0 uses the shipped 6. A positive rate keeps each
 /// solver step at or under 1/60 s and at least `PhysicsStepCollisionSteps`.
-fn collision_steps_at(step_rate: f32) -> i32 {
+pub(crate) fn collision_steps_at(step_rate: f32, configured: i32, fixed: i32) -> i32 {
     if step_rate > 0.0 {
         let ratio = 60.0_f32 / step_rate - 0.001;
-        (f64::from(ratio).ceil() as i32).max(2)
+        (f64::from(ratio).ceil() as i32).max(fixed)
     } else {
-        6
+        configured
     }
 }
 
@@ -1522,6 +1383,7 @@ mod tests {
     /// Pose fields the two drop recordings share. `steps` is the count, not a float.
     struct RecordedPose {
         steps: i32,
+        active: bool,
         position: [u32; 3],
         velocity: [u32; 3],
         angular: [u32; 3],
@@ -1575,6 +1437,11 @@ mod tests {
             }
             out.push(RecordedPose {
                 steps: steps.expect("steps"),
+                active: line
+                    .split_whitespace()
+                    .find_map(|t| t.strip_prefix("awake="))
+                    .expect("awake")
+                    == "1",
                 position: position.map(|slot| slot.expect("position")),
                 velocity: velocity.map(|slot| slot.expect("velocity")),
                 angular: angular.map(|slot| slot.expect("angular")),
@@ -1584,7 +1451,7 @@ mod tests {
         out
     }
 
-    fn assert_poses(label: &str, got: &[DropSample], want: &[RecordedPose], calls: &[String]) {
+    fn assert_poses(label: &str, got: &[SceneBodyState], want: &[RecordedPose], calls: &[String]) {
         assert_eq!(
             got.len(),
             want.len(),
@@ -1593,7 +1460,7 @@ mod tests {
         );
         for (index, (sample, recorded)) in got.iter().zip(want).enumerate() {
             let fields = [
-                ("steps", sample.steps as u32, recorded.steps as u32),
+                ("active", sample.active as u32, recorded.active as u32),
                 ("px", sample.position[0].to_bits(), recorded.position[0]),
                 ("py", sample.position[1].to_bits(), recorded.position[1]),
                 ("pz", sample.position[2].to_bits(), recorded.position[2]),
@@ -1639,20 +1506,29 @@ mod tests {
         assert_eq!(matched.len(), 29);
         assert_eq!(matched.iter().map(|sample| sample.steps).sum::<i32>(), 118);
 
-        let record_count = recorded.len();
-        let matched_count = matched.len();
-        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
-        let (rate0, calls0) = physics
-            .on_thread(move || RegionScene::stepped_drop(0.0, record_count))
-            .expect("rate 0 thread")
-            .expect("rate 0 scene");
-        assert_poses("record", &rate0, &recorded, &calls0);
-
-        let (rate45, calls45) = physics
-            .on_thread(move || RegionScene::stepped_drop(45.0, matched_count))
-            .expect("45 Hz thread")
-            .expect("45 Hz scene");
-        assert_poses("matched", &rate45, &matched, &calls45);
+        for (rate, trace) in [(0, &recorded), (45, &matched)] {
+            let dt = 1.0 / HEARTBEAT_HZ as f32;
+            let config =
+                ferroan_config::Config::parse(&format!("[Jolt]\nPhysicsStepRate = {rate}"))
+                    .unwrap();
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            physics.set_scene_terrain(&level_map(25.0)).unwrap();
+            physics.heartbeat(f64::from(dt)).unwrap();
+            physics
+                .add_scene_box([0.5; 3], [128.0, 128.0, 30.5], true, 1.0)
+                .unwrap();
+            let mut samples = Vec::new();
+            for recorded in trace {
+                let step = physics.heartbeat(f64::from(dt)).unwrap();
+                assert_eq!(step.count, recorded.steps);
+                samples.push(physics.scene_dynamic_bodies().unwrap()[0]);
+            }
+            assert_poses("worker drop", &samples, trace, &[]);
+            for _ in 0..130 {
+                physics.heartbeat(f64::from(dt)).unwrap();
+            }
+            assert!(!physics.scene_dynamic_bodies().unwrap()[0].active);
+        }
     }
 
     fn level_map(height: f32) -> Vec<f32> {
@@ -1682,7 +1558,7 @@ mod tests {
             .expect("scene")
     }
 
-    fn step_more(scene: &mut RegionScene, heartbeats: usize) -> Vec<Vec<(DropSample, bool)>> {
+    fn step_more(scene: &mut RegionScene, heartbeats: usize) -> Vec<Vec<(SceneBodyState, bool)>> {
         let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
         let mut out = Vec::with_capacity(heartbeats);
         for _ in 0..heartbeats {
@@ -1693,7 +1569,7 @@ mod tests {
         out
     }
 
-    fn bits3(sample: &DropSample) -> ([u32; 3], [u32; 3]) {
+    fn bits3(sample: &SceneBodyState) -> ([u32; 3], [u32; 3]) {
         (
             [
                 sample.position[0].to_bits(),
@@ -1720,42 +1596,35 @@ mod tests {
                 scene.add_wood_box([0.5, 0.5, 0.5], [x, 64.0, 40.0], true, factor)?;
             }
             let mut samples = vec![scene.read_more()?];
-            samples.extend(step_more(scene, 2));
+            samples.extend(step_more(scene, 45));
             Ok(samples)
         });
-        let expect = [
-            (0x4220_0000, 0x4280_0000, 0x4220_0000, 0, 0, 0),
-            (0x4220_0000, 0x4280_0000, 0x421F_CFA1, 0, 0, 0xBF63_FC4E),
-            (0x4220_0000, 0x4280_0000, 0x421F_4C71, 0, 0, 0xBFE3_C749),
-            (0x42C0_0000, 0x4280_0000, 0x4220_0000, 0, 0, 0),
-            (0x42C0_0000, 0x4280_0000, 0x421F_E7D0, 0, 0, 0xBEE3_FC4E),
-            (0x42C0_0000, 0x4280_0000, 0x421F_A638, 0, 0, 0xBF63_C749),
-            (0x4320_0000, 0x4280_0000, 0x4220_0000, 0, 0, 0),
-            (0x4320_0000, 0x4280_0000, 0x4220_0000, 0, 0, 0),
-            (0x4320_0000, 0x4280_0000, 0x4220_0000, 0, 0, 0),
-        ];
-        for (step, bodies) in falling.iter().enumerate() {
-            for (body, sample) in bodies.iter().enumerate() {
-                let (pos, vel) = bits3(&sample.0);
-                let want = expect[body * 3 + step];
-                assert_eq!(
-                    (pos[0], pos[1], pos[2], vel[0], vel[1], vel[2]),
-                    want,
-                    "falling body {body} step {step}"
-                );
-            }
+        let recording = include_str!("../../../fixtures/jolt-record/falling.txt");
+        for row in recording.lines().filter(|row| row.starts_with("box ")) {
+            let words: Vec<_> = row.split_whitespace().collect();
+            let index = ["full", "half", "seam"]
+                .iter()
+                .position(|&name| name == words[1])
+                .unwrap();
+            let beat: usize = words[3].parse().unwrap();
+            let field = |key| {
+                let i = words.iter().position(|&w| w == key).unwrap();
+                u32::from_str_radix(words[i + 1], 16).unwrap()
+            };
+            assert_eq!(
+                bits3(&falling[beat][index].0),
+                (["px", "py", "pz"].map(field), ["vx", "vy", "vz"].map(field)),
+                "{row}"
+            );
         }
-
+        let rest = include_str!("../../../fixtures/jolt-record/rest.txt");
         let ground = run_scene(move |scene| {
             scene.set_height_map(&level_map(25.0))?;
             scene.update(heartbeat, 6)?;
             scene.add_wood_box([0.25, 0.25, 0.25], [128.0, 128.0, 26.25], true, 1.0)?;
             Ok(step_more(scene, 42))
         });
-        let (sleep_pos, sleep_vel) = bits3(&ground[41][0].0);
-        assert!(!ground[41][0].1, "ground still awake at the sleep sample");
-        assert_eq!(sleep_pos, [0x4300_0000, 0x4300_0000, 0x41CA_0005]);
-        assert_eq!(sleep_vel, [0, 0, 0]);
+        compare_sleep(&ground, rest.split("case ground\n").nth(1).unwrap());
 
         let platform = run_scene(move |scene| {
             scene.set_height_map(&level_map(25.0))?;
@@ -1764,13 +1633,7 @@ mod tests {
             scene.add_wood_box([0.25, 0.25, 0.25], [128.0, 128.0, 29.25], true, 1.0)?;
             Ok(step_more(scene, 47))
         });
-        let (plat_pos, plat_vel) = bits3(&platform[46][0].0);
-        assert!(
-            !platform[46][0].1,
-            "platform box still awake at the sleep sample"
-        );
-        assert_eq!(plat_pos, [0x4300_0000, 0x4300_0000, 0x41E2_0000]);
-        assert_eq!(plat_vel, [0, 0, 0]);
+        compare_sleep(&platform, rest.split("case platform\n").nth(1).unwrap());
 
         let slope = run_scene(|scene| {
             scene.set_height_map(&slope_map())?;
@@ -1783,9 +1646,50 @@ mod tests {
             )?;
             Ok(step_more(scene, 66))
         });
-        let (end_pos, end_vel) = bits3(&slope[65][0].0);
-        assert!(!slope[65][0].1, "slope box still awake");
-        assert_eq!(end_pos, [0x429E_49BF, 0x42FF_B8B8, 0x4191_52BA]);
-        assert_eq!(end_vel, [0, 0, 0]);
+        let recording = include_str!("../../../fixtures/jolt-record/slope.txt");
+        let last = &slope[fixture_word(recording, "samples").parse::<usize>().unwrap() - 1][0];
+        assert_eq!(
+            bits3(&last.0),
+            (
+                fixture_bits(recording, "end_pos"),
+                fixture_bits(recording, "end_vel")
+            )
+        );
+        assert_eq!(last.1, fixture_word(recording, "end_active") == "1");
+    }
+
+    fn fixture_word<'a>(text: &'a str, key: &str) -> &'a str {
+        text.lines()
+            .find_map(|line| {
+                line.split_once(' ')
+                    .filter(|(name, _)| *name == key)
+                    .map(|(_, v)| v)
+            })
+            .unwrap()
+    }
+
+    fn fixture_bits(text: &str, key: &str) -> [u32; 3] {
+        let mut words = fixture_word(text, key).split_whitespace();
+        std::array::from_fn(|_| u32::from_str_radix(words.next().unwrap(), 16).unwrap())
+    }
+
+    fn compare_sleep(samples: &[Vec<(SceneBodyState, bool)>], recording: &str) {
+        let first = samples
+            .iter()
+            .position(|pair| !pair[0].1)
+            .expect("first sleep");
+        assert_eq!(
+            first,
+            fixture_word(recording, "sleep_sample")
+                .parse::<usize>()
+                .unwrap()
+        );
+        assert_eq!(
+            bits3(&samples[first][0].0),
+            (
+                fixture_bits(recording, "sleep_pos"),
+                fixture_bits(recording, "sleep_vel")
+            )
+        );
     }
 }
