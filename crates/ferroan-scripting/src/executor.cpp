@@ -408,20 +408,33 @@ int ll_get_memory_limit(lua_State *L) {
     return 1;
 }
 
+struct MemorySample {
+    int at_free_limit = -1;
+    int at_free_used = -1;
+    int at_used = -1;
+};
+
+thread_local MemorySample memory_sample;
+
 int ll_get_used_memory(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     int used = script == nullptr ? 0 : script->getUsedMemory();
+    memory_sample.at_used = used;
     lua_pushinteger(L, used);
     return 1;
 }
 
 int ll_get_free_memory(lua_State *L) {
     Script *script = Script::fromLuaState(L);
-    int free_mem = 0;
+    int limit = 0;
+    int used = 0;
     if (script != nullptr) {
-        free_mem = script->getMemoryLimit() - script->getUsedMemory();
+        limit = script->getMemoryLimit();
+        used = script->getUsedMemory();
     }
-    lua_pushinteger(L, free_mem);
+    memory_sample.at_free_limit = limit;
+    memory_sample.at_free_used = used;
+    lua_pushinteger(L, limit - used);
     return 1;
 }
 
@@ -456,6 +469,37 @@ void register_memory(lua_State *L, const char *table) {
 void populate_memory(IEnvironment &, lua_State *L) {
     register_memory(L, "ll");
     register_memory(L, "llcompat");
+}
+
+void reset_memory_sample() {
+    memory_sample = MemorySample{};
+}
+
+// 0 finished, 1 fault (text in fault), 2 did not finish.
+int drive_script(Script &script, char *fault, size_t fault_cap) {
+    RunResult result;
+    for (int slice = 0; slice < 8; slice += 1) {
+        if (slice > 0 && !script.isHandlerActive()) {
+            break;
+        }
+        RunWindow window(script, 1.0);
+        result = script.resumeEventHandler();
+        if (result.status != HandlerRunStatus::Preempted) {
+            break;
+        }
+    }
+    if (result.status == HandlerRunStatus::Fault) {
+        const char *text = script.getFaultString().c_str();
+        if (text == nullptr || text[0] == '\0') {
+            text = "script faulted";
+        }
+        write_cstr(fault, fault_cap, text);
+        return 1;
+    }
+    if (result.status != HandlerRunStatus::Ok) {
+        return 2;
+    }
+    return 0;
 }
 
 int finish_handler(Script &script, char *err, size_t err_cap, bool event, int event_index) {
@@ -658,14 +702,15 @@ extern "C" int ferroan_executor_memory_grow(const uint8_t *source, size_t len, i
 }
 
 extern "C" int ferroan_executor_memory_host(const uint8_t *source, size_t len, int *limit, int *same, int *other,
-                                            int *free_mem, int *used, int *vm_limit, int *vm_used, char *err,
-                                            size_t err_cap) {
+                                            int *free_mem, int *used, int *vm_limit, int *vm_used, int *at_free_used,
+                                            char *err, size_t err_cap) {
     if (limit == nullptr || same == nullptr || other == nullptr || free_mem == nullptr || used == nullptr ||
-        vm_limit == nullptr || vm_used == nullptr) {
+        vm_limit == nullptr || vm_used == nullptr || at_free_used == nullptr) {
         write_cstr(err, err_cap, "missing memory record");
         return 1;
     }
     try {
+        reset_memory_sample();
         std::string asset;
         if (compile_luau(source, len, asset, err, err_cap) != 0) {
             return 1;
@@ -685,7 +730,10 @@ extern "C" int ferroan_executor_memory_host(const uint8_t *source, size_t len, i
             return 1;
         }
         *vm_limit = script->getMemoryLimit();
-        *vm_used = script->getUsedMemory();
+        *vm_used = memory_sample.at_used;
+        if (at_free_used != nullptr) {
+            *at_free_used = memory_sample.at_free_used;
+        }
         return 0;
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
@@ -731,6 +779,45 @@ extern "C" int ferroan_executor_memory_pair(const uint8_t *source, size_t len, i
         if (!read_global(*first, "reading", first_reading) || !read_global(*second, "reading", second_reading)) {
             write_cstr(err, err_cap, "memory globals are missing");
             return 1;
+        }
+        return 0;
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_memory_fault(const uint8_t *source, size_t len, int *seen, char *fault,
+                                             size_t fault_cap, char *err, size_t err_cap) {
+    if (seen == nullptr) {
+        write_cstr(err, err_cap, "missing memory record");
+        return 1;
+    }
+    try {
+        std::string asset;
+        if (compile_luau(source, len, asset, err, err_cap) != 0) {
+            return 1;
+        }
+        Image image;
+        if (open_image(asset, image, err, err_cap) != 0) {
+            return 1;
+        }
+        ScriptConfig script_config;
+        auto script = image.provisioner->instantiateScript(image.image, script_config);
+        if (!script || !script->loadDefaultState()) {
+            write_cstr(err, err_cap, "default state did not load");
+            return 1;
+        }
+        int drove = drive_script(*script, fault, fault_cap);
+        if (drove != 1) {
+            write_cstr(err, err_cap, drove == 0 ? "script did not fault" : "script did not finish");
+            return 1;
+        }
+        if (!read_global(*script, "seen", seen)) {
+            *seen = -1;
         }
         return 0;
     } catch (const std::exception &ex) {

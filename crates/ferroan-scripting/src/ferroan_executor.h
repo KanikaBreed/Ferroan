@@ -63,9 +63,21 @@ int ferroan_executor_memory_grow(const uint8_t *source, size_t len, int *grew, i
  * script's limit, the default-limit result, the other-value result, free,
  * used, and the VM limit and used after the script. SetMemoryLimit changes
  * the VM only when the argument is the default limit.
+ * vm_used is the counter GetUsedMemory read. at_free_used is the counter
+ * GetFreeMemory subtracted from the limit.
  */
 int ferroan_executor_memory_host(const uint8_t *source, size_t len, int *limit, int *same, int *other,
-                                 int *free_mem, int *used, int *vm_limit, int *vm_used, char *err, size_t err_cap);
+                                 int *free_mem, int *used, int *vm_limit, int *vm_used, int *at_free_used, char *err,
+                                 size_t err_cap);
+
+/*
+ * Runs one Luau source that allocates until the limit stops it.
+ * Returns 0 when that source faults. Writes the fault text and the
+ * integer global seen. seen stays at the value set before the allocation
+ * when the lines after it do not run. A source that finishes is an error.
+ */
+int ferroan_executor_memory_fault(const uint8_t *source, size_t len, int *seen, char *fault, size_t fault_cap,
+                                  char *err, size_t err_cap);
 
 /*
  * Two scripts from one image. moving_start grows the first. moving_end

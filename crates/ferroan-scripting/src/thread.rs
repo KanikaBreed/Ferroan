@@ -6,8 +6,9 @@
 //! D6 gives the SLua engine its own thread, the same shape as the region frame
 //! thread: a named `std::thread` that starts, parks until it is told to stop,
 //! and is joined by its owner. That thread opens [`crate::Executor`] and runs
-//! its one chunk and the default script. Park and wake are a later row.
-//! An eval is refused once [`MAILBOX`] already holds one. A default-script
+//! its one chunk and the default script. The memory account runs on this
+//! thread. Park and wake are a later row.
+//! An eval or a memory call is refused once [`MAILBOX`] already holds one. A default-script
 //! command is refused once [`COMMAND_QUEUE`] requests are already waiting.
 //! Each source is copied only after its own queue accepts it.
 
@@ -19,7 +20,10 @@ use std::thread::{JoinHandle, ThreadId};
 
 use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_THREAD_MAILBOX, refuse};
 
-use crate::executor::{CHUNK_BYTES, ExecError, Executor, HostSay, run_script};
+use crate::executor::{
+    CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
+    memory_fault, memory_grow, memory_host, memory_pair, run_script,
+};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -68,6 +72,22 @@ enum Job {
         lsl: bool,
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
     },
+    Grow {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryGrow, ExecError>>,
+    },
+    Host {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryHost, ExecError>>,
+    },
+    Pair {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryPair, ExecError>>,
+    },
+    Fault {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryFault, ExecError>>,
+    },
     #[cfg(test)]
     Hold {
         entered: Sender<()>,
@@ -82,6 +102,11 @@ enum Job {
     Stop,
 }
 
+struct Ready {
+    name: String,
+    ran: Arc<Mutex<ThreadId>>,
+}
+
 struct Waiting {
     mailbox: usize,
     command: usize,
@@ -91,13 +116,14 @@ struct Waiting {
 ///
 /// [`Self::start`] returns after the thread is parked. [`Self::eval`] runs the
 /// one chunk on that thread. [`Self::run_script`] runs the default script
-/// there too. [`Self::stop`] joins it. Drop joins it too. There is one thread,
+/// there too. The memory calls run on that thread. [`Self::stop`] joins it. Drop joins it too. There is one thread,
 /// and it is the only thread this value starts.
 pub struct ScriptThread {
     name: String,
     id: ThreadId,
     jobs: Option<SyncSender<Job>>,
     waiting: Arc<Mutex<Waiting>>,
+    ran: Arc<Mutex<ThreadId>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -118,7 +144,11 @@ impl ScriptThread {
                     .name()
                     .unwrap_or(THREAD_NAME)
                     .to_owned();
-                let _ = ready_tx.send(name);
+                let ran = Arc::new(Mutex::new(std::thread::current().id()));
+                let _ = ready_tx.send(Ready {
+                    name,
+                    ran: Arc::clone(&ran),
+                });
                 let mut vm = None;
                 while let Ok(job) = job_rx.recv() {
                     match job {
@@ -141,6 +171,42 @@ impl ScriptThread {
                             };
                             let _ = reply.send(outcome);
                         }
+                        Job::Grow { source, reply } => {
+                            release_slot(&worker_waiting, true);
+                            let value = match source.recv() {
+                                Ok(source) => memory_grow(&source),
+                                Err(_) => Err(ExecError::Open),
+                            };
+                            note(&ran);
+                            let _ = reply.send(value);
+                        }
+                        Job::Host { source, reply } => {
+                            release_slot(&worker_waiting, true);
+                            let value = match source.recv() {
+                                Ok(source) => memory_host(&source),
+                                Err(_) => Err(ExecError::Open),
+                            };
+                            note(&ran);
+                            let _ = reply.send(value);
+                        }
+                        Job::Pair { source, reply } => {
+                            release_slot(&worker_waiting, true);
+                            let value = match source.recv() {
+                                Ok(source) => memory_pair(&source),
+                                Err(_) => Err(ExecError::Open),
+                            };
+                            note(&ran);
+                            let _ = reply.send(value);
+                        }
+                        Job::Fault { source, reply } => {
+                            release_slot(&worker_waiting, true);
+                            let value = match source.recv() {
+                                Ok(source) => memory_fault(&source),
+                                Err(_) => Err(ExecError::Open),
+                            };
+                            note(&ran);
+                            let _ = reply.send(value);
+                        }
                         #[cfg(test)]
                         Job::Hold { entered, release } => {
                             release_slot(&worker_waiting, true);
@@ -156,8 +222,8 @@ impl ScriptThread {
                 }
             })
             .map_err(|_| ThreadError::Spawn)?;
-        let name = match ready_rx.recv() {
-            Ok(name) => name,
+        let ready = match ready_rx.recv() {
+            Ok(ready) => ready,
             Err(_) => {
                 let _ = thread.join();
                 return Err(ThreadError::Ready);
@@ -165,10 +231,11 @@ impl ScriptThread {
         };
         let id = thread.thread().id();
         Ok(Self {
-            name,
+            name: ready.name,
             id,
             jobs: Some(job_tx),
             waiting,
+            ran: ready.ran,
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -328,6 +395,14 @@ impl ScriptThread {
         &self.name
     }
 
+    /// The thread that ran the last memory call.
+    pub fn ran_on(&self) -> ThreadId {
+        match self.ran.lock() {
+            Ok(id) => *id,
+            Err(poison) => *poison.into_inner(),
+        }
+    }
+
     /// The thread has been joined, or it has already finished.
     pub fn finished(&self) -> bool {
         let guard = match self.thread.lock() {
@@ -338,6 +413,51 @@ impl ScriptThread {
             None => true,
             Some(thread) => thread.is_finished(),
         }
+    }
+
+    /// Run the resize source on this thread.
+    pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+        self.submit_source(source, |source, reply| Job::Grow { source, reply })
+    }
+
+    /// Run the host-function source on this thread.
+    pub fn memory_host(&self, source: &[u8]) -> Result<MemoryHost, ExecError> {
+        self.submit_source(source, |source, reply| Job::Host { source, reply })
+    }
+
+    /// Run the two-script source on this thread.
+    pub fn memory_pair(&self, source: &[u8]) -> Result<MemoryPair, ExecError> {
+        self.submit_source(source, |source, reply| Job::Pair { source, reply })
+    }
+
+    /// Run an uncaught allocation on this thread.
+    pub fn memory_fault(&self, source: &[u8]) -> Result<MemoryFault, ExecError> {
+        self.submit_source(source, |source, reply| Job::Fault { source, reply })
+    }
+
+    /// Take the mailbox slot, then copy. An overlong source is refused first
+    /// and does not take the slot. A full mailbox is refused before the copy.
+    fn submit_source<T>(
+        &self,
+        source: &[u8],
+        build: impl FnOnce(Receiver<Vec<u8>>, Sender<Result<T, ExecError>>) -> Job,
+    ) -> Result<T, ExecError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let (body_tx, body_rx) = mpsc::sync_channel(1);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.enqueue(build(body_rx, reply_tx), true)?;
+        body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
+        wait_reply(reply_rx)
     }
 
     /// Unblock the thread and join it. A second call does nothing.
@@ -368,6 +488,25 @@ fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
         waiting.mailbox = waiting.mailbox.saturating_sub(1);
     } else {
         waiting.command = waiting.command.saturating_sub(1);
+    }
+}
+
+fn stopped() -> ExecError {
+    ExecError::Engine("script thread stopped".to_owned())
+}
+
+fn wait_reply<T>(reply: Receiver<Result<T, ExecError>>) -> Result<T, ExecError> {
+    match reply.recv() {
+        Ok(value) => value,
+        Err(_) => Err(stopped()),
+    }
+}
+
+fn note(ran: &Mutex<ThreadId>) {
+    let id = std::thread::current().id();
+    match ran.lock() {
+        Ok(mut slot) => *slot = id,
+        Err(poison) => *poison.into_inner() = id,
     }
 }
 

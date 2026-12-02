@@ -92,6 +92,8 @@ if (!harness.Contains("script->getMemoryLimit() - script->getUsedMemory()", Stri
     return 1;
 }
 
+// grow.lua and pair.lua are those two SLExecutor.test.cpp bodies, copied at the slua pin.
+// host.lua is the Phlox limit calls below. The uncaught allocation is not written here.
 string growTest = TestBody(tests, "SLExecutor a table resize near the limit still sees the table's contents");
 string pairTest = TestBody(tests, "SLExecutor co-resident scripts account memory independently");
 if (growTest == null || pairTest == null)

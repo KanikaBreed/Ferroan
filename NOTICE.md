@@ -150,6 +150,8 @@ The published `oxijolt-sys` 1.6.0 crate ships Jolt's `vendor/JoltPhysics/LICENSE
 
 `crates/ferroan-scripting/src/executor.cpp` and `ferroan_executor.h` are the C interface over Linden's `Executor` ([D123](docs/DECISIONS.md)). Both files are GPL-3.0-or-later, copyright Ferroan contributors. They link the MIT engine and do not go back into that tree. The build obtains the pinned revision and compiles it under Cargo's `OUT_DIR` ([D151](docs/DECISIONS.md)). Nothing from the engine is committed.
 
+`fixtures/script-memory/grow.lua` and `pair.lua` are the bodies of the Linden tests `SLExecutor a table resize near the limit still sees the table's contents` and `SLExecutor co-resident scripts account memory independently` in `tests/SLExecutor.test.cpp` at SLua `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`. That tree is MIT, named by its `LICENSE.txt`. `tools/memory-oracle` copies those two bodies. `host.lua` is the Phlox limit calls the same oracle writes, from `LSLSystemAPI.cs` at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4`. The uncaught allocation is a Ferroan test literal and is not part of that fixture.
+
 Linden Lab's [SLua engine](https://github.com/secondlife/slua) at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1` is MIT. `LICENSE.txt` names Linden Lab, Roblox (Luau) and Lua.org, PUC-Rio. The Lua.org grant is also in `lua_LICENSE.txt`. Tailslide, which the LSL compiler links, is MIT (`Tailslide/LICENSE`). `Tailslide/NOTICE.txt` is the upstream notice that some of that tree was public domain unless noted. The build does not relicense it.
 
 | Name | Licence | Text |
