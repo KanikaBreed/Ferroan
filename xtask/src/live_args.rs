@@ -830,6 +830,8 @@ mod tests {
             "prim-arrival",
             "material-override",
             "object-properties",
+            "object-culling",
+            "object-culling-edge",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -855,7 +857,12 @@ mod tests {
                 ferroan.is_ok(),
                 matches!(
                     scenario,
-                    "prim-arrival" | "material-override" | "object-properties" | "child-view"
+                    "prim-arrival"
+                        | "material-override"
+                        | "object-properties"
+                        | "child-view"
+                        | "object-culling"
+                        | "object-culling-edge"
                 )
             );
             assert!(run(&["run", scenario, "grid", "--physics", "basicphysics"]).basic_physics);
@@ -1066,6 +1073,8 @@ mod tests {
             "prim-arrival",
             "material-override",
             "object-properties",
+            "object-culling",
+            "object-culling-edge",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -1129,7 +1138,11 @@ mod tests {
         }
         if matches!(
             scenario,
-            "prim-arrival" | "material-override" | "object-properties"
+            "prim-arrival"
+                | "material-override"
+                | "object-properties"
+                | "object-culling"
+                | "object-culling-edge"
         ) && region
             && !grid
         {
@@ -1188,7 +1201,11 @@ mod tests {
             "prim-capture" | "object-cross" | "seated-cross" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
-            "prim-arrival" | "material-override" | "object-properties"
+            "prim-arrival"
+                | "material-override"
+                | "object-properties"
+                | "object-culling"
+                | "object-culling-edge"
         ) && !region))
             && (!grid || region || !physics)
         {

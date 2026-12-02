@@ -331,6 +331,8 @@ pub struct AcceptedAgent {
     pub secure_session_id: Uuid,
     pub caps_path: String,
     pub start_pos: [f32; 3],
+    /// CreateAgent `far`. A missing key is −1, as `AgentCircuitData.startfar`.
+    pub start_far: f32,
     pub first_name: String,
     pub last_name: String,
     /// `ViaLogin`. A hop child is not one, so its end is not a failed login.
@@ -1127,6 +1129,7 @@ impl SimulationState {
             secure_session_id: fields.secure_session_id,
             caps_path: fields.caps_path,
             start_pos: fields.start_pos,
+            start_far: fields.start_far,
             first_name: fields.first_name,
             last_name: fields.last_name,
             via_login: fields.via_login,
@@ -1308,7 +1311,7 @@ impl SimulationState {
     }
 
     /// The view child is in the scene before `CreateAgent` returns.
-    async fn seat_view_child(&self, agent: Uuid, position: [f32; 3]) {
+    async fn seat_view_child(&self, agent: Uuid, position: [f32; 3], start_far: f32) {
         let Some(frame) = &self.scene else {
             return;
         };
@@ -1320,7 +1323,7 @@ impl SimulationState {
             rotation: [0.0, 0.0, 0.0, 1.0],
             velocity: [0.0; 3],
             control_flags: 0,
-            draw_distance: 0.0,
+            draw_distance: start_far,
         };
         let seated = match frame.seat_view_child(agent, pose, owner) {
             Ok(pending) => pending.wait().await,
@@ -1789,11 +1792,12 @@ async fn handle(
     let child_create = fields.child;
     let view_child = fields.view_child();
     let posted = fields.start_pos;
+    let start_far = fields.start_far;
     let answer = match state.accept_in_slot(fields, level, slot, child) {
         Ok(()) => {
             if view_child {
                 // The presence is observable before this JSON success.
-                state.seat_view_child(agent, posted).await;
+                state.seat_view_child(agent, posted, start_far).await;
             }
             json!({"reason":"Authorized", "success":true, "your_ip":peer.ip().to_string()})
         }
@@ -2059,6 +2063,15 @@ fn json_real(value: Option<&Value>) -> f32 {
         Some(Value::String(text)) => text.trim().parse::<f64>().unwrap_or(0.0) as f32,
         Some(Value::Bool(flag)) => f32::from(u8::from(*flag)),
         _ => 0.0,
+    }
+}
+
+/// `AgentCircuitData.startfar` (`AgentCircuitData.cs` 171, 337–338).
+/// A missing `far` key stays −1. A present key uses `AsReal`.
+fn json_start_far(args: &Map<String, Value>) -> f32 {
+    match args.get("far") {
+        None => -1.0,
+        Some(value) => json_real(Some(value)),
     }
 }
 
@@ -2387,6 +2400,8 @@ struct AgentFields {
     circuit_code: u32,
     caps_path: String,
     start_pos: [f32; 3],
+    /// CreateAgent `far`. Absent is −1 (`AgentCircuitData.cs` 171, 337–338).
+    start_far: f32,
     first_name: String,
     last_name: String,
     /// The teleport child. It does not take a root slot.
@@ -2492,6 +2507,7 @@ impl AgentFields {
             circuit_code,
             caps_path: caps_path.to_owned(),
             start_pos,
+            start_far: json_start_far(args),
             first_name: required_str(args, "first_name")?.to_owned(),
             last_name: required_str(args, "last_name")?.to_owned(),
             child,
@@ -3240,6 +3256,7 @@ mod tests {
             circuit_code: 42,
             caps_path: Uuid::from_u128(4).to_string(),
             start_pos: [128.0, 128.0, 25.0],
+            start_far: -1.0,
             first_name: "Synthetic".into(),
             last_name: "Test".into(),
             child: false,
@@ -5370,7 +5387,9 @@ mod tests {
         stay.start_pos = [10.0, 20.0, 30.0];
         state.accept(stay.clone()).unwrap();
         let _stay_admission = receiver.recv().await.unwrap();
-        state.seat_view_child(stay.agent_id, stay.start_pos).await;
+        state
+            .seat_view_child(stay.agent_id, stay.start_pos, stay.start_far)
+            .await;
         let mut moving = synthetic_agent();
         moving.agent_id = Uuid::from_u128(21);
         moving.session_id = Uuid::from_u128(22);
@@ -5383,7 +5402,7 @@ mod tests {
         state.accept(moving.clone()).unwrap();
         let _moving_admission = receiver.recv().await.unwrap();
         state
-            .seat_view_child(moving.agent_id, moving.start_pos)
+            .seat_view_child(moving.agent_id, moving.start_pos, moving.start_far)
             .await;
 
         let answer = put_raw(
