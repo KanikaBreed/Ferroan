@@ -42,7 +42,9 @@
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread. A command is refused once 64 are
 //! already waiting, and the source is copied only after the queue accepts it.
-//! The memory account runs on that thread. Park and wake are a later row.
+//! The memory account runs on that thread. Ordinary evaluation installs the
+//! memory functions, and the mailbox copies a source only after its one slot
+//! is free. Park and wake are a later row.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]

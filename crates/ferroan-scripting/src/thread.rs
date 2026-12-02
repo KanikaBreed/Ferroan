@@ -544,12 +544,24 @@ mod tests {
 
         let (done_tx, done_rx) = mpsc::channel();
         let mut joins = Vec::new();
-        for _ in 0..4 {
+        for index in 0..4 {
             let worker = Arc::clone(&worker);
             let done_tx = done_tx.clone();
             joins.push(thread::spawn(move || {
-                let result = worker.eval(b"return 1");
-                let _ = done_tx.send(matches!(result, Err(ExecError::Mailbox)));
+                let source = b"return 1";
+                let result = if index == 0 {
+                    worker.eval(source).map(|_| ())
+                } else if index == 1 {
+                    worker.memory_host(source).map(|_| ())
+                } else if index == 2 {
+                    worker.memory_pair(source).map(|_| ())
+                } else {
+                    worker.memory_fault(source).map(|_| ())
+                };
+                let _ = done_tx.send(match result {
+                    Err(ExecError::Mailbox) => true,
+                    _ => false,
+                });
             }));
         }
         drop(done_tx);
@@ -572,6 +584,7 @@ mod tests {
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
+        assert!(matches!(worker.memory_grow(&huge), Err(ExecError::Chunk)));
 
         drop(release_tx);
         assert!(!done_rx.recv_timeout(Duration::from_secs(5)).unwrap());

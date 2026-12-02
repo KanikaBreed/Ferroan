@@ -93,6 +93,10 @@ void write_cstr(char *err, size_t cap, const char *msg) {
     write_err(err, cap, msg, len);
 }
 
+// Defined with the memory host functions. Ordinary eval and the memory image
+// both install it, so `ll.GetMemoryLimit` is the default on a base state.
+void populate_memory(IEnvironment &, lua_State *);
+
 } // namespace
 
 extern "C" FerroanExecutor *ferroan_executor_open(void) {
@@ -100,8 +104,11 @@ extern "C" FerroanExecutor *ferroan_executor_open(void) {
         // Default becomes Threaded when that flag is on, and Threaded starts
         // a library thread. D6 leaves the engine on the script thread, so
         // this open uses Resident. Park and wake are a later row.
+        // The same memory bindings the instantiated scripts use. GetMemoryLimit
+        // does not need a script. Used and free still read an instantiated one.
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+        callbacks.populateEnvironment = populate_memory;
         auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = provisioner->createEnvironment(false, 0);
         if (!environment || environment->getBaseState() == nullptr) {

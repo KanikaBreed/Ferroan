@@ -7,7 +7,9 @@
 //! returns the integer that chunk returns. A second chunk is refused. The
 //! script thread opens that value and is the only thread that calls `eval`.
 //! [`run_script`] runs one default script on that thread and records `ll.Say`.
-//! The memory account runs on that thread: one source, its own environment,
+//! That open installs the memory functions, so `ll.GetMemoryLimit` is 131072.
+//! Used and free memory are read from an instantiated script. The memory
+//! account runs on that thread: one source, its own environment,
 //! then free.
 //! Park and wake are a later row.
 
@@ -583,6 +585,14 @@ while n < 64 do
 end
 seen = 1
 ";
+
+    #[test]
+    fn ordinary_eval_reads_the_default_memory_limit() {
+        let worker = ScriptThread::start().unwrap();
+        // Used and free memory need an instantiated script. That account is
+        // `memory_account_matches_the_pin`.
+        assert_eq!(worker.eval(b"return ll.GetMemoryLimit()").unwrap(), 131_072);
+    }
 
     #[test]
     fn one_chunk_returns_its_integer_on_the_script_thread() {
