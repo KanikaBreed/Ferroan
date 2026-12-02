@@ -538,7 +538,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q327 | P4.34f: regex match timeout | READY after Q325 |
 | Q328 | P4.35: composite format items | READY |
 | Q329 | P4.35b: standard numeric formats | DONE (this PR) |
-| Q330 | P4.35c: custom numeric formats | READY after Q329 |
+| Q330 | P4.35c: custom numeric formats | DONE (this PR) |
 | Q331 | P4.30: region instant-message sender | READY |
 | Q332 | P4.31: email module | READY |
 | Q333 | P4.32: outbound HTTP module | READY |
