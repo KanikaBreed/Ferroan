@@ -113,3 +113,5 @@ The current compatibility target is [KanikaBreed/OpenSim-Tranquillity](https://g
 - **No plug-in loading.** Region modules are compiled in. Third-party C# modules cannot load into Ferroan.
 
 The region contact listener reads the gravity factor of each dynamic body through the native no-lock body interface during the step. Static and kinematic participants contribute zero gravitational pull to the bounce.
+
+The physics worker exposes closest and all-hit scene rays over its persistent region. Each hit carries the retained body handle and the caller's user data. Ray collection removes coincident hits before applying the caller's output length.

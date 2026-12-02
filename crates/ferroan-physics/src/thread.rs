@@ -379,6 +379,57 @@ impl Physics {
         })
     }
 
+    /// Create a static analytic prim with the local identifier used in query replies.
+    pub fn add_scene_static(
+        &self,
+        kind: crate::AnalyticKind,
+        size: [f32; 3],
+        position: [f32; 3],
+        local: u32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.add_analytic_static(kind, size, position, u64::from(local))
+        })
+    }
+
+    /// Cast the closest-hit query on this worker's populated region.
+    pub fn scene_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        filter: u32,
+    ) -> Result<Option<crate::SceneRayHit>, NativeError> {
+        self.with_scene(move |scene| scene.ray_cast(origin, direction, length, filter))
+    }
+
+    /// Return at most `limit` distinct hits in increasing distance order.
+    pub fn scene_rays(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        filter: u32,
+        limit: usize,
+    ) -> Result<Vec<crate::SceneRayHit>, NativeError> {
+        if limit > crate::native::RAY_COLLECT_CAP {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_RAY_HITS,
+                Kind::Hard,
+                crate::native::RAY_COLLECT_CAP as u64,
+                limit as u64,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        self.with_scene(move |scene| {
+            let mut hits = vec![crate::SceneRayHit::default(); limit];
+            let kept = scene.ray_cast_all(origin, direction, length, filter, &mut hits)?;
+            hits.truncate(kept);
+            Ok(hits)
+        })
+    }
+
     fn with_scene<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,

@@ -349,14 +349,14 @@ const QUERY_STATIC: u32 = 1 << 1;
 const QUERY_DYNAMIC: u32 = 1 << 2;
 const QUERY_AVATAR: u32 = 1 << 3;
 const QUERY_SENSOR: u32 = 1 << 4;
+#[cfg(test)]
 const QUERY_DEFAULT: u32 = QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC | QUERY_AVATAR;
 /// `CoincidentEpsilonSq`. Same body and this distance squared collapse to one hit.
 const COINCIDENT_EPSILON_SQ: f32 = 1.0e-6;
 /// A shorter direction, or a non-positive distance, is no hit.
 const MIN_RAY_DIRECTION: f32 = 1.0e-12;
-/// The all-hit collector stops here. The caller's slice is the output bound.
-/// `RayCastMaxHits` is a later row; this stack is not a catalog limit.
-const RAY_COLLECT_CAP: usize = 256;
+/// Maximum requested output span. Coincident raw hits do not consume a slot.
+pub(crate) const RAY_COLLECT_CAP: usize = 256;
 const MIN_VELOCITY_FOR_RESTITUTION: f32 = 1.0;
 #[cfg(test)]
 const HEARTBEAT_HZ: f64 = 11.0;
@@ -371,17 +371,19 @@ struct HeldBody {
 
 /// One narrow-phase hit. `user_data` is the body user data. These shapes are
 /// not compounds, so that is the consumer id.
-#[derive(Clone, Copy, Debug)]
-struct SceneRayHit {
-    user_data: u64,
-    point: [f32; 3],
-    normal: [f32; 3],
-    distance: f32,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SceneRayHit {
+    pub body: u32,
+    pub user_data: u64,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+    pub distance: f32,
 }
 
 /// Box, sphere, or cylinder, the three analytic prims `CookPrimShape` builds
 /// before a hull or a mesh.
-enum AnalyticKind {
+#[derive(Clone, Copy, Debug)]
+pub enum AnalyticKind {
     Box,
     Sphere,
     Cylinder,
@@ -454,6 +456,7 @@ pub(crate) struct RegionScene {
     jobs: *mut JPH_JobSystem,
     listener: *mut JPH_ContactListener,
     law: Box<ContactLaw>,
+    handles: std::collections::BTreeMap<u32, u32>,
     terrain_shape: *mut JPH_Shape,
     terrain_inner: *mut JPH_Shape,
     terrain_body: JPH_BodyID,
@@ -484,6 +487,7 @@ impl RegionScene {
             jobs: created.jobs,
             listener: created.listener,
             law: created.law,
+            handles: std::collections::BTreeMap::new(),
             terrain_shape: std::ptr::null_mut(),
             terrain_inner: std::ptr::null_mut(),
             terrain_body: BODY_ID_INVALID,
@@ -546,6 +550,7 @@ impl RegionScene {
                 LAYER_TERRAIN,
             )?;
         }
+        self.register_handle(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -676,6 +681,7 @@ impl RegionScene {
             self.more_shapes.push(shape);
             result?
         };
+        self.register_handle(id);
         self.more_bodies.push(HeldBody {
             id,
             dynamic,
@@ -736,10 +742,17 @@ impl RegionScene {
         Ok(out)
     }
 
+    // These scene operations retain every created body until scene destruction.
+    // HandleTable.Add assigns generation one and the next slot, including terrain.
+    fn register_handle(&mut self, id: u32) {
+        let handle = (1 << 24) | self.handles.len() as u32;
+        self.handles.insert(id, handle);
+    }
+
     /// `RayCast`. A non-finite input, a tiny direction, or a non-positive
     /// distance is no hit. The direction stored for Jolt has length
     /// `max_distance`.
-    fn ray_cast(
+    pub(crate) fn ray_cast(
         &mut self,
         origin: [f32; 3],
         direction: [f32; 3],
@@ -781,6 +794,10 @@ impl RegionScene {
                 filter,
             )?
         };
+        let hit = hit.map(|mut hit| {
+            hit.body = self.handles.get(&hit.body).copied().unwrap_or(0);
+            hit
+        });
         match &hit {
             Some(hit) => self.note(format!("RayCast hit {}", fmt_hit(hit))),
             None => self.note("RayCast miss"),
@@ -790,7 +807,7 @@ impl RegionScene {
 
     /// `RayCastAll`. Settings are `new RayCastSettings()`: ignore back faces,
     /// and a convex shape is solid. Coincident hits on one body collapse.
-    fn ray_cast_all(
+    pub(crate) fn ray_cast_all(
         &mut self,
         origin: [f32; 3],
         direction: [f32; 3],
@@ -830,23 +847,35 @@ impl RegionScene {
                 hits,
             )?
         };
+        for hit in &mut hits[..n] {
+            hit.body = self.handles.get(&hit.body).copied().unwrap_or(0);
+        }
         self.note(format!("RayCastAll hits={n}"));
         Ok(n)
     }
 
     /// One static analytic prim. The cylinder's body rotation is the quarter
     /// turn about X that sends Jolt's Y axis to Z. User data is the local id.
-    fn add_analytic_static(
+    pub(crate) fn add_analytic_static(
         &mut self,
         kind: AnalyticKind,
         size: [f32; 3],
         position: [f32; 3],
         user_data: u64,
     ) -> Result<(), NativeError> {
-        if self.more_bodies.len() >= 8 {
+        if self.more_shapes.len() >= (REGION_MAX_BODIES - 1) as usize {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_BODIES,
+                ferroan_diag::Kind::Hard,
+                u64::from(REGION_MAX_BODIES - 1),
+                self.more_shapes.len() as u64 + 1,
+                "physics.scene",
+            );
             return Err(NativeError::Bounds);
         }
-        if !size.iter().all(|v| v.is_finite()) || !position.iter().all(|v| v.is_finite()) {
+        if !size.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !position.iter().all(|v| v.is_finite())
+        {
             return Err(NativeError::Bounds);
         }
         let _guard = system_lock();
@@ -879,6 +908,7 @@ impl RegionScene {
                 },
             )?
         };
+        self.register_handle(id);
         self.more_bodies.push(HeldBody {
             id,
             dynamic: false,
@@ -1284,11 +1314,10 @@ fn ray_direction(origin: [f32; 3], direction: [f32; 3], max_distance: f32) -> Op
     if len < MIN_RAY_DIRECTION || max_distance <= 0.0 {
         return None;
     }
-    let scale = max_distance / len;
     Some(JPH_Vec3 {
-        x: direction[0] * scale,
-        y: direction[1] * scale,
-        z: direction[2] * scale,
+        x: direction[0] / len * max_distance,
+        y: direction[1] / len * max_distance,
+        z: direction[2] / len * max_distance,
     })
 }
 
@@ -1339,8 +1368,35 @@ unsafe extern "C" fn query_should_collide(user_data: *mut c_void, layer: u32) ->
 }
 
 struct RayBucket {
+    origin: [f32; 3],
+    direction: [f32; 3],
+    limit: usize,
+    previous: Option<(u32, [f32; 3])>,
     hits: [JPH_RayCastResult; RAY_COLLECT_CAP],
     count: usize,
+}
+
+impl RayBucket {
+    fn keep(&mut self, result: JPH_RayCastResult) {
+        if self.count == self.limit {
+            return;
+        }
+        let point: [f32; 3] =
+            std::array::from_fn(|axis| self.origin[axis] + self.direction[axis] * result.fraction);
+        if let Some((body, prev)) = self.previous
+            && body == result.bodyID
+        {
+            let dx = point[0] - prev[0];
+            let dy = point[1] - prev[1];
+            let dz = point[2] - prev[2];
+            if dx * dx + dy * dy + dz * dz < COINCIDENT_EPSILON_SQ {
+                return;
+            }
+        }
+        self.hits[self.count] = result;
+        self.count += 1;
+        self.previous = Some((result.bodyID, point));
+    }
 }
 
 unsafe extern "C" fn on_ray_all(context: *mut c_void, result: *const JPH_RayCastResult) {
@@ -1355,11 +1411,7 @@ unsafe extern "C" fn on_ray_all(context: *mut c_void, result: *const JPH_RayCast
     // Bounds: the write stops at the array length.
     unsafe {
         let bucket = &mut *context.cast::<RayBucket>();
-        if bucket.count >= bucket.hits.len() {
-            return;
-        }
-        bucket.hits[bucket.count] = *result;
-        bucket.count += 1;
+        bucket.keep(*result);
     }
 }
 
@@ -1440,6 +1492,10 @@ unsafe fn cast_all(
         treatConvexAsSolid: true,
     };
     let mut bucket = RayBucket {
+        origin,
+        direction: [ray_dir.x, ray_dir.y, ray_dir.z],
+        limit: out.len().min(RAY_COLLECT_CAP),
+        previous: None,
         hits: [JPH_RayCastResult {
             bodyID: BODY_ID_INVALID,
             fraction: 0.0,
@@ -1461,15 +1517,10 @@ unsafe fn cast_all(
         std::ptr::null(),
     );
     JPH_ObjectLayerFilter_Destroy(object_filter);
-    Ok(collapse_hits(
-        system,
-        bodies,
-        origin_v,
-        ray_dir,
-        max_distance,
-        &bucket.hits[..bucket.count],
-        out,
-    ))
+    for (output, result) in out.iter_mut().zip(&bucket.hits[..bucket.count]) {
+        *output = fill_hit(system, bodies, origin_v, ray_dir, max_distance, result);
+    }
+    Ok(bucket.count)
 }
 
 unsafe fn open_query_filter(
@@ -1482,45 +1533,6 @@ unsafe fn open_query_filter(
     } else {
         Ok(filter)
     }
-}
-
-unsafe fn collapse_hits(
-    system: *mut JPH_PhysicsSystem,
-    bodies: *mut JPH_BodyInterface,
-    origin: JPH_Vec3,
-    ray_dir: JPH_Vec3,
-    max_distance: f32,
-    raw: &[JPH_RayCastResult],
-    out: &mut [SceneRayHit],
-) -> usize {
-    let mut n = 0;
-    let mut prev_body = 0_u32;
-    let mut prev_point = [0.0_f32; 3];
-    let mut have_prev = false;
-    for result in raw {
-        if n >= out.len() {
-            break;
-        }
-        let point = [
-            origin.x + ray_dir.x * result.fraction,
-            origin.y + ray_dir.y * result.fraction,
-            origin.z + ray_dir.z * result.fraction,
-        ];
-        if have_prev && result.bodyID == prev_body {
-            let dx = point[0] - prev_point[0];
-            let dy = point[1] - prev_point[1];
-            let dz = point[2] - prev_point[2];
-            if dx * dx + dy * dy + dz * dz < COINCIDENT_EPSILON_SQ {
-                continue;
-            }
-        }
-        out[n] = fill_hit(system, bodies, origin, ray_dir, max_distance, result);
-        prev_body = result.bodyID;
-        prev_point = point;
-        have_prev = true;
-        n += 1;
-    }
-    n
 }
 
 unsafe fn fill_hit(
@@ -1538,6 +1550,7 @@ unsafe fn fill_hit(
     };
     let normal = surface_normal(system, result.bodyID, result.subShapeID2, point);
     SceneRayHit {
+        body: result.bodyID,
         user_data: JPH_BodyInterface_GetUserData(bodies, result.bodyID),
         point: [point.x, point.y, point.z],
         normal: [normal.x, normal.y, normal.z],
@@ -2342,11 +2355,94 @@ mod tests {
     }
 
     #[test]
+    fn worker_rays_match_native_body_handles_and_short_spans() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-rays.txt");
+        let displacement = ray_direction([0.0; 3], [1.0, 2.0, 3.0], 10.0).unwrap();
+        assert_eq!(
+            [displacement.x, displacement.y, displacement.z].map(f32::to_bits),
+            fixture_bits(recording, "oblique")
+        );
+        let physics = crate::Physics::for_frame(1.0 / 11.0).unwrap();
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        for (z, local) in [(40.0, 7101), (36.0, 7102)] {
+            physics
+                .add_scene_static(AnalyticKind::Box, [1.0; 3], [64.5, 64.5, z], local)
+                .unwrap();
+        }
+        let origin = [64.5, 64.5, 50.0];
+        let direction = [0.0, 0.0, -1.0];
+        let filter = QUERY_TERRAIN | QUERY_STATIC;
+        let closest = physics
+            .scene_ray(origin, direction, 30.0, filter)
+            .unwrap()
+            .unwrap();
+        let describe = |h: &SceneRayHit| {
+            format!(
+                "hit {} {} {:08X} {:08X} {:08X}",
+                h.body,
+                h.user_data,
+                h.distance.to_bits(),
+                h.point[2].to_bits(),
+                h.normal[2].to_bits()
+            )
+        };
+        let mut lines = recording.lines().skip(2);
+        while let Some(span) = lines.next() {
+            let mut fields = span.split_whitespace();
+            assert_eq!(fields.next(), Some("span"));
+            let limit = fields.next().unwrap().parse().unwrap();
+            let count: usize = fields.next().unwrap().parse().unwrap();
+            let hits = physics
+                .scene_rays(origin, direction, 30.0, filter, limit)
+                .unwrap();
+            assert_eq!(hits.len(), count);
+            assert_eq!(describe(&closest), describe(&hits[0]));
+            for hit in hits {
+                assert_eq!(Some(describe(&hit).as_str()), lines.next());
+            }
+        }
+        assert!(
+            physics
+                .scene_rays(origin, direction, 30.0, filter, 0)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(matches!(
+            physics.scene_rays(origin, direction, 30.0, filter, RAY_COLLECT_CAP + 1),
+            Err(NativeError::Bounds)
+        ));
+    }
+
+    #[test]
+    fn coincident_raw_hits_do_not_fill_the_output_span() {
+        let first = JPH_RayCastResult {
+            bodyID: 1,
+            fraction: 0.1,
+            subShapeID2: 0,
+        };
+        let mut bucket = RayBucket {
+            origin: [0.0; 3],
+            direction: [0.0, 0.0, -10.0],
+            limit: 2,
+            previous: None,
+            hits: [first; RAY_COLLECT_CAP],
+            count: 0,
+        };
+        for _ in 0..=RAY_COLLECT_CAP {
+            bucket.keep(first);
+        }
+        bucket.keep(JPH_RayCastResult { bodyID: 2, ..first });
+        assert_eq!(bucket.count, 2);
+        assert_eq!(bucket.hits[1].bodyID, 2);
+    }
+
+    #[test]
     fn recorded_rays_match() {
         let _hold = hold_jolt();
 
         let offgrid = run_scene(|scene| {
-            let mut map = vec![LEVEL_GROUND_M; 256 * 256];
+            let mut map = vec![25.0; 256 * 256];
             map[10 * 256 + 10] = 0.0;
             map[10 * 256 + 11] = 0.0;
             map[11 * 256 + 10] = 0.0;
@@ -2356,6 +2452,7 @@ mod tests {
             let direction = [0.0, 0.0, -1.0];
             let closest = scene.ray_cast(origin, direction, 10000.0, QUERY_TERRAIN)?;
             let mut all = [SceneRayHit {
+                body: 0,
                 user_data: 0,
                 point: [0.0; 3],
                 normal: [0.0; 3],
@@ -2379,7 +2476,14 @@ mod tests {
         assert!(n >= 1, "off-grid RayCastAll missed\n{}", calls.join("\n"));
         assert_eq!(
             closest.point[2].to_bits(),
-            0x3D48_0000,
+            u32::from_str_radix(
+                fixture_word(
+                    include_str!("../../../fixtures/jolt-record/rest.txt"),
+                    "ray"
+                ),
+                16
+            )
+            .unwrap(),
             "off-grid RayCast point Z\n{}",
             calls.join("\n")
         );
@@ -2457,6 +2561,7 @@ mod tests {
             for (name, start, dir, length, consumer, pos, normal, depth) in rays {
                 let closest = scene.ray_cast(start, dir, length, QUERY_DEFAULT)?;
                 let mut all = [SceneRayHit {
+                    body: 0,
                     user_data: 0,
                     point: [0.0; 3],
                     normal: [0.0; 3],

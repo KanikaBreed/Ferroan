@@ -9,3 +9,4 @@ terrain-refusal
 rest
 slope
 falling
+scene-rays

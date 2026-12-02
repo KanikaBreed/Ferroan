@@ -367,3 +367,5 @@ separately from its texture and inventory comparisons.
 Q389 compares both configured worker rates, awake state and pose, and advances the same region for 130 additional heartbeats. The record oracle also writes the ground and platform sleep transitions, slope pose, and a post-contact sample of the half-gravity box.
 
 The half-gravity contact in `fixtures/jolt-record/falling.txt` checks the frame-45 rebound, including vertical velocity bits `3FF6416E`.
+
+The native scene-ray test also reads `fixtures/jolt-record/scene-rays.txt`. Run `cargo xtask jolt record-verify` to reproduce the two boxes, coincident terrain intersection, shortened spans and oblique displacement on Pin9.
