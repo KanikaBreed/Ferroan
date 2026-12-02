@@ -21,14 +21,16 @@
 //! enumerates is separate: its length is the slot count, and index `i` is a
 //! hole unless `i` itself is a declared number, so a sparse number is never
 //! visited. `osMatchString` keeps only the successful entries of that walk.
-//! Matching, replacement and the match timeout are later rows. A null pattern
-//! is not representable here; the script wrapper turns a null pattern into an
-//! empty one before it compiles.
+//! [`captures`] is that sequence for `Regex.Match` and `Match.NextMatch`. A
+//! balancing group is refused. Replacement and the match timeout are later
+//! rows. A null pattern is not representable here; the script wrapper turns a
+//! null pattern into an empty one before it compiles.
 
 use std::fmt;
 
 mod case_data;
 mod class;
+mod r#match;
 mod names;
 mod parse;
 mod props;
@@ -36,6 +38,7 @@ mod tree;
 
 use parse::Parser;
 
+pub use r#match::{Capture, MatchError, captures};
 pub use tree::Node;
 
 /// Most UTF-16 code units `parse` will read. .NET has no pattern-length cap.
