@@ -160,16 +160,19 @@ pub fn parse_load_oar(
     let mut positionals: Vec<String> = Vec::new();
     let mut options_open = true;
     for argument in args {
-        if let Some(waiting) = pending.take() {
-            built.apply(waiting.value, Some(argument));
-            continue;
-        }
+        // NDesk tests for `--` before it feeds a value that is still waiting.
+        // Later arguments are positionals, so the missing value is reported
+        // at the end of the line and the load does not start.
         if options_open && *argument == "--" {
             options_open = false;
             continue;
         }
         if !options_open {
             positionals.push((*argument).to_owned());
+            continue;
+        }
+        if let Some(waiting) = pending.take() {
+            built.apply(waiting.value, Some(argument));
             continue;
         }
         let Some(parts) = option_parts(argument) else {
@@ -201,8 +204,24 @@ pub fn parse_load_oar(
             }
             continue;
         }
+        // `ParseBool` also accepts a trailing `+`. A flag is set. A value
+        // option receives the whole argument, which then fails the vector or
+        // angle parse and the load continues.
+        if let Some(stem) = parts.name.strip_suffix('+')
+            && let Some(spec) = spec(stem)
+        {
+            match spec {
+                Spec::Flag(name) => built.set_flag(name, true),
+                Spec::Value(value) => built.apply(value, Some(argument)),
+            }
+            continue;
+        }
         if parts.flag == "-" {
-            match bundle(&parts.name, &mut built) {
+            let bundled = match (parts.separator, parts.value.as_deref()) {
+                (Some(separator), Some(value)) => format!("{}{separator}{value}", parts.name),
+                _ => parts.name.clone(),
+            };
+            match bundle(&bundled, &mut built) {
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(message) => {
@@ -266,6 +285,8 @@ fn resolve_user(built: &mut Built, lookup: &mut impl FnMut(&str, &str) -> Option
 struct Parts {
     flag: &'static str,
     name: String,
+    /// `=` or `:` when the argument had one. A short bundle keeps it.
+    separator: Option<char>,
     /// `None` when the argument has no `=` or `:`. `Some("")` is an empty value.
     value: Option<String>,
 }
@@ -283,15 +304,18 @@ fn option_parts(argument: &str) -> Option<Parts> {
         return None;
     }
     if let Some(index) = rest.find(['=', ':']) {
+        let separator = rest[index..].chars().next();
         Some(Parts {
             flag,
             name: rest[..index].to_owned(),
+            separator,
             value: Some(rest[index + 1..].to_owned()),
         })
     } else {
         Some(Parts {
             flag,
             name: rest.to_owned(),
+            separator: None,
             value: None,
         })
     }

@@ -1645,4 +1645,90 @@ center 43000000 43000000 00000000
 origin 00000000 00000000 c2c80000
 size 43800000 43800000 4743b400
 end
+case merge-plus
+region 256 256
+arg load
+arg oar
+arg --merge+
+arg f.oar
+result ready
+path f.oar
+merge 1
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+end
+case displacement-plus
+region 256 256
+arg load
+arg oar
+arg --displacement+
+result ready
+path region.oar
+merge 0
+merge-replace-objects 0
+skip-assets 0
+force-assets 0
+merge-terrain 0
+merge-parcels 0
+no-objects 0
+no-default-user 0
+lookup-aliases 0
+debug 0
+user -
+displacement 00000000 00000000 00000000
+rotation 00000000
+center 43000000 43000000 00000000
+origin 00000000 00000000 c2c80000
+size 43800000 43800000 4743b400
+log [ARCHIVER MODULE] failure parsing displacement
+log [ARCHIVER MODULE]    Must be represented as vector3: --displacement "<128,128,0>"
+end
+case rotation-double-dash
+region 256 256
+arg load
+arg oar
+arg --rotation
+arg --
+arg x
+result option
+message Missing required value for option '--rotation'.
+end
+case bundle-md-equals
+region 256 256
+arg load
+arg oar
+arg -md=x
+result option
+message Cannot bundle unregistered option '-='.
+end
+case bundle-dm-colon
+region 256 256
+arg load
+arg oar
+arg -dm:x
+result option
+message Cannot bundle unregistered option '-:'.
+end
+case bundle-ms-equals
+region 256 256
+arg load
+arg oar
+arg -ms=x
+arg f.oar
+result option
+message Cannot bundle unregistered option '-='.
+end
 

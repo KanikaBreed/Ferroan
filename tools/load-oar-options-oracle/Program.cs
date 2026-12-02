@@ -145,6 +145,12 @@ var cases = new (string Name, Scene Scene, string[] Args)[]
     C("merge-and-bad-displacement", scene, "load", "oar", "--merge", "--displacement=nope"),
     C("dash-merge", scene, "load", "oar", "-merge"),
     C("dash-rotation", scene, "load", "oar", "-rotation", "30"),
+    C("merge-plus", scene, "load", "oar", "--merge+", "f.oar"),
+    C("displacement-plus", scene, "load", "oar", "--displacement+"),
+    C("rotation-double-dash", scene, "load", "oar", "--rotation", "--", "x"),
+    C("bundle-md-equals", scene, "load", "oar", "-md=x"),
+    C("bundle-dm-colon", scene, "load", "oar", "-dm:x"),
+    C("bundle-ms-equals", scene, "load", "oar", "-ms=x", "f.oar"),
 };
 
 var sb = new StringBuilder();
