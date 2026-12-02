@@ -798,7 +798,7 @@ impl<'a> Parser<'a> {
             });
         }
         if kind == Kind::ExpressionConditional {
-            let joined = self.join_nodes(branches, false)?;
+            let joined = self.join_nodes(branches, true)?;
             return Ok(Node::Hold(self.wrap(joined)?));
         }
         let body = self.reduce_alt(branches)?;
@@ -818,8 +818,15 @@ impl<'a> Parser<'a> {
         } else if atomic {
             Ok(Node::Atomic(self.wrap(body)?))
         } else {
-            Ok(Node::Hold(self.wrap(body)?))
+            Ok(Node::Balance(self.wrap(body)?))
         }
+    }
+
+    fn set_backref(&mut self, slot: i32) {
+        self.set_node(Node::Backref {
+            slot,
+            ignore_case: self.options & IGNORE_CASE != 0,
+        });
     }
 
     fn set_node(&mut self, node: Node) {
@@ -1326,10 +1333,7 @@ impl<'a> Parser<'a> {
                     return Ok(());
                 }
                 if self.is_capture_slot(capnum) {
-                    self.set_node(Node::Backref {
-                        slot: capnum,
-                        ignore_case: self.options & IGNORE_CASE != 0,
-                    });
+                    self.set_backref(capnum);
                     return Ok(());
                 }
                 return Err(self.fail(&format!("Reference to undefined group number {capnum}.")));
@@ -1341,10 +1345,7 @@ impl<'a> Parser<'a> {
                     return Ok(());
                 }
                 if self.is_capture_slot(capnum) {
-                    self.set_node(Node::Backref {
-                        slot: capnum,
-                        ignore_case: self.options & IGNORE_CASE != 0,
-                    });
+                    self.set_backref(capnum);
                     return Ok(());
                 }
                 if capnum <= 9 {
@@ -1365,10 +1366,7 @@ impl<'a> Parser<'a> {
                     .and_then(|map| map.get(&name).copied())
                 {
                     Some(slot) => {
-                        self.set_node(Node::Backref {
-                            slot,
-                            ignore_case: self.options & IGNORE_CASE != 0,
-                        });
+                        self.set_backref(slot);
                         return Ok(());
                     }
                     None => {
