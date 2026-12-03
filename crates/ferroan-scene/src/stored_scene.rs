@@ -2172,6 +2172,63 @@ mod flag_tests {
         (scene, root_id, child_id)
     }
 
+    /// A cache-on region keeps the compressed payload through an edit. The
+    /// child's texture animation is past the full block's u8 prefix, so it
+    /// can only leave compressed once the edit window closes.
+    #[test]
+    fn an_edited_cached_part_keeps_its_compressed_payload() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.owner_id = uuid::Uuid::from_u128(0x210);
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.texture_animation = vec![3; 300];
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let before = wire_crc(&scene, child_id);
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(effect.stored);
+        let view = scene.view(child_id).expect("child");
+        let update = view.update.as_ref().as_ref().expect("update");
+        assert!(!update.sends_full());
+        let crc = update.wire_crc();
+        assert_ne!(crc, before);
+        let (_, data) = update
+            .compressed_for(uuid::Uuid::nil())
+            .expect("compressed payload");
+        assert_eq!(
+            data,
+            crate::compressed_update::payload(&view.part, child_id, root_id, crc)
+        );
+        assert!(!scene.viewer_cachable(root_id, 0));
+        assert!(scene.viewer_cachable(root_id, i64::MAX));
+    }
+
     #[test]
     fn physics_and_temporary_flags_change_viewer_cache_eligibility() {
         let (scene, root_id, child_id) = owned_linkset();

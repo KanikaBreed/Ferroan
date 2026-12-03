@@ -269,6 +269,13 @@ impl StoredPrimUpdate {
     /// Rebuild the block and add `steps` to the wire CRC. Zero keeps the
     /// current CRC, which is a shape-type change: the part is stored and
     /// `ScheduleFullUpdate` does not run.
+    ///
+    /// A part admitted with the region cache on keeps a compressed payload,
+    /// rebuilt with the revised CRC. The edit window holds the group back
+    /// (`IsViewerCachable`, `SceneObjectGroup.cs` 199–209), and once it ends
+    /// the part leaves as `ObjectUpdateCompressed` again
+    /// (`LLClientView.cs` 5206–5207, 5295–5307). A full block the wire cannot
+    /// carry then stays unsent rather than failing the part.
     pub fn revise_steps(
         &self,
         part: &ObjectPart,
@@ -278,8 +285,17 @@ impl StoredPrimUpdate {
     ) -> Result<Self, PrimUpdateError> {
         let selected = self.create_selected.load(Ordering::Acquire);
         let crc = self.block.crc.wrapping_add(steps);
-        let mut next = Self::from_store(part, linkset, part.local_id, root_local_id, false)?;
+        let compress = self.compressed.is_some();
+        let mut next = Self::from_store(part, linkset, part.local_id, root_local_id, compress)?;
         next.block.crc = crc;
+        if compress {
+            next.compressed = Some(crate::compressed_update::payload(
+                part,
+                part.local_id,
+                next.block.parent_id,
+                crc,
+            ));
+        }
         next.create_selected.store(selected, Ordering::Release);
         Ok(next)
     }
@@ -489,6 +505,42 @@ mod tests {
         part.shape.scale = [1.5, 0.5, 2.0];
         let scaled = rotated.revise(&part, &linkset, 4).unwrap();
         assert_eq!(scaled.block.crc, crc.wrapping_add(2));
+    }
+
+    #[test]
+    fn a_revised_compressed_part_keeps_its_payload_at_the_new_crc() {
+        let mut root = crate::xml::blank_part();
+        root.local_id = 7;
+        root.uuid = Uuid::from_u128(7);
+        root.owner_id = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        root.pseudo_crc = Some(40);
+        let mut child = root.clone();
+        child.local_id = 8;
+        child.uuid = Uuid::from_u128(8);
+        // Past the full block's u8 prefix, inside the compressed u16 one.
+        child.texture_animation = vec![3; 300];
+        let linkset = LinksetUpdateFlags::from_parts(&root, std::slice::from_ref(&child));
+        let stored = StoredPrimUpdate::from_store(&child, &linkset, 8, 7, true).unwrap();
+        assert!(!stored.sends_full());
+        let before = stored.compressed_for(Uuid::nil()).unwrap().1.to_vec();
+
+        child.offset = [1.0, 0.0, 0.0];
+        let moved = stored.revise(&child, &linkset, 7).unwrap();
+        let crc = stored.block.crc.wrapping_add(1);
+        assert_eq!(moved.block.crc, crc);
+        assert!(!moved.sends_full());
+        let (_, data) = moved.compressed_for(Uuid::nil()).unwrap();
+        assert_ne!(data, before.as_slice());
+        assert_eq!(data, crate::compressed_update::payload(&child, 8, 7, crc));
+
+        // A region with the cache off still refuses the oversized full block.
+        let plain = StoredPrimUpdate::from_store(&root, &linkset, 7, 7, false).unwrap();
+        let revised = plain.revise(&root, &linkset, 7).unwrap();
+        assert!(revised.compressed_for(Uuid::nil()).is_none());
+        let off = StoredPrimUpdate::from_store(&child, &linkset, 8, 7, false);
+        assert_eq!(off.err().map(|err| err.field), Some("TextureAnim"));
     }
 
     const FIXTURE: &str = "../../fixtures/prim-updates";
