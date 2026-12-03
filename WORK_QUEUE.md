@@ -307,7 +307,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q27b2 | P1.4b2: typed appearance codec, both directions against Pin8 | DONE (this PR) |
 | Q27c | P1.4c: the baked-texture cache, `GET` and `POST /bakes/<id>` | DONE (this PR) |
 | Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (this PR) |
-| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | READY after Q27d |
+| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (this PR) |
 | Q28 | P1.5: inventory and the library | READY after Q27 (issue #68) |
 | Q29 | P1.6: grid service | READY after Q28 (issue #69) |
 | Q30 | P1.7: map tiles | READY after Q29 (issue #70) |
@@ -359,7 +359,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
 | Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118, Q183 and Q392 |
 | Q120 | P3.6: Gravity command matrix | DONE (this PR) |
-| Q185 | P3.65: Three falling boxes | READY after Q120 and Q118 |
+| Q185 | P3.65: Three falling boxes | DONE (this PR) |
 | Q121 | P3.40: Live physical, phantom and volume-detect toggle | READY after Q118 |
 | Q122 | P3.41: Resize and reshape, uncut | READY after Q117 and Q118 |
 | Q123 | P3.42: Set position and rotation of a physical body | READY after Q118 |
