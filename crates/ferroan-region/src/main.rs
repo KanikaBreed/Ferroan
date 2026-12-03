@@ -54,8 +54,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_client::{
-    CapsRegistry, CircuitServer, CircuitStop, LandLayer, SceneAnswer, SceneCall, SceneRefused,
-    SceneReply,
+    AddedPrim, CapsRegistry, CircuitServer, CircuitStop, LandLayer, SceneAnswer, SceneCall,
+    SceneRefused, SceneReply,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
@@ -340,6 +340,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             Err(error) => {
                 tracing::warn!("ferroan-region: parcel region values were not installed: {error}");
+            }
+        }
+        if let Some(settings) = region_settings.as_deref() {
+            let narrow = settings.water_height as f32;
+            let height = if narrow.is_finite() { narrow } else { 0.0 };
+            match frame.set_water_height(height) {
+                Ok(pending) => {
+                    if let Err(error) = pending.wait().await {
+                        tracing::warn!("ferroan-region: water height was not installed: {error}");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("ferroan-region: water height was not installed: {error}");
+                }
             }
         }
     }
@@ -842,6 +856,39 @@ fn answered<T: Send + 'static>(
     }
 }
 
+fn rez_of(added: AddedPrim) -> ferroan_scene::RezRequest {
+    ferroan_scene::RezRequest {
+        group: added.group,
+        pcode: added.pcode,
+        state: added.state,
+        path_curve: added.path_curve,
+        profile_curve: added.profile_curve,
+        path_begin: added.path_begin,
+        path_end: added.path_end,
+        path_scale_x: added.path_scale_x,
+        path_scale_y: added.path_scale_y,
+        path_shear_x: added.path_shear_x,
+        path_shear_y: added.path_shear_y,
+        path_twist: added.path_twist,
+        path_twist_begin: added.path_twist_begin,
+        path_radius_offset: added.path_radius_offset,
+        path_taper_x: added.path_taper_x,
+        path_taper_y: added.path_taper_y,
+        path_revolutions: added.path_revolutions,
+        path_skew: added.path_skew,
+        profile_begin: added.profile_begin,
+        profile_end: added.profile_end,
+        profile_hollow: added.profile_hollow,
+        ray_start: added.ray_start,
+        ray_end: added.ray_end,
+        ray_target: added.ray_target,
+        ray_end_is_intersection: added.ray_end_is_intersection,
+        scale: added.scale,
+        rotation: added.rotation,
+        add_flags: added.add_flags,
+    }
+}
+
 /// A post with no answer. A full queue or a stopped frame is refused.
 fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
     SceneAnswer::Ready(
@@ -972,6 +1019,10 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         } => queued(frame.properties_family(agent, object_id, request_flags)),
         SceneCall::ObjectSelect(local_ids) => queued(frame.object_select(agent, local_ids)),
         SceneCall::DeRezDelete(local_ids) => queued(frame.derez_delete(agent, local_ids)),
+        SceneCall::ObjectAdd(request) => queued(frame.object_add(agent, rez_of(request))),
+        SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
+        SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
+        SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
     }
 }
 
@@ -1533,28 +1584,35 @@ impl ferroan_client::EntityUpdates for SceneFeed {
             .load(std::sync::atomic::Ordering::Acquire);
         // One `ProcessEntityUpdates` pass. `m_killRecord` starts empty.
         self.feed.begin_update_pass();
-        while batch.has_room() {
-            match self.feed.take_update_for_viewer(supports_animations) {
-                Some(ViewerUpdate::Terse(block)) => batch.push_terse(block),
-                Some(ViewerUpdate::Kill { local_id }) => batch.note_kill(local_id),
-                Some(ViewerUpdate::Full {
-                    update: Ok(update),
+        let pbr = self.supports_pbr.load(std::sync::atomic::Ordering::Acquire);
+        let viewer = self.viewer;
+        // One pass of what is already queued. The rez follow-up is a later
+        // frame, so it cannot merge into the block this pass is still filling.
+        self.feed.drain_pass(
+            supports_animations,
+            batch,
+            |batch| batch.has_room(),
+            |batch, update| match update {
+                ViewerUpdate::Terse(block) => batch.push_terse(block),
+                ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
+                ViewerUpdate::Full {
+                    update,
                     animations,
                     part,
                     queued,
-                }) => {
-                    batch.push_full(&update.block_for(self.viewer), animations.map(<[_]>::len));
-                    if self.supports_pbr.load(std::sync::atomic::Ordering::Acquire)
-                        && queued.flags & ferroan_scene::MATERIAL_OVR != 0
-                    {
-                        push_part_material(batch, part);
+                } => {
+                    // Oversize fields were reported at admission.
+                    let Ok(update) = update.as_ref().as_ref() else {
+                        return;
+                    };
+                    let block = update.block_for(viewer);
+                    batch.push_full(&block, animations.as_deref().map(<[_]>::len));
+                    if pbr && queued.flags & ferroan_scene::MATERIAL_OVR != 0 {
+                        push_part_material(batch, part.as_ref());
                     }
                 }
-                // Oversize fields were reported at admission. Continue with the next part.
-                Some(ViewerUpdate::Full { update: Err(_), .. }) => continue,
-                None => break,
-            }
-        }
+            },
+        );
         // `CancelKill` for groups that re-entered during this pass.
         self.feed.finish_update_pass();
     }
@@ -1627,6 +1685,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                             coarse.prey,
                             &coarse.agents,
                         ),
+                    ));
+                }
+                ferroan_scene::AvatarPacket::Alert(text) => {
+                    out.push(ferroan_client::AvatarPacket::Alert(
+                        ferroan_client::alert_message(&text),
                     ));
                 }
             }
@@ -2180,6 +2243,77 @@ mod tests {
 
     fn csharp_lifecycle() -> Value {
         serde_json::from_str(include_str!("../../../fixtures/pin3/lifecycle.json")).unwrap()
+    }
+
+    /// The task drain sends an avatar terse block. Dropping that arm would
+    /// leave the batch empty.
+    #[tokio::test]
+    async fn a_task_drain_sends_the_avatar_terse_block() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{AvatarLook, Presence, ViewerLink};
+
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(46);
+        let feed = frame.new_feed();
+        let seeds = Arc::new(AtomicBool::new(false));
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::clone(&seeds),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Terse".into(),
+                last_name: "Resident".into(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+        };
+        let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
+        let pose = Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        seeds.store(true, std::sync::atomic::Ordering::Release);
+        frame.handshake_reply(agent).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !feed.has_updates() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no terse update arrived"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let scene = SceneFeed {
+            object_animations: Arc::new(AtomicBool::new(false)),
+            supports_pbr: Arc::new(AtomicBool::new(false)),
+            viewer: agent,
+            feed,
+            region_handle: 0,
+            events: None,
+        };
+        let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(!packets.terse.is_empty());
+        assert_eq!(&packets.terse[0][0..4], &local_id.to_le_bytes());
     }
 
     async fn elapse(duration: Duration) {

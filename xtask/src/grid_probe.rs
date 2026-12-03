@@ -35,6 +35,7 @@ const CASES: &[&str] = &[
 
 pub async fn online(
     private_uri: &str,
+    griduser_uri: &str,
     directory: &Path,
     ferroan: bool,
     arrival: ferroan_bot::scenario::RootArrival,
@@ -43,7 +44,7 @@ pub async fn online(
     loop {
         let mut grid = fields("getgriduserinfo");
         grid.insert("UserID".into(), Field::Str(arrival.agent_id.to_string()));
-        let grid = post_before(deadline, &format!("{private_uri}/griduser"), &grid)
+        let grid = post_before(deadline, &service_url(griduser_uri, "griduser"), &grid)
             .await
             .map_err(|e| format!("root arrival: {e}"))?;
         let mut presence = fields("getagent");
@@ -51,7 +52,7 @@ pub async fn online(
             "SessionID".into(),
             Field::Str(arrival.session_id.to_string()),
         );
-        let presence = post_before(deadline, &format!("{private_uri}/presence"), &presence)
+        let presence = post_before(deadline, &service_url(private_uri, "presence"), &presence)
             .await
             .map_err(|e| format!("root arrival: {e}"))?;
         if let (Some(Field::Map(grid)), Some(Field::Map(presence))) =
@@ -157,6 +158,7 @@ pub(super) fn vector(text: &str) -> Option<[f32; 3]> {
 pub async fn run_scenarios<'a, F, Fut>(
     scenario: &'a str,
     private_uri: &str,
+    griduser_uri: &str,
     mut run: F,
 ) -> Result<String, String>
 where
@@ -175,9 +177,9 @@ where
     for name in names {
         let result = async {
             let line = run(name).await?;
-            offline(private_uri).await?;
+            settle_services(private_uri, griduser_uri, crate::live::ESTATE_OWNER).await?;
             if ferroan_bot::register::get(name).is_some_and(|row| row.settle_second) {
-                offline_user(private_uri, crate::live::CHAT_USER).await?;
+                settle_services(private_uri, griduser_uri, crate::live::CHAT_USER).await?;
             }
             Ok::<_, String>(line)
         }
@@ -208,7 +210,19 @@ pub(super) async fn offline_user(private_uri: &str, user: &str) -> Result<(), St
 
 /// Wait until GridUser is offline and Presence has no session, or fail with
 /// the last state. The login is the caller's; this function never logs in.
+/// Both reads use Robust's private proxy.
 pub async fn await_settled(private_uri: &str, user: &str) -> Result<(), String> {
+    settle_services(private_uri, private_uri, user).await
+}
+
+/// Same settle as [`await_settled`], with GridUser read from `griduser_uri`.
+/// `--rust griduser` drops Robust's handler, so that read goes to Ferroan.
+/// Presence stays on Robust's private proxy (`presence_uri`).
+pub async fn settle_services(
+    presence_uri: &str,
+    griduser_uri: &str,
+    user: &str,
+) -> Result<(), String> {
     require_principal(user)?;
     // ActivityDetector can finish after LogoutReply; observe bounded eventual
     // service state rather than accepting the viewer acknowledgement as proof.
@@ -221,7 +235,8 @@ pub async fn await_settled(private_uri: &str, user: &str) -> Result<(), String> 
         }
         let mut grid = fields("getgriduserinfo");
         grid.insert("UserID".into(), Field::Str(user.into()));
-        let grid = match post_before(deadline, &service_url(private_uri, "griduser"), &grid).await {
+        let grid = match post_before(deadline, &service_url(griduser_uri, "griduser"), &grid).await
+        {
             Ok(value) => value,
             Err(error) => {
                 return Err(format!(
@@ -233,7 +248,7 @@ pub async fn await_settled(private_uri: &str, user: &str) -> Result<(), String> 
         let mut presence = fields("getagents");
         presence.insert("uuids".into(), Field::List(vec![user.into()]));
         let presence =
-            match post_before(deadline, &service_url(private_uri, "presence"), &presence).await {
+            match post_before(deadline, &service_url(presence_uri, "presence"), &presence).await {
                 Ok(value) => value,
                 Err(error) => {
                     return Err(format!(
@@ -649,8 +664,21 @@ pub fn generate(directory: &Path) -> Result<String, String> {
 }
 
 pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), String> {
-    let online = read(&directory.join("root-arrival-online.json"))?;
-    let records = super::login_capture::records(&directory.join("proxy-robust-private.cap"))?;
+    verify_csharp_login_files(
+        &directory.join("root-arrival-online.json"),
+        &directory.join("proxy-robust-private.cap"),
+    )
+}
+
+/// `setposition` from one capture against one saved GridUser observation.
+/// `--rust avatar` keeps the first login's files, because the relog appends
+/// another report and rewrites `root-arrival-online.json`.
+pub(super) fn verify_csharp_login_files(
+    online_path: &Path,
+    capture_path: &Path,
+) -> Result<(), String> {
+    let online = read(online_path)?;
+    let records = super::login_capture::records(capture_path)?;
     let stored: [f32; 3] = serde_json::from_value(online["last_position"].clone())
         .map_err(|e| format!("invalid observed GridUser LastPosition: {e}"))?;
     super::login_capture::verify_login_set_position(&records, stored)
@@ -753,7 +781,7 @@ mod tests {
         let logins = Arc::new(Mutex::new(Vec::new()));
         let attempted = logins.clone();
         let runner = tokio::spawn(async move {
-            run_scenarios("all", &uri, |name| {
+            run_scenarios("all", &uri, &uri, |name| {
                 attempted.lock().unwrap().push(name.to_owned());
                 // Each successful scenario includes its strict LogoutReply.
                 // Stop at the next login attempt: no virtual world is needed
@@ -805,6 +833,65 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.contains("nil"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn rust_griduser_settle_reads_griduser_from_its_own_listener() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+
+        async fn serve(
+            listener: tokio::net::TcpListener,
+            seen: Arc<AtomicUsize>,
+            body: &'static str,
+        ) {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http(&mut socket).await;
+            if request.contains("METHOD=getgriduserinfo") {
+                seen.fetch_add(1, Ordering::SeqCst);
+            }
+            if request.contains("METHOD=getagents") {
+                seen.fetch_add(2, Ordering::SeqCst);
+            }
+            let bytes = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(bytes.as_bytes()).await.unwrap();
+        }
+
+        let grid_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let presence_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let grid_uri = format!("http://{}", grid_listener.local_addr().unwrap());
+        let presence_uri = format!("http://{}", presence_listener.local_addr().unwrap());
+        let grid_seen = Arc::new(AtomicUsize::new(0));
+        let presence_seen = Arc::new(AtomicUsize::new(0));
+        let grid_flag = grid_seen.clone();
+        let presence_flag = presence_seen.clone();
+        let grid = tokio::spawn(async move {
+            serve(
+                grid_listener,
+                grid_flag,
+                "<ServerResponse><result>Failure</result></ServerResponse>",
+            )
+            .await;
+        });
+        let presence = tokio::spawn(async move {
+            serve(
+                presence_listener,
+                presence_flag,
+                "<ServerResponse><result>null</result></ServerResponse>",
+            )
+            .await;
+        });
+        settle_services(&presence_uri, &grid_uri, crate::live::ESTATE_OWNER)
+            .await
+            .unwrap();
+        grid.await.unwrap();
+        presence.await.unwrap();
+        assert_eq!(grid_seen.load(Ordering::SeqCst), 1);
+        assert_eq!(presence_seen.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

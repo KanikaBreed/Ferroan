@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs:4062-4070
+scenario: walk
+observe: walk: pass at terrain height
+member: walk
+fixture: fixtures/walk/walk.cap
+literal: walk: pass (128.0,128.0,26.0 to 134.0,128.3,26.9)

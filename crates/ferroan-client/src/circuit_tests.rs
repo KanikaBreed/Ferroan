@@ -418,7 +418,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
-            | SceneCall::DeRezDelete(_) => Ok(SceneReply::Applied),
+            | SceneCall::DeRezDelete(_)
+            | SceneCall::ObjectAdd(_)
+            | SceneCall::ObjectName(_)
+            | SceneCall::ObjectDescription(_)
+            | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -2257,6 +2261,242 @@ async fn an_agent_animation_is_forwarded_block_by_block() {
     forged.agent_data.session_id = Uuid::from_u128(99);
     let bytes = wire(&forged, 5, &[]);
     assert!(!valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect));
+}
+
+fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::AgentAnimation::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    for &(id, start) in blocks {
+        message
+            .animation_list
+            .push(ferroan_protocol::msgs::agent_animation::AnimationList {
+                anim_id: Uuid::from_u128(id),
+                start_anim: start,
+            });
+    }
+    wire(&message, sequence, &[])
+}
+
+fn posted_animations(seen: &[SceneCall]) -> Vec<(u128, bool)> {
+    let mut posted = Vec::new();
+    for call in seen {
+        match call {
+            SceneCall::AgentAnimation(changes) => {
+                posted.extend(changes.iter().map(|(id, start)| (id.as_u128(), *start)));
+            }
+            other => panic!("expected an animation post, got {other:?}"),
+        }
+    }
+    posted
+}
+
+/// A full `region.scene-inbound` keeps every start and stop, oldest first,
+/// and a later maintenance pass posts them in that order. One free slot
+/// takes only the oldest.
+#[tokio::test]
+async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let room = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (slots, store) = (Arc::clone(&room), Arc::clone(&seen));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if slots.load(Ordering::Relaxed) == 0 {
+            return Err(SceneRefused).into();
+        }
+        slots.fetch_sub(1, Ordering::Relaxed);
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let before = limit_hits(REGION_INBOUND_RETRY, "refuse");
+    let io = FakeIo::default();
+    let packets = [
+        (4, &[(7u128, true)][..]),
+        (5, &[(7, false)][..]),
+        (6, &[(8, true)][..]),
+    ];
+    for (sequence, blocks) in packets {
+        let bytes = animation_blocks(&expect, sequence, blocks);
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(state.pending_animations.len(), 3);
+    state.maintain(&io).await.unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(state.pending_animations.len(), 3);
+    room.store(1, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    assert_eq!(posted_animations(&seen.lock().unwrap()), vec![(7, true)]);
+    assert_eq!(state.pending_animations.len(), 2);
+    room.store(2, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        posted_animations(&seen.lock().unwrap()),
+        vec![(7, true), (7, false), (8, true)]
+    );
+    assert!(state.pending_animations.is_empty());
+    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before);
+}
+
+/// The 65th refused post reports `region.inbound-retry` and is dropped.
+/// The first 64 stay in order and are posted once the frame takes them.
+#[tokio::test]
+async fn a_full_inbound_retry_queue_reports_and_keeps_the_first_posts() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (refuse, store) = (Arc::clone(&closed), Arc::clone(&seen));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if refuse.load(Ordering::Relaxed) {
+            return Err(SceneRefused).into();
+        }
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let before = limit_hits(REGION_INBOUND_RETRY, "refuse");
+    let io = FakeIo::default();
+    for n in 1..=INBOUND_RETRY_CAP as u32 + 1 {
+        let bytes = animation_blocks(&expect, 3 + n, &[(u128::from(n), true)]);
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.pending_animations.len(), INBOUND_RETRY_CAP);
+    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before + 1);
+    let queued: Vec<u128> = state
+        .pending_animations
+        .iter()
+        .map(|(_, changes)| changes[0].0.as_u128())
+        .collect();
+    assert_eq!(queued, (1..=INBOUND_RETRY_CAP as u128).collect::<Vec<_>>());
+    closed.store(false, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    assert!(state.pending_animations.is_empty());
+    assert_eq!(
+        posted_animations(&seen.lock().unwrap()),
+        (1..=INBOUND_RETRY_CAP as u128)
+            .map(|id| (id, true))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn object_add_checks_the_session_and_a_rename_does_not() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut add = ferroan_protocol::msgs::ObjectAdd::default();
+    add.agent_data.agent_id = expect.agent_id;
+    add.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&add, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+
+    add.agent_data.session_id = expect.session_id;
+    let bytes = wire(&add, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // ObjectNamePacket.NeedValidateIDs is true. LLUDPServer drops a mismatch
+    // before HandleObjectName, which itself does not read AgentData.
+    let mut name = ferroan_protocol::msgs::ObjectName::default();
+    name.agent_data.agent_id = Uuid::nil();
+    name.agent_data.session_id = Uuid::nil();
+    name.object_data
+        .push(ferroan_protocol::msgs::object_name::ObjectData {
+            local_id: 4,
+            name: b"Box".to_vec(),
+        });
+    let bytes = wire(&name, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len(),
+        1
+    );
+
+    name.agent_data.agent_id = expect.agent_id;
+    name.agent_data.session_id = expect.session_id;
+    let bytes = wire(&name, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(matches!(seen[0], SceneCall::ObjectAdd(_)));
+    assert!(matches!(seen[1], SceneCall::ObjectName(_)));
 }
 
 #[tokio::test]

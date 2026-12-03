@@ -57,12 +57,17 @@
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
+
+use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
 
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
+use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
+use crate::viewer_cache::{self, CacheView};
 use crate::{ObjectGroup, ObjectPart, PriorityEntity};
 
 const PHYSICS: u32 = 1; // PrimFlags.Physics
@@ -70,6 +75,19 @@ const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
+#[cfg_attr(not(test), allow(dead_code))] // Read by `viewer_cachable`. P2.5b1 sends the block.
+const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
+/// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
+const DESCRIPTION_LIMIT: usize = 127;
+
+/// `region.objects`. A derived default stays at the production cap.
+struct ObjectCap(AtomicU64);
+
+impl Default for ObjectCap {
+    fn default() -> Self {
+        Self(AtomicU64::new(MAX_REGION_OBJECTS))
+    }
+}
 
 /// Effective nonphysical scale limits when ClampPrimSize is enabled.
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -115,6 +133,18 @@ impl Default for PhysicsScaleLimits {
 }
 
 /// ClampScale assigns an axis below `min` to `min`, else an axis above `max` to `max`.
+fn pose_of(part: &ObjectPart, root: &ObjectPart) -> crate::obb::TracePart {
+    crate::obb::world_pose(
+        part.group_position,
+        part.rotation,
+        part.offset,
+        part.shape.scale,
+        part.parent_id,
+        root.group_position,
+        root.rotation,
+    )
+}
+
 fn clamp_scale(scale: &mut [f32; 3], min: f32, max: f32) {
     for axis in scale {
         if *axis < min {
@@ -153,7 +183,42 @@ struct PreparedPart {
     part: usize,
     flags: u32,
     physical_root: bool,
-    update: Result<StoredPrimUpdate, PrimUpdateError>,
+    update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+    snapshot: Arc<ObjectPart>,
+}
+
+/// One rezzed prim for the parcel tally. Sitting is not tracked.
+pub(crate) struct LiveCount {
+    pub position: [f32; 3],
+    pub owner: Uuid,
+    pub group: Uuid,
+    pub temporary: bool,
+    pub selected: bool,
+}
+
+/// A prim rezzed after startup. The admitted groups stay the startup set.
+struct RuntimePrim {
+    part: ObjectPart,
+    update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+    flags: u32,
+    selected: bool,
+}
+
+#[derive(Default)]
+struct RuntimeObjects {
+    parts: HashMap<u32, RuntimePrim>,
+    /// Selection for admitted parts. Their groups stay immutable.
+    selected: HashSet<u32>,
+    /// Name and description written onto an admitted part.
+    text: HashMap<u32, (Option<String>, Option<String>)>,
+    /// `timeLastChanged` for a root. Absent means the group has not been edited.
+    changed: HashMap<u32, i64>,
+}
+
+/// One part and its shared full-update block, after the runtime lock is dropped.
+pub(crate) struct PartView {
+    pub part: Arc<ObjectPart>,
+    pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
 
 /// Facts the frame needs after it drops the part borrow.
@@ -202,8 +267,13 @@ pub(crate) struct StoredScene {
     by_uuid: HashMap<Uuid, u32>,
     /// Group index → member range. Empty groups stay absent.
     spans: Vec<Option<GroupSpan>>,
-    /// In-memory hide. The store row stays. `get` pretends the part is gone.
+    /// In-memory hide. The store row stays. A lookup pretends the part is gone.
     removed: Mutex<HashSet<u32>>,
+    runtime: Mutex<RuntimeObjects>,
+    prim_limits: Option<PrimScaleLimits>,
+    physics_limits: PhysicsScaleLimits,
+    collidable_prims: bool,
+    object_cap: ObjectCap,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -396,8 +466,13 @@ impl StoredScene {
                 } else {
                     update_flags
                 };
-                let update =
-                    StoredPrimUpdate::from_store(part, &permissions, part.local_id, root_id);
+                let update = Arc::new(StoredPrimUpdate::from_store(
+                    part,
+                    &permissions,
+                    part.local_id,
+                    root_id,
+                ));
+                let snapshot = Arc::new(part.clone());
                 by_uuid.insert(part.uuid, part.local_id);
                 by_local_id.insert(part.local_id, parts.len());
                 parts.push(PreparedPart {
@@ -406,6 +481,7 @@ impl StoredScene {
                     flags,
                     physical_root,
                     update,
+                    snapshot,
                 });
             }
         }
@@ -417,6 +493,11 @@ impl StoredScene {
             by_uuid,
             spans,
             removed: Mutex::new(HashSet::new()),
+            runtime: Mutex::new(RuntimeObjects::default()),
+            prim_limits: limits,
+            physics_limits: physics,
+            collidable_prims,
+            object_cap: ObjectCap::default(),
         }
     }
 
@@ -488,75 +569,140 @@ impl StoredScene {
     }
 
     pub(crate) fn initial_parts(&self) -> impl Iterator<Item = (PriorityEntity, u32, u32)> {
-        self.parts.iter().filter_map(|prepared| {
+        let mut out = Vec::new();
+        for prepared in &self.parts {
             let group = &self.groups[prepared.group];
             let root = &group.parts[0];
             let part = &group.parts[prepared.part];
             if self.hidden(part.local_id) {
-                return None;
+                continue;
             }
-            let entity = PriorityEntity::Prim {
+            out.push((
+                PriorityEntity::Prim {
+                    id: part.uuid,
+                    linkset: root.uuid,
+                    position: root.group_position,
+                    attachment: false,
+                    physical: prepared.physical_root,
+                },
+                part.local_id,
+                prepared.flags,
+            ));
+        }
+        let runtime = self.runtime();
+        for prim in runtime.parts.values() {
+            out.push((
+                PriorityEntity::Prim {
+                    id: prim.part.uuid,
+                    linkset: prim.part.uuid,
+                    position: prim.part.group_position,
+                    attachment: false,
+                    physical: false,
+                },
+                prim.part.local_id,
+                prim.flags,
+            ));
+        }
+        out.into_iter()
+    }
+
+    /// The priority entity for one queued local id. A stored part uses its
+    /// root. A rezzed runtime prim uses its own id and group position, the
+    /// same fields `initial_parts` queues. Attachments are not in this store.
+    /// An unknown id is absent so the queue walk can continue.
+    pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let prepared = &self.parts[index];
+            let group = &self.groups[prepared.group];
+            let root = &group.parts[0];
+            let part = &group.parts[prepared.part];
+            return Some(PriorityEntity::Prim {
                 id: part.uuid,
                 linkset: root.uuid,
                 position: root.group_position,
                 attachment: false,
                 physical: prepared.physical_root,
-            };
-            Some((entity, part.local_id, prepared.flags))
-        })
-    }
-
-    /// The priority entity for one queued local id. Attachments are not in
-    /// this store. An unknown id is absent so the queue walk can continue.
-    pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
-        let prepared = &self.parts[*self.by_local_id.get(&local_id)?];
-        let group = &self.groups[prepared.group];
-        let root = &group.parts[0];
-        let part = &group.parts[prepared.part];
+            });
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
         Some(PriorityEntity::Prim {
-            id: part.uuid,
-            linkset: root.uuid,
-            position: root.group_position,
+            id: prim.part.uuid,
+            linkset: prim.part.uuid,
+            position: prim.part.group_position,
             attachment: false,
-            physical: prepared.physical_root,
+            physical: false,
         })
     }
 
-    pub(crate) fn get(
-        &self,
-        id: u32,
-    ) -> Option<(&ObjectPart, Result<&StoredPrimUpdate, &PrimUpdateError>)> {
+    pub(crate) fn view(&self, id: u32) -> Option<PartView> {
         if self.hidden(id) {
             return None;
         }
-        let entry = &self.parts[*self.by_local_id.get(&id)?];
-        Some((
-            &self.groups[entry.group].parts[entry.part],
-            entry.update.as_ref(),
-        ))
+        if let Some(&index) = self.by_local_id.get(&id) {
+            let entry = &self.parts[index];
+            return Some(PartView {
+                part: Arc::clone(&entry.snapshot),
+                update: Arc::clone(&entry.update),
+            });
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&id)?;
+        Some(PartView {
+            part: Arc::new(prim.part.clone()),
+            update: Arc::clone(&prim.update),
+        })
+    }
+
+    pub(crate) fn contains(&self, id: u32) -> bool {
+        self.view(id).is_some()
     }
 
     /// The part and its root. A removed id is absent. The root stays `parts[0]`.
-    pub(crate) fn parts_of(&self, local_id: u32) -> Option<(&ObjectPart, &ObjectPart)> {
+    pub(crate) fn parts_of(&self, local_id: u32) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>)> {
         if self.hidden(local_id) {
             return None;
         }
-        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
-        let group = &self.groups[entry.group];
-        Some((&group.parts[entry.part], &group.parts[0]))
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let entry = self.parts.get(index)?;
+            let root_local = self.groups[entry.group].parts[0].local_id;
+            let &root_index = self.by_local_id.get(&root_local)?;
+            let root = &self.parts[root_index];
+            return Some((
+                self.with_text(Arc::clone(&entry.snapshot)),
+                self.with_text(Arc::clone(&root.snapshot)),
+            ));
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
+        let part = Arc::new(prim.part.clone());
+        Some((Arc::clone(&part), part))
     }
 
     pub(crate) fn describe(&self, local_id: u32) -> Option<PartFacts> {
         if self.hidden(local_id) {
             return None;
         }
-        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
-        let group = &self.groups[entry.group];
-        let root = &group.parts[0];
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let entry = self.parts.get(index)?;
+            let group = &self.groups[entry.group];
+            let root = &group.parts[0];
+            return Some(PartFacts {
+                root_local_id: root.local_id,
+                owner_id: root.owner_id,
+                is_root: entry.part == 0,
+                // A group restored from the store never calls the IsAttachment setter.
+                attachment: false,
+            });
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
         Some(PartFacts {
-            root_local_id: root.local_id,
-            owner_id: root.owner_id,
-            is_root: entry.part == 0,
+            root_local_id: local_id,
+            owner_id: prim.part.owner_id,
+            is_root: true,
+            // `IsAttachment` is `m_isAttachment`. ObjectAdd never sets it.
+            // `IsAttachmentCheckFull` (primitive, nonzero state) is the physics test.
             attachment: false,
         })
     }
@@ -600,15 +746,249 @@ impl StoredScene {
 
     /// Root local id of a live part. A child and its root share that id.
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
-        let local_id = *self.by_uuid.get(&uuid)?;
-        self.describe(local_id).map(|facts| facts.root_local_id)
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
+            return self.describe(local_id).map(|facts| facts.root_local_id);
+        }
+        let runtime = self.runtime();
+        runtime
+            .parts
+            .values()
+            .find(|prim| prim.part.uuid == uuid)
+            .map(|prim| prim.part.local_id)
+    }
+
+    pub(crate) fn insert_runtime(
+        &self,
+        part: ObjectPart,
+        update: Result<StoredPrimUpdate, PrimUpdateError>,
+        flags: u32,
+        selected: bool,
+    ) {
+        let local_id = part.local_id;
+        let mut runtime = self.runtime();
+        runtime.changed.insert(local_id, viewer_cache::utc_ticks());
+        runtime.parts.insert(
+            local_id,
+            RuntimePrim {
+                part,
+                update: Arc::new(update),
+                flags,
+                selected,
+            },
+        );
+    }
+
+    /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
+    pub(crate) fn clamp_new_part(&self, part: &mut ObjectPart) {
+        if let Some(limits) = self.prim_limits {
+            limits.apply(&mut part.shape.scale);
+        }
+        let attachment = part.shape.pcode == 9 && part.shape.state != 0;
+        if actor_clamps_scale(part, true, part.flags, attachment, self.collidable_prims) {
+            let physical = part.flags & PHYSICS != 0;
+            let (min, max) = if physical {
+                (self.physics_limits.phys_min, self.physics_limits.phys_max)
+            } else {
+                (
+                    self.physics_limits.nonphys_min,
+                    self.physics_limits.nonphys_max,
+                )
+            };
+            clamp_scale(&mut part.shape.scale, min, max);
+        }
+    }
+
+    /// Refuse a rez once stored plus runtime prims reach `region.objects`.
+    /// Pin8's default modules have no prim-limit check. This is the bound.
+    pub(crate) fn room_for_rez(&self) -> bool {
+        let cap = self.object_cap.0.load(Ordering::Relaxed);
+        let kept = self.live_prim_count();
+        if kept >= cap {
+            refuse(
+                REGION_OBJECTS,
+                Kind::Hard,
+                cap,
+                kept.saturating_add(1),
+                "rez",
+            );
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn live_prim_count(&self) -> u64 {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len() as u64;
+        let runtime = self.runtime().parts.len() as u64;
+        (self.parts.len() as u64).saturating_sub(hidden) + runtime
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_object_cap(&self, cap: u64) {
+        self.object_cap.0.store(cap, Ordering::Relaxed);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn runtime_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<_> = self.runtime().parts.keys().copied().collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// `IsViewerCachable` for the group that contains `local_id`.
+    /// P2.5b1 is the production reader. Rez, selection and edits stamp the clock.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn viewer_cachable(&self, local_id: u32, now: i64) -> bool {
+        let Some(root_id) = self.root_local(local_id) else {
+            return false;
+        };
+        let Some((part, _)) = self.parts_of(root_id) else {
+            return false;
+        };
+        let (mesh, _) = crate::xml::shape_update_entries(&part.shape.extra_params);
+        let attachment = part.shape.pcode == 9 && part.shape.state != 0;
+        CacheView {
+            backup: !attachment,
+            temporary: part.flags & TEMPORARY_ON_REZ != 0,
+            in_transit: false,
+            physical: part.flags & PHYSICS != 0,
+            selected: self.group_selected(root_id),
+            attachment,
+            mesh,
+            keyframe: part.keyframe.is_some(),
+            changed: self.changed_ticks(root_id),
+        }
+        .cachable_at(now)
+    }
+
+    fn root_local(&self, local_id: u32) -> Option<u32> {
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = self.parts[index].group;
+            return Some(self.groups[group].parts[0].local_id);
+        }
+        self.runtime()
+            .parts
+            .contains_key(&local_id)
+            .then_some(local_id)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn changed_ticks(&self, root: u32) -> i64 {
+        self.runtime().changed.get(&root).copied().unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn group_selected_for_test(&self, local_id: u32) -> bool {
+        self.root_local(local_id)
+            .is_some_and(|root| self.group_selected(root))
+    }
+
+    /// `timeLastChanged` for the group that contains `local_id`. Zero means unset.
+    #[cfg(test)]
+    pub(crate) fn changed_ticks_for_test(&self, local_id: u32) -> i64 {
+        self.root_local(local_id)
+            .map(|root| self.changed_ticks(root))
+            .unwrap_or(0)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn group_selected(&self, root: u32) -> bool {
+        let runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get(&root) {
+            return prim.selected;
+        }
+        let Some(&index) = self.by_local_id.get(&root) else {
+            return false;
+        };
+        let group = self.parts[index].group;
+        self.groups[group]
+            .parts
+            .iter()
+            .any(|part| runtime.selected.contains(&part.local_id))
+    }
+
+    fn stamp_changed(runtime: &mut RuntimeObjects, root: u32) {
+        runtime.changed.insert(root, viewer_cache::utc_ticks());
+    }
+
+    /// Write a name, a description, or both. A missing part is left alone.
+    /// The description is cut to 127 UTF-8 bytes. A name keeps its full text.
+    /// Either edit sets `HasGroupChanged` on the root.
+    pub(crate) fn set_text(
+        &self,
+        local_id: u32,
+        name: Option<String>,
+        description: Option<String>,
+    ) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let description = description.map(|text| cut_description(&text));
+        let Some(root) = self.root_local(local_id) else {
+            return false;
+        };
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if runtime.parts.contains_key(&local_id) {
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                if let Some(name) = name {
+                    prim.part.name = name;
+                }
+                if let Some(description) = description {
+                    prim.part.description = description;
+                }
+            }
+            Self::stamp_changed(&mut runtime, root);
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        {
+            let slot = runtime.text.entry(local_id).or_default();
+            if let Some(name) = name {
+                slot.0 = Some(name);
+            }
+            if let Some(description) = description {
+                slot.1 = Some(description);
+            }
+        }
+        Self::stamp_changed(&mut runtime, root);
+        true
+    }
+
+    pub(crate) fn set_selected(&self, local_id: u32, selected: bool) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.selected = selected;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        if selected {
+            runtime.selected.insert(local_id);
+        } else {
+            runtime.selected.remove(&local_id);
+        }
+        true
     }
 
     /// Hide every part of the group whose root has `root_local_id`.
     /// A child id, an unknown id, and a second call return false.
+    /// A rezzed prim leaves the runtime set instead.
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
         let Some(&index) = self.by_local_id.get(&root_local_id) else {
-            return false;
+            let mut runtime = self.runtime();
+            runtime.changed.remove(&root_local_id);
+            return runtime.parts.remove(&root_local_id).is_some();
         };
         if self.parts[index].part != 0 {
             return false;
@@ -635,10 +1015,139 @@ impl StoredScene {
         true
     }
 
+    /// World poses for the geometric rez ray. Hidden parts are skipped.
+    /// Runtime prims are their own roots. Poses are taken under the runtime
+    /// lock, and that lock is dropped before the stored walk.
+    pub(crate) fn trace_parts(&self) -> Vec<crate::obb::TracePart> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let mut out = Vec::with_capacity(self.parts.len());
+        {
+            let runtime = self.runtime();
+            out.reserve(runtime.parts.len());
+            for prim in runtime.parts.values() {
+                out.push(pose_of(&prim.part, &prim.part));
+            }
+        }
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            for part in &group.parts {
+                if hidden.contains(&part.local_id) {
+                    continue;
+                }
+                out.push(pose_of(part, root));
+            }
+        }
+        out
+    }
+
+    /// World pose of one part, when the scene still has it.
+    pub(crate) fn trace_of(&self, uuid: Uuid) -> Option<crate::obb::TracePart> {
+        if uuid.is_nil() {
+            return None;
+        }
+        if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
+            if self.hidden(local_id) {
+                return None;
+            }
+            let &index = self.by_local_id.get(&local_id)?;
+            let entry = &self.parts[index];
+            let group = &self.groups[entry.group];
+            return Some(pose_of(&group.parts[entry.part], &group.parts[0]));
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.values().find(|prim| prim.part.uuid == uuid)?;
+        Some(pose_of(&prim.part, &prim.part))
+    }
+
+    /// The addressed part, its root, and every other part of the linkset.
+    /// `LinksetPermissions` folds inventory on all of them.
+    pub(crate) fn link_children(
+        &self,
+        local_id: u32,
+    ) -> Option<(Arc<ObjectPart>, Arc<ObjectPart>, Vec<ObjectPart>)> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = self.parts[index].group;
+            let root_local = self.groups[group].parts[0].local_id;
+            let &root_index = self.by_local_id.get(&root_local)?;
+            let part = self.with_text(Arc::clone(&self.parts[index].snapshot));
+            let root = self.with_text(Arc::clone(&self.parts[root_index].snapshot));
+            let mut children = Vec::new();
+            for prepared in &self.parts {
+                if prepared.group != group || prepared.part == 0 {
+                    continue;
+                }
+                if self.hidden(prepared.snapshot.local_id) {
+                    continue;
+                }
+                children.push((*self.with_text(Arc::clone(&prepared.snapshot))).clone());
+            }
+            return Some((part, root, children));
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
+        let part = Arc::new(prim.part.clone());
+        Some((Arc::clone(&part), part, Vec::new()))
+    }
+
+    /// Selected stored parts, and one record per rezzed prim, for `PrimCountModule`.
+    pub(crate) fn count_inputs(&self) -> (HashSet<u32>, Vec<LiveCount>) {
+        let runtime = self.runtime();
+        let selected = runtime.selected.clone();
+        let live = runtime
+            .parts
+            .values()
+            .map(|prim| LiveCount {
+                position: prim.part.group_position,
+                owner: prim.part.owner_id,
+                group: prim.part.group_id,
+                temporary: prim.part.flags & TEMPORARY_ON_REZ != 0,
+                selected: prim.selected,
+            })
+            .collect();
+        (selected, live)
+    }
+
     fn hidden(&self, local_id: u32) -> bool {
         self.removed
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .contains(&local_id)
     }
+
+    fn runtime(&self) -> MutexGuard<'_, RuntimeObjects> {
+        self.runtime
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn with_text(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
+        let runtime = self.runtime();
+        let Some((name, description)) = runtime.text.get(&part.local_id) else {
+            return part;
+        };
+        let mut owned = (*part).clone();
+        if let Some(name) = name {
+            owned.name.clone_from(name);
+        }
+        if let Some(description) = description {
+            owned.description.clone_from(description);
+        }
+        Arc::new(owned)
+    }
+}
+
+fn cut_description(text: &str) -> String {
+    if text.len() <= DESCRIPTION_LIMIT {
+        return text.to_owned();
+    }
+    text[..text.floor_char_boundary(DESCRIPTION_LIMIT)].to_owned()
 }

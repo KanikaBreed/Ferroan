@@ -306,6 +306,10 @@ impl ObservedAvatar {
         self.local_id.is_some() && self.appearance
     }
 
+    pub(super) fn saw_appearance(&self) -> bool {
+        self.appearance
+    }
+
     pub(super) fn peer_kills(&self) -> usize {
         self.killed
             .iter()

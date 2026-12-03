@@ -118,12 +118,7 @@ fn up_linux(bind: Ipv4Addr) -> Result<String, String> {
         &grid.passwords,
         bind,
         Some(&console),
-        ServiceUris {
-            asset: None,
-            account: None,
-            auth: None,
-            groups: None,
-        },
+        ServiceUris::local(),
         false,
     )?);
     for (first, last, secret, email, id) in [
@@ -197,6 +192,10 @@ fn up_linux(bind: Ipv4Addr) -> Result<String, String> {
                 asset_uri: None,
                 account_uri: None,
                 auth_uri: None,
+                griduser_uri: None,
+                agentprefs_uri: None,
+                presence_uri: None,
+                avatar_uri: None,
                 metrics_port: None,
                 store: super::RegionStore::Standard,
                 parcel_seed: None,

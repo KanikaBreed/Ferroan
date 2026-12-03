@@ -82,22 +82,23 @@ use crate::throttle::{
 };
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
-    self, Kind, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS,
-    UDP_UNACKED,
+    self, Kind, REGION_INBOUND_RETRY, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST,
+    UDP_PENDING_LOGINS, UDP_UNACKED,
 };
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentPause, AgentResume, AgentThrottle, AgentUpdate, ChatFromViewer,
     CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator, KickUser, LayerData,
-    LogoutReply, LogoutRequest, ObjectSelect, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
-    RegionHandshakeReply, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    LogoutReply, LogoutRequest, ObjectAdd, ObjectDescription, ObjectDeselect, ObjectName,
+    ObjectSelect, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
+    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
     MAX_UNACKED, RecentSequences, ReliableWindow, SequenceCounter,
 };
-use ferroan_protocol::{IncomingPacket, Msg, Writer};
+use ferroan_protocol::{IncomingPacket, Msg, Writer, field_str};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
@@ -351,7 +352,8 @@ pub enum SceneCall {
     /// the circuit (the latest only) and is posted again first.
     AlwaysRun(bool),
     /// `AgentAnimation`: each block's id and `StartAnim`. One inbound slot,
-    /// no answer. A refused post is dropped with the inbound readout.
+    /// no answer. A refused post waits on the circuit, behind any animation
+    /// post already waiting, and is posted again.
     AgentAnimation(Vec<(Uuid, bool)>),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
@@ -365,8 +367,49 @@ pub enum SceneCall {
     ObjectSelect(Vec<u32>),
     /// `DeRezObject` with destination Delete. One post, no answer.
     DeRezDelete(Vec<u32>),
+    /// `ObjectAdd`. One post, no answer. A mismatched agent or session is dropped.
+    ObjectAdd(AddedPrim),
+    /// `ObjectName`. One post, no answer.
+    ObjectName(Vec<(u32, String)>),
+    /// `ObjectDescription`. One post, no answer.
+    ObjectDescription(Vec<(u32, String)>),
+    /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
+    ObjectDeselect(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
+}
+
+/// One `ObjectAdd`. The frame places it and checks the parcel.
+#[derive(Clone, Debug)]
+pub struct AddedPrim {
+    pub group: Uuid,
+    pub pcode: u8,
+    pub state: u8,
+    pub path_curve: u8,
+    pub profile_curve: u8,
+    pub path_begin: u16,
+    pub path_end: u16,
+    pub path_scale_x: u8,
+    pub path_scale_y: u8,
+    pub path_shear_x: u8,
+    pub path_shear_y: u8,
+    pub path_twist: i8,
+    pub path_twist_begin: i8,
+    pub path_radius_offset: i8,
+    pub path_taper_x: i8,
+    pub path_taper_y: i8,
+    pub path_revolutions: u8,
+    pub path_skew: i8,
+    pub profile_begin: u16,
+    pub profile_end: u16,
+    pub profile_hollow: u16,
+    pub ray_start: [f32; 3],
+    pub ray_end: [f32; 3],
+    pub ray_target: Uuid,
+    pub ray_end_is_intersection: u8,
+    pub scale: [f32; 3],
+    pub rotation: [f32; 4],
+    pub add_flags: u32,
 }
 
 /// Bounds from `ParcelPropertiesRequest`. `MathF.Round` happens on the frame.
@@ -657,6 +700,9 @@ struct State {
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
     /// a refused `SetAlwaysRun`, so it is never applied with the old value.
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
+    /// Refused `AgentAnimation` posts, oldest first. A start and the stop
+    /// after it both stay: only the latest motion post is worth keeping.
+    pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
     /// A child `CompleteAgentMovement` is waiting for `UpdateAgent`.
     return_wait: bool,
     /// This demotion already started a promotion. Cleared once the agent is root.
@@ -768,6 +814,7 @@ impl State {
             login_scene: None,
             always_run: None,
             pending_update: None,
+            pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
             throttle,
@@ -935,6 +982,8 @@ impl State {
                     reliable: false,
                     ..encode_payload(coarse)?
                 },
+                // `SendAlertMessage` is reliable and not zero-coded.
+                AvatarPacket::Alert(alert) => encode_payload(alert)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -1520,6 +1569,46 @@ impl State {
                     self.post_scene(expect.agent_id, SceneCall::DeRezDelete(ids));
                 }
             }
+        } else if packet.id == ObjectAdd::ID {
+            if let Ok(request) = packet.decode::<ObjectAdd>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+            {
+                self.post_scene(expect.agent_id, SceneCall::ObjectAdd(rez_request(&request)));
+            }
+        } else if packet.id == ObjectName::ID {
+            // HandleObjectName does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectName>() {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.local_id, field_str(&block.name)))
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectName(edits));
+            }
+        } else if packet.id == ObjectDescription::ID {
+            // HandleObjectDescription does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectDescription>() {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| (block.local_id, field_str(&block.description)))
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectDescription(edits));
+            }
+        } else if packet.id == ObjectDeselect::ID {
+            // HandleObjectDeselect does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<ObjectDeselect>() {
+                let ids = request
+                    .object_data
+                    .iter()
+                    .map(|block| block.object_local_id)
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
+            }
         } else if packet.id == LogoutRequest::ID {
             let mut reply = LogoutReply::default();
             reply.agent_data.agent_id = expect.agent_id;
@@ -1681,17 +1770,51 @@ impl State {
     }
 
     /// `HandleAgentAnimation` onto the frame, without waiting. The frame
-    /// refuses a child. The ids were checked with the packet.
+    /// refuses a child. The ids were checked with the packet. A full inbound
+    /// queue keeps the post; C# runs this handler on `packetInbox` and does
+    /// not drop it (`LLClientView.cs` `HandleAgentAnimation`).
     fn forward_agent_animation(&mut self, expect: &CircuitExpect, message: &AgentAnimation) {
-        let Some(scene) = self.login_scene.clone() else {
+        if self.login_scene.is_none() {
             return;
-        };
+        }
         let changes = message
             .animation_list
             .iter()
             .map(|block| (block.anim_id, block.start_anim))
             .collect();
-        let _ = scene(expect.agent_id, SceneCall::AgentAnimation(changes));
+        self.enqueue_animation(expect.agent_id, changes);
+        self.flush_animations();
+    }
+
+    /// Keep one refused animation post. The next one past
+    /// [`INBOUND_RETRY_CAP`] is dropped and reports `region.inbound-retry`.
+    fn enqueue_animation(&mut self, agent: Uuid, changes: Vec<(Uuid, bool)>) {
+        if self.pending_animations.len() >= INBOUND_RETRY_CAP {
+            ferroan_diag::refuse(
+                REGION_INBOUND_RETRY,
+                Kind::Hard,
+                INBOUND_RETRY_CAP as u64,
+                (self.pending_animations.len() + 1) as u64,
+                "inbound-retry",
+            );
+            return;
+        }
+        self.pending_animations.push_back((agent, changes));
+    }
+
+    /// Post the oldest waiting `AgentAnimation`, then the next, and stop at
+    /// the first the frame still refuses. A newer post never passes an older
+    /// one.
+    fn flush_animations(&mut self) {
+        let Some(scene) = self.login_scene.clone() else {
+            return;
+        };
+        while let Some((agent, changes)) = self.pending_animations.front().cloned() {
+            if scene(agent, SceneCall::AgentAnimation(changes)).refused() {
+                return;
+            }
+            self.pending_animations.pop_front();
+        }
     }
 
     /// `SetAlwaysRun` onto the frame, without waiting. Only the latest value
@@ -1720,10 +1843,13 @@ impl State {
         self.flush_motion();
     }
 
-    /// Post the waiting `RegionHandshakeReply`, then the waiting
-    /// `SetAlwaysRun`, then the waiting `AgentUpdate`. The update stays while
-    /// the always-run is still refused, so it never applies with the old speed.
+    /// Post waiting `AgentAnimation` posts oldest first, then the waiting
+    /// `RegionHandshakeReply`, the waiting `SetAlwaysRun`, and the waiting
+    /// `AgentUpdate`. The update stays while the always-run is still refused,
+    /// so it never applies with the old speed. An animation post does not
+    /// wait behind that always-run: a stop has to land.
     fn flush_motion(&mut self) {
+        self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
             return;
         };
@@ -2138,6 +2264,40 @@ fn encode_payload<M: Msg>(message: &M) -> Result<Payload, CircuitError> {
     })
 }
 
+fn rez_request(message: &ObjectAdd) -> AddedPrim {
+    let data = &message.object_data;
+    AddedPrim {
+        group: message.agent_data.group_id,
+        pcode: data.p_code,
+        state: data.state,
+        path_curve: data.path_curve,
+        profile_curve: data.profile_curve,
+        path_begin: data.path_begin,
+        path_end: data.path_end,
+        path_scale_x: data.path_scale_x,
+        path_scale_y: data.path_scale_y,
+        path_shear_x: data.path_shear_x,
+        path_shear_y: data.path_shear_y,
+        path_twist: data.path_twist,
+        path_twist_begin: data.path_twist_begin,
+        path_radius_offset: data.path_radius_offset,
+        path_taper_x: data.path_taper_x,
+        path_taper_y: data.path_taper_y,
+        path_revolutions: data.path_revolutions,
+        path_skew: data.path_skew,
+        profile_begin: data.profile_begin,
+        profile_end: data.profile_end,
+        profile_hollow: data.profile_hollow,
+        ray_start: data.ray_start.to_array(),
+        ray_end: data.ray_end.to_array(),
+        ray_target: data.ray_target_id,
+        ray_end_is_intersection: data.ray_end_is_intersection,
+        scale: data.scale.to_array(),
+        rotation: data.rotation.to_array(),
+        add_flags: data.add_flags,
+    }
+}
+
 fn same_agent(agent_id: Uuid, session_id: Uuid, expect: &CircuitExpect) -> bool {
     agent_id == expect.agent_id && session_id == expect.session_id
 }
@@ -2170,6 +2330,11 @@ const PENDING_BURST_CAP: usize = 32;
 /// `LLUDPServer.PacketReceived` stores the pending queue with a 60 second expiry.
 const PENDING_LOGIN_TTL: Duration = Duration::from_secs(60);
 const INBOX_CAP: usize = 128;
+/// Refused `AgentAnimation` posts kept on one circuit. C# `packetInbox` is
+/// unbounded. One viewer sends a short burst of starts and stops; the
+/// circuit inbox holds 128 datagrams of every kind, so 64 covers that burst
+/// while `region.scene-inbound` stays full.
+const INBOUND_RETRY_CAP: usize = 64;
 
 struct Datagram {
     from: SocketAddr,
@@ -3725,7 +3890,11 @@ mod tests {
                 | SceneCall::ParcelRequest(_)
                 | SceneCall::PropertiesFamily { .. }
                 | SceneCall::ObjectSelect(_)
-                | SceneCall::DeRezDelete(_) => Ok(SceneReply::Applied),
+                | SceneCall::DeRezDelete(_)
+                | SceneCall::ObjectAdd(_)
+                | SceneCall::ObjectName(_)
+                | SceneCall::ObjectDescription(_)
+                | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

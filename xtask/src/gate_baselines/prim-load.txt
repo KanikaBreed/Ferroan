@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs:534-610
+scenario: prim-load
+observe: 500 distinct parts on the C# viewer
+member: prim-load
+fixture: fixtures/prim-load/pin8.tsv
+literal: 500 distinct parts on the C# viewer

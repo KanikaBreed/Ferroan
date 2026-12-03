@@ -46,11 +46,17 @@
 //! records. [`read_migrate_arrays`] reads the eleven arrays `SendArrays`
 //! writes, and [`MigrateArrays::get`] returns the value at one of those slots.
 //! [`MigrateReader`] keeps one reference table across an earlier value and the
-//! arrays. [`ScriptThread`] starts one script thread and joins it. Linden's
-//! SLua engine is not linked, and this crate has no unsafe code.
+//! arrays. [`ScriptThread`] starts one script thread and joins it. That
+//! thread opens [`Executor`] and runs its one chunk. Park and wake are a
+//! later row. Unsafe is allowed only in the executor module.
+
+#![deny(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod codec;
 mod error;
+#[allow(unsafe_code)]
+mod executor;
 mod number;
 mod object;
 mod slots;
@@ -58,6 +64,8 @@ mod thread;
 mod tokenize;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
+pub use executor::{CHUNK_BYTES, ExecError, Executor};
+
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::{GlobalArray, assign_global_slots};
