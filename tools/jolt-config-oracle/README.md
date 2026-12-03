@@ -12,7 +12,8 @@ module. The file command calls private `JoltScene.NoteDilationSample`
 (`JoltScene.cs` 2928-2942) by reflection on `new JoltScene()` and reads the
 private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
-`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`.
+`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls
+`TryGetPrimProfileRings` for one cut box and writes `fixtures/jolt-file/rings`.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
 A later row
