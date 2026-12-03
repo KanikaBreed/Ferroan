@@ -37,27 +37,49 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! Profile and path rings for one straight cut box.
+//! Profile and path rings for straight extrusions.
 //!
-//! The box is `PrimitiveBaseShape.CreateBox` with `ProfileBegin` 9375, the
-//! cut `CreateMesh` uses for an eight-face box. Hollow, shear, taper and
-//! twist stay at that constructor's zeros. Circular extrusions, hollow and
-//! the other profiles are later rows. Vertices and triangles stop at
-//! `physics.prim-points` before those buffers grow.
+//! The cut box is `PrimitiveBaseShape.CreateBox` with `ProfileBegin` 9375.
+//! The uncut straight shapes are that same box, an equilateral prism, and a
+//! circle on a straight path at medium detail. `CreateCylinder` is a square
+//! on a circular path and is not this mesh. Hollow, cut seams, circular
+//! paths and the parameter sweep are later rows. Vertices and triangles stop
+//! at `physics.prim-points` before those buffers grow.
 
 use ferroan_diag::{Kind, PHYSICS_PRIM_POINTS, refuse};
 
 /// Vertices, triangles and the ring angles of one extrusion share this cap.
 const PRIM_POINTS: usize = 65_536;
 
-/// Square profile. `ProfileShape.Square` is 1, and `CreateBox` stores that.
-const BOX_SIDES: i32 = 4;
+/// `ProfileShape` lives in the low three bits of `ProfileCurve`.
+const PROFILE_SHAPE_MASK: u8 = 0x07;
 
-/// `HollowShape.Same` keeps the hollow ring on the outer side count.
-const BOX_HOLLOW_SIDES: i32 = BOX_SIDES;
+/// `ProfileShape.Circle`. Medium detail uses 12 sides, not the 24-side table.
+const PROFILE_CIRCLE: u8 = 0;
+
+/// `ProfileShape.Square`. `CreateBox` stores this with `HollowShape.Same`.
+const PROFILE_SQUARE: u8 = 1;
+
+/// `ProfileShape.EquilateralTriangle`. This is the prism. Isometric is not.
+const PROFILE_EQUILATERAL: u8 = 3;
+
+/// `ProfileShape.HalfCircle` is a sphere. Straight rows do not extrude it.
+const PROFILE_HALF_CIRCLE: u8 = 5;
+
+/// `Extrusion.Straight`.
+const PATH_STRAIGHT: u8 = 16;
+
+/// `Extrusion.Flexible` shares the linear path arm.
+const PATH_FLEXIBLE: u8 = 128;
+
+/// `LevelOfDetail` values `ExtrudePrimShape` switches on.
+const LOD_HIGH: i32 = 32;
+const LOD_MEDIUM: i32 = 16;
+const LOD_LOW: i32 = 8;
+const LOD_VERY_LOW: i32 = 4;
 
 /// `CreateBox` stores path scale 100, which is taper 0.
-const BOX_PATH_SCALE: i32 = 100;
+const PATH_SCALE_NONE: i32 = 100;
 
 /// A straight cut box: the protocol cut fields and the size `Scale` applies.
 #[derive(Clone, Copy, Debug)]
@@ -74,7 +96,33 @@ pub struct CutBox {
     pub size: [f32; 3],
 }
 
-/// Rings and indexed triangles for one cut box.
+/// One uncut straight extrusion: box, prism, or cylinder.
+///
+/// `profile_curve` is `HollowShape` in the high nibble and `ProfileShape` in
+/// the low three bits. `path_curve` is `Extrusion.Straight` or `Flexible`.
+/// `lod` is the `LevelOfDetail` value `ExtrudePrimShape` casts from the float
+/// `CreateMesh` passes. Medium is 16. Hollow stays 0. Path scale stays 100.
+#[derive(Clone, Copy, Debug)]
+pub struct StraightPrim {
+    /// `PrimitiveBaseShape.ProfileBegin`.
+    pub profile_begin: u16,
+    /// `PrimitiveBaseShape.ProfileEnd`.
+    pub profile_end: u16,
+    /// `PrimitiveBaseShape.PathBegin`.
+    pub path_begin: u16,
+    /// `PrimitiveBaseShape.PathEnd`.
+    pub path_end: u16,
+    /// `PrimitiveBaseShape.ProfileCurve`.
+    pub profile_curve: u8,
+    /// `PrimitiveBaseShape.PathCurve`.
+    pub path_curve: u8,
+    /// Size passed to `TryGetPrimProfileRings`, in metres.
+    pub size: [f32; 3],
+    /// Level of detail, as the float passed to `ExtrudePrimShape`.
+    pub lod: f32,
+}
+
+/// Rings and indexed triangles for one straight extrusion.
 ///
 /// `faces` lists `v1 v2 v3` in the order `Extrude` appends them. The first
 /// layer's profile faces have had `v1` and `v3` swapped.
@@ -107,27 +155,53 @@ pub struct PrimRings {
 /// `None` is a non-finite size, a profile `makeAngles` rejects, or a count
 /// past `physics.prim-points`.
 pub fn cut_box_rings(shape: &CutBox) -> Option<PrimRings> {
-    if shape.size.iter().any(|value| !value.is_finite()) {
+    straight_rings(&StraightPrim {
+        profile_begin: shape.profile_begin,
+        profile_end: shape.profile_end,
+        path_begin: shape.path_begin,
+        path_end: shape.path_end,
+        profile_curve: PROFILE_SQUARE,
+        path_curve: PATH_STRAIGHT,
+        size: shape.size,
+        lod: LOD_MEDIUM as f32,
+    })
+}
+
+/// Extrude one straight box, prism, or cylinder the way `ExtrudeLinear` does.
+///
+/// `None` is a non-finite size or level of detail, a circular path, a sphere
+/// profile, a profile `makeAngles` rejects, a hollow above 0, or a count past
+/// `physics.prim-points`.
+pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
+    if shape.size.iter().any(|value| !value.is_finite()) || !shape.lod.is_finite() {
         return None;
     }
+    if shape.path_curve != PATH_STRAIGHT && shape.path_curve != PATH_FLEXIBLE {
+        return None;
+    }
+    let sides = profile_sides(shape.profile_curve, shape.lod)?;
+    let hollow_sides = hollow_sides_for(shape.profile_curve, sides, shape.lod);
     let (profile_start, profile_end) = clamp_profile(shape.profile_begin, shape.profile_end);
     let path_begin = f32::from(shape.path_begin) * 2.0e-5;
     let path_end = 1.0 - f32::from(shape.path_end) * 2.0e-5;
-    let hollow = 0.0_f32;
-    let mut profile = build_profile(profile_start, profile_end, hollow)?;
+    // ProfileHollow is 0 on these shapes. The straight arm still scales that
+    // copy before Profile sees it. A result above 0 would be a hollow ring.
+    let (initial_profile_rot, hollow) = adjust_straight_hollow(sides, hollow_sides, 0.0);
+    if hollow > 0.0 {
+        return None;
+    }
+    let mut profile = build_profile(sides, profile_start, profile_end, hollow)?;
     let has_centre = profile.coords.len() - profile.num_outer - profile.num_hollow > 0;
     let profile_angles = measure_profile_angles(&profile);
-    // Square straight arm of Extrude. HollowShape.Same keeps hollow sides on
-    // the outer count, so the 0.707 scale of a different hollow shape does not run.
-    let _hollow_sides = BOX_HOLLOW_SIDES;
-    let initial_profile_rot = 1.25_f32 * (std::f64::consts::PI as f32);
-    rotate_coords(&mut profile.coords, &quat_axis_z(initial_profile_rot));
+    if initial_profile_rot != 0.0 {
+        rotate_coords(&mut profile.coords, &quat_axis_z(initial_profile_rot));
+    }
 
     let twist_begin = twist_radians(0);
     let twist_end = twist_radians(0);
     let mut steps = 1_i32;
     steps = add_twist_steps(steps, twist_begin, twist_end);
-    let taper_x = (BOX_PATH_SCALE - 100) as f32 * 0.01;
+    let taper_x = (PATH_SCALE_NONE - 100) as f32 * 0.01;
     let taper_y = taper_x;
     let nodes = build_linear_path(
         path_begin,
@@ -173,6 +247,7 @@ pub fn cut_box_rings(shape: &CutBox) -> Option<PrimRings> {
                 &mut budget,
                 coords_len,
                 i32::try_from(profile.coords.len()).ok()?,
+                sides,
                 has_profile_cut,
                 has_hollow,
             )?;
@@ -194,6 +269,78 @@ pub fn cut_box_rings(shape: &CutBox) -> Option<PrimRings> {
         vertices,
         faces,
     })
+}
+
+/// `ExtrudePrimShape` picks the side count from the profile curve and the LOD.
+fn profile_sides(profile_curve: u8, lod: f32) -> Option<i32> {
+    let shape = profile_curve & PROFILE_SHAPE_MASK;
+    if shape == PROFILE_HALF_CIRCLE {
+        return None;
+    }
+    if shape == PROFILE_EQUILATERAL {
+        Some(3)
+    } else if shape == PROFILE_CIRCLE {
+        Some(circle_sides(lod))
+    } else {
+        Some(4)
+    }
+}
+
+/// Circle and the circular hollow follow the same LOD switch. Anything else
+/// that `ExtrudePrimShape` does not name keeps the default of 24.
+fn circle_sides(lod: f32) -> i32 {
+    match lod as i32 {
+        LOD_HIGH => 24,
+        LOD_MEDIUM => 12,
+        LOD_LOW => 6,
+        LOD_VERY_LOW => 3,
+        _ => 24,
+    }
+}
+
+/// `HollowShape` is the high nibble. `Same` keeps the outer side count.
+fn hollow_sides_for(profile_curve: u8, sides: i32, lod: f32) -> i32 {
+    match profile_curve & 0xf0 {
+        0x10 => circle_sides(lod),
+        0x20 => 4,
+        0x30 => 3,
+        _ => sides,
+    }
+}
+
+/// Straight arm of `Extrude` (the non-circular branch). Hollow stays 0 here,
+/// so the scale does not move a vertex. The rotation is what turns a square
+/// onto its flat.
+fn adjust_straight_hollow(sides: i32, hollow_sides: i32, mut hollow: f32) -> (f32, f32) {
+    let mut rotation = 0.0_f32;
+    if sides == 3 {
+        if hollow_sides == 4 {
+            if hollow > 0.7 {
+                hollow = 0.7;
+            }
+            // The straight arm stores these literals.
+            #[allow(clippy::approx_constant)]
+            {
+                hollow *= 0.707;
+            }
+        } else {
+            hollow *= 0.5;
+        }
+    } else if sides == 4 {
+        rotation = 1.25_f32 * (std::f64::consts::PI as f32);
+        if hollow_sides != 4 {
+            #[allow(clippy::approx_constant)]
+            {
+                hollow *= 0.707;
+            }
+        }
+    } else if sides == 24 && hollow_sides == 4 {
+        #[allow(clippy::approx_constant)]
+        {
+            hollow *= 1.414;
+        }
+    }
+    (rotation, hollow)
 }
 
 /// `ExtrudePrimShape` only repairs a negative begin or an end past 1.
@@ -238,6 +385,31 @@ struct Angle {
     y: f32,
 }
 
+/// Triangle corners. `AngleList.angles3`, stored as `float`.
+#[allow(clippy::excessive_precision)]
+const ANGLES3: [Angle; 4] = [
+    Angle {
+        angle: 0.0,
+        x: 1.0,
+        y: 0.0,
+    },
+    Angle {
+        angle: 0.33333333333333333,
+        x: -0.5,
+        y: 0.86602540378443871,
+    },
+    Angle {
+        angle: 0.66666666666666667,
+        x: -0.5,
+        y: -0.86602540378443837,
+    },
+    Angle {
+        angle: 1.0,
+        x: 1.0,
+        y: 0.0,
+    },
+];
+
 /// Square corners. `AngleList.angles4`, stored as `float`.
 const ANGLES4: [Angle; 5] = [
     Angle {
@@ -267,16 +439,162 @@ const ANGLES4: [Angle; 5] = [
     },
 ];
 
-fn make_angles(sides: i32, mut start_angle: f32, mut stop_angle: f32) -> Option<Vec<Angle>> {
-    if sides != BOX_SIDES || stop_angle <= start_angle {
+/// High-detail circle. `AngleList.angles24`, 25 samples including the close.
+/// The 45-degree entries are PrimMesher's literal doubles, not `FRAC_1_SQRT_2`.
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
+const ANGLES24: [Angle; 25] = [
+    Angle {
+        angle: 0.0,
+        x: 1.0,
+        y: 0.0,
+    },
+    Angle {
+        angle: 0.041666666666666664,
+        x: 0.96592582628906831,
+        y: 0.25881904510252074,
+    },
+    Angle {
+        angle: 0.083333333333333329,
+        x: 0.86602540378443871,
+        y: 0.5,
+    },
+    Angle {
+        angle: 0.125,
+        x: 0.70710678118654757,
+        y: 0.70710678118654746,
+    },
+    Angle {
+        angle: 0.16666666666666667,
+        x: 0.5,
+        y: 0.8660254037844386,
+    },
+    Angle {
+        angle: 0.20833333333333331,
+        x: 0.25881904510252096,
+        y: 0.9659258262890682,
+    },
+    Angle {
+        angle: 0.25,
+        x: 0.0,
+        y: 1.0,
+    },
+    Angle {
+        angle: 0.29166666666666663,
+        x: -0.25881904510252063,
+        y: 0.96592582628906831,
+    },
+    Angle {
+        angle: 0.33333333333333333,
+        x: -0.5,
+        y: 0.86602540378443871,
+    },
+    Angle {
+        angle: 0.375,
+        x: -0.70710678118654746,
+        y: 0.70710678118654757,
+    },
+    Angle {
+        angle: 0.41666666666666663,
+        x: -0.86602540378443849,
+        y: 0.5,
+    },
+    Angle {
+        angle: 0.45833333333333331,
+        x: -0.9659258262890682,
+        y: 0.25881904510252102,
+    },
+    Angle {
+        angle: 0.5,
+        x: -1.0,
+        y: 0.0,
+    },
+    Angle {
+        angle: 0.54166666666666663,
+        x: -0.96592582628906842,
+        y: -0.25881904510252035,
+    },
+    Angle {
+        angle: 0.58333333333333326,
+        x: -0.86602540378443882,
+        y: -0.5,
+    },
+    Angle {
+        angle: 0.62499999999999989,
+        x: -0.70710678118654791,
+        y: -0.70710678118654713,
+    },
+    Angle {
+        angle: 0.66666666666666667,
+        x: -0.5,
+        y: -0.86602540378443837,
+    },
+    Angle {
+        angle: 0.70833333333333326,
+        x: -0.25881904510252152,
+        y: -0.96592582628906809,
+    },
+    Angle {
+        angle: 0.75,
+        x: 0.0,
+        y: -1.0,
+    },
+    Angle {
+        angle: 0.79166666666666663,
+        x: 0.2588190451025203,
+        y: -0.96592582628906842,
+    },
+    Angle {
+        angle: 0.83333333333333326,
+        x: 0.5,
+        y: -0.86602540378443904,
+    },
+    Angle {
+        angle: 0.875,
+        x: 0.70710678118654735,
+        y: -0.70710678118654768,
+    },
+    Angle {
+        angle: 0.91666666666666663,
+        x: 0.86602540378443837,
+        y: -0.5,
+    },
+    Angle {
+        angle: 0.95833333333333326,
+        x: 0.96592582628906809,
+        y: -0.25881904510252157,
+    },
+    Angle {
+        angle: 1.0,
+        x: 1.0,
+        y: 0.0,
+    },
+];
+
+fn make_angles(sides: i32, start_angle: f32, stop_angle: f32) -> Option<Vec<Angle>> {
+    if sides < 1 || stop_angle <= start_angle {
         return None;
     }
+    if sides == 3 || sides == 4 || sides == 24 {
+        make_table_angles(sides, start_angle, stop_angle)
+    } else {
+        make_trig_angles(sides, start_angle, stop_angle)
+    }
+}
+
+fn make_table_angles(sides: i32, mut start_angle: f32, mut stop_angle: f32) -> Option<Vec<Angle>> {
+    let table: &[Angle] = if sides == 3 {
+        &ANGLES3
+    } else if sides == 24 {
+        &ANGLES24
+    } else {
+        &ANGLES4
+    };
     let two_pi = std::f64::consts::PI * 2.0;
     let two_pi_inv = 1.0_f32 / (two_pi as f32);
     start_angle *= two_pi_inv;
     stop_angle *= two_pi_inv;
     let start_index = (start_angle * (sides as f32)) as i32;
-    let mut end_index = (ANGLES4.len() as i32) - 1;
+    let mut end_index = (table.len() as i32) - 1;
     if stop_angle < 1.0 {
         end_index = (stop_angle * (sides as f32)) as i32 + 1;
     }
@@ -289,7 +607,7 @@ fn make_angles(sides: i32, mut start_angle: f32, mut stop_angle: f32) -> Option<
     let mut angles = Vec::new();
     let mut index = start_index;
     while index < end_index + 1 {
-        let source = ANGLES4.get(usize::try_from(index).ok()?)?;
+        let source = table.get(usize::try_from(index).ok()?)?;
         angles.push(Angle {
             angle: source.angle,
             x: source.x,
@@ -310,6 +628,94 @@ fn make_angles(sides: i32, mut start_angle: f32, mut stop_angle: f32) -> Option<
         angles[last] = interpolate(stop_angle, &previous, &current);
     }
     Some(angles)
+}
+
+/// `AngleList.makeAngles` for a side count other than 3, 4, or 24.
+///
+/// The angle stored on each sample is radians. `Math.Cos` and `Math.Sin` run
+/// in double precision and the results are stored as `float`.
+fn make_trig_angles(sides: i32, start_angle: f32, stop_angle: f32) -> Option<Vec<Angle>> {
+    let two_pi = std::f64::consts::PI * 2.0;
+    let step_size = two_pi / f64::from(sides);
+    let start_step = (f64::from(start_angle) / step_size) as i32;
+    if start_step < 0 {
+        return None;
+    }
+    let mut angle = step_size * f64::from(start_step);
+    let mut step = start_step;
+    let mut stop_angle_test = f64::from(stop_angle);
+    if f64::from(stop_angle) < two_pi {
+        stop_angle_test = step_size * f64::from((f64::from(stop_angle) / step_size) as i32 + 1);
+        if stop_angle_test < f64::from(stop_angle) {
+            stop_angle_test += step_size;
+        }
+        if stop_angle_test > two_pi {
+            stop_angle_test = two_pi;
+        }
+    }
+    let mut angles = Vec::new();
+    let cap = usize::try_from(sides).ok()?.saturating_add(2);
+    while angle <= stop_angle_test {
+        if angles.len() > cap {
+            return None;
+        }
+        angles.push(Angle {
+            angle: angle as f32,
+            x: angle.cos() as f32,
+            y: angle.sin() as f32,
+        });
+        step += 1;
+        angle = step_size * f64::from(step);
+    }
+    if angles.len() < 2 {
+        return None;
+    }
+    if f64::from(start_angle) > f64::from(angles[0].angle) {
+        let (x, y) = intersect(
+            [f64::from(angles[0].x), f64::from(angles[0].y)],
+            [f64::from(angles[1].x), f64::from(angles[1].y)],
+            [0.0, 0.0],
+            [f64::from(start_angle).cos(), f64::from(start_angle).sin()],
+        );
+        angles[0] = Angle {
+            angle: start_angle,
+            x,
+            y,
+        };
+    }
+    let index = angles.len() - 1;
+    if f64::from(stop_angle) < f64::from(angles[index].angle) {
+        let previous = index - 1;
+        let (x, y) = intersect(
+            [f64::from(angles[previous].x), f64::from(angles[previous].y)],
+            [f64::from(angles[index].x), f64::from(angles[index].y)],
+            [0.0, 0.0],
+            [f64::from(stop_angle).cos(), f64::from(stop_angle).sin()],
+        );
+        angles[index] = Angle {
+            angle: stop_angle,
+            x,
+            y,
+        };
+    }
+    Some(angles)
+}
+
+/// `AngleList.intersection`. A zero denominator leaves the previous point,
+/// which starts at the origin.
+fn intersect(start: [f64; 2], end: [f64; 2], from: [f64; 2], to: [f64; 2]) -> (f32, f32) {
+    let (x1, y1) = (start[0], start[1]);
+    let (x2, y2) = (end[0], end[1]);
+    let (x3, y3) = (from[0], from[1]);
+    let (x4, y4) = (to[0], to[1]);
+    let denom = (y4 - y3) * (x2 - x1) - (x4 - x3) * (y2 - y1);
+    let ua_numerator = (x4 - x3) * (y1 - y3) - (y4 - y3) * (x1 - x3);
+    if denom != 0.0 {
+        let ua = ua_numerator / denom;
+        ((x1 + ua * (x2 - x1)) as f32, (y1 + ua * (y2 - y1)) as f32)
+    } else {
+        (0.0, 0.0)
+    }
 }
 
 impl Angle {
@@ -338,13 +744,19 @@ struct Profile {
     num_hollow: usize,
 }
 
-fn build_profile(profile_start: f32, profile_end: f32, hollow: f32) -> Option<Profile> {
-    let sides = BOX_SIDES;
-    // The mesher stores this literal. It is not `1/sqrt(2)`.
-    #[allow(clippy::approx_constant)]
-    let x_scale = 0.707107_f32;
-    #[allow(clippy::approx_constant)]
-    let y_scale = 0.707107_f32;
+fn build_profile(sides: i32, profile_start: f32, profile_end: f32, hollow: f32) -> Option<Profile> {
+    if hollow > 0.0 {
+        return None;
+    }
+    // A square's corners are this far from the centre. The mesher stores the
+    // literal. It is not `1/sqrt(2)`. Every other profile uses 0.5.
+    let (x_scale, y_scale) = if sides == 4 {
+        #[allow(clippy::approx_constant)]
+        let scale = 0.707107_f32;
+        (scale, scale)
+    } else {
+        (0.5_f32, 0.5_f32)
+    };
     let two_pi = 2.0_f32 * (std::f64::consts::PI as f32);
     let angles = make_angles(sides, profile_start * two_pi, profile_end * two_pi)?;
     let num_outer = angles.len();
@@ -363,7 +775,9 @@ fn build_profile(profile_start: f32, profile_end: f32, hollow: f32) -> Option<Pr
             faces.push([0, index, index + 1]);
         }
     }
-    if simple_face && sides == 4 {
+    if simple_face && sides == 3 {
+        faces.push([0, 1, 2]);
+    } else if simple_face && sides == 4 {
         faces.push([0, 1, 2]);
         faces.push([0, 2, 3]);
     }
@@ -485,12 +899,13 @@ fn push_side_faces(
     budget: &mut PointBudget,
     coords_len: i32,
     num_verts: i32,
+    sides: i32,
     has_profile_cut: bool,
     has_hollow: bool,
 ) -> Option<()> {
     let mut start_vert = coords_len + 1;
     let end_vert = coords_len.checked_add(num_verts)?;
-    if BOX_SIDES < 5 || has_profile_cut || has_hollow {
+    if sides < 5 || has_profile_cut || has_hollow {
         start_vert -= 1;
     }
     let mut i = start_vert;
@@ -767,6 +1182,248 @@ mod tests {
             *got.faces.last().expect("face"),
             *fixture.faces.last().expect("face")
         );
+    }
+
+    #[test]
+    fn straight_extrusions_match_the_pinned_profiles() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-file/straight/extrude.txt");
+        let text = std::fs::read_to_string(&path).expect("straight fixture");
+        let cases = parse_straight(&text);
+        assert_eq!(cases.len(), 4);
+        let box_mesh = match_case(&cases[0], PROFILE_SQUARE, false);
+        let prism = match_case(&cases[1], PROFILE_EQUILATERAL, false);
+        let cylinder = match_case(&cases[2], PROFILE_CIRCLE, true);
+        let high = match_case(&cases[3], PROFILE_CIRCLE, true);
+        assert_eq!(box_mesh.case_name, "box");
+        assert_eq!(prism.case_name, "prism");
+        assert_eq!(cylinder.case_name, "cylinder");
+        assert_eq!(high.case_name, "cylinder-high");
+        assert_eq!(cases[0].lod, 16);
+        assert_eq!(cases[2].lod, 16);
+        assert_eq!(cases[3].lod, 32);
+        assert_eq!(high.rings.outer_vertex_count, 25);
+        // A square and a triangle are simple faces. The medium circle is a
+        // centre plus a fan, and the side stitch skips that centre.
+        assert!(box_mesh.rings.layer_vertex_count < cylinder.rings.layer_vertex_count);
+        assert!(prism.rings.layer_vertex_count < box_mesh.rings.layer_vertex_count);
+        assert_eq!(box_mesh.rings.layer_count, 2);
+        assert_eq!(prism.rings.layer_count, 2);
+        assert_eq!(cylinder.rings.layer_count, 2);
+        assert_ne!(box_mesh.rings.faces, cut_box_faces());
+    }
+
+    #[test]
+    fn a_circular_path_is_not_a_straight_extrusion() {
+        let mut shape = uncut(PROFILE_SQUARE);
+        shape.path_curve = 32;
+        assert!(straight_rings(&shape).is_none());
+        shape.path_curve = PATH_STRAIGHT;
+        shape.profile_curve = PROFILE_HALF_CIRCLE;
+        assert!(straight_rings(&shape).is_none());
+    }
+
+    fn uncut(profile_curve: u8) -> StraightPrim {
+        StraightPrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve,
+            path_curve: PATH_STRAIGHT,
+            size: [2.0, 3.0, 4.0],
+            lod: LOD_MEDIUM as f32,
+        }
+    }
+
+    struct Matched {
+        case_name: String,
+        rings: PrimRings,
+    }
+
+    fn match_case(fixture: &StraightCase, profile_curve: u8, has_centre: bool) -> Matched {
+        assert_eq!(fixture.profile_begin, 0);
+        assert_eq!(fixture.profile_end, 0);
+        assert_eq!(fixture.path_begin, 0);
+        assert_eq!(fixture.path_end, 0);
+        assert_eq!(fixture.profile_curve, profile_curve);
+        assert_eq!(fixture.path_curve, PATH_STRAIGHT);
+        assert_eq!(fixture.hollow, 0);
+        assert_eq!(
+            fixture.size_bits,
+            [2.0f32.to_bits(), 3.0f32.to_bits(), 4.0f32.to_bits()]
+        );
+        let got = straight_rings(&StraightPrim {
+            profile_begin: fixture.profile_begin,
+            profile_end: fixture.profile_end,
+            path_begin: fixture.path_begin,
+            path_end: fixture.path_end,
+            profile_curve: fixture.profile_curve,
+            path_curve: fixture.path_curve,
+            size: [
+                f32::from_bits(fixture.size_bits[0]),
+                f32::from_bits(fixture.size_bits[1]),
+                f32::from_bits(fixture.size_bits[2]),
+            ],
+            lod: fixture.lod as f32,
+        })
+        .expect("straight extrusion");
+        assert_eq!(got.layer_count, fixture.layer_count);
+        assert_eq!(got.layer_vertex_count, fixture.layer_vertex_count);
+        assert_eq!(got.has_centre, has_centre);
+        assert_eq!(got.has_centre, fixture.has_centre);
+        assert_eq!(got.outer_vertex_count, fixture.outer_vertex_count);
+        assert_eq!(got.hollow_vertex_count, 0);
+        assert_eq!(got.hollow_vertex_count, fixture.hollow_vertex_count);
+        assert_eq!(bits_of(&got.profile_angles), fixture.angles);
+        assert_eq!(bits_of(&got.layer_turns), fixture.turns);
+        assert_eq!(bits_of(&got.layer_twists), fixture.twists);
+        assert_eq!(vertex_bits(&got.vertices), fixture.vertices);
+        assert_eq!(got.faces, fixture.faces);
+        assert_eq!(digest(&got), fixture.digest);
+        assert_eq!(got.faces[0], fixture.faces[0]);
+        Matched {
+            case_name: fixture.name.clone(),
+            rings: got,
+        }
+    }
+
+    fn cut_box_faces() -> Vec<[u32; 3]> {
+        cut_box_rings(&cut_box()).expect("cut box").faces
+    }
+
+    struct StraightCase {
+        name: String,
+        profile_begin: u16,
+        profile_end: u16,
+        path_begin: u16,
+        path_end: u16,
+        profile_curve: u8,
+        path_curve: u8,
+        hollow: u16,
+        size_bits: [u32; 3],
+        lod: i32,
+        layer_count: u32,
+        layer_vertex_count: u32,
+        has_centre: bool,
+        outer_vertex_count: u32,
+        hollow_vertex_count: u32,
+        angles: Vec<u32>,
+        turns: Vec<u32>,
+        twists: Vec<u32>,
+        vertices: Vec<[u32; 3]>,
+        faces: Vec<[u32; 3]>,
+        digest: String,
+    }
+
+    fn parse_straight(text: &str) -> Vec<StraightCase> {
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("format 1"));
+        assert_eq!(lines.next(), Some("method TryGetPrimProfileRings"));
+        assert_eq!(lines.next(), Some("source Meshmerizer.cs 786-814"));
+        assert_eq!(lines.next(), Some("source_extrude Meshmerizer.cs 821-911"));
+        assert_eq!(lines.next(), Some("source_profile PrimMesher.cs 608"));
+        assert_eq!(lines.next(), Some("source_angles PrimMesher.cs 503"));
+        assert_eq!(lines.next(), Some("source_path PrimMesher.cs 1240"));
+        assert_eq!(lines.next(), Some("source_mesh PrimMesher.cs 1453"));
+        assert_eq!(lines.next(), Some("source_extrude_fn PrimMesher.cs 1703"));
+        assert_eq!(lines.next(), Some("path linear"));
+        assert_eq!(lines.next(), Some("winding v1 v2 v3"));
+        assert_eq!(lines.next(), Some("bottom_cap flip v1 with v3"));
+        let cases_line = lines.next().expect("cases");
+        let count: usize = cases_line
+            .strip_prefix("cases ")
+            .expect("cases")
+            .parse()
+            .expect("case count");
+        assert_eq!(count, 4);
+        let mut cases = Vec::new();
+        for _ in 0..count {
+            let line = lines.next().expect("case");
+            let name = line.strip_prefix("case ").expect("case name");
+            cases.push(read_straight_case(&mut lines, name));
+        }
+        assert_eq!(lines.next(), None);
+        cases
+    }
+
+    fn read_straight_case<'a>(
+        lines: &mut impl Iterator<Item = &'a str>,
+        name: &str,
+    ) -> StraightCase {
+        let profile_begin = keyed_u16(lines.next(), "profile_begin");
+        let profile_end = keyed_u16(lines.next(), "profile_end");
+        let path_begin = keyed_u16(lines.next(), "path_begin");
+        let path_end = keyed_u16(lines.next(), "path_end");
+        let profile_curve = keyed_u16(lines.next(), "profile_curve") as u8;
+        let path_curve = keyed_u16(lines.next(), "path_curve") as u8;
+        let hollow = keyed_u16(lines.next(), "hollow");
+        let size_bits = keyed_hex3(lines.next(), "size");
+        let lod_line = lines.next().expect("lod");
+        let lod: i32 = lod_line
+            .strip_prefix("lod ")
+            .expect("lod")
+            .parse()
+            .expect("lod number");
+        let layer_count = keyed_u32(lines.next(), "layer_count");
+        let layer_vertex_count = keyed_u32(lines.next(), "layer_vertex_count");
+        let has_centre = lines.next() == Some("has_centre true");
+        let outer_vertex_count = keyed_u32(lines.next(), "outer_vertex_count");
+        let hollow_vertex_count = keyed_u32(lines.next(), "hollow_vertex_count");
+        let angles = keyed_hex_list(lines.next(), "angles");
+        let turns = keyed_hex_list(lines.next(), "turns");
+        let twists = keyed_hex_list(lines.next(), "twists");
+        let vertex_count = keyed_u32(lines.next(), "vertex_count") as usize;
+        assert_eq!(lines.next(), Some("vertices"));
+        let mut vertices = Vec::new();
+        for _ in 0..vertex_count {
+            let line = lines.next().expect("vertex");
+            let mut parts = line.split(' ');
+            vertices.push([
+                hex_u32(parts.next().expect("x")),
+                hex_u32(parts.next().expect("y")),
+                hex_u32(parts.next().expect("z")),
+            ]);
+            assert!(parts.next().is_none());
+        }
+        let face_count = keyed_u32(lines.next(), "face_count") as usize;
+        assert_eq!(lines.next(), Some("faces"));
+        let mut faces = Vec::new();
+        for _ in 0..face_count {
+            let line = lines.next().expect("face");
+            let mut parts = line.split(' ');
+            faces.push([
+                parts.next().expect("v1").parse().expect("v1"),
+                parts.next().expect("v2").parse().expect("v2"),
+                parts.next().expect("v3").parse().expect("v3"),
+            ]);
+            assert!(parts.next().is_none());
+        }
+        let digest = keyed_string(lines.next(), "digest");
+        assert_eq!(lines.next(), Some("byte_order little-endian"));
+        StraightCase {
+            name: name.to_owned(),
+            profile_begin,
+            profile_end,
+            path_begin,
+            path_end,
+            profile_curve,
+            path_curve,
+            hollow,
+            size_bits,
+            lod,
+            layer_count,
+            layer_vertex_count,
+            has_centre,
+            outer_vertex_count,
+            hollow_vertex_count,
+            angles,
+            turns,
+            twists,
+            vertices,
+            faces,
+            digest,
+        }
     }
 
     #[test]
