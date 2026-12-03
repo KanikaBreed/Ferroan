@@ -155,7 +155,7 @@ Linden Lab's [SLua engine](https://github.com/secondlife/slua) at `a02d459aa0cb6
 | Tailslide | MIT | [licenses/tailslide-MIT.txt](licenses/tailslide-MIT.txt) |
 | Tailslide notice | upstream notice | [licenses/tailslide-NOTICE.txt](licenses/tailslide-NOTICE.txt) |
 
-The sources fingerprint is SHA-256 over the sorted relative paths and contents of the files that build compiles. `sha2` 0.10.9 (MIT OR Apache-2.0) is the build dependency that computes it. CMake (BSD-3-Clause), the host C++ compiler and curl (MIT) are tools. None of them is AGPL.
+The same shim runs the default script. It calls the library header codec and does not port `BytecodeHeader`. The sources fingerprint is SHA-256 over the sorted relative paths and contents of the files that build compiles. `sha2` 0.10.9 (MIT OR Apache-2.0) is the build dependency that computes it. CMake (BSD-3-Clause), the host C++ compiler and curl (MIT) are tools. None of them is AGPL.
 
 ## Not used as sources
 

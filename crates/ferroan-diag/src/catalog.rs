@@ -184,3 +184,4 @@ pub const SCRIPT_HTTP_FILTER_ENTRIES: &str = "script-http.filter-entries";
 pub const SCRIPT_HTTP_HOST_BYTES: &str = "script-http.host-bytes";
 pub const SCRIPT_CHUNK_BYTES: &str = "script.chunk-bytes";
 pub const SCRIPT_THREAD_MAILBOX: &str = "script.thread-mailbox";
+pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
