@@ -7,7 +7,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (BodyLayer 241-245, create-time inert body 594-640,
-//    ActivatePending 664-668, selection 1856-1894,
+//    ActivatePending 664-668, ApplyStepState 679-720, selection 1856-1894,
 //    HoldStill 1898-1906, ReleaseHold 1949-1962, HoldSelected 1968-1976, IsPhysical 1168-1218,
 //    ApplyCollisionLayer 2257-2267,
 //    CheckPhysicalSize 338-363, Size 1141-1153, Shape 1155-1164,
@@ -47,6 +47,9 @@
 //! activation and does not move a body. A count of N calls the backend N times,
 //! each for one fixed step. Reports past `physics.contacts` are dropped. The
 //! live set stops at `physics.max-bodies`.
+
+mod pose_edit;
+use pose_edit::SupportMove;
 
 /// What the body collides with. `JoltPrim.BodyLayer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +193,12 @@ pub struct PlacedBody {
 /// Pose, wake and raw contact after a step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StepView {
+    /// Native body handle at this observation.
+    pub id: u32,
+    /// Actor target. A moving support reaches this pose on a later step.
+    pub actor_position: [f32; 3],
+    /// Actor target orientation, xyzw.
+    pub actor_rotation: [f32; 4],
     /// World position.
     pub position: [f32; 3],
     /// Linear velocity.
@@ -260,9 +269,12 @@ impl PrimShape {
 
 #[derive(Clone, Copy, Debug)]
 struct Live {
+    support: Option<SupportMove>,
     flags: FlagBody,
     half: [f32; 3],
-    /// xyzw. Identity until a rotation is stored for the size check.
+    /// The prim orientation visible through the actor's getter.
+    actor_rotation: [f32; 4],
+    /// Native body orientation used for motion and size checks.
     rotation: [f32; 4],
     shape: PrimShape,
     cost: ShapeCost,
@@ -321,6 +333,9 @@ const PHYSICAL_DENSITY: f32 = 10.0;
 impl Live {
     fn view(self) -> StepView {
         StepView {
+            id: self.id,
+            actor_position: self.support.map_or(self.position, |s| s.target),
+            actor_rotation: self.actor_rotation,
             position: self.position,
             velocity: self.velocity,
             angular: self.angular,
@@ -376,7 +391,7 @@ pub struct StepOwner {
     pub phantom_contact: bool,
     /// `BasicForcesBehaviour` is InWorldz, so [`StepOwner::set_size`] may hold the body.
     pub inworldz_sizes: bool,
-    pub(crate) two_sided_meshes: bool,
+    pub(crate) jolt: crate::JoltConfig,
     links: Vec<Vec<LinkedPart>>,
 }
 
@@ -404,7 +419,7 @@ impl StepOwner {
             sensor_detection: true,
             phantom_contact: false,
             inworldz_sizes: true,
-            two_sided_meshes: false,
+            jolt: crate::JoltConfig::default(),
             links: Vec::new(),
         }
     }
@@ -455,6 +470,7 @@ impl StepOwner {
             world.watch_contact(id, false);
         }
         let body = Live {
+            support: None,
             flags: placed.flags,
             half: placed.half,
             shape: PrimShape::Box,
@@ -468,6 +484,7 @@ impl StepOwner {
             velocity: [0.0; 3],
             angular: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            actor_rotation: [0.0, 0.0, 0.0, 1.0],
             awake: false,
             pending: created.activation_pending,
             score: 0.0,
@@ -574,10 +591,10 @@ impl StepOwner {
     /// `step_seconds` and the configured collision-step count.
     pub fn simulate(&mut self, steps: i32, step_seconds: f32) {
         self.drain_activation();
-        if steps <= 0 {
-            self.read_poses();
+        if steps <= 0 || !step_seconds.is_finite() || step_seconds <= 0.0 {
             return;
         }
+        self.step_supports(step_seconds * steps as f32);
         let slices = i32::try_from(self.collision_steps).unwrap_or(i32::MAX);
         let mut pairs = std::collections::BTreeSet::new();
         for _ in 0..steps {
@@ -591,7 +608,7 @@ impl StepOwner {
                 self.collect_reports(&reports, &mut pairs);
             }
         }
-        self.read_poses();
+        self.read_poses(true);
         self.apply_pair_scores(&pairs);
     }
 
@@ -601,15 +618,29 @@ impl StepOwner {
         self.bodies.iter().copied().map(Live::view).collect()
     }
 
+    /// Sample the native transforms between steps. The actor targets, velocities and
+    /// awake flags still describe the latest actor update, as in the Pin9 recorder.
+    pub(crate) fn observed_views(&self) -> Vec<StepView> {
+        let mut views = self.views();
+        if let Some(world) = &self.world {
+            for view in &mut views {
+                let pose = world.pose(view.id);
+                view.position = pose.position;
+                view.rotation = pose.rotation;
+            }
+        }
+        views
+    }
+
     /// Drain pending activation and read the pose before a target heartbeat.
     pub fn begin_target_step(&mut self) {
         self.drain_activation();
-        self.read_poses();
+        self.read_poses(false);
     }
 
     /// Read the pose back from the backend.
     pub fn refresh_poses(&mut self) {
-        self.read_poses();
+        self.read_poses(false);
     }
 
     /// One solver slice of `dt` seconds, then the pose.
@@ -617,7 +648,7 @@ impl StepOwner {
         if let Some(world) = self.world.as_mut() {
             let _ = world.step(dt, 1);
         }
-        self.read_poses();
+        self.read_poses(true);
     }
 
     /// The gravity factor stored on this body.
@@ -662,18 +693,19 @@ impl StepOwner {
     /// The id stays. A non-finite component is refused. Pin9's physical toggle
     /// copies this orientation into the replacement (`JoltPrim.cs` 572).
     pub fn set_orientation(&mut self, index: usize, rotation: [f32; 4]) -> bool {
-        if !rotation.iter().all(|component| component.is_finite()) {
+        let Some(unit) = crate::native::unit_body_rotation(rotation) else {
             return false;
-        }
+        };
         let Some(id) = self.bodies.get(index).map(|body| body.id) else {
             return false;
         };
         let wrote = match self.world.as_mut() {
-            Some(world) => world.set_rotation(id, rotation),
+            Some(world) => world.set_rotation(id, unit),
             None => false,
         };
         if wrote && let Some(body) = self.bodies.get_mut(index) {
-            body.rotation = rotation;
+            body.rotation = unit;
+            body.actor_rotation = rotation;
         }
         wrote
     }
@@ -747,6 +779,10 @@ impl StepOwner {
         }
         let mut flags = current.flags;
         flags.physical = physical;
+        self.recreate(index, current, flags)
+    }
+
+    fn recreate(&mut self, index: usize, current: Live, flags: FlagBody) -> bool {
         let created = create_body(flags);
         if let Some(world) = self.world.as_mut() {
             world.remove(current.id);
@@ -766,6 +802,7 @@ impl StepOwner {
         let Some(body) = self.bodies.get_mut(index) else {
             return false;
         };
+        body.support = None;
         body.flags = flags;
         body.created = created;
         body.id = id;
@@ -852,22 +889,6 @@ impl StepOwner {
         body.cost = cost;
         body.mass = mass;
         self.apply_size_hold(index);
-        self.reply_at(index, true).unwrap_or(current)
-    }
-
-    /// Stores the prim orientation used by the size check. Identity is xyzw `0 0 0 1`.
-    pub fn set_rotation(&mut self, index: usize, rotation: [f32; 4]) -> ResizeReply {
-        let Some(current) = self.reply_at(index, false) else {
-            return self.missing_resize();
-        };
-        let Some(rotation) = unit_rotation(rotation) else {
-            return current;
-        };
-        if !self.set_orientation(index, rotation) {
-            return current;
-        }
-        let root = self.link_root_of(index);
-        self.apply_size_hold(root);
         self.reply_at(index, true).unwrap_or(current)
     }
 
@@ -1127,10 +1148,11 @@ impl StepOwner {
         shape: PrimShape,
     ) -> (u32, f32, ShapeCost) {
         if self.world.is_none() {
-            let opened = crate::native::FlagWorld::open(self.max_bodies, self.gravity[2]);
+            let opened =
+                crate::native::FlagWorld::open(self.max_bodies, self.gravity[2], &self.jolt);
             match opened {
                 Ok(mut world) => {
-                    world.two_sided_meshes = self.two_sided_meshes;
+                    world.two_sided_meshes = self.jolt.two_sided_mesh_collision;
                     self.world = Some(world);
                 }
                 Err(_) => return (crate::native::INVALID_BODY, 0.0, ShapeCost::SIMPLE),
@@ -1202,7 +1224,7 @@ impl StepOwner {
         }
     }
 
-    fn read_poses(&mut self) {
+    fn read_poses(&mut self, after_step: bool) {
         let poses: Vec<crate::native::BodyPose> = {
             let Some(world) = self.world.as_ref() else {
                 return;
@@ -1211,6 +1233,16 @@ impl StepOwner {
         };
         for (body, pose) in self.bodies.iter_mut().zip(poses) {
             body.position = pose.position;
+            // Pin9 drains active dynamic bodies and their final sleep update.
+            // A kinematic support keeps the orientation supplied by its actor.
+            // A translation-only step leaves even a non-unit prim rotation intact.
+            if after_step
+                && body.created.motion == BodyMotion::Dynamic
+                && (pose.active || body.awake)
+                && body.rotation != pose.rotation
+            {
+                body.actor_rotation = pose.rotation;
+            }
             body.rotation = pose.rotation;
             // A static body has no motion properties. Pin9 keeps the actor's
             // last drained velocity across that recreate (`JoltPrim.Velocity`
@@ -1311,7 +1343,7 @@ impl StepOwner {
                 });
             }
             self.note_reports(pairs);
-            self.refresh_poses();
+            self.read_poses(true);
         } else {
             for _ in 0..slices {
                 self.integrate_slice(slice);

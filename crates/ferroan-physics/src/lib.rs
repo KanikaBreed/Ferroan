@@ -97,6 +97,8 @@ mod mesh;
 mod native;
 mod physical_limits;
 mod physics_enabled;
+#[cfg(test)]
+mod pose;
 mod prim_rings;
 mod sculpt;
 mod substep;

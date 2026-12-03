@@ -362,7 +362,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q185 | P3.65: Three falling boxes | DONE (this PR) |
 | Q121 | P3.40: Live physical, phantom and volume-detect toggle | DONE (this PR) |
 | Q122 | P3.41: Resize and reshape, uncut | DONE (this PR) |
-| Q123 | P3.42: Set position and rotation of a physical body | READY after Q118 |
+| Q123 | P3.42: Set position and rotation of a physical body | DONE (this PR) |
 | Q124 | P3.43: Grab | READY after Q118 and Q393 |
 | Q125 | P3.44: Angular lock | READY after Q126 |
 | Q126 | P3.45: Impulse and push | READY after Q118 and Q393 |

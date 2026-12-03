@@ -17,3 +17,4 @@ hover-ground
 hover-ground-east
 toggle
 resize
+pose

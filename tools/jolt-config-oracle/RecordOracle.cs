@@ -21,6 +21,8 @@
 // It also writes toggle.txt: a live physical recreate, a phantom pass, and
 // volume detect winning over phantom.
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
+// It also writes pose.txt: one position set and one rotation set that make a
+// static support kinematic, and the step that then moves that body.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -157,6 +159,7 @@ static partial class RecordOracle
         manifest.Append("hover-ground-east").Append('\n');
         manifest.Append("toggle").Append('\n');
         manifest.Append("resize").Append('\n');
+        manifest.Append("pose").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -195,6 +198,9 @@ static partial class RecordOracle
         string resize = ResizeText();
         RejectMachinePaths(resize, reference);
         File.WriteAllText(Path.Combine(directory, "resize.txt"), resize);
+        string pose = PoseText();
+        RejectMachinePaths(pose, reference);
+        File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
     }
 
 
