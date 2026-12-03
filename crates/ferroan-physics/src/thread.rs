@@ -36,7 +36,7 @@ use ferroan_config::Config;
 use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
 
 use crate::jolt_config::{self, JoltLoad};
-use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState};
+use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
 
 /// Waiting requests on the physics thread. Same depth as `region.scene-inbound`.
@@ -247,6 +247,9 @@ struct Share {
 
 struct Engine {
     scene: Option<RegionScene>,
+    /// The loaded `[Jolt] Gravity` and `MaxBodies` the scene is created with.
+    /// `None` when the loaded gravity is not finite; the scene is then refused.
+    scene_settings: Option<SceneSettings>,
     collision_steps: i32,
     accumulator: Option<SubstepAccumulator>,
     total_steps: i64,
@@ -428,7 +431,8 @@ impl Physics {
             .try_post(Job::Scene(Box::new(move |engine| {
                 let result = (|| {
                     if engine.scene.is_none() {
-                        engine.scene = Some(RegionScene::new()?);
+                        let settings = engine.scene_settings.ok_or(NativeError::Bounds)?;
+                        engine.scene = Some(RegionScene::new(settings)?);
                     }
                     work(engine.scene.as_mut().ok_or(NativeError::System)?)
                 })();
@@ -483,6 +487,8 @@ impl Engine {
     fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>) -> Self {
         Self {
             scene: None,
+            scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
+                .ok(),
             collision_steps: crate::native::collision_steps_at(
                 loaded.effective_step_rate,
                 loaded.config.collision_steps,

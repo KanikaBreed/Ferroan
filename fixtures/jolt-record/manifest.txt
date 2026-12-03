@@ -10,3 +10,4 @@ terrain-refusal
 rest
 slope
 body-flags
+scene-settings

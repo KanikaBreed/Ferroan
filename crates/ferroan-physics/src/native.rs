@@ -361,6 +361,50 @@ const MIN_VELOCITY_FOR_RESTITUTION: f32 = 1.0;
 const HEARTBEAT_HZ: f64 = 11.0;
 pub(crate) const REGION_METRES: usize = 256;
 
+/// The region settings the stepped scene is created with.
+///
+/// Pin9 `JoltConfig.ToBackendSettings` (`JoltConfig.cs` 419, 424): gravity is
+/// `[Jolt] Gravity` along Z, and the body table is `[Jolt] MaxBodies`, or the
+/// 256 m area default when that is 0. The backend sets the gravity on the
+/// system and reads the same value in its contact law (`JoltPhysicsBackend.cs`
+/// 1007, 1499).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SceneSettings {
+    pub(crate) gravity_z: f32,
+    /// At least 1: the terrain's slot.
+    pub(crate) max_bodies: u32,
+}
+
+impl SceneSettings {
+    /// The shipped `[Jolt]` defaults for a 256 m region.
+    pub(crate) const SHIPPED: Self = Self {
+        gravity_z: GRAVITY_Z,
+        max_bodies: REGION_MAX_BODIES,
+    };
+
+    /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
+    /// as `ToBackendSettings` reads it.
+    pub(crate) fn new(gravity_z: f32, max_bodies: i32) -> Result<Self, NativeError> {
+        if !gravity_z.is_finite() {
+            return Err(NativeError::Bounds);
+        }
+        let max_bodies = if max_bodies <= 0 {
+            REGION_MAX_BODIES
+        } else {
+            u32::try_from(max_bodies).map_err(|_| NativeError::Bounds)?
+        };
+        Ok(Self {
+            gravity_z,
+            max_bodies,
+        })
+    }
+
+    /// Box slots: the table less the one the terrain holds.
+    fn box_slots(&self) -> u32 {
+        self.max_bodies.saturating_sub(1)
+    }
+}
+
 /// A box kept beside the drop's single body.
 struct HeldBody {
     id: JPH_BodyID,
@@ -616,14 +660,19 @@ pub(crate) struct RegionScene {
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
+    settings: SceneSettings,
     deterministic: bool,
     calls: Vec<String>,
 }
 
 impl RegionScene {
     /// `Initialize` for the shipped drop: layers, broad phase, solver, damping
-    /// inputs, gravity, the scratch allocator and one job pool.
-    pub(crate) fn new() -> Result<Self, NativeError> {
+    /// inputs, gravity, the scratch allocator and one job pool. `settings`
+    /// carries the region's `[Jolt] Gravity` and `MaxBodies`.
+    pub(crate) fn new(settings: SceneSettings) -> Result<Self, NativeError> {
+        if !settings.gravity_z.is_finite() || settings.max_bodies == 0 {
+            return Err(NativeError::Bounds);
+        }
         if !crate::thread::on_physics_thread() {
             return Err(NativeError::OffThread);
         }
@@ -632,7 +681,7 @@ impl RegionScene {
         let threads = job_threads();
         // SAFETY: see `create_region`. The lock is held and Jolt is initialised.
         // The returned pointers are the ones this value owns.
-        let created = unsafe { create_region(threads)? };
+        let created = unsafe { create_region(threads, settings)? };
         let mut scene = Self {
             system: created.system,
             bodies: created.bodies,
@@ -645,18 +694,20 @@ impl RegionScene {
             terrain_body: INVALID_BODY,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
+            settings,
             deterministic: created.deterministic,
             calls: Vec::new(),
         };
         let deterministic = scene.deterministic;
         scene.note(format!(
             "Initialize layers={REGION_LAYERS} broad={REGION_BROAD} \
-             bodies={REGION_MAX_BODIES} pairs={REGION_MAX_BODY_PAIRS} \
+             bodies={} pairs={REGION_MAX_BODY_PAIRS} \
              contacts={REGION_MAX_CONTACT_CONSTRAINTS} gravity={:08X} \
              velocity_steps={VELOCITY_STEPS} position_steps={POSITION_STEPS} \
              speculative={:08X} sleep={:08X} job_threads={threads} \
              deterministic={deterministic}",
-            GRAVITY_Z.to_bits(),
+            settings.max_bodies,
+            settings.gravity_z.to_bits(),
             SPECULATIVE_CONTACT_M.to_bits(),
             SLEEP_VELOCITY.to_bits()
         ));
@@ -769,12 +820,16 @@ impl RegionScene {
         dynamic: bool,
         gravity_factor: f32,
     ) -> Result<usize, NativeError> {
-        if self.more_shapes.len() >= (REGION_MAX_BODIES - 1) as usize {
+        // Pin9 counts terrain as a body and `CreateAndAddBody` refuses past
+        // `MaxBodies` (`JoltPhysicsBackend.cs` 2131-2138). The terrain slot is
+        // held whether or not `SetTerrain` has run yet.
+        let slots = self.settings.box_slots();
+        if self.more_bodies.len() >= slots as usize {
             ferroan_diag::refuse(
                 ferroan_diag::PHYSICS_SCENE_BODIES,
                 ferroan_diag::Kind::Hard,
-                u64::from(REGION_MAX_BODIES - 1),
-                self.more_shapes.len() as u64 + 1,
+                u64::from(slots),
+                self.more_bodies.len() as u64 + 1,
                 "physics.scene",
             );
             return Err(NativeError::Bounds);
@@ -793,9 +848,10 @@ impl RegionScene {
         let convex = convex_radius(half);
         let _guard = system_lock();
         // SAFETY: half extents are the caller's finite box, and the convex
-        // radius is the clamped `CreateBoxShape` value. At most REGION_MAX_BODIES - 1 boxes
-        // are stored. The physics thread holds the lock. `Drop` removes the
-        // body and destroys the shape.
+        // radius is the clamped `CreateBoxShape` value. At most the configured
+        // `MaxBodies` less the terrain slot are stored, the same table size
+        // the system was created with. The physics thread holds the lock.
+        // `Drop` removes the body and destroys the shape.
         let id = unsafe {
             let shape = JPH_BoxShape_Create(&half_v, convex);
             if shape.is_null() {
@@ -959,7 +1015,10 @@ struct CreatedRegion {
 }
 
 /// Builds the region system. The caller holds [`system_lock`] and has initialised Jolt.
-unsafe fn create_region(job_threads: i32) -> Result<CreatedRegion, NativeError> {
+unsafe fn create_region(
+    job_threads: i32,
+    scene: SceneSettings,
+) -> Result<CreatedRegion, NativeError> {
     // SAFETY:
     // Ownership: the job system, three layer tables, physics system, scratch
     // allocator and contact listener are allocated here. On a null return the
@@ -1018,7 +1077,7 @@ unsafe fn create_region(job_threads: i32) -> Result<CreatedRegion, NativeError> 
         return Err(NativeError::Layers);
     }
     let settings = JPH_PhysicsSystemSettings {
-        maxBodies: REGION_MAX_BODIES,
+        maxBodies: scene.max_bodies,
         numBodyMutexes: 0,
         maxBodyPairs: REGION_MAX_BODY_PAIRS,
         maxContactConstraints: REGION_MAX_CONTACT_CONSTRAINTS,
@@ -1044,7 +1103,7 @@ unsafe fn create_region(job_threads: i32) -> Result<CreatedRegion, NativeError> 
     let gravity = JPH_Vec3 {
         x: 0.0,
         y: 0.0,
-        z: GRAVITY_Z,
+        z: scene.gravity_z,
     };
     JPH_PhysicsSystem_SetGravity(system, &gravity);
     let mut physics = zero_physics_settings();
@@ -1075,7 +1134,10 @@ unsafe fn create_region(job_threads: i32) -> Result<CreatedRegion, NativeError> 
         return Err(NativeError::System);
     }
     let sink = Box::new(ContactSink::Law(ContactLaw::new(
-        no_lock, GRAVITY_Z, slop, share,
+        no_lock,
+        scene.gravity_z,
+        slop,
+        share,
     )));
     let listener = new_contact_listener(&sink);
     if listener.is_null() {
@@ -2256,6 +2318,128 @@ mod tests {
         }
     }
 
+    /// `[Jolt] Gravity` and `MaxBodies` reach the worker's scene, as Pin9's
+    /// `ToBackendSettings` gives them to the backend (`scene-settings.txt`).
+    /// Gravity 0 holds the box still. Gravity -3.5 lands it at beat 19 and
+    /// rebounds through the contact law's pull. A two-body table holds the
+    /// terrain and one box and refuses the other two.
+    #[test]
+    fn worker_scene_takes_the_configured_gravity_and_body_table() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-settings.txt");
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let field =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "field_z"), 16).unwrap());
+        let start =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "start_z"), 16).unwrap());
+        for name in ["still", "low"] {
+            let case = recording
+                .split(&format!("case {name}\n"))
+                .nth(1)
+                .unwrap()
+                .split("case ")
+                .next()
+                .unwrap();
+            let gravity =
+                f32::from_bits(u32::from_str_radix(fixture_word(case, "gravity_z"), 16).unwrap());
+            let ini = format!("[Jolt]\nGravity = {gravity}\nPhysicsStepRate = 45\n");
+            let config = ferroan_config::Config::parse(&ini).unwrap();
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            physics.set_scene_terrain(&level_map(field)).unwrap();
+            physics
+                .add_scene_box([0.5; 3], [128.0, 128.0, start], true, 1.0)
+                .unwrap();
+            let mut samples = vec![physics.scene_dynamic_bodies().unwrap()[0]];
+            let beats: usize = fixture_word(case, "beats").parse().unwrap();
+            for _ in 0..beats {
+                physics.heartbeat(f64::from(dt)).unwrap();
+                samples.push(physics.scene_dynamic_bodies().unwrap()[0]);
+            }
+            // The first recorded beat moving up: from there on the contact has run.
+            let landed = case
+                .lines()
+                .filter(|row| row.starts_with("beat "))
+                .find_map(|row| {
+                    let words: Vec<_> = row.split_whitespace().collect();
+                    let vz = f32::from_bits(u32::from_str_radix(words[13], 16).unwrap());
+                    (vz > 0.0).then(|| words[1].parse::<usize>().unwrap())
+                });
+            assert_eq!(landed.is_some(), name == "low");
+            for row in case.lines().filter(|row| row.starts_with("beat ")) {
+                let words: Vec<_> = row.split_whitespace().collect();
+                let beat: usize = words[1].parse().unwrap();
+                let field = |key| {
+                    let i = words.iter().position(|&w| w == key).unwrap();
+                    u32::from_str_radix(words[i + 1], 16).unwrap()
+                };
+                let want = (["px", "py", "pz"].map(field), ["vx", "vy", "vz"].map(field));
+                let state = &samples[beat];
+                // The rebound goes through the contact law's MathF.Log; D150
+                // pins those bits on Linux x64. Free flight is exact everywhere.
+                if landed.is_some_and(|first| beat >= first) {
+                    for axis in 0..3 {
+                        assert!(
+                            (state.position[axis] - f32::from_bits(want.0[axis])).abs() <= 0.001,
+                            "{name} {row}: position {axis} was {}",
+                            state.position[axis]
+                        );
+                        assert!(
+                            (state.velocity[axis] - f32::from_bits(want.1[axis])).abs() <= 0.01,
+                            "{name} {row}: velocity {axis} was {}",
+                            state.velocity[axis]
+                        );
+                    }
+                    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                    continue;
+                }
+                assert_eq!(bits3(state), want, "{name} {row}");
+            }
+        }
+
+        let case = recording.split("case capacity\n").nth(1).unwrap();
+        let max_bodies: i32 = fixture_word(case, "max_bodies").parse().unwrap();
+        let counts = |key: &str| {
+            let words: Vec<&str> = fixture_word(case, key).split_whitespace().collect();
+            (
+                words[1].parse::<usize>().unwrap(),
+                words[3].parse::<u64>().unwrap(),
+            )
+        };
+        let ini = format!("[Jolt]\nMaxBodies = {max_bodies}\nPhysicsStepRate = 45\n");
+        let config = ferroan_config::Config::parse(&ini).unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        let _refusals = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
+        physics.set_scene_terrain(&level_map(field)).unwrap();
+        assert_eq!(counts("terrain"), (1, 0));
+        let stored: Vec<bool> = (0..3)
+            .map(|i| {
+                physics
+                    .add_scene_box([0.5; 3], [64.0 + 32.0 * i as f32, 128.0, start], true, 1.0)
+                    .is_ok()
+            })
+            .collect();
+        let refused = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - before;
+        let accepted = stored.iter().filter(|kept| **kept).count();
+        assert_eq!((1 + accepted, refused), counts("boxes"));
+        physics.heartbeat(f64::from(dt)).unwrap();
+        assert_eq!((1 + accepted, refused), counts("beat1"));
+        let bodies = physics.scene_dynamic_bodies().unwrap();
+        assert_eq!(bodies.len(), accepted);
+        for row in case.lines().filter(|row| row.starts_with("box ")) {
+            let words: Vec<_> = row.split_whitespace().collect();
+            let index: usize = words[1].parse().unwrap();
+            assert_eq!(stored[index], words[3] == "true", "{row}");
+            if stored[index] {
+                assert_eq!(
+                    bodies[index].position[2].to_bits(),
+                    u32::from_str_radix(words[5], 16).unwrap(),
+                    "{row}"
+                );
+            }
+        }
+    }
+
     fn level_map(height: f32) -> Vec<f32> {
         vec![height; 256 * 256]
     }
@@ -2276,7 +2460,7 @@ mod tests {
         let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
         physics
             .on_thread(move || {
-                let mut scene = RegionScene::new()?;
+                let mut scene = RegionScene::new(SceneSettings::SHIPPED)?;
                 work(&mut scene)
             })
             .expect("physics thread")
@@ -2441,7 +2625,7 @@ mod tests {
                 });
                 world.watch_contact(cube, true);
                 world.activate(cube);
-                let mut scene = RegionScene::new()?;
+                let mut scene = RegionScene::new(SceneSettings::SHIPPED)?;
                 add_falling_boxes(&mut scene)?;
                 let mut samples = vec![scene.read_more()?];
                 let mut contacts = Vec::new();
