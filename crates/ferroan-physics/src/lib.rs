@@ -85,6 +85,7 @@ mod body_flags;
 mod character;
 mod collision;
 mod console_cmds;
+mod cook_select;
 mod crossing;
 mod dilation;
 mod falling;
@@ -131,6 +132,10 @@ pub use collision::{
 pub use console_cmds::{
     JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,
     RegionMetric, jolt_console_text, metrics_report,
+};
+pub use cook_select::{
+    CookBackend, CookCall, CookChoice, SMALL_MESH_SIDE, cook_as_hull, same_share_key, select_cook,
+    select_cook_with_backend, use_hull_list,
 };
 pub use crossing::{
     BoundsPrim, CrossingError, EdgePrim, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,

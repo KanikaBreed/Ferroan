@@ -16,6 +16,7 @@
 // stays off for the character compile.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Numerics;
 using OpenSim.Region.PhysicsModules.Jolt.Backend;
 
@@ -42,6 +43,14 @@ sealed class RecordingBackend : IPhysicsBackend
     // Off for the character compile. An analytic case sets this and records the
     // dimensions CookPrimShape passes. A vertex array is still unexpected.
     internal bool RecordAnalytic;
+    // Off unless CookMeshShape is recording the shape it hands the backend.
+    // Analytic, terrain and character captures leave this clear and stay
+    // fail-closed on a vertex array.
+    internal bool RecordCook;
+    internal int RefuseConvex;
+    internal bool RefuseCompound;
+    internal readonly List<string> CookLog = new();
+    uint _nextCook;
     internal int BoxCalls;
     internal int SphereCalls;
     internal int CylinderCalls;
@@ -128,6 +137,8 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public ShapeId CreateBoxShape(Vector3 halfExtents)
     {
+        if (RecordCook)
+            return LogBox(halfExtents);
         if (!RecordAnalytic)
             return Unexpected<ShapeId>();
         BoxCalls++;
@@ -157,11 +168,36 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public ShapeId CreateConvexHullShape(ReadOnlySpan<Vector3> points)
     {
-        return Unexpected<ShapeId>();
+        if (!RecordCook)
+            return Unexpected<ShapeId>();
+        if (RefuseConvex > 0)
+        {
+            RefuseConvex--;
+            CookLog.Add("refuse convex");
+            throw new InvalidOperationException("scripted convex refusal");
+        }
+        uint id = ++_nextCook;
+        var text = new System.Text.StringBuilder();
+        text.Append("call convex ").Append(id.ToString(CultureInfo.InvariantCulture));
+        foreach (Vector3 point in points)
+            AppendPoint(text, point);
+        CookLog.Add(text.ToString());
+        return new ShapeId(id);
     }
     public ShapeId CreateMeshShape(ReadOnlySpan<Vector3> vertices, ReadOnlySpan<int> indices)
     {
-        return Unexpected<ShapeId>();
+        if (!RecordCook)
+            return Unexpected<ShapeId>();
+        uint id = ++_nextCook;
+        var text = new System.Text.StringBuilder();
+        text.Append("call mesh ").Append(id.ToString(CultureInfo.InvariantCulture));
+        foreach (Vector3 point in vertices)
+            AppendPoint(text, point);
+        text.Append(" indices");
+        foreach (int index in indices)
+            text.Append(' ').Append(index.ToString(CultureInfo.InvariantCulture));
+        CookLog.Add(text.ToString());
+        return new ShapeId(id);
     }
     public ShapeId CreateCompoundShape(ReadOnlySpan<CompoundChild> children)
     {
@@ -169,7 +205,21 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public ShapeId CreateHullCompoundShape(ReadOnlySpan<ShapeId> hulls)
     {
-        return Unexpected<ShapeId>();
+        if (!RecordCook)
+            return Unexpected<ShapeId>();
+        if (RefuseCompound)
+        {
+
+            CookLog.Add("refuse compound");
+            throw new InvalidOperationException("scripted compound refusal");
+        }
+        uint id = ++_nextCook;
+        var text = new System.Text.StringBuilder();
+        text.Append("call compound ").Append(id.ToString(CultureInfo.InvariantCulture));
+        foreach (ShapeId hull in hulls)
+            text.Append(' ').Append(hull.Value.ToString(CultureInfo.InvariantCulture));
+        CookLog.Add(text.ToString());
+        return new ShapeId(id);
     }
     public ShapeId CreateHeightFieldShape(ReadOnlySpan<float> heights, int sampleCountX, int sampleCountY, Vector3 scale)
     {
@@ -197,8 +247,28 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void ReleaseShape(ShapeId shape)
     {
-        Unexpected();
+        if (!RecordCook)
+            Unexpected();
+        CookLog.Add("call release " + shape.Value.ToString(CultureInfo.InvariantCulture));
     }
+
+    ShapeId LogBox(Vector3 halfExtents)
+    {
+        uint id = ++_nextCook;
+        CookLog.Add("call box " + id.ToString(CultureInfo.InvariantCulture) + " "
+            + Bits(halfExtents.X) + " " + Bits(halfExtents.Y) + " " + Bits(halfExtents.Z));
+        return new ShapeId(id);
+    }
+
+    static void AppendPoint(System.Text.StringBuilder text, Vector3 point)
+    {
+        text.Append(' ').Append(Bits(point.X));
+        text.Append(' ').Append(Bits(point.Y));
+        text.Append(' ').Append(Bits(point.Z));
+    }
+
+    static string Bits(float value)
+        => BitConverter.SingleToInt32Bits(value).ToString("X8", CultureInfo.InvariantCulture);
     public BodyId CreateBody(in BodyDesc desc)
     {
         if (RecordCrossing)
