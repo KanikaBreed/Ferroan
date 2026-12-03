@@ -1036,6 +1036,9 @@ impl RegionScene {
                         LAYER_STATIC
                     },
                     user_data: u64::from(prim.local),
+                    // `desc.IsSensor = _isVolumeDetect` (`JoltPrim.cs` 577–578):
+                    // rays still see a detector, bodies pass through it.
+                    sensor: prim.sensor,
                 },
             );
             match added {
@@ -1511,6 +1514,7 @@ impl RegionScene {
                     restitution: BOX_RESTITUTION,
                     layer: LAYER_STATIC,
                     user_data,
+                    sensor: false,
                 },
             )?
         };
@@ -1822,6 +1826,9 @@ struct PosedStatic {
     restitution: f32,
     layer: JPH_ObjectLayer,
     user_data: u64,
+    /// `BodyDesc.IsSensor`: the body reports contacts but stops nothing
+    /// (`JoltPhysicsBackend.cs` 2085).
+    sensor: bool,
 }
 
 unsafe fn add_static_body(
@@ -1842,6 +1849,7 @@ unsafe fn add_static_body(
             restitution,
             layer,
             user_data: 0,
+            sensor: false,
         },
     )
 }
@@ -1864,6 +1872,7 @@ unsafe fn add_posed_static(
     JPH_BodyCreationSettings_SetFriction(settings, pose.friction);
     JPH_BodyCreationSettings_SetRestitution(settings, pose.restitution);
     JPH_BodyCreationSettings_SetUserData(settings, pose.user_data);
+    JPH_BodyCreationSettings_SetIsSensor(settings, pose.sensor);
     let id = JPH_BodyInterface_CreateAndAddBody(bodies, settings, JPH_Activation_DontActivate);
     JPH_BodyCreationSettings_Destroy(settings);
     if id == INVALID_BODY {
@@ -5230,5 +5239,36 @@ mod tests {
         });
         assert!(!cut_short, "the wait for the lock was charged to the cast");
         assert_eq!(local, Some(7201));
+    }
+
+    /// A restored one-metre box at Z = 40 under a dynamic half-metre box
+    /// dropped from Z = 42. Pin9 creates a volume detector with
+    /// `IsSensor` (`JoltPrim.cs` 577–578, `JoltPhysicsBackend.cs` 2085), so
+    /// the box falls through it. A solid box stops it at Z = 41.
+    #[test]
+    fn a_restored_volume_detector_lets_a_falling_box_through() {
+        let _hold = hold_jolt();
+        let settle = |sensor: bool| {
+            run_scene(move |scene| {
+                let placed = scene.sync_prims(
+                    &[],
+                    &[ScenePrim {
+                        local: 9001,
+                        shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+                        position: [128.0, 128.0, 40.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor,
+                    }],
+                );
+                assert_eq!(placed, 1);
+                scene.add_wood_box([0.5; 3], [128.0, 128.0, 42.0], true, 1.0)?;
+                let samples = step_more(scene, 40);
+                Ok(samples.last().expect("samples")[0].0.position[2])
+            })
+        };
+        let solid = settle(false);
+        assert!((solid - 41.0).abs() < 0.05, "solid box rests at {solid}");
+        let through = settle(true);
+        assert!(through < 39.0, "the detector stopped the box at {through}");
     }
 }
