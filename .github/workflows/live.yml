@@ -93,6 +93,7 @@ jobs:
           cargo xtask oar-owners verify
           cargo xtask creator-name verify
           cargo xtask oar-parcels verify
+          cargo xtask oar-assets verify
           cargo xtask raw32 verify
           cargo xtask load-oar-options verify
           cargo xtask terrain-member verify
