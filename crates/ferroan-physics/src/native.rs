@@ -4881,6 +4881,106 @@ mod tests {
         }
     }
 
+    /// The hilltest rays (`JoltTestCommands.cs` 161-220) on the region scene.
+    /// Each cooked `RayCast` with `QueryFilter.Terrain` hits at the recorded
+    /// Z, including the cells where the closed form and the hit differ, and
+    /// the hill's off-grid point. The slope and the hill are each installed
+    /// on their own scene, since a scene holds one terrain. Under the settled
+    /// slope box the ray is the recorded height, and the box bottom is the
+    /// recorded gap above it.
+    #[test]
+    fn slope_and_hill_rays_match_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/slope.txt");
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex");
+        let rays: Vec<(String, [u32; 4])> = recording
+            .lines()
+            .filter_map(|row| row.strip_prefix("ray "))
+            .filter_map(|row| {
+                let words: Vec<&str> = row.split_whitespace().collect();
+                (words.len() == 5).then(|| {
+                    (
+                        words[0].to_owned(),
+                        [hex(words[1]), hex(words[2]), hex(words[3]), hex(words[4])],
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(rays.len(), 9);
+        let offgrid: Vec<u32> = fixture_word(recording, "offgrid")
+            .split_whitespace()
+            .take(4)
+            .map(hex)
+            .collect();
+        let cast = |map: Vec<f32>, points: Vec<[f32; 2]>| {
+            run_scene(move |scene| {
+                scene.set_height_map(&map)?;
+                let mut hits = Vec::with_capacity(points.len());
+                for [x, y] in points {
+                    let hit =
+                        scene.ray_cast([x, y, 5000.0], [0.0, 0.0, -1.0], 10000.0, QUERY_TERRAIN)?;
+                    hits.push(hit.map(|hit| hit.point[2].to_bits()));
+                }
+                Ok(hits)
+            })
+        };
+        for (prefix, map) in [
+            ("slope-", crate::terrain::tests_maps::slope()),
+            ("hill-", crate::terrain::tests_maps::hill()),
+        ] {
+            let chosen: Vec<&(String, [u32; 4])> = rays
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .collect();
+            let mut points: Vec<[f32; 2]> = chosen
+                .iter()
+                .map(|(_, bits)| [f32::from_bits(bits[0]), f32::from_bits(bits[1])])
+                .collect();
+            if prefix == "hill-" {
+                points.push([f32::from_bits(offgrid[0]), f32::from_bits(offgrid[1])]);
+            }
+            let hits = cast(map, points.clone());
+            for ((name, bits), hit) in chosen.iter().zip(&hits) {
+                let [x, y] = [f32::from_bits(bits[0]), f32::from_bits(bits[1])];
+                let formula = if prefix == "slope-" {
+                    10.0 + x * 0.1
+                } else {
+                    crate::terrain::tests_maps::hill_at(x, y)
+                };
+                assert_eq!(formula.to_bits(), bits[2], "{name} formula");
+                assert_eq!(*hit, Some(bits[3]), "{name} cooked ray");
+            }
+            if prefix == "hill-" {
+                assert_eq!(
+                    hits.last().copied().flatten(),
+                    Some(offgrid[3]),
+                    "off-grid ray"
+                );
+                assert_ne!(offgrid[2], offgrid[3], "the bilinear value is not the ray");
+            }
+        }
+        let box_block = recording.split("\nbox\n").nth(1).expect("box block");
+        let end = fixture_bits(box_block, "end_pos");
+        let [x, y, z] = end.map(f32::from_bits);
+        let hit = cast(crate::terrain::tests_maps::slope(), vec![[x, y]])[0];
+        assert_eq!(
+            hit,
+            Some(hex(fixture_word(box_block, "ray"))),
+            "ray under the box"
+        );
+        let cooked = f32::from_bits(hit.unwrap_or_default());
+        assert_eq!(
+            (z - 0.25 - cooked).to_bits(),
+            hex(fixture_word(box_block, "bottom_gap")),
+            "box bottom above the ray"
+        );
+        assert_eq!(
+            (10.0 + x * 0.1_f32).to_bits(),
+            hex(fixture_word(box_block, "formula")),
+            "slope formula under the box"
+        );
+    }
+
     /// Compares the three-box drop against `falling.txt`, the Pin9 record.
     fn check_falling(falling: &[Vec<(SceneBodyState, bool)>]) {
         let recording = include_str!("../../../fixtures/jolt-record/falling.txt");
