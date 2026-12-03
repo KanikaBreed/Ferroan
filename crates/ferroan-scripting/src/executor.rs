@@ -31,6 +31,23 @@ use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, refuse};
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
 
+/// Refuse a source longer than [`CHUNK_BYTES`] and report it on
+/// `script.chunk-bytes`. A caller checks this before it copies the source.
+pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
+    let len = u64::try_from(len).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    Ok(())
+}
+
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;

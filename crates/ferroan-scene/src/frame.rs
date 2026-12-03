@@ -62,7 +62,7 @@
 //! HTTP stays off this thread.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -71,7 +71,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, hit, refuse,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StatsInputs,
@@ -79,7 +79,7 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::{
-    HostSay, REGION_OBJECT_CAPACITY, RegionClock, RegionReport, RezError, ScriptThread,
+    ExecError, HostSay, REGION_OBJECT_CAPACITY, RegionClock, RegionReport, RezError, ScriptThread,
     VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SIM_FPS,
     VIEWER_SLOT_TIME_DILATION, VIEWER_STAT_IDS, sim_stats_message,
 };
@@ -843,11 +843,14 @@ enum Request {
         reply: oneshot::Sender<RegionClock>,
     },
     /// Rez a default script on the script thread. The reply is its say.
+    /// The ticket holds one `script.rez-requests` slot until the frame
+    /// hands the rez on.
     RezScript {
         id: u64,
         source: Vec<u8>,
         lsl: bool,
         reply: oneshot::Sender<Result<HostSay, RezError>>,
+        _ticket: RezTicket,
     },
     /// Stop counting a rezzed script. The reply is whether it was counted.
     DerezScript {
@@ -1068,6 +1071,40 @@ struct Scene {
     script_clock: FrameScriptClock,
 }
 
+/// Default-script rezzes the frame has accepted and not yet handed to the
+/// script thread (`script.rez-requests`). The request channel itself has no
+/// cap, so this bounds the sources it holds.
+pub const REZ_REQUESTS: usize = 64;
+
+/// One `script.rez-requests` slot. Dropping it, when the frame has handled
+/// the request or the channel is gone, frees the slot.
+struct RezTicket(Arc<AtomicUsize>);
+
+impl RezTicket {
+    /// Take a slot, or refuse and report when [`REZ_REQUESTS`] are waiting.
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < REZ_REQUESTS {
+            return Some(Self(Arc::clone(waiting)));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            SCRIPT_REZ_REQUESTS,
+            Kind::Hard,
+            REZ_REQUESTS as u64,
+            held as u64 + 1,
+            "script rez",
+        );
+        None
+    }
+}
+
+impl Drop for RezTicket {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// `SimStatsReporter`'s default `m_statsUpdatesEveryMS`. Pin9 has no caller
 /// of `SetUpdateMS`, so the interval stays three seconds.
 const STATS_INTERVAL: Duration = Duration::from_secs(3);
@@ -1192,6 +1229,8 @@ pub struct TerrainFrame {
     time_dilation: Arc<AtomicU32>,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
+    /// Rez requests sent and not yet handed to the script thread.
+    rez_waiting: Arc<AtomicUsize>,
 }
 
 impl TerrainFrame {
@@ -1403,6 +1442,7 @@ impl TerrainFrame {
             time_dilation,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
+            rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -1917,6 +1957,12 @@ impl TerrainFrame {
     /// `state_entry` runs there, and `ActiveScripts` counts `id` until
     /// [`Self::derez_script`]. The frame does not wait for the script. The
     /// answer is the say the script made, or why it was not kept.
+    ///
+    /// A source over `script.chunk-bytes`, or a rez while
+    /// [`REZ_REQUESTS`] are already waiting for the frame, is answered at
+    /// once with [`ExecError::Chunk`] or [`ExecError::Backlog`]. Neither
+    /// copies the source. A refusal from the script thread's own queue
+    /// reaches the answer too.
     pub fn rez_script(
         &self,
         id: u64,
@@ -1924,11 +1970,20 @@ impl TerrainFrame {
         lsl: bool,
     ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
         let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(Err(RezError::Exec(error)));
+            return Ok(answer);
+        }
+        let Some(ticket) = RezTicket::take(&self.rez_waiting) else {
+            let _ = reply.send(Err(RezError::Exec(ExecError::Backlog)));
+            return Ok(answer);
+        };
         self.request(Request::RezScript {
             id,
             source: source.to_vec(),
             lsl,
             reply,
+            _ticket: ticket,
         })?;
         Ok(answer)
     }
@@ -2749,26 +2804,35 @@ fn answer(
             source,
             lsl,
             reply,
+            _ticket,
         } => match scene.script_clock.thread.as_ref() {
             Some(thread) => {
-                // The reply is a oneshot, so it moves into the script
-                // thread's completion. A refused admission drops it, and the
-                // caller sees the frame stop answering this one request.
+                // The script thread's completion answers a rez it admitted.
+                // A refused admission drops that completion, so the frame
+                // keeps a second hold on the reply and answers with the
+                // refusal itself.
+                let held = Arc::new(Mutex::new(Some(reply)));
+                let done = Arc::clone(&held);
                 let sent = thread.rez_script(
                     id,
                     &source,
                     lsl,
                     |_say| {},
                     move |result| {
-                        let _ = reply.send(result);
+                        if let Some(reply) = take_reply(&done) {
+                            let _ = reply.send(result);
+                        }
                     },
                 );
                 if let Err(error) = sent {
-                    log::error!("ferroan-scene: rez script {id}: {error}");
+                    log::warn!("ferroan-scene: rez script {id}: {error}");
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(Err(RezError::Exec(error)));
+                    }
                 }
             }
             None => {
-                let _ = reply.send(Err(RezError::Exec(ferroan_scripting::ExecError::Open)));
+                let _ = reply.send(Err(RezError::Exec(ExecError::Open)));
             }
         },
         Request::DerezScript { id, reply } => {
@@ -3589,6 +3653,13 @@ fn run(
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
     }
+}
+
+/// The one rez answer, whichever of the frame or the script thread sends it.
+fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Sender<T>> {
+    slot.lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take()
 }
 
 /// End one script frame. The stored physics dilation (`Scene.TimeDilation`)
@@ -6245,6 +6316,41 @@ mod tests {
         assert_eq!(pose.last_count, i32::try_from(count).unwrap());
         assert!(count == 4 || count == 5, "{count}");
         assert!(index + 1 >= ticks, "saw only {} ticks", index + 1);
+    }
+
+    /// A source past `script.chunk-bytes` and a rez past
+    /// `script.rez-requests` are answered at once with the refusal, and
+    /// neither reaches the frame. A rez the frame took frees its slot.
+    #[test]
+    fn a_long_or_backlogged_rez_is_refused_before_the_frame() {
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
+        let refused = frame.rez_script(1, &long, true).unwrap().blocking_wait();
+        assert!(matches!(
+            refused.unwrap(),
+            Err(RezError::Exec(ExecError::Chunk))
+        ));
+        assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 0);
+
+        // Hold the frame so accepted rezzes wait in its request channel.
+        let stalled = frame.stall(Duration::from_millis(400)).unwrap();
+        let waiting: Vec<_> = (1..=3)
+            .map(|id| frame.rez_script(id, lsl, true).unwrap())
+            .collect();
+        assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 3);
+        frame.rez_waiting.fetch_add(REZ_REQUESTS - 3, Ordering::AcqRel);
+        let full = frame.rez_script(99, lsl, true).unwrap().blocking_wait();
+        assert!(matches!(
+            full.unwrap(),
+            Err(RezError::Exec(ExecError::Backlog))
+        ));
+        frame.rez_waiting.fetch_sub(REZ_REQUESTS - 3, Ordering::AcqRel);
+        stalled.blocking_wait().unwrap();
+        for answer in waiting {
+            assert_eq!(answer.blocking_wait().unwrap().unwrap().message, b"Script running");
+        }
+        assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 0);
     }
 
     /// The FPS kept between reports is the last interval's unrounded value.

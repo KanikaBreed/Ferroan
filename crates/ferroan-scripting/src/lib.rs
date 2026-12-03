@@ -84,7 +84,7 @@ mod tokenize;
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
-    QUANTA_RESUMES, QuantaRun,
+    QUANTA_RESUMES, QuantaRun, admit_source_len,
 };
 
 pub use error::Failure;

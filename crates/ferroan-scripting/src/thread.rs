@@ -82,6 +82,7 @@ use ferroan_diag::{
 };
 
 use crate::executor::{
+    admit_source_len,
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, QuantaRun, QuantaSlice, memory_fault, memory_grow, memory_host, memory_pair,
     run_script,
@@ -978,17 +979,7 @@ impl ScriptThread {
         D: FnOnce(&HostSay) + Send + 'static,
         F: FnOnce(Result<HostSay, RezError>) + Send + 'static,
     {
-        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
-        if len > CHUNK_BYTES {
-            refuse(
-                SCRIPT_CHUNK_BYTES,
-                Kind::Hard,
-                CHUNK_BYTES,
-                len,
-                "script.chunk",
-            );
-            return Err(ExecError::Chunk);
-        }
+        admit_source_len(source.len())?;
         let (body_tx, body_rx) = mpsc::channel();
         self.admit_exec(Command::Rez {
             id,
