@@ -136,7 +136,18 @@ Q175's `crates/ferroan-physics/src/console_cmds.rs` ports the `jolt` console nam
 
 The published `oxijolt-sys` 1.6.0 crate ships Jolt's `vendor/JoltPhysics/LICENSE` and joltc's `vendor/joltc/LICENSE`. It has no `LICENSE-MIT` or `LICENSE-APACHE`. Those `oxijolt-sys` licence texts are at the repository root of tag `v1.6.0` and at the root of each release archive. Checked against that tag and the crate's vendored Jolt licence. joltc is MIT, copyright Amer Koleci and Contributors. The crate's `vendor/joltc/LICENSE` is identical to joltc commit `886e088675bae3a086f8318c7803f8ee962c2f2c`. `native/joltc_ext` revision 30 is compiled into the same archive. Each file there is MIT, like joltc, and is an `oxijolt-sys` source (copyright Artem Balashow). The extension has no separate licence file.
 
-Linden Lab's [SLua engine](https://github.com/secondlife/slua), MIT (copyright Linden Lab), a fork of Luau (MIT, copyright Roblox), is still planned. Its licence text will be added when that dependency lands.
+`crates/ferroan-scripting/src/executor.cpp` and `ferroan_executor.h` are the C interface over Linden's `Executor` ([D123](docs/DECISIONS.md)). Both files are GPL-3.0-or-later, copyright Ferroan contributors. They link the MIT engine and do not go back into that tree. The build obtains the pinned revision and compiles it under Cargo's `OUT_DIR` ([D151](docs/DECISIONS.md)). Nothing from the engine is committed.
+
+Linden Lab's [SLua engine](https://github.com/secondlife/slua) at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1` is MIT. `LICENSE.txt` names Linden Lab, Roblox (Luau) and Lua.org, PUC-Rio. The Lua.org grant is also in `lua_LICENSE.txt`. Tailslide, which the LSL compiler links, is MIT (`Tailslide/LICENSE`). `Tailslide/NOTICE.txt` is the upstream notice that some of that tree was public domain unless noted. The build does not relicense it.
+
+| Name | Licence | Text |
+| --- | --- | --- |
+| SLua `a02d459a` | MIT | [licenses/slua-MIT.txt](licenses/slua-MIT.txt) |
+| Lua.org, PUC-Rio | MIT | [licenses/slua-Lua.org.txt](licenses/slua-Lua.org.txt) |
+| Tailslide | MIT | [licenses/tailslide-MIT.txt](licenses/tailslide-MIT.txt) |
+| Tailslide notice | upstream notice | [licenses/tailslide-NOTICE.txt](licenses/tailslide-NOTICE.txt) |
+
+The sources fingerprint is SHA-256 over the sorted relative paths and contents of the files that build compiles. `sha2` 0.10.9 (MIT OR Apache-2.0) is the build dependency that computes it. CMake (BSD-3-Clause), the host C++ compiler and curl (MIT) are tools. None of them is AGPL.
 
 ## Not used as sources
 
