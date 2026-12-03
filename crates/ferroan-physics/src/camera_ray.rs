@@ -541,6 +541,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            dynamics: None,
         };
         // Four metres tall before its rotation, lying along Y after it.
         let Some(log) = crate::analytic_shape(0, 16, no_cuts(), [1.0, 1.0, 4.0]) else {
@@ -555,6 +556,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            dynamics: None,
         };
         let detector = crate::ScenePrim {
             local: 44,
@@ -565,6 +567,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            dynamics: None,
         };
         let placed = physics
             .sync_scene_prims(Vec::new(), vec![wall, log, detector])
@@ -646,6 +649,7 @@ mod tests {
             phantom: false,
             physical: false,
             convex: false,
+            dynamics: None,
         };
         let at = |local: u32, x: f32| crate::ScenePrim {
             local,
@@ -819,9 +823,11 @@ mod tests {
     /// Pin9 `RaycastWorld` on the record harness with the region's mesher:
     /// hollow boxes cooked as a static mesh, physical cells and one CONVEX
     /// hull, a sculpt and a small hollow box as boxes, and a hollow cylinder,
-    /// each cast from the side, down its middle and down its wall. The
-    /// physical box has buoyancy 1 in Pin9 and holds its place, as the
-    /// worker's kinematic body does.
+    /// each cast from the side, down its middle and down its wall, and a
+    /// straight half-circle, which is a half cylinder: a ray over its cut
+    /// half misses and one over its solid half hits. The physical box is a
+    /// lone part, so it is a dynamic body; its buoyancy is 1 in Pin9 and
+    /// here, so it holds its place.
     #[test]
     fn camera_rays_cast_mesher_and_physical_prims_as_recorded() {
         let text = include_str!("../../../fixtures/jolt-record/camera-shapes.txt");
@@ -890,9 +896,16 @@ mod tests {
                 phantom: false,
                 physical: field("physical") == "1",
                 convex: field("convex") == "1",
+                // The harness's `AddPart` sets density 1000.
+                dynamics: (field("physical") == "1").then(|| crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: field("buoyancy").parse().expect("buoyancy"),
+                }),
             });
         }
-        assert_eq!(prims.len(), 6);
+        assert_eq!(prims.len(), 7);
+        assert!(prims.iter().any(|prim| prim.dynamics.is_some()));
         assert!(
             prims
                 .iter()
@@ -900,7 +913,7 @@ mod tests {
         );
         assert_eq!(
             physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
-            6
+            7
         );
         physics.heartbeat(1.0 / 11.0).expect("first heartbeat");
         let mut waiting = Vec::new();
@@ -913,7 +926,7 @@ mod tests {
             };
             waiting.push((t[1].to_owned(), physics.camera_ray(ray)));
         }
-        assert_eq!(waiting.len(), 18);
+        assert_eq!(waiting.len(), 23);
         // The drain stops once the heartbeat's camera budget is spent, which
         // a loaded test machine can reach before the 18th ray; the rest are
         // answered on the next heartbeats. The bodies do not move, so the
@@ -952,6 +965,96 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Pin9 `RaycastWorld` after a lone physical box has fallen for twelve
+    /// heartbeats: the ray at its restore height misses and the ray at its
+    /// current height hits it. The region scene steps the same dynamic body,
+    /// so the replies match bit for bit, and so does the height.
+    #[test]
+    fn a_camera_ray_meets_a_falling_physical_prim_where_it_is() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let value = |key: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .expect(key)
+        };
+        assert_eq!(value("scenario "), "camera-fall");
+        let hex = |t: &str| u32::from_str_radix(t, 16).expect("bits");
+        let bits = |t: &str| f32::from_bits(hex(t));
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![bits(value("terrain ")); cells])
+            .expect("terrain");
+        let shape: Vec<&str> = value("shape ").split(' ').collect();
+        let at = |name: &str| shape.iter().position(|w| *w == name).expect(name) + 1;
+        let triple =
+            |name: &str| -> [f32; 3] { std::array::from_fn(|i| bits(shape[at(name) + i])) };
+        let size = triple("size");
+        let start = triple("pos");
+        let local: u32 = shape[0].parse().expect("local");
+        let placed = physics
+            .sync_scene_prims(
+                Vec::new(),
+                vec![crate::ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: size.map(|side| side * 0.5),
+                    }),
+                    position: start,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    dynamics: Some(crate::PrimDynamics {
+                        density: bits(shape[at("density")]),
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                }],
+            )
+            .expect("sync");
+        assert_eq!(placed, 1);
+        let heartbeats: usize = value("heartbeats ").parse().expect("heartbeats");
+        for _ in 0..heartbeats {
+            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        }
+        let queued: Vec<u32> = value("queued pos ").split(' ').map(hex).collect();
+        assert!(f32::from_bits(queued[2]) < start[2] - 5.0, "the box fell");
+        let mut waiting = Vec::new();
+        for line in text.lines().filter(|line| line.starts_with("ray ")) {
+            let t: Vec<&str> = line.split(' ').collect();
+            let ray = CameraRay {
+                origin: [bits(t[3]), bits(t[4]), bits(t[5])],
+                direction: [bits(t[7]), bits(t[8]), bits(t[9])],
+                length: bits(t[11]),
+            };
+            waiting.push((t[1].to_owned(), physics.camera_ray(ray)));
+        }
+        assert_eq!(waiting.len(), 2);
+        // Both rays are answered at the top of the next heartbeat, before it
+        // steps the box again.
+        physics.heartbeat(1.0 / 11.0).expect("answering heartbeat");
+        let replies: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("reply "))
+            .collect();
+        assert_eq!(replies.len(), 2);
+        for ((name, rx), line) in waiting.iter().zip(replies) {
+            let t: Vec<&str> = line.split(' ').collect();
+            assert_eq!(t[1], name, "callback order");
+            let want = CameraReply {
+                hit: t[3] == "1",
+                position_bits: [hex(t[5]), hex(t[6]), hex(t[7])],
+                id: t[9].parse().expect("id"),
+                depth_bits: hex(t[11]),
+                normal_bits: [hex(t[13]), hex(t[14]), hex(t[15])],
+            };
+            let got = rx.try_recv().expect("answered on the next heartbeat");
+            assert_eq!(got, want, "{name}");
+        }
     }
 
     /// One scripted backend hit. Distances are the backend's, before `from` is added.

@@ -229,6 +229,7 @@ fn scene_prim(
     part: &ObjectPart,
     root: &ObjectPart,
     collidable: bool,
+    lone: bool,
 ) -> Option<ferroan_physics::ScenePrim> {
     let is_root = part.local_id == root.local_id;
     // `IsAttachmentCheckFull`, as admission reads it.
@@ -291,6 +292,7 @@ fn scene_prim(
         })
     };
     let pose = pose_of(part, root);
+    let physical = root.flags & PHYSICS != 0;
     Some(ferroan_physics::ScenePrim {
         local: part.local_id,
         shape: cooked,
@@ -301,8 +303,17 @@ fn scene_prim(
         sensor: part.volume_detect || part.flags & VOLUME_DETECT != 0,
         // The group's flags are the root's.
         phantom: root.flags & PHANTOM != 0,
-        physical: root.flags & PHYSICS != 0,
+        physical,
         convex: part.physics_shape_type == PHYS_SHAPE_CONVEX,
+        // A lone physical part is a dynamic body the region scene steps, so
+        // a camera ray meets it where it has fallen. `Buoyancy` is not a
+        // region store column in Pin9, so a restored part's actor starts at
+        // 0; the OAR reader skips the element.
+        dynamics: (physical && lone).then_some(ferroan_physics::PrimDynamics {
+            density: part.density,
+            gravity_modifier: part.gravity_modifier,
+            buoyancy: 0.0,
+        }),
     })
 }
 
@@ -1764,14 +1775,14 @@ impl StoredScene {
             };
             return live
                 .iter()
-                .filter_map(|part| scene_prim(part, root_part, collidable))
+                .filter_map(|part| scene_prim(part, root_part, collidable, live.len() == 1))
                 .collect();
         }
         let runtime = self.runtime();
         runtime
             .parts
             .get(&root)
-            .and_then(|prim| scene_prim(&prim.part, &prim.part, collidable))
+            .and_then(|prim| scene_prim(&prim.part, &prim.part, collidable, true))
             .into_iter()
             .collect()
     }
@@ -2776,6 +2787,7 @@ mod backup_tests {
         root.rotation = quarter_z;
         let mut child = box_part(2, [1.0, 1.0, 1.0]);
         child.offset = [2.0, 0.0, 0.0];
+        let linked_child = child.clone();
         let mut detector = box_part(3, [1.0, 1.0, 1.0]);
         detector.volume_detect = true;
         let mut hollow = box_part(4, [1.0, 1.0, 1.0]);
@@ -2820,6 +2832,7 @@ mod backup_tests {
             }
         );
         assert!(prims.iter().all(|prim| !prim.physical && !prim.phantom));
+        assert!(prims.iter().all(|prim| prim.dynamics.is_none()));
         assert_eq!(scene.physics_roots(), vec![root_id]);
 
         let mut phantom = root.clone();
@@ -2836,6 +2849,28 @@ mod backup_tests {
         let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
         assert_eq!(prims.len(), 1);
         assert!(prims[0].physical && !prims[0].phantom);
+        // A lone physical part is a dynamic body with its part's density
+        // and gravity modifier; its buoyancy starts at 0.
+        assert_eq!(
+            prims[0].dynamics,
+            Some(ferroan_physics::PrimDynamics {
+                density: root.density,
+                gravity_modifier: root.gravity_modifier,
+                buoyancy: 0.0,
+            })
+        );
+        // A physical linkset is one welded body in Pin9; its parts stay
+        // kinematic here.
+        let mut linked = root.clone();
+        linked.flags = super::PHYSICS;
+        let scene = admit(vec![linked, linked_child]);
+        let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
+        assert_eq!(prims.len(), 2);
+        assert!(
+            prims
+                .iter()
+                .all(|prim| prim.physical && prim.dynamics.is_none())
+        );
         let mut floating = root;
         floating.flags = super::PHYSICS | super::PHANTOM;
         let scene = admit(vec![floating]);

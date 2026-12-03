@@ -162,6 +162,7 @@ static partial class RecordOracle
         manifest.Append("pose").Append('\n');
         manifest.Append("camera-cast").Append('\n');
         manifest.Append("camera-shapes").Append('\n');
+        manifest.Append("camera-fall").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -209,6 +210,9 @@ static partial class RecordOracle
         string cameraShapes = CameraShapesText();
         RejectMachinePaths(cameraShapes, reference);
         File.WriteAllText(Path.Combine(directory, "camera-shapes.txt"), cameraShapes);
+        string cameraFall = CameraFallText();
+        RejectMachinePaths(cameraFall, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-fall.txt"), cameraFall);
     }
 
 

@@ -20,3 +20,4 @@ resize
 pose
 camera-cast
 camera-shapes
+camera-fall

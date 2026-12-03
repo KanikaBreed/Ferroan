@@ -16,10 +16,11 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.RayCasts.cs
 //   (ClosestHits 59-153, RayCastLimited and RayCastBounded 222-341)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
-//   (non-push AddForce 2185-2192)
+//   (non-push AddForce 2185-2192, CreateBodyInternal 569-640,
+//    PhysicalDensity and LoneMass 1291-1322, ScriptGravityFactor 1813-1820)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
-//    distinct pairs 3295-3309)
+//    distinct pairs 3295-3309, DrainPendingActivation 2752-2760)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -387,6 +388,16 @@ const MAX_LINEAR_SPEED: f32 = 500.0;
 const DENSITY_SCALE: f32 = 0.01;
 const SIM_DENSITY: f32 = 1000.0;
 const MIN_DYNAMIC_MASS: f32 = 1.0e-3;
+/// `JoltPrim.MinDensity` and `MaxDensity` (`JoltPrim.cs` 78–79).
+const PRIM_MIN_DENSITY: f32 = 1.0;
+const PRIM_MAX_DENSITY: f32 = 22587.0;
+/// `JoltPrim.MinGravityModifier` and `MaxGravityModifier` (`JoltPrim.cs` 76–77).
+const PRIM_MIN_GRAVITY_MODIFIER: f32 = -1.0;
+const PRIM_MAX_GRAVITY_MODIFIER: f32 = 28.0;
+/// `BodyDesc.Default.Density` (`IPhysicsBackend.cs` 299).
+const BODY_DEFAULT_DENSITY: f32 = 1000.0;
+/// `JoltConfig.MaxPhysicsStepRate`.
+const MAX_PHYSICS_STEP_RATE: f32 = 1000.0;
 const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
 /// `QueryFilter` (`IPhysicsBackend.cs`). `Default` is the analytic cast's mask.
 const QUERY_TERRAIN: u32 = 1 << 0;
@@ -521,6 +532,9 @@ impl HandleSlots {
 struct HeldPrim {
     id: JPH_BodyID,
     shape: *mut JPH_Shape,
+    /// A dynamic body created asleep and woken at the top of the next
+    /// `advance` (`RegisterPendingActivation`, `JoltPrim.cs` 632–640).
+    pending: bool,
 }
 
 /// A box kept beside the drop's single body.
@@ -634,10 +648,70 @@ pub struct ScenePrim {
     /// `STATUS_PHANTOM` on a physical group: the `Phantom` layer.
     pub phantom: bool,
     /// The group is physical: the `Dynamic` layer, and a hull or cells for a
-    /// mesher shape. The frame owns the pose, so the body is kinematic.
+    /// mesher shape. Without `dynamics` the body is kinematic and holds the
+    /// pose the frame gives it.
     pub physical: bool,
     /// `PRIM_PHYSICS_SHAPE_CONVEX`: one hull for a mesher shape.
     pub convex: bool,
+    /// A dynamic body the scene steps (`JoltPrim.cs` 581–602): set for a
+    /// physical part that is its group's only part. Pin9 welds a physical
+    /// linkset into one compound body, which the region scene does not build
+    /// yet, so a linkset's parts stay kinematic.
+    pub dynamics: Option<PrimDynamics>,
+}
+
+/// What a physical part's dynamic body reads from its part: the values
+/// `AddToPhysics` hands the actor (`SceneObjectPart.cs` 5072–5076).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrimDynamics {
+    /// `SceneObjectPart.Density`, in simulator units (default 1000).
+    pub density: f32,
+    /// `SceneObjectPart.GravityModifier`.
+    pub gravity_modifier: f32,
+    /// `SceneObjectPart.Buoyancy`, after the actor's setter. The body feels
+    /// `(1 - buoyancy)` of the region's gravity.
+    pub buoyancy: f32,
+}
+
+impl PrimDynamics {
+    /// `JoltPrim.PhysicalDensity` after the `Density` setter (`JoltPrim.cs`
+    /// 1291–1311): the density clamped to 1..=22587 and scaled by 0.01. A
+    /// non-finite density is refused and leaves the body at `BodyDesc`'s
+    /// default 1000.
+    fn physical_density(&self) -> f32 {
+        if self.density.is_finite() {
+            self.density.clamp(PRIM_MIN_DENSITY, PRIM_MAX_DENSITY) * DENSITY_SCALE
+        } else {
+            BODY_DEFAULT_DENSITY
+        }
+    }
+
+    /// `JoltPrim.ScriptGravityFactor` (`JoltPrim.cs` 1813–1820) with the
+    /// modifier after its setter (1436–1447, clamped to −1..=28; a
+    /// non-finite one is refused and stays 1) and a non-finite buoyancy
+    /// refused (1784–1797, it stays 0).
+    fn gravity_factor(&self, gravity_z: f32) -> f32 {
+        let modifier = if self.gravity_modifier.is_finite() {
+            self.gravity_modifier
+                .clamp(PRIM_MIN_GRAVITY_MODIFIER, PRIM_MAX_GRAVITY_MODIFIER)
+        } else {
+            1.0
+        };
+        let buoyancy = if self.buoyancy.is_finite() {
+            self.buoyancy
+        } else {
+            0.0
+        };
+        crate::gravity::script_gravity_factor(
+            buoyancy,
+            modifier,
+            crate::gravity::GravityScale {
+                max_linear: MAX_LINEAR_SPEED,
+                step_rate: MAX_PHYSICS_STEP_RATE,
+                gravity_length: gravity_z.abs(),
+            },
+        )
+    }
 }
 
 /// One pose the body interface returns after a heartbeat.
@@ -1157,6 +1231,7 @@ impl RegionScene {
                 two_sided: self.settings.two_sided_meshes,
             }
         };
+        let gravity_z = self.settings.gravity_z;
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the cooked shape and the body id go into `prims` once
@@ -1164,55 +1239,85 @@ impl RegionScene {
         // and it is destroyed before this returns. `remove_prim` and `Drop`
         // are the one destroy of a stored entry, body first.
         // Lifetime: `bodies` lives until `Drop`. The cook's settings objects
-        // are destroyed inside the cook before it returns.
+        // are destroyed inside the cook before it returns. `pose` is a local
+        // Jolt copies before the create returns.
         // Threading: the physics thread holds `system_lock`.
         // Bounds: `admit_body` keeps the stored bodies inside the configured
         // `MaxBodies` less the terrain slot. The sizes are finite and
         // positive, so the half extents and the clamped convex radius are too.
         // A mesher cook checks every triangle index against its point count.
-        // A physical body never gets a triangle mesh, so a kinematic body's
-        // mass properties have a volume.
+        // A physical body never gets a triangle mesh, so a kinematic or
+        // dynamic body's mass properties have a volume, and a dynamic body's
+        // mass is at least `MIN_DYNAMIC_MASS`.
         let id = unsafe {
-            let shape = match kind {
-                Some(kind) => cook_analytic(kind, size)?.0,
+            // `_massVolume`: the real volume a concave part cooked as cells
+            // weighs (`JoltScene.cs` 1214–1222); 0 for any other cook.
+            let (shape, mass_volume) = match kind {
+                Some(kind) => (cook_analytic(kind, size)?.0, None),
                 None => {
                     let ScenePrimShape::Profile(profile) = prim.shape else {
                         return Err(NativeError::Cook);
                     };
                     match ellipsoid::cook_profile(&profile, cook) {
-                        Some(shape) => shape,
-                        None => cook_analytic(AnalyticKind::Box, size)?.0,
+                        Some(cooked) => cooked,
+                        None => (cook_analytic(AnalyticKind::Box, size)?.0, None),
                     }
                 }
             };
-            let added = add_posed_static(
-                self.bodies,
-                shape,
-                &PosedStatic {
-                    position: JPH_Vec3 {
-                        x: prim.position[0],
-                        y: prim.position[1],
-                        z: prim.position[2],
-                    },
-                    rotation: JPH_Quat {
-                        x: rotation[0],
-                        y: rotation[1],
-                        z: rotation[2],
-                        w: rotation[3],
-                    },
-                    friction: BOX_FRICTION,
-                    restitution: BOX_RESTITUTION,
-                    layer,
-                    user_data: u64::from(prim.local),
-                    // `desc.IsSensor = _isVolumeDetect` (`JoltPrim.cs` 577–578):
-                    // rays still see a detector, bodies pass through it.
-                    sensor: prim.sensor,
-                    kinematic: prim.physical,
+            let pose = PosedStatic {
+                position: JPH_Vec3 {
+                    x: prim.position[0],
+                    y: prim.position[1],
+                    z: prim.position[2],
                 },
-            );
+                rotation: JPH_Quat {
+                    x: rotation[0],
+                    y: rotation[1],
+                    z: rotation[2],
+                    w: rotation[3],
+                },
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+                layer,
+                user_data: u64::from(prim.local),
+                // `desc.IsSensor = _isVolumeDetect` (`JoltPrim.cs` 577–578):
+                // rays still see a detector, bodies pass through it.
+                sensor: prim.sensor,
+                kinematic: prim.physical,
+            };
+            let added = match prim.dynamics {
+                Some(dynamics) => {
+                    let density = dynamics.physical_density();
+                    // `desc.Mass`: `LoneMass` for a part with a mass volume,
+                    // else 0, and the backend's `ComputeMass` takes the
+                    // cooked shape's volume times the density
+                    // (`JoltPrim.cs` 1322 and 586–588,
+                    // `JoltPhysicsBackend.cs` 2192–2199).
+                    let volume = match mass_volume {
+                        Some(volume) if volume > 0.0 => volume,
+                        _ => JPH_Shape_GetVolume(shape),
+                    };
+                    let mass = (volume * density).max(MIN_DYNAMIC_MASS);
+                    add_dynamic_posed(
+                        self.bodies,
+                        shape,
+                        &pose,
+                        mass,
+                        dynamics.gravity_factor(gravity_z),
+                    )
+                }
+                None => add_posed_static(self.bodies, shape, &pose),
+            };
             match added {
                 Ok(id) => {
-                    self.prims.insert(prim.local, HeldPrim { id, shape });
+                    self.prims.insert(
+                        prim.local,
+                        HeldPrim {
+                            id,
+                            shape,
+                            pending: prim.dynamics.is_some(),
+                        },
+                    );
                     id
                 }
                 Err(error) => {
@@ -1223,10 +1328,11 @@ impl RegionScene {
         };
         self.register_handle(id);
         self.note(format!(
-            "CreateBody prim user={:X} pos={} layer={layer} kinematic={}",
+            "CreateBody prim user={:X} pos={} layer={layer} kinematic={} dynamic={}",
             prim.local,
             fmt3(prim.position),
-            prim.physical
+            prim.physical && prim.dynamics.is_none(),
+            prim.dynamics.is_some()
         ));
         Ok(())
     }
@@ -1397,6 +1503,21 @@ impl RegionScene {
 
     fn activate_more(&mut self) {
         let _guard = system_lock();
+        // `DrainPendingActivation` (`JoltScene.cs` 2752–2760) wakes each
+        // physical prim created since the last step.
+        for held in self.prims.values_mut() {
+            if !held.pending {
+                continue;
+            }
+            // SAFETY: `held.id` is a dynamic body `CreateAndAddBody` returned
+            // for a shape this entry still owns; `remove_prim` and `Drop` are
+            // the only destroys. The physics thread holds the lock. The call
+            // wakes that one body.
+            unsafe {
+                JPH_BodyInterface_ActivateBody(self.bodies, held.id);
+            }
+            held.pending = false;
+        }
         for held in &mut self.more_bodies {
             if !held.dynamic || held.activated {
                 continue;
@@ -2628,19 +2749,50 @@ unsafe fn add_dynamic_box(
     mass: f32,
     gravity_factor: f32,
 ) -> Result<JPH_BodyID, NativeError> {
-    let rotation = identity_quat();
+    add_dynamic_posed(
+        bodies,
+        shape,
+        &PosedStatic {
+            position,
+            rotation: identity_quat(),
+            friction: BOX_FRICTION,
+            restitution: BOX_RESTITUTION,
+            layer: LAYER_DYNAMIC,
+            user_data: 0,
+            sensor: false,
+            kinematic: false,
+        },
+        mass,
+        gravity_factor,
+    )
+}
+
+/// `CreateBody` for a `Dynamic` descriptor (`JoltPhysicsBackend.cs`
+/// 2058–2148): created asleep, with the prim damping, the gravity factor,
+/// the speed caps, an explicit mass whose inertia Jolt derives from the
+/// shape, and `WhenFast` CCD, which starts the body `Discrete`.
+/// `pose.kinematic` is not read.
+unsafe fn add_dynamic_posed(
+    bodies: *mut JPH_BodyInterface,
+    shape: *mut JPH_Shape,
+    pose: &PosedStatic,
+    mass: f32,
+    gravity_factor: f32,
+) -> Result<JPH_BodyID, NativeError> {
     let settings = JPH_BodyCreationSettings_Create3(
         shape,
-        &position,
-        &rotation,
+        &pose.position,
+        &pose.rotation,
         JPH_MotionType_Dynamic,
-        LAYER_DYNAMIC,
+        pose.layer,
     );
     if settings.is_null() {
         return Err(NativeError::Body);
     }
-    JPH_BodyCreationSettings_SetFriction(settings, BOX_FRICTION);
-    JPH_BodyCreationSettings_SetRestitution(settings, BOX_RESTITUTION);
+    JPH_BodyCreationSettings_SetFriction(settings, pose.friction);
+    JPH_BodyCreationSettings_SetRestitution(settings, pose.restitution);
+    JPH_BodyCreationSettings_SetIsSensor(settings, pose.sensor);
+    JPH_BodyCreationSettings_SetUserData(settings, pose.user_data);
     JPH_BodyCreationSettings_SetLinearDamping(settings, LINEAR_DAMPING);
     JPH_BodyCreationSettings_SetAngularDamping(settings, ANGULAR_DAMPING);
     JPH_BodyCreationSettings_SetGravityFactor(settings, gravity_factor);
@@ -5546,6 +5698,7 @@ mod tests {
                         phantom: false,
                         physical: false,
                         convex: false,
+                        dynamics: None,
                     }],
                 );
                 assert_eq!(placed, 1);
@@ -5606,6 +5759,7 @@ mod tests {
                 phantom: false,
                 physical: false,
                 convex: false,
+                dynamics: None,
             };
             let mut seen = Vec::new();
             for (remove, place) in [(vec![], 7301), (vec![7301], 7302), (vec![], 7302)] {

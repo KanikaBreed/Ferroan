@@ -118,8 +118,14 @@ fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings>
 /// mesh, so a part under 0.2 m on every side is its bounding box's eight
 /// corners whatever the cook. `None` is the mesher giving nothing usable;
 /// the caller then takes `CookPrimShape`'s bounding box. The returned shape
-/// carries one native reference the caller destroys.
-pub(super) fn cook_profile(prim: &super::ProfilePrim, cook: ProfileCook) -> Option<*mut JPH_Shape> {
+/// carries one native reference the caller destroys. The second value is
+/// `massVolume`: the real volume, at the size, a part cooked as cells
+/// weighs, when Pin9 trusts its mesh (`JoltScene.cs` 1698); `None` for any
+/// other cook.
+pub(super) fn cook_profile(
+    prim: &super::ProfilePrim,
+    cook: ProfileCook,
+) -> Option<(*mut JPH_Shape, Option<f32>)> {
     let size = prim.size;
     if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
         return None;
@@ -141,8 +147,10 @@ pub(super) fn cook_profile(prim: &super::ProfilePrim, cook: ProfileCook) -> Opti
         return None;
     }
     let shape = match cook {
-        ProfileCook::Mesh { two_sided } => mesh(&points, &faces, two_sided),
-        ProfileCook::Hull => hull(&points),
+        ProfileCook::Mesh { two_sided } => {
+            mesh(&points, &faces, two_sided).map(|shape| (shape, None))
+        }
+        ProfileCook::Hull => hull(&points).map(|shape| (shape, None)),
         ProfileCook::Cells => {
             // `CookPrimCellsShared`: the cells of the unit shape, scaled to
             // the size. `ScaleReusable` holds once every side is at least
@@ -154,11 +162,11 @@ pub(super) fn cook_profile(prim: &super::ProfilePrim, cook: ProfileCook) -> Opti
                 (rings.clone(), [1.0; 3])
             };
             physical(&unit, volume(&unit), scale)
-                .map(|(shape, _)| shape)
-                .or_else(|| hull(&points))
+                .map(|(shape, cost)| (shape, cost.mass_volume))
+                .or_else(|| hull(&points).map(|shape| (shape, None)))
         }
     };
-    shape.map(Shape::into_raw)
+    shape.map(|(shape, mass_volume)| (shape.into_raw(), mass_volume))
 }
 
 fn vec3([x, y, z]: [f32; 3]) -> JPH_Vec3 {
