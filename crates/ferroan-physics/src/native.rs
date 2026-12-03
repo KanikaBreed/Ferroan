@@ -452,6 +452,58 @@ impl SceneSettings {
     }
 }
 
+/// `HandleTable<T>` without its items (`JoltPhysicsBackend.cs` 5404–5451).
+/// A handle is the slot in the low 24 bits and the slot's generation in the
+/// high 8. Generation 0 is never issued. A removed slot's generation goes up
+/// by one, 255 wrapping to 1, and the slot joins the back of the free queue,
+/// which `add` takes from before it opens a new slot. The scene's body cap
+/// bounds the slots in use, so the free queue and the high-water mark are
+/// bounded too.
+#[derive(Debug, Default)]
+struct HandleSlots {
+    /// Per slot: its generation and whether a body holds it.
+    generations: Vec<(u8, bool)>,
+    free: std::collections::VecDeque<u32>,
+}
+
+impl HandleSlots {
+    const INDEX_BITS: u32 = 24;
+    const INDEX_MASK: u32 = (1 << Self::INDEX_BITS) - 1;
+
+    /// `HandleTable.Add`.
+    fn add(&mut self) -> u32 {
+        let slot = match self.free.pop_front() {
+            Some(slot) => slot,
+            None => {
+                self.generations.push((0, false));
+                (self.generations.len() - 1) as u32 & Self::INDEX_MASK
+            }
+        };
+        let (generation, live) = &mut self.generations[slot as usize];
+        *live = true;
+        if *generation == 0 {
+            *generation = 1;
+        }
+        (u32::from(*generation) << Self::INDEX_BITS) | slot
+    }
+
+    /// `HandleTable.Remove`. A handle that is not live does nothing.
+    fn remove(&mut self, handle: u32) -> bool {
+        let slot = handle & Self::INDEX_MASK;
+        let generation = (handle >> Self::INDEX_BITS) as u8;
+        let Some((held, live)) = self.generations.get_mut(slot as usize) else {
+            return false;
+        };
+        if generation == 0 || *held != generation || !*live {
+            return false;
+        }
+        *live = false;
+        *held = if *held == 255 { 1 } else { *held + 1 };
+        self.free.push_back(slot);
+        true
+    }
+}
+
 /// A restored prim's body and the shape only it uses.
 struct HeldPrim {
     id: JPH_BodyID,
@@ -768,8 +820,8 @@ pub(crate) struct RegionScene {
     more_bodies: Vec<HeldBody>,
     /// Restored prims by local id. Each entry owns its body and its shape.
     prims: std::collections::BTreeMap<u32, HeldPrim>,
-    /// The next query handle. A removed body's handle is not reused.
-    next_handle: u32,
+    /// The body handle table the query hits report.
+    slots: HandleSlots,
     settings: SceneSettings,
     deterministic: bool,
     calls: Vec<String>,
@@ -806,7 +858,7 @@ impl RegionScene {
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
             prims: std::collections::BTreeMap::new(),
-            next_handle: 0,
+            slots: HandleSlots::default(),
             settings,
             deterministic: created.deterministic,
             calls: Vec::new(),
@@ -1079,7 +1131,7 @@ impl RegionScene {
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
             JPH_Shape_Destroy(held.shape);
         }
-        self.handles.remove(&held.id);
+        self.release_handle(held.id);
         self.note(format!("RemoveBody prim user={local:X}"));
         true
     }
@@ -1278,12 +1330,17 @@ impl RegionScene {
         Ok(out)
     }
 
-    // These scene operations retain every created body until scene destruction.
-    // HandleTable.Add assigns generation one and the next slot, including terrain.
+    /// `HandleTable.Add` for a new body, terrain included.
     fn register_handle(&mut self, id: u32) {
-        let handle = (1 << 24) | self.next_handle;
-        self.next_handle = (self.next_handle + 1) & 0x00FF_FFFF;
+        let handle = self.slots.add();
         self.handles.insert(id, handle);
+    }
+
+    /// `HandleTable.Remove` for a body leaving the scene.
+    fn release_handle(&mut self, id: u32) {
+        if let Some(handle) = self.handles.remove(&id) {
+            self.slots.remove(handle);
+        }
     }
 
     /// `RayCast`. A non-finite input, a tiny direction, or a non-positive
@@ -5270,5 +5327,68 @@ mod tests {
         assert!((solid - 41.0).abs() < 0.05, "solid box rests at {solid}");
         let through = settle(true);
         assert!(through < 39.0, "the detector stopped the box at {through}");
+    }
+
+    /// `HandleTable` (`JoltPhysicsBackend.cs` 5404–5451): a new slot starts
+    /// at generation one, a removed slot goes up one generation and joins
+    /// the back of the free queue, 255 wraps to 1, and a stale handle
+    /// removes nothing.
+    #[test]
+    fn handle_slots_reuse_freed_slots_as_the_handle_table_does() {
+        let mut slots = HandleSlots::default();
+        assert_eq!(slots.add(), 0x0100_0000);
+        assert_eq!(slots.add(), 0x0100_0001);
+        assert_eq!(slots.add(), 0x0100_0002);
+        assert!(slots.remove(0x0100_0001));
+        assert!(slots.remove(0x0100_0000));
+        assert!(!slots.remove(0x0100_0000), "a stale handle");
+        assert!(!slots.remove(0x0200_0000), "a freed slot's next generation");
+        assert!(!slots.remove(0x0000_0002), "generation zero");
+        assert!(!slots.remove(0x0100_0009), "a slot never opened");
+        assert_eq!(slots.add(), 0x0200_0001);
+        assert_eq!(slots.add(), 0x0200_0000);
+        assert_eq!(slots.add(), 0x0100_0003);
+        let mut handle = 0x0100_0003;
+        for _ in 0..255 {
+            assert!(slots.remove(handle));
+            handle = slots.add();
+        }
+        assert_eq!(handle, 0x0100_0003, "255 wraps to 1, never 0");
+    }
+
+    /// The review's case: the only restored prim is removed and a new one
+    /// takes its place. Pin9's ray reports `0x01000000` for the first and
+    /// `0x02000000` for the replacement (`JoltPhysicsBackend.cs` 2242,
+    /// 5404–5418 and 5450–5451).
+    #[test]
+    fn a_replaced_prim_takes_the_freed_slot_one_generation_on() {
+        let _hold = hold_jolt();
+        let bodies = run_scene(|scene| {
+            let prim = |local| ScenePrim {
+                local,
+                shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+                position: [64.5, 64.5, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+            };
+            let mut seen = Vec::new();
+            for (remove, place) in [(vec![], 7301), (vec![7301], 7302), (vec![], 7302)] {
+                assert_eq!(scene.sync_prims(&remove, &[prim(place)]), 1);
+                let hit = scene
+                    .ray_cast(
+                        [64.5, 64.5, 50.0],
+                        [0.0, 0.0, -1.0],
+                        30.0,
+                        crate::camera_ray::CAMERA_FILTER_BITS,
+                    )?
+                    .expect("hit");
+                seen.push((hit.user_data, hit.body));
+            }
+            Ok(seen)
+        });
+        assert_eq!(
+            bodies,
+            vec![(7301, 0x0100_0000), (7302, 0x0200_0000), (7302, 0x0300_0000)]
+        );
     }
 }
