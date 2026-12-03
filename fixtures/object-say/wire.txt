@@ -1,0 +1,13 @@
+pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+metaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+serializer StringToBytes1024 osUTF8Getbytes
+wire-say 15
+wire-empty 0
+wire-nul 0
+wire-over 1024
+wire-split 1024
+name 5
+name-empty 0
+name-nul 1
+name-long 255
+name-split 254

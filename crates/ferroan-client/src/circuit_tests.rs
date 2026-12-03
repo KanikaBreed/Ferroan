@@ -2125,6 +2125,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 login_scene: None,
                 names: None,
                 throttles: None,
+                seated: None,
             },
         )
         .await
