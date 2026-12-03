@@ -170,8 +170,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q84 | P2.3d: `UUIDNameRequest` answered with `UUIDNameReply`, so Ferrobot's `nearby` no longer waits about 10 s for names | DONE (this PR) |
 | Q49 | P2.3b1: the animation state machine | DONE (this PR) |
 | Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (this PR) |
-| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | READY after Q50 |
-| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | READY after Q50 |
+| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | DONE (this PR) |
+| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (this PR) |
 | Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | READY after Q379, Q69, Q211, Q212 and Q80b |
 | Q51 | P2.3c1: wearables, then the cached-texture query, and the two-stage `UploadBakedTexture` beside wearables (D38). The three parts stay on this id | READY after Q18a |
 | Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | READY after Q51 and Q48 |
@@ -307,7 +307,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q27b2 | P1.4b2: typed appearance codec, both directions against Pin8 | DONE (this PR) |
 | Q27c | P1.4c: the baked-texture cache, `GET` and `POST /bakes/<id>` | DONE (this PR) |
 | Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (this PR) |
-| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | READY after Q27d |
+| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (this PR) |
 | Q28 | P1.5: inventory and the library | READY after Q27 (issue #68) |
 | Q29 | P1.6: grid service | READY after Q28 (issue #69) |
 | Q30 | P1.7: map tiles | READY after Q29 (issue #70) |
@@ -346,7 +346,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q109b | P3.13a2: Marker after the bind | READY after Q145 |
 | Q110 | P3.11a: Mesh-asset decode | DONE (this PR) |
 | Q111 | P3.2a: Padded heightfield samples | DONE (this PR) |
-| Q183 | P3.63: Free fall until first contact | READY after Q111 and Q177 |
+| Q183 | P3.63: Free fall until first contact | DONE (this PR) |
 | Q112 | P3.2b: Box at rest on terrain | READY after Q183 |
 | Q113 | P3.2d: Slope and hill | READY after Q111 and Q183 |
 | Q114 | P3.2e: Runtime terrain and water | READY after Q112 and Q389 |
@@ -428,7 +428,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q198 | P3.78: Explicit sit target | READY after Q173 and Q147 |
 | Q199 | P3.79: Stand, failure and the wide-top sit | READY after Q198 |
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
-| Q175 | P3.27: `jolt` console commands | READY after Q100a |
+| Q175 | P3.27: `jolt` console commands | DONE (this PR) |
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
 | Q178 | P3.58: `PhysicsEnabled` off | READY after Q115 |
 | Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |

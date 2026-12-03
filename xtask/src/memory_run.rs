@@ -385,6 +385,7 @@ fn start(
             griduser_uri: None,
             agentprefs_uri: None,
             presence_uri: None,
+            avatar_uri: None,
             metrics_port: None,
             parcel_seed: None,
             store,
