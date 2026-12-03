@@ -14,6 +14,7 @@
 //! also names the mesh compile; `mesh` replays that fixture. It names the
 //! console compile; `console_cmds` replays that fixture. It names the
 //! physics-enabled compile; `physics_enabled` replays that fixture.
+//! It names the profile-ring compile; `rings` replays that fixture.
 
 use std::path::PathBuf;
 
@@ -63,6 +64,10 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(
         manifest.contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n")
     );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n")
+    );
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/CapacityReport.cs\n"));
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltMetrics.cs\n"));
     assert!(
@@ -89,6 +94,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "gravity"));
     assert!(manifest.lines().any(|line| line == "collision"));
     assert!(manifest.lines().any(|line| line == "mesh"));
+    assert!(manifest.lines().any(|line| line == "rings"));
     assert!(manifest.lines().any(|line| line == "console"));
     assert!(manifest.lines().any(|line| line == "physics-enabled"));
 

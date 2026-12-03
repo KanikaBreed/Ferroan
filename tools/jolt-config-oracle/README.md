@@ -12,7 +12,8 @@ module. The file command calls private `JoltScene.NoteDilationSample`
 (`JoltScene.cs` 2928-2942) by reflection on `new JoltScene()` and reads the
 private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
-`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`.
+`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls
+`TryGetPrimProfileRings` for one cut box and writes `fixtures/jolt-file/rings`.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
 It constructs a `Scene`, calls the estate debug handler and the console physics
@@ -198,8 +199,7 @@ The command clears `JOLT_HARNESS_PHYSICS_RATE` before it builds the harness
 options. After the drop and the analytic envelope, it initialises a backend
 with `MaxBodies` 16, fills that table, and calls `SetTerrain` twice. Both
 calls leave the terrain missing. A second backend with room stores the
-terrain body. That text is `terrain-refusal.txt`. It does not patch the pin
-and it does not start a region.
+terrain body. That text is `terrain-refusal.txt`. The same command also runs one harness scene for create-time body flags and writes `body-flags.txt`: a static box, an inert physical box, a phantom falling through a static box, a volume-detect overlap with no collision subscription, the next heartbeat while both boxes remain inside, one heartbeat whose second box starts at 37.76 m and leaves during the step, and a selected physical box. It does not patch the pin and it does not start a region.
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

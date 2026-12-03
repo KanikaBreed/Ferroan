@@ -355,7 +355,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q116 | P3.3b: Dilation window and stats transform | DONE (this PR) |
 | Q194 | P3.74: Wired terse dilation field | DONE (this PR) |
 | Q117 | P3.4: Analytic box, sphere and cylinder | DONE (this PR) |
-| Q118 | P3.5: Create-time body flags | READY after Q117 |
+| Q118 | P3.5: Create-time body flags | DONE (this PR) |
 | Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
 | Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118, Q183 and Q392 |
 | Q120 | P3.6: Gravity command matrix | DONE (this PR) |
