@@ -51,11 +51,16 @@
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread. A command is refused once 64 are
 //! already waiting, and the source is copied only after the queue accepts it.
+//! An evaluation and the default script use that same refusal. A preempted
+//! script counts toward the run queue, and a resume waits until that script
+//! is not still asleep. A sleep leaves the run queue and returns when the
+//! injected wake passes.
+//! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
-//! is free. Park and wake are a later row.
+//! is free.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -75,13 +80,17 @@ mod tokenize;
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
+    QUANTA_RESUMES, QuantaRun,
 };
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::{GlobalArray, assign_global_slots};
-pub use thread::{ScriptThread, THREAD_NAME, ThreadError};
+pub use thread::{
+    RUN_QUEUE, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, THREAD_NAME,
+    ThreadError, Wake,
+};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
 };
