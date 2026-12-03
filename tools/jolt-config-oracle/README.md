@@ -14,6 +14,9 @@ private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
 `CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls
 `TryGetPrimProfileRings` for one cut box and writes `fixtures/jolt-file/rings`.
+It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
+`fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
+parameter mutation and writes `fixtures/jolt-file/vehicle`.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
 It constructs a `Scene`, calls the estate debug handler and the console physics
