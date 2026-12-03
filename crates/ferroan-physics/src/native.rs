@@ -858,18 +858,11 @@ impl RegionScene {
         }
     }
 
-    /// A wood box. `dynamic` is false for the platform. The gravity factor is
-    /// the script factor; a static box ignores it.
-    pub(crate) fn add_wood_box(
-        &mut self,
-        half: [f32; 3],
-        position: [f32; 3],
-        dynamic: bool,
-        gravity_factor: f32,
-    ) -> Result<usize, NativeError> {
-        // Pin9 counts terrain as a body and `CreateAndAddBody` refuses past
-        // `MaxBodies` (`JoltPhysicsBackend.cs` 2131-2138). The terrain slot is
-        // held whether or not `SetTerrain` has run yet.
+    /// Refuses a box or prim past the configured table. Pin9 counts terrain
+    /// as a body and `CreateAndAddBody` refuses past `MaxBodies`
+    /// (`JoltPhysicsBackend.cs` 2131-2138). The terrain slot is held whether
+    /// or not `SetTerrain` has run yet.
+    fn admit_body(&self) -> Result<(), NativeError> {
         let slots = self.settings.box_slots();
         if self.more_bodies.len() >= slots as usize {
             ferroan_diag::refuse(
@@ -881,6 +874,19 @@ impl RegionScene {
             );
             return Err(NativeError::Bounds);
         }
+        Ok(())
+    }
+
+    /// A wood box. `dynamic` is false for the platform. The gravity factor is
+    /// the script factor; a static box ignores it.
+    pub(crate) fn add_wood_box(
+        &mut self,
+        half: [f32; 3],
+        position: [f32; 3],
+        dynamic: bool,
+        gravity_factor: f32,
+    ) -> Result<usize, NativeError> {
+        self.admit_body()?;
         if !half.iter().all(|v| v.is_finite() && *v > 0.0)
             || !position.iter().all(|v| v.is_finite())
             || !gravity_factor.is_finite()
@@ -1118,16 +1124,7 @@ impl RegionScene {
         position: [f32; 3],
         user_data: u64,
     ) -> Result<(), NativeError> {
-        if self.more_shapes.len() >= (REGION_MAX_BODIES - 1) as usize {
-            ferroan_diag::refuse(
-                ferroan_diag::PHYSICS_SCENE_BODIES,
-                ferroan_diag::Kind::Hard,
-                u64::from(REGION_MAX_BODIES - 1),
-                self.more_shapes.len() as u64 + 1,
-                "physics.scene",
-            );
-            return Err(NativeError::Bounds);
-        }
+        self.admit_body()?;
         if !size.iter().all(|v| v.is_finite() && *v > 0.0)
             || !position.iter().all(|v| v.is_finite())
         {
@@ -1140,7 +1137,9 @@ impl RegionScene {
         // Lifetime: both live until `Drop`. The cylinder settings object is
         // destroyed in `cook_cylinder` before this returns.
         // Threading: the physics thread holds `system_lock`.
-        // Bounds: at most eight extra bodies. Half extents are half the finite
+        // Bounds: `admit_body` keeps the stored bodies inside the configured
+        // `MaxBodies` less the terrain slot, the table the system was created
+        // with. Half extents are half the finite
         // size. The convex radius is the clamped `CreateBoxShape` /
         // `CreateCylinderShape` value.
         let id = unsafe {
