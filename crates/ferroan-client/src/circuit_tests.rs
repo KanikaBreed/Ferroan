@@ -413,12 +413,13 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::AgentUpdate(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::AgentAnimation(_)
-            | SceneCall::HandshakeReply
+            | SceneCall::HandshakeReply(_)
             | SceneCall::InitialLand
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
             | SceneCall::DeRezDelete(_)
+            | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
@@ -699,7 +700,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
         .wait()
         .await
         .unwrap();
-    frame.handshake_reply(expect.agent_id).unwrap();
+    frame.handshake_reply(expect.agent_id, 0x7).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !feed.has_updates() {
             wake.notified().await;
@@ -2122,6 +2123,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 login_scene: None,
                 names: None,
                 throttles: None,
+                seated: None,
             },
         )
         .await
@@ -2313,7 +2315,6 @@ async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
             .push(call);
         Ok(SceneReply::Applied).into()
     }));
-    let before = limit_hits(REGION_INBOUND_RETRY, "refuse");
     let io = FakeIo::default();
     let packets = [
         (4, &[(7u128, true)][..]),
@@ -2349,7 +2350,6 @@ async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
         vec![(7, true), (7, false), (8, true)]
     );
     assert!(state.pending_animations.is_empty());
-    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before);
 }
 
 /// The 65th refused post reports `region.inbound-retry` and is dropped.
@@ -2375,6 +2375,11 @@ async fn a_full_inbound_retry_queue_reports_and_keeps_the_first_posts() {
     let before = limit_hits(REGION_INBOUND_RETRY, "refuse");
     let io = FakeIo::default();
     for n in 1..=INBOUND_RETRY_CAP as u32 + 1 {
+        // This test owns the process-wide refusal counter for this limit.
+        if n == INBOUND_RETRY_CAP as u32 + 1 {
+            assert_eq!(state.pending_animations.len(), INBOUND_RETRY_CAP);
+            assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before);
+        }
         let bytes = animation_blocks(&expect, 3 + n, &[(u128::from(n), true)]);
         state
             .handle(
@@ -2398,12 +2403,61 @@ async fn a_full_inbound_retry_queue_reports_and_keeps_the_first_posts() {
     closed.store(false, Ordering::Relaxed);
     state.maintain(&io).await.unwrap();
     assert!(state.pending_animations.is_empty());
+    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before + 1);
     assert_eq!(
         posted_animations(&seen.lock().unwrap()),
         (1..=INBOUND_RETRY_CAP as u128)
             .map(|id| (id, true))
             .collect::<Vec<_>>()
     );
+}
+
+/// `HandleRequestMultipleObjects` forwards each `ID` and ignores
+/// `CacheMissType`. Deleting the forward leaves this scene call empty.
+#[tokio::test]
+async fn a_request_multiple_objects_forwards_the_ids() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let mut message = ferroan_protocol::msgs::RequestMultipleObjects::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.object_data = vec![
+        ferroan_protocol::msgs::request_multiple_objects::ObjectData {
+            cache_miss_type: 1,
+            id: 9,
+        },
+        ferroan_protocol::msgs::request_multiple_objects::ObjectData {
+            cache_miss_type: 0,
+            id: 4,
+        },
+    ];
+    let bytes = wire(&message, 4, &[]);
+    let io = FakeIo::default();
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::Objects(ids)] => assert_eq!(ids.as_slice(), &[9, 4]),
+        other => panic!("expected the object request, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -3246,6 +3300,7 @@ struct BlockFeed {
     full: Mutex<Option<ferroan_protocol::msgs::object_update::ObjectData>>,
     blocks: Mutex<Vec<[u8; crate::AVATAR_TERSE_LEN]>>,
     materials: Mutex<Vec<Vec<u8>>>,
+    probes: Mutex<Vec<(u32, u32, u32)>>,
     budgets: Mutex<Vec<i32>>,
     packets: Mutex<Vec<crate::AvatarPacket>>,
 }
@@ -3255,10 +3310,18 @@ impl crate::EntityUpdates for BlockFeed {
         !self.blocks.lock().unwrap().is_empty()
             || self.full.lock().unwrap().is_some()
             || !self.materials.lock().unwrap().is_empty()
+            || !self.probes.lock().unwrap().is_empty()
     }
 
     fn take_updates(&self, batch: &mut crate::TaskBatch) {
         self.budgets.lock().unwrap().push(batch.budget());
+        {
+            let mut probes = self.probes.lock().unwrap();
+            while !probes.is_empty() && batch.accepts(true) {
+                let (id, crc, flags) = probes.remove(0);
+                batch.push_probe(id, crc, flags);
+            }
+        }
         let mut blocks = self.blocks.lock().unwrap();
         while batch.has_room() && !blocks.is_empty() {
             batch.push_terse(blocks.remove(0));
@@ -3384,6 +3447,37 @@ async fn a_queued_material_payload_is_reliable_plain_and_follows_full_and_terse(
         assert!(payload.coding == coding);
     }
     assert_eq!(state.pending_task.back().unwrap().bytes, captured);
+}
+
+/// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
+/// queued payload to `Coding::Zero` or `reliable: false` fails this test.
+#[tokio::test]
+async fn a_queued_probe_payload_is_reliable_and_plain() {
+    let source = Arc::new(BlockFeed::default());
+    source.probes.lock().unwrap().push((9, 6502, 0x1002_093c));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+    let payload = state
+        .pending_task
+        .iter()
+        .find(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).unwrap().0
+                == ferroan_protocol::msgs::ObjectUpdateCached::ID
+        })
+        .expect("probe datagram");
+    assert!(payload.reliable);
+    assert!(payload.coding == Coding::Plain);
 }
 
 /// A circuit whose reliable window is full takes no avatar packets: they stay
@@ -3726,6 +3820,7 @@ async fn a_region_handshake_reply_is_forwarded_and_a_refusal_waits() {
     let mut reply = ferroan_protocol::msgs::RegionHandshakeReply::default();
     reply.agent_data.agent_id = expect.agent_id;
     reply.agent_data.session_id = expect.session_id;
+    reply.region_info.flags = 0x5;
     let bytes = wire(&reply, 3, &[]);
     let io = FakeIo::default();
     state
@@ -3743,7 +3838,7 @@ async fn a_region_handshake_reply_is_forwarded_and_a_refusal_waits() {
     state.maintain(&io).await.unwrap();
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(seen.len(), 1);
-    assert!(matches!(seen[0], SceneCall::HandshakeReply));
+    assert!(matches!(seen[0], SceneCall::HandshakeReply(0x5)));
 }
 
 /// `DequeueOutgoing` reports the task category empty only below five

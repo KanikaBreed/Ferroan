@@ -148,7 +148,7 @@ fn two_arriving_feeds_match_the_pin8_part_and_parent_identities() {
     for agent in [walker, watcher] {
         login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
         reuse(&frame, agent);
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
     }
     wait_frames(&frame, 5);
     assert!(!left.has_updates() && !right.has_updates());
@@ -247,7 +247,7 @@ async fn admission_clamps_each_part_and_offers_children_in_link_order() {
         let frame =
             TerrainFrame::with_objects(None, Arc::new(vec![group.clone()]), limits).unwrap();
         let feed = frame.new_feed();
-        feed.offer_stored_parts(&viewer);
+        feed.offer_stored_parts(&viewer, false);
         let mut ids = HashSet::new();
         let mut root = 0;
         for link in 1..=3 {
@@ -296,7 +296,7 @@ async fn admission_clamps_each_part_and_offers_children_in_link_order() {
         let mut position = group.parts[0].group_position;
         position[0] += 100.0;
         far_viewer.position = Some(position);
-        far.offer_stored_parts(&far_viewer);
+        far.offer_stored_parts(&far_viewer, false);
         for _ in 0..3 {
             let Some(ViewerUpdate::Full { queued, .. }) = far.take_update() else {
                 panic!("missing distant prim")
@@ -333,11 +333,14 @@ async fn stable_link_order_assigns_ids_and_queues_parts_without_reordering_the_s
         );
         let root_id = stored[0].parts[0].local_id;
         let feed = frame.new_feed();
-        feed.offer_stored_parts(&PriorityViewer {
-            agent_id: Uuid::nil(),
-            position: Some(group.parts[0].group_position),
-            sitting_on: None,
-        });
+        feed.offer_stored_parts(
+            &PriorityViewer {
+                agent_id: Uuid::nil(),
+                position: Some(group.parts[0].group_position),
+                sitting_on: None,
+            },
+            false,
+        );
         for (offset, uuid) in expected.iter().enumerate() {
             let Some(ViewerUpdate::Full { part, .. }) = feed.take_update() else {
                 panic!("missing linked part")
@@ -394,7 +397,7 @@ async fn priority_follows_the_stored_roots_physics_actor() {
         )
         .unwrap();
         let feed = frame.new_feed();
-        feed.offer_stored_parts(&viewer);
+        feed.offer_stored_parts(&viewer, false);
         let mut priorities = BTreeMap::new();
         while let Some(ViewerUpdate::Full { part, queued, .. }) = feed.take_update() {
             priorities.insert(part.uuid, queued.priority);

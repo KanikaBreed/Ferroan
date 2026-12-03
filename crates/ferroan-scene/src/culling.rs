@@ -325,7 +325,7 @@ mod tests {
                 ViewerUpdate::Full { queued, part, .. } => {
                     fulls.push((part.local_id, queued.flags))
                 }
-                ViewerUpdate::Terse(_) => {}
+                ViewerUpdate::Probe { .. } | ViewerUpdate::Terse(_) => {}
             }
         }
         (kills, fulls)
@@ -401,7 +401,7 @@ mod tests {
         let far = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
         let here = [128.0, 128.0, 25.0];
         feed.publish_pose(here, 32.0);
-        feed.offer_stored_parts(&looker(here));
+        feed.offer_stored_parts(&looker(here), false);
         feed.begin_update_pass();
         let (kills, fulls) = wave(&feed);
         assert!(kills.is_empty());
@@ -434,7 +434,7 @@ mod tests {
         let far = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
         let here = [128.0, 128.0, 25.0];
         feed.publish_pose(here, 32.0);
-        feed.offer_stored_parts(&looker(here));
+        feed.offer_stored_parts(&looker(here), false);
         feed.check_groups_in_view(&looker(here), 0, 32.0);
         let (kills, fulls) = drain(&feed);
         assert!(kills.is_empty());
@@ -456,7 +456,7 @@ mod tests {
         let far = objects.root_of_uuid(Uuid::from_u128(2)).unwrap();
         let here = [128.0, 128.0, 25.0];
         feed.publish_pose(here, 32.0);
-        feed.offer_stored_parts(&looker(here));
+        feed.offer_stored_parts(&looker(here), false);
         feed.check_groups_in_view(&looker(here), 0, 32.0);
         let (kills, fulls) = drain(&feed);
         assert!(kills.is_empty());
@@ -473,7 +473,7 @@ mod tests {
         feed.set_viewer(Uuid::from_u128(1));
         let here = [128.0, 128.0, 25.0];
         feed.publish_pose(here, 32.0);
-        feed.offer_stored_parts(&looker(here));
+        feed.offer_stored_parts(&looker(here), false);
         feed.begin_update_pass();
         assert!(wave(&feed).1.is_empty());
         feed.finish_update_pass();
@@ -549,7 +549,7 @@ mod tests {
         let _ = drain(&feed);
 
         feed.publish_pose(here, 32.0);
-        feed.offer_stored_parts(&looker(here));
+        feed.offer_stored_parts(&looker(here), false);
         feed.begin_update_pass();
         assert!(wave(&feed).1.is_empty());
         feed.finish_update_pass();

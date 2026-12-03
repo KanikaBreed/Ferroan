@@ -163,6 +163,8 @@ enum Command {
         source: Receiver<Vec<u8>>,
         lsl: bool,
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
+        /// Runs on this worker after the native say, before the reply.
+        deliver: Box<dyn FnOnce(&HostSay) + Send>,
     },
     Stop,
     Enqueue {
@@ -502,7 +504,26 @@ impl ScriptThread {
     /// The length is checked before the source is copied onto that thread.
     /// The copy waits until the command queue accepts the request.
     /// The host callback runs on the same thread as the native call.
+    /// [`Self::run_script_with`] is that callback. This call delivers nothing.
     pub fn run_script(&self, source: &[u8], lsl: bool) -> Result<(HostSay, ThreadId), ExecError> {
+        self.run_script_with(source, lsl, |_say| {})
+    }
+
+    /// Run one default script and invoke `deliver` on this thread before returning.
+    ///
+    /// `deliver` sees the say the native call recorded. One script keeps one
+    /// delivery in flight: the worker does not start another script until
+    /// `deliver` returns. The source is copied only after the command queue
+    /// accepts the request.
+    pub fn run_script_with<F>(
+        &self,
+        source: &[u8],
+        lsl: bool,
+        deliver: F,
+    ) -> Result<(HostSay, ThreadId), ExecError>
+    where
+        F: FnOnce(&HostSay) + Send + 'static,
+    {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
             refuse(
@@ -520,6 +541,7 @@ impl ScriptThread {
             source: body_rx,
             lsl,
             reply: reply_tx,
+            deliver: Box::new(deliver),
         })?;
         body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
@@ -876,10 +898,21 @@ fn script_main(ready_tx: Sender<String>, rx: Receiver<Command>, waiting: Arc<Mut
                 };
                 let _ = reply.send(result);
             }
-            Command::Script { source, lsl, reply } => {
+            Command::Script {
+                source,
+                lsl,
+                reply,
+                deliver,
+            } => {
                 let id = std::thread::current().id();
                 let result = match source.recv() {
-                    Ok(source) => run_script(&source, lsl).map(|say| (say, id)),
+                    Ok(source) => match run_script(&source, lsl) {
+                        Ok(say) => {
+                            deliver(&say);
+                            Ok((say, id))
+                        }
+                        Err(error) => Err(error),
+                    },
                     Err(_) => Err(ExecError::Open),
                 };
                 let _ = reply.send(result);

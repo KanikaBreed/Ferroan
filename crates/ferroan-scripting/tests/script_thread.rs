@@ -40,6 +40,9 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
     collect_cargo(&root, &mut found);
     let own_cargo = manifest.join("Cargo.toml");
     let link_cargo = root.join("tools/script-link/Cargo.toml");
+    // The client library does not link the engine. Its tests do, so an object
+    // say can run the default script and compare the circuit datagram.
+    let client_cargo = root.join("crates/ferroan-client/Cargo.toml");
     let link_text = fs::read_to_string(&link_cargo).unwrap();
     assert!(
         link_text.contains("ferroan-scripting"),
@@ -53,6 +56,13 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
+        if same_file(&path, &client_cargo) {
+            assert!(
+                client_links_scripting_only_for_tests(&text),
+                "ferroan-client may name ferroan-scripting only as a dev-dependency"
+            );
+            continue;
+        }
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('#') {
@@ -65,6 +75,30 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
             );
         }
     }
+}
+
+/// `ferroan-client`'s library target must not name the engine. The test
+/// target may, and it must, so the object-say check can run the default script.
+fn client_links_scripting_only_for_tests(text: &str) -> bool {
+    let mut section = String::new();
+    let mut saw = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
+            section = trimmed[1..trimmed.len() - 1].to_owned();
+            continue;
+        }
+        if trimmed.contains("ferroan-scripting") {
+            if section != "dev-dependencies" {
+                return false;
+            }
+            saw = true;
+        }
+    }
+    saw
 }
 
 fn same_file(left: &Path, right: &Path) -> bool {

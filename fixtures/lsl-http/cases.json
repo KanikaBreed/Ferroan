@@ -1,0 +1,214 @@
+[
+  {
+    "id": "disabled",
+    "steps": [
+      {"op": "module", "enabled": false, "host": "", "http": 9000, "https": 0, "total": 15000, "shard": "OpenSim", "agent": "", "error": "[Network] configuration missing, HTTP listener for LSL disabled"},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "count", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "module", "enabled": false, "host": " ", "http": 9000, "https": 0, "total": 15000, "shard": "OpenSim", "agent": "", "error": "ExternalHostNameForLSL not defined in configuration, HTTP listener for LSL disabled"},
+      {"op": "secure", "code": "10000000-0000-0000-0000-000000000002", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "module", "enabled": false, "host": "missing.test", "http": 9000, "https": 0, "total": 15000, "shard": "OpenSim", "agent": "", "error": "Could not resolve ExternalHostNameForLSL, HTTP listener for LSL disabled"},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000003", "item": "22222222-2222-2222-2222-222222222222", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"}
+    ]
+  },
+  {
+    "id": "grant-release",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "release", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001///"},
+      {"op": "release", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001"},
+      {"op": "count", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "free"}
+    ]
+  },
+  {
+    "id": "xss-negative",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc", "xss": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000002", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc", "xss": null},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000003", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": -1, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000004", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"}
+    ]
+  },
+  {
+    "id": "full",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 1, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000002", "item": "22222222-2222-2222-2222-222222222222", "host": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "group": "dddddddd-dddd-dddd-dddd-dddddddddddd"},
+      {"op": "free"}
+    ]
+  },
+  {
+    "id": "secure-none",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "secure", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "free"}
+    ]
+  },
+  {
+    "id": "secure-grant",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 8443, "total": 2, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "secure", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000002", "item": "22222222-2222-2222-2222-222222222222", "host": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "group": "dddddddd-dddd-dddd-dddd-dddddddddddd"},
+      {"op": "secure", "code": "10000000-0000-0000-0000-000000000003", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "https://example.test:8443/lslhttps/10000000-0000-0000-0000-000000000001/extra?x=1", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 10, "body": ""},
+      {"op": "release", "url": "https://example.test:8443/lslhttps/10000000-0000-0000-0000-000000000001/"}
+    ]
+  },
+  {
+    "id": "default-total",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 15000, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"}
+    ]
+  },
+  {
+    "id": "inbound",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/x", "method": "GET", "remote": "127.0.0.1", "id": "20000000-0000-0000-0000-000000000001", "tick": 1},
+      {"op": "inbound", "url": "http://evil.test/lslhttp/10000000-0000-0000-0000-000000000001", "method": "POST", "remote": "127.000.000.001", "id": "20000000-0000-0000-0000-000000000001", "tick": 2, "body": "hi", "headers": [["user-agent", "Mozilla"], ["", "skip"], ["Accept", "a"], ["accept", "b"]]},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/foo?a=1&b=2", "method": "PUT", "remote": "203.0.113.9", "id": "20000000-0000-0000-0000-000000000002", "tick": 3, "body": "a\r\nb"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000099", "method": "GET", "remote": "203.0.113.9", "id": "20000000-0000-0000-0000-000000000003", "tick": 4},
+      {"op": "header", "id": "20000000-0000-0000-0000-000000000001", "name": "User-Agent"},
+      {"op": "header", "id": "20000000-0000-0000-0000-000000000001", "name": "accept"},
+      {"op": "header", "id": "20000000-0000-0000-0000-000000000002", "name": "X-Query-String"},
+      {"op": "header", "id": "30000000-0000-0000-0000-000000000099", "name": "user-agent"}
+    ]
+  },
+  {
+    "id": "query",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/q?a=1&b=2&c=1&c=2&flag&e=&A=1&a=9&q=b+c&r=%20x", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 5, "headers": [["x-query-string", "client"], ["X-Remote-Ip", "spoof"]]},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/a%20b", "method": "GET", "remote": "::1", "id": "20000000-0000-0000-0000-000000000002", "tick": 6, "bytes": [255]},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/t?a=1&", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000003", "tick": 7},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/d?p=%+1&n=%aé", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000004", "tick": 8},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/fold?é=1&É=2", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000005", "tick": 9},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/fold?ǅ=1&ǆ=2", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000006", "tick": 10},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/fold?𐐀=1&𐐨=2&I=3&ı=4", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000007", "tick": 11}
+    ]
+  },
+  {
+    "id": "faults",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/lslhttps", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 8},
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 8443, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001/lslhttps", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 9},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000002", "tick": 10, "body": "one"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000002", "tick": 11, "body": "two"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000003", "tick": 12, "fault": "length", "body": "lost"},
+      {"op": "has", "id": "20000000-0000-0000-0000-000000000003", "tick": 12}
+    ]
+  },
+  {
+    "id": "respond",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "POST", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 20, "headers": [["user-agent", "Mozilla/4.0 (compatible; MSIE 6.0)"]]},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000001", "status": 200, "body": "<b>x & y</b> \"q\" it's"},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000001", "status": 201, "body": "again"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "POST", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000002", "tick": 21, "headers": [["User-Agent", "Mozilla/4.0 (compatible; MSIE 6.0)"]]},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000002", "status": 200, "body": "<b>"},
+      {"op": "header", "id": "20000000-0000-0000-0000-000000000002", "name": "user-agent"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "POST", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000003", "tick": 22, "headers": [["user-agent", "Mozilla MSIE"]]},
+      {"op": "content", "id": "20000000-0000-0000-0000-000000000003", "type": "text/html"},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000003", "status": 200, "body": "<b>"},
+      {"op": "content", "id": "30000000-0000-0000-0000-000000000099", "type": "text/plain"},
+      {"op": "respond", "id": "30000000-0000-0000-0000-000000000099", "status": 200, "body": "nope"}
+    ]
+  },
+  {
+    "id": "poll",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 1000},
+      {"op": "has", "id": "20000000-0000-0000-0000-000000000001", "tick": 25999},
+      {"op": "none", "id": "20000000-0000-0000-0000-000000000001", "tick": 25999},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000001", "tick": 26000},
+      {"op": "has", "id": "20000000-0000-0000-0000-000000000001", "tick": 26000},
+      {"op": "none", "id": "20000000-0000-0000-0000-000000000001", "tick": 26000},
+      {"op": "has", "id": "20000000-0000-0000-0000-000000000001", "tick": 26000},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000002", "tick": 1000},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000002", "status": 200, "body": "ok"},
+      {"op": "has", "id": "20000000-0000-0000-0000-000000000002", "tick": 1000},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000002", "tick": 1000},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000002", "tick": 1000},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000003", "tick": 1000},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000003", "status": 204, "body": "late"},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000003", "tick": 26001},
+      {"op": "drop", "id": "20000000-0000-0000-0000-000000000004"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000004", "tick": 1000},
+      {"op": "drop", "id": "20000000-0000-0000-0000-000000000004"},
+      {"op": "has", "id": "20000000-0000-0000-0000-000000000004", "tick": 1000}
+    ]
+  },
+  {
+    "id": "wrap",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000001", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 2147483000},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000001", "tick": -2147459296},
+      {"op": "has", "id": "20000000-0000-0000-0000-000000000001", "tick": -2147459296},
+      {"op": "none", "id": "20000000-0000-0000-0000-000000000001", "tick": -2147459296}
+    ]
+  },
+  {
+    "id": "remove",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "OpenSim", "agent": "", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000002", "item": "22222222-2222-2222-2222-222222222222", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000003", "item": "11111111-1111-1111-1111-111111111111", "host": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "group": "dddddddd-dddd-dddd-dddd-dddddddddddd"},
+      {"op": "count", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "script", "item": "11111111-1111-1111-1111-111111111111"},
+      {"op": "count", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc"},
+      {"op": "count", "group": "dddddddd-dddd-dddd-dddd-dddddddddddd"},
+      {"op": "object", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"},
+      {"op": "free"}
+    ]
+  },
+  {
+    "id": "sl-headers",
+    "steps": [
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 8443, "total": 4, "shard": "OpenSim", "agent": "Ferroan", "error": ""},
+      {"op": "secure", "code": "10000000-0000-0000-0000-000000000001", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc", "xss": "1"},
+      {"op": "inbound", "url": "https://example.test:8443/lslhttps/10000000-0000-0000-0000-000000000001/", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000001", "tick": 50},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000001", "status": 200, "body": "hello"},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000001", "tick": 50, "part": {"name": "Box", "id": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee", "owner": "ffffffff-ffff-ffff-ffff-ffffffffffff", "region": "Region", "x": 256, "y": 1000, "pos": ["128.5", "10", "21.25"], "vel": ["0", "0", "0.1"], "rot": ["0", "-0.5", "0.25", "1"]}},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000002", "item": "22222222-2222-2222-2222-222222222222", "host": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "group": "dddddddd-dddd-dddd-dddd-dddddddddddd", "scene": false},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000002", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000002", "tick": 60},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000002", "status": 200, "body": "plain"},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000002", "tick": 60},
+      {"op": "module", "enabled": true, "host": "example.test", "http": 9000, "https": 0, "total": 4, "shard": "  ", "agent": "  ", "error": ""},
+      {"op": "request", "code": "10000000-0000-0000-0000-000000000003", "item": "11111111-1111-1111-1111-111111111111", "host": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "group": "cccccccc-cccc-cccc-cccc-cccccccccccc", "scene": false},
+      {"op": "inbound", "url": "http://example.test:9000/lslhttp/10000000-0000-0000-0000-000000000003", "method": "GET", "remote": "203.0.113.8", "id": "20000000-0000-0000-0000-000000000003", "tick": 70},
+      {"op": "respond", "id": "20000000-0000-0000-0000-000000000003", "status": 0, "body": ""},
+      {"op": "events", "id": "20000000-0000-0000-0000-000000000003", "tick": 70}
+    ]
+  },
+  {
+    "id": "encode-fixed",
+    "steps": [
+      {"op": "encode", "text": "<b>x & y</b> \"q\""},
+      {"op": "encode", "text": "it's"},
+      {"op": "encode", "text": "caf\u00e9\u00a0"},
+      {"op": "encode", "text": ""},
+      {"op": "fixed", "bits": ["00000000", "80000000", "3f800000", "3dcccccd", "4b800000", "7f800000", "ff800000", "7fc00000"]}
+    ]
+  }
+]
