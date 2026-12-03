@@ -665,6 +665,11 @@ enum Request {
     PendingRays {
         reply: oneshot::Sender<u32>,
     },
+    /// The pose of the last heartbeat that answered held work. Tests only.
+    #[cfg(test)]
+    HeldAnsweredPose {
+        reply: oneshot::Sender<Option<Pose>>,
+    },
     /// `Physics::sample` on the worker. Tests only. Skipping the heartbeat
     /// must not stop this reply.
     #[cfg(test)]
@@ -1010,6 +1015,10 @@ struct Scene {
     /// a successful heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]
     pending_rays: u32,
+    /// The pose of the last heartbeat that answered a held ray or body.
+    /// A test reads which heartbeat answered without racing the next one.
+    #[cfg(test)]
+    held_answered_pose: Option<Pose>,
     /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
     time_dilation: Arc<AtomicU32>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
@@ -1208,6 +1217,8 @@ impl TerrainFrame {
             held_bodies: Vec::new(),
             #[cfg(test)]
             pending_rays: 0,
+            #[cfg(test)]
+            held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -1943,6 +1954,14 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The pose of the last heartbeat that answered a held ray or body.
+    #[cfg(test)]
+    pub(crate) fn held_answered_pose(&self) -> Result<Pending<Option<Pose>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::HeldAnsweredPose { reply })?;
+        Ok(answer)
+    }
+
     /// Rays still waiting for simulate.
     #[cfg(test)]
     pub(crate) fn pending_rays(&self) -> Result<Pending<u32>, TerrainError> {
@@ -2158,6 +2177,10 @@ fn answer(
         #[cfg(test)]
         Request::PendingRays { reply } => {
             let _ = reply.send(scene.pending_rays);
+        }
+        #[cfg(test)]
+        Request::HeldAnsweredPose { reply } => {
+            let _ = reply.send(scene.held_answered_pose);
         }
         #[cfg(test)]
         Request::SamplePhysics { reply } => {
@@ -3155,12 +3178,15 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
     }
     match physics.frame_tick_held(f64::from(FRAME_TIME), held) {
         Ok(pose) => {
-            finish_held(ray_wait);
-            finish_held(body_wait);
             #[cfg(test)]
             {
+                if !ray_wait.is_empty() || !body_wait.is_empty() {
+                    scene.held_answered_pose = Some(pose);
+                }
                 scene.pending_rays = 0;
             }
+            finish_held(ray_wait);
+            finish_held(body_wait);
             Ok(pose)
         }
         Err((refusal, returned)) => {
@@ -5119,6 +5145,7 @@ mod tests {
             held_rays: Vec::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
+            held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -6560,6 +6587,7 @@ mod tests {
             held_rays: Vec::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
+            held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -8346,10 +8374,18 @@ mod tests {
             .expect("body on the same heartbeat")
             .expect("body")
             .expect("body answer");
-        let resumed = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        // The frame keeps stepping after the replies, so a later pose read
+        // can already be past the answering heartbeat on a slow host. Read
+        // the pose of the heartbeat that answered instead.
+        let answered = frame
+            .held_answered_pose()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("a heartbeat answered the held work");
         assert_eq!(
-            resumed.total_steps,
-            frozen.total_steps + i64::from(resumed.last_count),
+            answered.total_steps,
+            frozen.total_steps + i64::from(answered.last_count),
             "replies waited past the first resumed heartbeat"
         );
         assert!(!ray_answer.hit);
@@ -8358,7 +8394,7 @@ mod tests {
             "z {}",
             body_answer.position[2]
         );
-        assert!(resumed.total_steps > frozen.total_steps);
+        assert!(answered.total_steps > frozen.total_steps);
         assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 0);
     }
 
