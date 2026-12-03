@@ -1838,7 +1838,9 @@ mod appearance_tests {
 mod flag_tests {
     use std::sync::Arc;
 
-    use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_COPY, PERM_MODIFY, PERM_MOVE, PERM_TRANSFER};
+    use ferroan_types::{
+        PERM_ALL_AND_EXPORT, PERM_COPY, PERM_EXPORT, PERM_MODIFY, PERM_MOVE, PERM_TRANSFER,
+    };
 
     use super::StoredScene;
     use crate::PhysicsScaleLimits;
@@ -2025,6 +2027,71 @@ mod flag_tests {
         );
         assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(2));
         assert_eq!(wire_crc(&scene, child_id), child_crc);
+    }
+
+    /// A god base-mask edit on a cache-on linkset revises the root twice and
+    /// leaves the child's CRC alone (`SceneObjectGroup.cs` 5452–5462,
+    /// `SceneObjectPart.cs` 4883–4899). The child still keeps its compressed
+    /// payload: its texture animation is past the full block's u8 prefix, so
+    /// it can only leave compressed once the edit window closes
+    /// (`LLClientView.cs` 5206–5207).
+    #[test]
+    fn a_permission_edit_keeps_a_cached_childs_compressed_payload() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.owner_id = uuid::Uuid::from_u128(0x211);
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        // No export bit on the owner mask, so the base edit changes none of
+        // the four masks that schedule the child.
+        root.owner_mask = PERM_ALL_AND_EXPORT & !PERM_EXPORT;
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.texture_animation = vec![3; 300];
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let root_crc = wire_crc(&scene, root_id);
+        let child_crc = wire_crc(&scene, child_id);
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Permissions {
+            local_id: root_id,
+            field: 1,
+            set: 0,
+            mask: PERM_EXPORT,
+            god: true,
+            can_change: true,
+        });
+        assert!(effect.stored);
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(2));
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
+        let view = scene.view(child_id).expect("child");
+        assert_eq!(view.part.base_mask, 581_632);
+        let update = view.update.as_ref().as_ref().expect("revised child");
+        assert!(!update.sends_full());
+        let (_, data) = update
+            .compressed_for(uuid::Uuid::nil())
+            .expect("compressed payload");
+        assert_eq!(
+            data,
+            crate::compressed_update::payload(&view.part, child_id, root_id, child_crc)
+        );
+        assert!(!scene.viewer_cachable(root_id, crate::viewer_cache::utc_ticks()));
+        assert!(scene.viewer_cachable(root_id, i64::MAX));
     }
 
     fn wire_crc(scene: &StoredScene, local_id: u32) -> u32 {
