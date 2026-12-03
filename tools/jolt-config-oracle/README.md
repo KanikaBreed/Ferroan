@@ -193,8 +193,7 @@ The command clears `JOLT_HARNESS_PHYSICS_RATE` before it builds the harness
 options. After the drop and the analytic envelope, it initialises a backend
 with `MaxBodies` 16, fills that table, and calls `SetTerrain` twice. Both
 calls leave the terrain missing. A second backend with room stores the
-terrain body. That text is `terrain-refusal.txt`. It does not patch the pin
-and it does not start a region.
+terrain body. That text is `terrain-refusal.txt`. The same command also runs one harness scene for create-time body flags and writes `body-flags.txt`: a static box, an inert physical box, a phantom falling through a static box, a volume-detect overlap with no collision subscription, the next heartbeat while both boxes remain inside, one heartbeat whose second box starts at 37.76 m and leaves during the step, and a selected physical box. It does not patch the pin and it does not start a region.
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.
