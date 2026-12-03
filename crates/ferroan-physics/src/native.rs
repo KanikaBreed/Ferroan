@@ -339,7 +339,9 @@ const SCRATCH_BYTES: u32 = 8 * 1024 * 1024;
 const JOB_MAX: u32 = 2048;
 const JOB_BARRIERS: u32 = 8;
 
-/// Shipped `[Jolt]` values the drop's config records.
+/// Shipped `[Jolt]` values the drop's config records. The region's gravity
+/// comes from [`SceneSettings`]; this one is the tests' shipped value.
+#[cfg(test)]
 const GRAVITY_Z: f32 = -9.80665;
 const VELOCITY_STEPS: u32 = 20;
 const POSITION_STEPS: u32 = 2;
@@ -377,6 +379,7 @@ pub(crate) struct SceneSettings {
 
 impl SceneSettings {
     /// The shipped `[Jolt]` defaults for a 256 m region.
+    #[cfg(test)]
     pub(crate) const SHIPPED: Self = Self {
         gravity_z: GRAVITY_Z,
         max_bodies: REGION_MAX_BODIES,
