@@ -29,7 +29,7 @@
 //! The scene frame delivers completed replies to the controlling viewer.
 
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::native::{RAY_COLLECT_CAP, REGION_METRES, RegionScene, SceneRayHit};
 
@@ -199,11 +199,8 @@ pub(crate) fn cast(
     } else {
         DEFAULT_SIMULATOR_BUDGET_MS
     };
-    let now = Instant::now();
-    let deadline = Duration::try_from_secs_f64(f64::from(budget_ms) / 1000.0)
-        .ok()
-        .and_then(|budget| now.checked_add(budget))
-        .unwrap_or(now);
+    // The deadline is set inside `ray_cast_limited`, once it holds the lock.
+    let budget = Duration::try_from_secs_f64(f64::from(budget_ms) / 1000.0).unwrap_or_default();
     let Ok(found) = scene.ray_cast_limited(
         start,
         unit,
@@ -211,7 +208,7 @@ pub(crate) fn cast(
         crate::native::CastStop {
             filter: CAMERA_FILTER_BITS,
             max_tested: limits.max_tested,
-            deadline,
+            budget,
         },
         &mut hits[..want],
     ) else {

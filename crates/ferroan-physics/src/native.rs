@@ -1254,6 +1254,11 @@ impl RegionScene {
             hits.len()
         ));
         let _guard = system_lock();
+        // `long start = clock.GetTimestamp()` and `start + (allowed - used)`
+        // run after the lock is taken, so time spent waiting for it is not
+        // charged to this cast.
+        let started = std::time::Instant::now();
+        let deadline = started.checked_add(stop.budget).unwrap_or(started);
         // SAFETY:
         // Ownership: the filter object is created for this call and destroyed
         // before it returns. The collector lives on this stack frame. The query
@@ -1273,7 +1278,11 @@ impl RegionScene {
                 origin,
                 ray_dir,
                 max_distance,
-                stop,
+                Limits {
+                    filter: stop.filter,
+                    max_tested: stop.max_tested,
+                    deadline,
+                },
                 hits,
             )?
         };
@@ -1957,12 +1966,23 @@ unsafe fn cast_all(
 
 /// The layer filter of [`RegionScene::ray_cast_limited`] and when it stops:
 /// `RayCastMaxTestedHits` reported hits, or the clock past the remaining
-/// ray-cast time.
+/// ray-cast time. The time starts once the cast holds the native lock, as
+/// Pin9 reads `start` inside `lock (_simLock)`
+/// (`JoltPhysicsBackend.RayCasts.cs` 249 and 287–290).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CastStop {
     pub filter: u32,
     pub max_tested: u32,
-    pub deadline: std::time::Instant,
+    pub budget: std::time::Duration,
+}
+
+/// The layer filter and the collector's stop conditions once the cast holds
+/// the native lock.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    filter: u32,
+    max_tested: u32,
+    deadline: std::time::Instant,
 }
 
 /// What [`RegionScene::ray_cast_limited`] kept.
@@ -2073,7 +2093,7 @@ unsafe fn cast_limited(
     origin: [f32; 3],
     ray_dir: JPH_Vec3,
     max_distance: f32,
-    stop: CastStop,
+    stop: Limits,
     out: &mut [SceneRayHit],
 ) -> Result<LimitedCast, NativeError> {
     let mut bits = stop.filter;
@@ -4989,5 +5009,44 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(needle)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// Pin9 starts the cast's clock after `lock (_simLock)`
+    /// (`JoltPhysicsBackend.RayCasts.cs` 249 and 287–290). A cast that waits
+    /// 30 ms for the lock still has its whole 5 ms and hits the box.
+    #[test]
+    fn a_cast_that_waits_for_the_native_lock_keeps_its_budget() {
+        let (local, cut_short) = run_scene(|scene| {
+            scene.add_analytic_static(
+                AnalyticKind::Box,
+                [1.0, 1.0, 1.0],
+                [64.5, 64.5, 40.0],
+                7201,
+            )?;
+            let (held_tx, held_rx) = std::sync::mpsc::channel();
+            let holder = std::thread::spawn(move || {
+                let _guard = system_lock();
+                let _ = held_tx.send(());
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            });
+            held_rx.recv().expect("lock taken");
+            let mut hits = [SceneRayHit::default(); 4];
+            let found = scene.ray_cast_limited(
+                [64.5, 64.5, 50.0],
+                [0.0, 0.0, -1.0],
+                30.0,
+                CastStop {
+                    filter: crate::camera_ray::CAMERA_FILTER_BITS,
+                    max_tested: 1024,
+                    budget: std::time::Duration::from_millis(5),
+                },
+                &mut hits,
+            )?;
+            holder.join().expect("holder");
+            let local = (found.kept > 0).then_some(hits[0].user_data);
+            Ok((local, found.cut_short))
+        });
+        assert!(!cut_short, "the wait for the lock was charged to the cast");
+        assert_eq!(local, Some(7201));
     }
 }
