@@ -6,6 +6,7 @@
 // Samples keep the harness floats. ToCsv is not the trace.
 // The same run writes analytic-envelope.txt: mass, one ray, and the dynamic
 // free-flight position and velocity after each of the first two heartbeats.
+// It also writes falling.txt: three boxes under the gravity law, before contact.
 // It also writes terrain-refusal.txt: SetTerrain when the body table is full,
 // and the same call when the table still has room.
 // It also writes body-flags.txt: create-time layer, the inert wake, a selected
@@ -137,6 +138,7 @@ static partial class RecordOracle
         manifest.Append('\n');
         manifest.Append(ScenarioName).Append('\n');
         manifest.Append("analytic-envelope").Append('\n');
+        manifest.Append("falling").Append('\n');
         manifest.Append("terrain-refusal").Append('\n');
         manifest.Append("body-flags").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
@@ -147,6 +149,9 @@ static partial class RecordOracle
         string envelope = EnvelopeText();
         RejectMachinePaths(envelope, reference);
         File.WriteAllText(Path.Combine(directory, "analytic-envelope.txt"), envelope);
+        string falling = FallingText();
+        RejectMachinePaths(falling, reference);
+        File.WriteAllText(Path.Combine(directory, "falling.txt"), falling);
         string refusal = TerrainRefusalText();
         RejectMachinePaths(refusal, reference);
         File.WriteAllText(Path.Combine(directory, "terrain-refusal.txt"), refusal);
