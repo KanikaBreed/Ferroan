@@ -19,7 +19,7 @@ static partial class RecordOracle
 {
     const float FallingField = 10f;
     const float FallingStartZ = 40f;
-    const int FallingBeats = 2;
+    const int FallingBeats = 45;
 
     static string FallingText()
     {
@@ -85,7 +85,7 @@ static partial class RecordOracle
             },
             Input = run =>
             {
-                if (run.Heartbeats == 1 || run.Heartbeats == FallingBeats)
+                if (run.Heartbeats is 1 or 2 || run.Heartbeats == FallingBeats)
                     Snap(run.Heartbeats);
             },
         };
@@ -98,7 +98,7 @@ static partial class RecordOracle
         });
         if (result.PhysicsRateHz != 0)
             throw new InvalidOperationException("falling physics rate was not 0");
-        if (snaps.Count != 9)
+        if (snaps.Count != 12)
             throw new InvalidOperationException("falling snaps were " + snaps.Count.ToString(CultureInfo.InvariantCulture));
         RequireFalling(snaps, gravityZ);
 
@@ -112,7 +112,7 @@ static partial class RecordOracle
         text.Append("rate_hz 11\n");
         text.Append("physics_rate_hz 0\n");
         text.Append("reads 2\n");
-        text.Append("beats 0 1 2\n");
+        text.Append("beats 0 1 2 45\n");
         text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
         text.Append("gravity_z ").Append(F(gravityZ)).Append('\n');
         text.Append("linear_damping ").Append(F(damping)).Append('\n');

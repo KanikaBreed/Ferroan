@@ -1,0 +1,11 @@
+pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1
+limit 131072
+grew 0
+kept 1
+grow_by 30000
+slack 1000
+gap 25
+same 1
+other 0
+free limit-used

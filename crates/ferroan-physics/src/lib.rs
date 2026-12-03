@@ -18,7 +18,9 @@
 //! activation and raw contact from the backend. Zero elapsed steps leave the
 //! body where it was. The live set stops at `physics.max-bodies`.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
-//! and reads the pose after the reply. P3.3b replays the dilation window and
+//! and reads the pose after the reply. P3.3c steps the harness drop on a
+//! region scene: both stored drop fixtures match bit for bit. P3.3b replays
+//! the dilation window and
 //! the stats
 //! transform. A successful simulate contributes 1, and `SimPhysicsStepMs`
 //! stays 20. P3.4 chooses an analytic box, sphere or cylinder. The dimensions
@@ -110,6 +112,7 @@ pub use jolt_config::{
 pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
     JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
+    SceneBodyState,
 };
 pub use prim_rings::{CutBox, PrimRings, cut_box_rings};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};

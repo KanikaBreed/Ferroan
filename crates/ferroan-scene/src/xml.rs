@@ -110,6 +110,7 @@ use xml_float::format_f64;
 
 #[path = "xml_read.rs"]
 mod xml_read;
+pub use xml_read::blank_part;
 
 #[path = "coalesced.rs"]
 mod coalesced;
@@ -119,7 +120,6 @@ pub use coalesced::{
 
 #[cfg(test)]
 pub(crate) use xml_read::blank_item;
-pub(crate) use xml_read::blank_part;
 pub use xml_read::{from_original_xml, from_xml2};
 
 /// `ExternalRepresentation.SanitizeXml`, shared with an OAR object-asset rewrite.

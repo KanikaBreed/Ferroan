@@ -3612,6 +3612,8 @@ impl CircuitServer {
                 login_scene,
                 names,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
+                #[cfg(test)]
+                seated: None,
             },
         )
         .await
@@ -3628,6 +3630,15 @@ struct ServeExtra<'a> {
     login_scene: Option<LoginScene>,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
     throttles: Option<Arc<ThrottleBoard>>,
+    /// A viewer already seated, so the first reliable send can be its chat.
+    #[cfg(test)]
+    seated: Option<SeatedViewer>,
+}
+
+#[cfg(test)]
+struct SeatedViewer {
+    peer: SocketAddr,
+    seat: ChatSeat,
 }
 
 #[cfg(test)]
@@ -3655,6 +3666,8 @@ async fn serve_socket(
             login_scene: None,
             names: None,
             throttles: None,
+            #[cfg(test)]
+            seated: None,
         },
     )
     .await
@@ -3708,6 +3721,11 @@ async fn serve_socket_reporting(
     let mut hop_rx = state.hop_rx.take();
     let entity_wake = state.feed.as_ref().map(|feed| Arc::clone(&feed.wake));
     state.pending_chat = extra.chat;
+    #[cfg(test)]
+    if let Some(seated) = extra.seated {
+        state.peer = Some(seated.peer);
+        state.chat = Some(seated.seat);
+    }
     // One byte past the cap so Linux `recvfrom` can report an oversize datagram
     // instead of silently truncating it to `MAX_DATAGRAM`.
     let mut buf = [0u8; MAX_DATAGRAM + 1];
@@ -4000,6 +4018,125 @@ mod derez_collect_tests {
         );
         assert!(!pending.contains_key(&Uuid::from_u128(200)));
         assert_eq!(pending.len(), super::MAX_DEREZ_TRANSACTIONS);
+    }
+}
+
+/// A viewer seated before `UseCircuitCode`, so object chat is this circuit's
+/// first reliable datagram. The seat is created immediately. [`SeatedSend::datagram`]
+/// moves that seat into the serve loop, which sends `ViewerBound::Chat` with
+/// [`State::send_message`].
+#[cfg(test)]
+pub(crate) struct SeatedSend {
+    io: Arc<ChatIo>,
+    peer: SocketAddr,
+    seat: Option<ChatSeat>,
+    viewer: Uuid,
+}
+
+#[cfg(test)]
+struct ChatIo {
+    peer: SocketAddr,
+    sent: Mutex<Vec<Vec<u8>>>,
+}
+
+#[cfg(test)]
+impl DatagramIo for ChatIo {
+    async fn recv_from(&self, _buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        std::future::pending().await
+    }
+
+    async fn send_to(&self, buf: &[u8], to: SocketAddr) -> io::Result<usize> {
+        if to != self.peer {
+            return Err(io::Error::from(io::ErrorKind::AddrNotAvailable));
+        }
+        self.sent
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(buf.to_vec());
+        Ok(buf.len())
+    }
+}
+
+#[cfg(test)]
+impl SeatedSend {
+    pub(crate) fn prepare(hub: &RegionChat, viewer: Uuid, name: &str) -> Self {
+        let peer = "127.0.0.1:9000".parse().unwrap_or_else(|_| {
+            panic!("the object-say viewer address is a fixed loopback endpoint");
+        });
+        Self {
+            io: Arc::new(ChatIo {
+                peer,
+                sent: Mutex::new(Vec::new()),
+            }),
+            peer,
+            seat: Some(hub.seat(viewer, name.to_owned())),
+            viewer,
+        }
+    }
+
+    /// Run the serve until it sends `ChatFromSimulator`, and return those bytes.
+    pub(crate) async fn datagram(mut self) -> Vec<u8> {
+        let Some(seat) = self.seat.take() else {
+            panic!("the seated viewer was already taken");
+        };
+        let io = Arc::clone(&self.io);
+        let peer = self.peer;
+        let viewer = self.viewer;
+        let task = tokio::spawn(async move {
+            let _ = serve_socket_reporting(
+                io.as_ref(),
+                CircuitExpect {
+                    agent_id: viewer,
+                    session_id: Uuid::nil(),
+                    circuit_code: 1,
+                    region_id: Uuid::nil(),
+                },
+                HandshakeConfig::for_region(Uuid::nil()),
+                ArrivalConfig::default(),
+                CircuitTiming::default(),
+                None,
+                SceneThrottle::stock(),
+                ServeExtra {
+                    root_arrival: None,
+                    connected: None,
+                    pending: None,
+                    stop: None,
+                    chat: None,
+                    login_scene: None,
+                    names: None,
+                    throttles: None,
+                    seated: Some(SeatedViewer { peer, seat }),
+                },
+            )
+            .await;
+        });
+        let start = Instant::now();
+        loop {
+            if let Some(bytes) = self.io.chat_bytes() {
+                task.abort();
+                return bytes;
+            }
+            if start.elapsed() > Duration::from_secs(2) {
+                task.abort();
+                panic!("the circuit did not send ChatFromSimulator");
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+#[cfg(test)]
+impl ChatIo {
+    fn chat_bytes(&self) -> Option<Vec<u8>> {
+        self.sent
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .find(|bytes| {
+                ferroan_protocol::parse_packet(bytes)
+                    .is_ok_and(|packet| packet.id == ferroan_protocol::msgs::ChatFromSimulator::ID)
+            })
+            .cloned()
     }
 }
 
