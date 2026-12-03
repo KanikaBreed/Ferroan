@@ -11,7 +11,10 @@
 //    1628-1635, CreateHeightFieldShape, SetTerrain, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
-//    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799)
+//    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799,
+//    GetBodyMass 2520-2523, ApplyForce 2800-2808)
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
+//   (non-push AddForce 2185-2192)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309)
@@ -452,6 +455,9 @@ struct HeldBody {
     id: JPH_BodyID,
     dynamic: bool,
     activated: bool,
+    /// `JoltBodyRecord.Mass`, the mass `GetBodyMass` returns. Zero on a static box.
+    #[cfg(test)]
+    mass: f32,
 }
 
 /// One narrow-phase hit. `user_data` is the body user data. These shapes are
@@ -926,6 +932,8 @@ impl RegionScene {
             z: half[2],
         };
         let convex = convex_radius(half);
+        #[cfg(test)]
+        let mut recorded_mass = 0.0;
         let _guard = system_lock();
         // SAFETY: half extents are the caller's finite box, and the convex
         // radius is the clamped `CreateBoxShape` value. At most the configured
@@ -941,6 +949,10 @@ impl RegionScene {
             let result = if dynamic {
                 let volume = JPH_Shape_GetVolume(shape);
                 let mass = (volume * SIM_DENSITY * DENSITY_SCALE).max(MIN_DYNAMIC_MASS);
+                #[cfg(test)]
+                {
+                    recorded_mass = mass;
+                }
                 add_dynamic_box(
                     self.bodies,
                     shape,
@@ -974,8 +986,70 @@ impl RegionScene {
             id,
             dynamic,
             activated: false,
+            #[cfg(test)]
+            mass: recorded_mass,
         });
         Ok(self.more_bodies.len() - 1)
+    }
+
+    /// `JoltPrim.Mass` of a held dynamic box: the mass recorded when it was
+    /// created (`GetBodyMass`, `JoltPhysicsBackend.cs` 2520-2523). `None` for
+    /// a static box or an index past the held boxes.
+    #[cfg(test)]
+    pub(crate) fn more_mass(&self, index: usize) -> Option<f32> {
+        self.more_bodies
+            .get(index)
+            .filter(|held| held.dynamic)
+            .map(|held| held.mass)
+    }
+
+    /// Non-push `JoltPrim.AddForce` on a held dynamic box (`JoltPrim.cs`
+    /// 2185-2192): the force is `force / LastTimeStep`, which OpenMetaverse
+    /// computes as `force * (1 / last_step)`, and `ApplyForce`
+    /// (`JoltPhysicsBackend.cs` 2800-2808) hands it to Jolt. Jolt wakes the
+    /// body and applies the force through the next `Update2`. A static box,
+    /// an unknown index, a non-finite force or a step that is not positive is
+    /// refused.
+    #[cfg(test)]
+    pub(crate) fn add_force_more(
+        &mut self,
+        index: usize,
+        force: [f32; 3],
+        last_step: f32,
+    ) -> Result<(), NativeError> {
+        let held = self.more_bodies.get(index).ok_or(NativeError::Body)?;
+        if !held.dynamic {
+            return Err(NativeError::Body);
+        }
+        if !last_step.is_finite() || last_step <= 0.0 || !force.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let factor = 1.0 / last_step;
+        let mut applied = JPH_Vec3 {
+            x: force[0] * factor,
+            y: force[1] * factor,
+            z: force[2] * factor,
+        };
+        if !applied.x.is_finite() || !applied.y.is_finite() || !applied.z.is_finite() {
+            return Err(NativeError::Bounds);
+        }
+        let id = held.id;
+        self.note(format!(
+            "AddForce body={id:08X} force={}",
+            fmt3([applied.x, applied.y, applied.z])
+        ));
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: `id` is a dynamic body `CreateAndAddBody` returned for a
+        // shape still held in `more_shapes`; the scene keeps it until `Drop`.
+        // Lifetime: `applied` is a local that Jolt copies before returning.
+        // Threading: the physics thread holds `system_lock`, so no `Update2`
+        // or destroy runs during the call.
+        // Bounds: one body id from this system and one finite vector.
+        unsafe {
+            oxijolt_sys::JPH_BodyInterface_AddForce(self.bodies, id, &mut applied);
+        }
+        Ok(())
     }
 
     fn activate_more(&mut self) {
@@ -1194,6 +1268,8 @@ impl RegionScene {
             id,
             dynamic: false,
             activated: false,
+            #[cfg(test)]
+            mass: 0.0,
         });
         self.note(format!(
             "CreateBody static user={user_data:X} pos={} size={}",
@@ -4072,6 +4148,86 @@ mod tests {
             )
         );
         assert_eq!(last.1, fixture_word(recording, "end_active") == "1");
+    }
+
+    /// `rest-ground` and `rest-platform` past the sleep. The box is still
+    /// asleep on the sample before the lift heartbeat. `LiftAtTime` then
+    /// throws it with a non-push `AddForce(velocity * Mass)` before that
+    /// heartbeat's step, and the first awake sample from the lift on is the
+    /// recorded wake (`ContactScenarios.cs` 58-65 and 77-105,
+    /// `RestingContactAndBounceTests.cs` 62-78 and 93-112).
+    #[test]
+    fn the_rest_lift_wakes_the_box_as_recorded() {
+        let _hold = hold_jolt();
+        let rest = include_str!("../../../fixtures/jolt-record/rest.txt");
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        assert_eq!(
+            fixture_word(rest, "heartbeat"),
+            format!("{:08X}", heartbeat.to_bits())
+        );
+        assert_eq!(
+            fixture_word(rest, "lift_s"),
+            format!("{:08X}", 7.0f32.to_bits())
+        );
+        assert_eq!(fixture_word(rest, "physics_rate_hz"), "0");
+        let cases: [(&str, bool, [f32; 3]); 2] = [
+            ("ground", false, [0.0, 0.0, 4.0]),
+            ("platform", true, [4.0, 0.0, 4.0]),
+        ];
+        for (name, platform, throw) in cases {
+            let block = rest.split(&format!("case {name}\n")).nth(1).unwrap();
+            let lift: usize = fixture_word(block, "lift_index").parse().unwrap();
+            let wake: usize = fixture_word(block, "wake_index").parse().unwrap();
+            let sleep: usize = fixture_word(block, "sleep_sample").parse().unwrap();
+            assert!(sleep + 1 < lift && lift <= wake, "{name}: recorded order");
+            let (samples, mass) = run_scene(move |scene| {
+                scene.set_height_map(&level_map(25.0))?;
+                scene.update(heartbeat, 6)?;
+                let index = if platform {
+                    scene.add_wood_box([1.5, 1.5, 0.25], [128.0, 128.0, 27.75], false, 1.0)?;
+                    scene.add_wood_box([0.25, 0.25, 0.25], [128.0, 128.0, 29.25], true, 1.0)?
+                } else {
+                    scene.add_wood_box([0.25, 0.25, 0.25], [128.0, 128.0, 26.25], true, 1.0)?
+                };
+                let mut samples = step_more(scene, lift);
+                let mass = scene.more_mass(index).ok_or(NativeError::Body)?;
+                scene.add_force_more(index, throw.map(|v| v * mass), heartbeat)?;
+                samples.extend(step_more(scene, wake + 1 - lift));
+                Ok((samples, mass))
+            });
+            // `Mass` is the recorded density mass of the 0.5 m wood box.
+            assert_eq!(mass.to_bits(), 1.25f32.to_bits(), "{name}: mass");
+            assert!(!samples[sleep][0].1, "{name}: asleep at the sleep sample");
+            assert!(
+                !samples[lift - 1][0].1,
+                "{name}: asleep on the sample before the lift"
+            );
+            let woke = (lift..samples.len())
+                .find(|&i| samples[i][0].1)
+                .unwrap_or_else(|| panic!("{name}: no wake after the lift"));
+            assert_eq!(woke, wake, "{name}: wake index");
+            assert_eq!(fixture_word(block, "active_at_wake"), "1");
+            let state = &samples[wake][0].0;
+            let position = fixture_bits(block, "wake_pos");
+            let velocity = fixture_bits(block, "wake_vel");
+            // D150 pins the solver bits on Linux x64. Elsewhere the wake is
+            // inside the drop's 1 mm and 0.01 m/s.
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            assert_eq!(bits3(state), (position, velocity), "{name}: wake");
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            for axis in 0..3 {
+                assert!(
+                    (state.position[axis] - f32::from_bits(position[axis])).abs() <= 0.001,
+                    "{name}: wake position {axis} was {}",
+                    state.position[axis]
+                );
+                assert!(
+                    (state.velocity[axis] - f32::from_bits(velocity[axis])).abs() <= 0.01,
+                    "{name}: wake velocity {axis} was {}",
+                    state.velocity[axis]
+                );
+            }
+        }
     }
 
     /// Compares the three-box drop against `falling.txt`, the Pin9 record.

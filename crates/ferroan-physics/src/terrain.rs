@@ -274,6 +274,63 @@ mod tests {
         assert_eq!(ground.height_at(-1.0, 0.5, 0.0), 4.0);
     }
 
+    /// The rest recording's field: the integer-metre map `SetTerrain` stores
+    /// is the padded `(N+1)` square bit for bit, far edge included. On the
+    /// off-grid cell, `TerrainHeightAt` (bilinear) gives the recorded value,
+    /// and that is not the cooked ray height the rest scene stands on
+    /// (`JoltScene.cs` 197-210 and 3552-3614). `native` compares the ray.
+    #[test]
+    fn rest_field_keeps_integer_metres_and_bilinear_is_not_the_ray() {
+        let text = include_str!("../../../fixtures/jolt-record/rest.txt");
+        let field = text.split("\npad\n").nth(1).expect("pad block");
+        let region: usize = line(field, "region ").parse().expect("region");
+        let edge: usize = line(field, "edge ").parse().expect("edge");
+        assert_eq!((region, edge), (256, 257));
+        assert_eq!(line(field, "formula "), "(x % 7) + 3 * (y % 5)");
+        assert_eq!(line(field, "integer_exact "), "1");
+        let map: Vec<f32> = (0..region * region)
+            .map(|i| ((i % region) % 7 + 3 * ((i / region) % 5)) as f32)
+            .collect();
+        let padded = pad_heightfield(region as i32, region as i32, &map).expect("pad");
+        assert_eq!(padded.len().to_string(), line(field, "samples "));
+        let mut hasher = Sha256::new();
+        for sample in &padded {
+            hasher.update(sample.to_le_bytes());
+        }
+        assert_eq!(hex(&hasher.finalize()), line(field, "sha256 "));
+        let mut checked = 0;
+        for row in field.lines().filter(|row| row.starts_with("sample ")) {
+            let words: Vec<&str> = row.split_whitespace().collect();
+            let x: usize = words[1].parse().expect("x");
+            let y: usize = words[2].parse().expect("y");
+            let bits = u32::from_str_radix(words[3], 16).expect("bits");
+            assert_eq!(padded[y * edge + x].to_bits(), bits, "{row}");
+            checked += 1;
+        }
+        assert_eq!(checked, 8);
+
+        let offgrid = field.split("offgrid\n").nth(1).expect("offgrid block");
+        let x = f32::from_bits(u32::from_str_radix(line(offgrid, "x "), 16).expect("x"));
+        let y = f32::from_bits(u32::from_str_radix(line(offgrid, "y "), 16).expect("y"));
+        let bilinear = u32::from_str_radix(line(offgrid, "bilinear "), 16).expect("bilinear");
+        let ray = u32::from_str_radix(line(offgrid, "ray "), 16).expect("ray");
+        assert_eq!(line(offgrid, "differ "), "1");
+        let mut cell = vec![25.0_f32; region * region];
+        cell[10 * region + 10] = 0.0;
+        cell[10 * region + 11] = 0.0;
+        cell[11 * region + 10] = 0.0;
+        cell[11 * region + 11] = 4.0;
+        let ground = super::GroundSpan::from_heightmap(region as i32, region as i32, &cell)
+            .expect("off-grid field");
+        let height = ground.height_at(x, y, 25.0);
+        assert_eq!(height.to_bits(), bilinear, "TerrainHeightAt at {x} {y}");
+        assert_ne!(
+            height.to_bits(),
+            ray,
+            "the rest height is the ray, not this"
+        );
+    }
+
     #[test]
     fn padded_samples_match_set_terrain() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
