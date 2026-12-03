@@ -1029,7 +1029,9 @@ struct Scene {
     /// Camera rays `checkCameraCollision` made since the last submit. Each
     /// viewer has at most one ray in flight (`m_doingCamRayCast`).
     camera_out: Vec<(Uuid, u32, ferroan_physics::CameraRay)>,
-    /// Submitted camera rays. The heartbeat that drains one answers it.
+    /// Submitted camera rays the worker has not answered yet. At most
+    /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
+    /// once is delivered at once, and the worker queues no more than that.
     camera_waiting: Vec<CameraWait>,
     /// The part local ids placed in the worker's region scene, by root.
     physics_placed: HashMap<u32, Vec<u32>>,
@@ -3248,14 +3250,39 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
 }
 
 /// `RaycastWorld` for each ray `checkCameraCollision` made. The worker queues
-/// it and the next heartbeat casts it (`JoltScene.cs` 2681–2705).
+/// it and the next heartbeat casts it (`JoltScene.cs` 2681–2705). A ray the
+/// worker answers at once, a miss past `physics.camera-ray-backlog`, runs its
+/// callback now, so a paused region does not keep it. The frame never holds
+/// more unanswered rays than the worker can queue; a ray past that is the
+/// same miss.
 fn submit_camera_rays(physics: &Physics, scene: &mut Scene) {
     for (agent, viewer, ray) in std::mem::take(&mut scene.camera_out) {
-        scene.camera_waiting.push(CameraWait {
-            agent,
-            viewer,
-            reply: physics.camera_ray(ray),
-        });
+        if scene.camera_waiting.len() >= ferroan_physics::CAMERA_RAY_BACKLOG {
+            deliver_camera_replies(scene);
+        }
+        if scene.camera_waiting.len() >= ferroan_physics::CAMERA_RAY_BACKLOG {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_CAMERA_RAY_BACKLOG,
+                ferroan_diag::Kind::Hard,
+                ferroan_physics::CAMERA_RAY_BACKLOG as u64,
+                scene.camera_waiting.len() as u64 + 1,
+                "scene.camera",
+            );
+            scene.camera_reply(agent, viewer, ferroan_physics::queue_miss());
+            continue;
+        }
+        let reply = physics.camera_ray(ray);
+        match reply.try_recv() {
+            Ok(answer) => scene.camera_reply(agent, viewer, answer),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                scene.camera_reply(agent, viewer, ferroan_physics::queue_miss());
+            }
+            Err(mpsc::TryRecvError::Empty) => scene.camera_waiting.push(CameraWait {
+                agent,
+                viewer,
+                reply,
+            }),
+        }
     }
 }
 
@@ -3439,9 +3466,11 @@ fn run(
                     }
                     Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
                 }
-                // `DrainCameraRays` answers before the step, inside `Simulate`.
-                deliver_camera_replies(&mut scene);
             }
+            // `DrainCameraRays` answers before the step, inside `Simulate`.
+            // Physics off answers nothing queued, but a worker that has gone
+            // is still a miss here, so no reply waits on a paused region.
+            deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_ref(), frames);
             next = next_tick(next, now);
             continue;
@@ -6271,6 +6300,77 @@ mod tests {
             .agent_update(agent, camera_update(now + 150, 4, [124.0, 127.5, 26.0]))
             .unwrap();
         assert_eq!(next_camera_plane(&feed).map(f32::to_bits), reset);
+    }
+
+    /// Q156: with physics off the worker keeps a viewer's camera ray, and the
+    /// first heartbeat after physics comes back casts it.
+    #[test]
+    fn a_camera_ray_queued_while_physics_is_off_runs_on_resume() {
+        let agent = Uuid::from_u128(0x5159);
+        let groups = vec![box_group(0x515A, agent, [126.0, 128.0, 26.0])];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let (_, feed, _) = attach(&frame, agent);
+        login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        assert!(!frame.set_physics("false").unwrap().blocking_wait().unwrap());
+        let now = clock_ms(Instant::now());
+        frame
+            .agent_update(agent, camera_update(now, 1, [124.0, 128.0, 26.0]))
+            .unwrap();
+        // Several frames pass with no plane.
+        let start = frames(&frame);
+        while frames(&frame) < start + 4 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .any(|packet| matches!(packet, AvatarPacket::CameraConstraint(_)))
+        );
+        assert!(frame.set_physics("true").unwrap().blocking_wait().unwrap());
+        assert_eq!(
+            next_camera_plane(&feed).map(f32::to_bits),
+            oracle_camera_plane("behind")
+        );
+    }
+
+    /// Q156: with physics off, 320 viewers that each cast one ray and left
+    /// leave the frame holding no more replies than the worker can queue.
+    /// The worker answers the rest with a miss at once, and the frame takes
+    /// those answers now. The queued rays are still cast on the next
+    /// heartbeat.
+    #[test]
+    fn departed_viewers_leave_at_most_the_backlog_of_camera_replies() {
+        let physics = Physics::for_frame(FRAME_TIME).unwrap();
+        let mut scene = bare_scene();
+        scene.physics_enabled = false;
+        let ray = ferroan_physics::CameraRay {
+            origin: [128.0, 128.0, 26.0],
+            direction: [-1.0, 0.0, 0.0],
+            length: 5.0,
+        };
+        for viewer in 0..320u32 {
+            let agent = Uuid::from_u128(0x5200 + u128::from(viewer));
+            scene.camera_out.push((agent, viewer + 1, ray));
+            submit_camera_rays(&physics, &mut scene);
+        }
+        assert_eq!(
+            scene.camera_waiting.len(),
+            ferroan_physics::CAMERA_RAY_BACKLOG
+        );
+        // More arrivals while still paused do not grow it.
+        for viewer in 320..400u32 {
+            let agent = Uuid::from_u128(0x5200 + u128::from(viewer));
+            scene.camera_out.push((agent, viewer + 1, ray));
+        }
+        submit_camera_rays(&physics, &mut scene);
+        assert_eq!(
+            scene.camera_waiting.len(),
+            ferroan_physics::CAMERA_RAY_BACKLOG
+        );
+        physics.heartbeat(f64::from(FRAME_TIME)).unwrap();
+        deliver_camera_replies(&mut scene);
+        assert!(scene.camera_waiting.is_empty());
     }
 
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
