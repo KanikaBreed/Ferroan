@@ -7,6 +7,11 @@
 //! returns the integer that chunk returns. A second chunk is refused. The
 //! script thread opens that value and is the only thread that calls `eval`.
 //! [`run_script`] runs one default script on that thread and records `ll.Say`.
+//! That open installs the memory functions, so `ll.GetMemoryLimit` is 131072.
+//! The default-script run installs them beside `ll.Say`.
+//! Used and free memory are read from an instantiated script. The memory
+//! account runs on that thread: one source, its own environment,
+//! then free.
 //! [`run_quanta`] runs one Luau slice on that thread. The thread parks a
 //! sleep and wakes it.
 
@@ -174,6 +179,267 @@ impl fmt::Display for ExecError {
 }
 
 impl Error for ExecError {}
+
+/// The resize near the limit, and the VM's own used count and limit.
+#[derive(Debug)]
+pub struct MemoryGrow {
+    /// 0 when the resize that would cross the limit fails.
+    pub grew: i32,
+    /// 1 when the table's contents stay reachable through that failure.
+    pub kept: i32,
+    /// `Script::getUsedMemory` after the source finishes.
+    pub used: i32,
+    /// `Script::getMemoryLimit` after the source finishes.
+    pub limit: i32,
+}
+
+/// The host functions the source called, then the VM limit and used count.
+#[derive(Debug)]
+pub struct MemoryHost {
+    /// What `ll.GetMemoryLimit` returned.
+    pub limit: i32,
+    /// What `ll.SetMemoryLimit` of the default limit returned.
+    pub same: i32,
+    /// What `ll.SetMemoryLimit` of any other value returned.
+    pub other: i32,
+    /// Linden's free count, the limit minus the used count.
+    pub free: i32,
+    /// What `ll.GetUsedMemory` returned.
+    pub used: i32,
+    /// The VM limit after the source. Another value does not change it.
+    pub vm_limit: i32,
+    /// The counter `GetUsedMemory` read, the same integer the script stored.
+    pub vm_used: i32,
+    /// The counter `GetFreeMemory` subtracted from the limit.
+    pub at_free_used: i32,
+}
+
+/// An allocation that crossed the limit and stopped the script.
+#[derive(Debug)]
+pub struct MemoryFault {
+    /// The engine's fault text.
+    pub fault: String,
+    /// The `seen` global. It stays at the value set before the allocation.
+    pub seen: i32,
+}
+
+/// Two scripts from one image.
+#[derive(Debug)]
+pub struct MemoryPair {
+    /// Used memory of each script before either event.
+    pub first_base: i32,
+    pub second_base: i32,
+    /// Used memory after `moving_start` on the first and `moving_end` on the second.
+    pub first_after: i32,
+    pub second_after: i32,
+    /// Each script's own `gcinfo` reading.
+    pub first_reading: i32,
+    pub second_reading: i32,
+}
+
+/// Run the resize source. The clock does not advance, and this does not call `lua_gc`.
+///
+/// The script thread is the caller. A public entry point does not call this.
+pub(crate) fn memory_grow(source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    bound_source(source)?;
+    let mut grew = 0;
+    let mut kept = 0;
+    let mut used = 0;
+    let mut limit = 0;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the shim opens an environment, runs this source, and frees
+    // that environment before it returns. The caller does not receive a pointer.
+    // Lifetime: `source` is borrowed for the call and the shim copies what it
+    // compiles. `err` and the integer outs live until the call returns, and
+    // the shim does not keep them.
+    // Threading: the script thread is the caller. The shim's clock does not
+    // start a watchdog, and this call does not start another thread.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
+    // capacity the shim writes, including the trailing NUL.
+    let code = unsafe {
+        ferroan_executor_memory_grow(
+            source.as_ptr(),
+            source.len(),
+            &mut grew,
+            &mut kept,
+            &mut used,
+            &mut limit,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(MemoryGrow {
+            grew,
+            kept,
+            used,
+            limit,
+        })
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
+/// Run the host-function source.
+///
+/// The script thread is the caller. A public entry point does not call this.
+pub(crate) fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
+    bound_source(source)?;
+    let mut limit = 0;
+    let mut same = 0;
+    let mut other = 0;
+    let mut free_mem = 0;
+    let mut used = 0;
+    let mut vm_limit = 0;
+    let mut vm_used = 0;
+    let mut at_free_used = 0;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the shim opens an environment, runs this source, and frees
+    // that environment before it returns. The caller does not receive a pointer.
+    // Lifetime: `source` is borrowed for the call and the shim copies what it
+    // compiles. `err` and the integer outs live until the call returns, and
+    // the shim does not keep them.
+    // Threading: the script thread is the caller. The shim's clock does not
+    // start a watchdog, and this call does not start another thread.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
+    // capacity the shim writes, including the trailing NUL.
+    let code = unsafe {
+        ferroan_executor_memory_host(
+            source.as_ptr(),
+            source.len(),
+            &mut limit,
+            &mut same,
+            &mut other,
+            &mut free_mem,
+            &mut used,
+            &mut vm_limit,
+            &mut vm_used,
+            &mut at_free_used,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(MemoryHost {
+            limit,
+            same,
+            other,
+            free: free_mem,
+            used,
+            vm_limit,
+            vm_used,
+            at_free_used,
+        })
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
+/// Run a source that must stop when an allocation crosses the limit.
+///
+/// The script thread is the caller. A public entry point does not call this.
+pub(crate) fn memory_fault(source: &[u8]) -> Result<MemoryFault, ExecError> {
+    bound_source(source)?;
+    let mut seen = 0;
+    let mut fault = [0u8; 512];
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the shim opens an environment, runs this source, and frees
+    // that environment before it returns. The caller does not receive a pointer.
+    // Lifetime: `source` is borrowed for the call and the shim copies what it
+    // compiles. `err`, `fault` and `seen` live until the call returns, and the
+    // shim does not keep them.
+    // Threading: the script thread is the caller. The shim's clock does not
+    // start a watchdog, and this call does not start another thread.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` and
+    // `fault.len()` are the capacities the shim writes, including the trailing NUL.
+    let code = unsafe {
+        ferroan_executor_memory_fault(
+            source.as_ptr(),
+            source.len(),
+            &mut seen,
+            fault.as_mut_ptr().cast::<c_char>(),
+            fault.len(),
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(MemoryFault {
+            fault: message_from(&fault),
+            seen,
+        })
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
+/// Run two scripts from one image. `moving_start` grows the first.
+///
+/// The script thread is the caller. A public entry point does not call this.
+pub(crate) fn memory_pair(source: &[u8]) -> Result<MemoryPair, ExecError> {
+    bound_source(source)?;
+    let mut first_base = 0;
+    let mut second_base = 0;
+    let mut first_after = 0;
+    let mut second_after = 0;
+    let mut first_reading = 0;
+    let mut second_reading = 0;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the shim opens one environment, instantiates two scripts,
+    // and frees them before it returns. The caller does not receive a pointer.
+    // Lifetime: `source` is borrowed for the call and the shim copies what it
+    // compiles. `err` and the integer outs live until the call returns, and
+    // the shim does not keep them.
+    // Threading: the script thread is the caller. The shim's clock does not
+    // start a watchdog, and this call does not start another thread.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`. `err.len()` is the
+    // capacity the shim writes, including the trailing NUL.
+    let code = unsafe {
+        ferroan_executor_memory_pair(
+            source.as_ptr(),
+            source.len(),
+            &mut first_base,
+            &mut second_base,
+            &mut first_after,
+            &mut second_after,
+            &mut first_reading,
+            &mut second_reading,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code == 0 {
+        Ok(MemoryPair {
+            first_base,
+            second_base,
+            first_after,
+            second_after,
+            first_reading,
+            second_reading,
+        })
+    } else {
+        Err(ExecError::Engine(message_from(&err)))
+    }
+}
+
+fn bound_source(source: &[u8]) -> Result<(), ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    Ok(())
+}
 
 /// One environment from `Executor::createEnvironment`.
 ///
@@ -446,6 +712,51 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_quanta_close(script: *mut FerroanQuanta);
+    fn ferroan_executor_memory_grow(
+        source: *const u8,
+        len: usize,
+        grew: *mut c_int,
+        kept: *mut c_int,
+        used: *mut c_int,
+        limit: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_memory_host(
+        source: *const u8,
+        len: usize,
+        limit: *mut c_int,
+        same: *mut c_int,
+        other: *mut c_int,
+        free_mem: *mut c_int,
+        used: *mut c_int,
+        vm_limit: *mut c_int,
+        vm_used: *mut c_int,
+        at_free_used: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_memory_fault(
+        source: *const u8,
+        len: usize,
+        seen: *mut c_int,
+        fault: *mut c_char,
+        fault_cap: usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_memory_pair(
+        source: *const u8,
+        len: usize,
+        first_base: *mut c_int,
+        second_base: *mut c_int,
+        first_after: *mut c_int,
+        second_after: *mut c_int,
+        first_reading: *mut c_int,
+        second_reading: *mut c_int,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
 }
 
 #[repr(C)]
@@ -623,6 +934,34 @@ mod tests {
     use super::*;
     use crate::ScriptThread;
 
+    /// Allocates past the default limit with no `pcall`. `seen` is set before
+    /// that loop and assigned again only after it. This source is a test
+    /// literal. It is not part of `fixtures/script-memory`.
+    const UNCAUGHT: &[u8] = b"\
+seen = 0
+local fill = {}
+local n = 0
+while n < 64 do
+    n += 1
+    fill[n] = buffer.create(8192)
+end
+seen = 1
+";
+
+    #[test]
+    fn ordinary_eval_reads_the_default_memory_limit() {
+        // One chunk per thread. Used and free memory need an instantiated
+        // script. That account is `memory_account_matches_the_pin`.
+        let getter = ScriptThread::start().unwrap();
+        assert_eq!(getter.eval(b"return ll.GetMemoryLimit()").unwrap(), 131_072);
+        let below = ScriptThread::start().unwrap();
+        assert_eq!(below.eval(b"return ll.SetMemoryLimit(131071)").unwrap(), 0);
+        let exact = ScriptThread::start().unwrap();
+        assert_eq!(exact.eval(b"return ll.SetMemoryLimit(131072)").unwrap(), 1);
+        let above = ScriptThread::start().unwrap();
+        assert_eq!(above.eval(b"return ll.SetMemoryLimit(131073)").unwrap(), 0);
+    }
+
     #[test]
     fn one_chunk_returns_its_integer_on_the_script_thread() {
         let worker = ScriptThread::start().unwrap();
@@ -668,6 +1007,10 @@ mod tests {
         let chunk = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = worker.eval(&chunk).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
+        let mut thread = ScriptThread::start().unwrap();
+        let memory = thread.memory_grow(&chunk).unwrap_err();
+        assert!(matches!(memory, ExecError::Chunk));
+        thread.stop().unwrap();
     }
 
     #[test]
@@ -696,6 +1039,40 @@ mod tests {
     }
 
     #[test]
+    fn a_running_script_reads_the_memory_limit_as_an_integer() {
+        // Pin9 values from the oracle header, not from this executor.
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        let same = field(header, "same");
+        let other = field(header, "other");
+        let worker = ScriptThread::start().unwrap();
+
+        // The LSL integer compares equal to the literal, casts to a string
+        // without a fraction, and serves as a chat channel.
+        let lsl = format!(
+            "default{{state_entry(){{\
+             if (llGetMemoryLimit() == {limit} && llSetMemoryLimit({limit}) == {same} \
+             && llSetMemoryLimit({below}) == {other}) \
+             llSay(llGetMemoryLimit(), (string)llGetMemoryLimit()); \
+             else llSay(1, \"mismatch\");}}}}",
+            below = limit - 1,
+        );
+        let (said, _) = worker.run_script(lsl.as_bytes(), true).unwrap();
+        assert_eq!(said.channel, limit);
+        assert_eq!(said.message, limit.to_string().as_bytes());
+
+        let lua = format!(
+            "ll.Say(ll.GetMemoryLimit(), \
+             if ll.GetMemoryLimit() == {limit} and ll.SetMemoryLimit({limit}) == {same} \
+             and ll.SetMemoryLimit({below}) == {other} then \"limit\" else \"mismatch\")",
+            below = limit - 1,
+        );
+        let (said, _) = worker.run_script(lua.as_bytes(), false).unwrap();
+        assert_eq!(said.channel, limit);
+        assert_eq!(said.message, b"limit");
+    }
+
+    #[test]
     fn a_source_past_the_cap_is_refused() {
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = run_script(&source, true).unwrap_err();
@@ -706,5 +1083,95 @@ mod tests {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn memory_account_matches_the_pin() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let grow_src = include_str!("../../../fixtures/script-memory/grow.lua");
+        let pair_src = include_str!("../../../fixtures/script-memory/pair.lua");
+        let host_src = include_str!("../../../fixtures/script-memory/host.lua");
+        let digest = include_str!("../../../fixtures/script-memory/digest.sha256");
+        assert_eq!(
+            sha256_memory(header, grow_src, pair_src, host_src),
+            digest.trim()
+        );
+        let limit = field(header, "limit");
+        let grew = field(header, "grew");
+        let kept = field(header, "kept");
+        let grow_by = field(header, "grow_by");
+        let slack = field(header, "slack");
+        let gap = field(header, "gap");
+        let same = field(header, "same");
+        let other = field(header, "other");
+        assert_eq!(field_text(header, "free"), "limit-used");
+
+        let mut thread = ScriptThread::start().unwrap();
+        let caller = std::thread::current().id();
+
+        let grow = thread.memory_grow(grow_src.as_bytes()).unwrap();
+        assert_ne!(thread.ran_on(), caller);
+        assert_eq!(thread.ran_on(), thread.id());
+        assert_eq!(grow.grew, grew);
+        assert_eq!(grow.kept, kept);
+        assert_eq!(grow.limit, limit);
+        assert!(grow.used >= 0);
+        assert!(grow.used <= grow.limit);
+
+        let host = thread.memory_host(host_src.as_bytes()).unwrap();
+        assert_ne!(thread.ran_on(), caller);
+        assert_eq!(thread.ran_on(), thread.id());
+        assert_eq!(host.limit, limit);
+        assert_eq!(host.same, same);
+        assert_eq!(host.other, other);
+        assert_eq!(host.vm_limit, limit);
+        assert_eq!(host.used, host.vm_used);
+        assert!(host.at_free_used > 0);
+        assert_eq!(host.free, host.vm_limit - host.at_free_used);
+        assert!(host.free > 0);
+        assert!(host.used > 0);
+
+        let pair = thread.memory_pair(pair_src.as_bytes()).unwrap();
+        assert_ne!(thread.ran_on(), caller);
+        assert_eq!(thread.ran_on(), thread.id());
+        assert_eq!(pair.first_base, pair.second_base);
+        assert!(pair.first_after > pair.first_base + grow_by);
+        assert!(pair.second_after < pair.second_base + slack);
+        assert!(pair.first_reading > pair.second_reading + gap);
+
+        let fault = thread.memory_fault(UNCAUGHT).unwrap();
+        assert_ne!(thread.ran_on(), caller);
+        assert_eq!(thread.ran_on(), thread.id());
+        assert!(fault.fault.contains("not enough memory"), "{}", fault.fault);
+        assert_ne!(fault.seen, 1);
+        thread.stop().unwrap();
+    }
+
+    fn field(text: &str, key: &str) -> i32 {
+        field_text(text, key).parse().unwrap()
+    }
+
+    fn field_text<'a>(text: &'a str, key: &str) -> &'a str {
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            if parts.next() == Some(key) {
+                return parts.next().unwrap();
+            }
+        }
+        panic!("missing {key}");
+    }
+
+    fn sha256_memory(header: &str, grow: &str, pair: &str, host: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(header.as_bytes());
+        hasher.update(grow.as_bytes());
+        hasher.update(pair.as_bytes());
+        hasher.update(host.as_bytes());
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 }

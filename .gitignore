@@ -49,6 +49,8 @@ tools/lsl-default-oracle/bin/
 tools/lsl-default-oracle/obj/
 tools/park-wake-oracle/bin/
 tools/park-wake-oracle/obj/
+tools/memory-oracle/bin/
+tools/memory-oracle/obj/
 tools/object-say-oracle/bin/
 tools/object-say-oracle/obj/
 tools/event-queue-oracle/bin/

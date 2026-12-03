@@ -88,11 +88,11 @@ use ferroan_diag::{
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentPause, AgentResume, AgentThrottle, AgentUpdate, ChatFromViewer,
     CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator, KickUser, LayerData,
-    LogoutReply, LogoutRequest, ObjectAdd, ObjectDescription, ObjectDeselect, ObjectName,
-    ObjectSelect, PacketAck, ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    LogoutReply, LogoutRequest, MultipleObjectUpdate, ObjectAdd, ObjectDescription, ObjectDeselect,
+    ObjectName, ObjectSelect, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
+    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
+    logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -376,6 +376,8 @@ pub enum SceneCall {
     ObjectDescription(Vec<(u32, String)>),
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
+    /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
+    MultipleObjectUpdate(Vec<ObjectEdit>),
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
@@ -413,6 +415,14 @@ pub struct AddedPrim {
     pub scale: [f32; 3],
     pub rotation: [f32; 4],
     pub add_flags: u32,
+}
+
+/// One `MultipleObjectUpdate` block. The frame decodes `kind` and `data`.
+#[derive(Clone, Debug)]
+pub struct ObjectEdit {
+    pub local_id: u32,
+    pub kind: u8,
+    pub data: Vec<u8>,
 }
 
 /// Bounds from `ParcelPropertiesRequest`. `MathF.Round` happens on the frame.
@@ -1633,6 +1643,20 @@ impl State {
                     .map(|block| block.object_local_id)
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::ObjectDeselect(ids));
+            }
+        } else if packet.id == MultipleObjectUpdate::ID {
+            // HandleMultipleObjUpdate does not check AgentData. NeedValidateIDs already did.
+            if let Ok(request) = packet.decode::<MultipleObjectUpdate>() {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| ObjectEdit {
+                        local_id: block.object_local_id,
+                        kind: block.type_,
+                        data: block.data.clone(),
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::MultipleObjectUpdate(edits));
             }
         } else if packet.id == LogoutRequest::ID {
             let mut reply = LogoutReply::default();
@@ -4087,7 +4111,8 @@ mod tests {
                 | SceneCall::ObjectAdd(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
-                | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
+                | SceneCall::ObjectDeselect(_)
+                | SceneCall::MultipleObjectUpdate(_) => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),

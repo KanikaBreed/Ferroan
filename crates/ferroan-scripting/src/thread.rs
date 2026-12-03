@@ -38,8 +38,8 @@
 //! D6 gives the SLua engine its own thread, the same shape as the region frame
 //! thread: a named `std::thread` that starts, parks until it is told to stop,
 //! and is joined by its owner. That thread opens [`crate::Executor`] and runs
-//! its one chunk and the default script. It also owns the run queue and the
-//! sleep heap. A sleep leaves the run queue. When the injected clock reaches
+//! its one chunk and the default script. The memory account runs on this
+//! thread. It also owns the run queue and the sleep heap. A sleep leaves the run queue. When the injected clock reaches
 //! that wake, `Wake::None` returns to the run queue. A timer, touch or
 //! minimum-delay wake leaves the heap and stays ineligible until an event is
 //! queued or a plain wake is due. One resume is one quanta window of a script
@@ -48,8 +48,8 @@
 //! parked. A preempted script counts toward the run queue, and the next one
 //! is refused before the engine opens it. A script that finishes or fails in
 //! its first window leaves the run queue.
-//! An eval waits in its own one-deep mailbox and is copied only after that
-//! slot accepts it. The default script and a schedule command wait on the
+//! An eval or a memory call waits in its own one-deep mailbox and is copied
+//! only after that slot accepts it. The default script and a schedule command wait on the
 //! command queue, and each source is copied only after that queue accepts it.
 //! `run_quanta` still runs one source to completion on this thread.
 
@@ -66,7 +66,9 @@ use ferroan_diag::{
 };
 
 use crate::executor::{
-    self, CHUNK_BYTES, ExecError, Executor, HostSay, QuantaRun, QuantaSlice, run_script,
+    self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
+    MemoryPair, QuantaRun, QuantaSlice, memory_fault, memory_grow, memory_host, memory_pair,
+    run_script,
 };
 
 /// The name set on the script thread.
@@ -165,6 +167,22 @@ enum Command {
         reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
         /// Runs on this worker after the native say, before the reply.
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
+    },
+    Grow {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryGrow, ExecError>>,
+    },
+    Host {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryHost, ExecError>>,
+    },
+    Pair {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryPair, ExecError>>,
+    },
+    Fault {
+        source: Receiver<Vec<u8>>,
+        reply: Sender<Result<MemoryFault, ExecError>>,
     },
     Stop,
     Enqueue {
@@ -426,12 +444,17 @@ fn from_exec(error: ExecError) -> ScheduleError {
 ///
 /// [`Self::start`] returns after the thread is parked. [`Self::eval`] runs the
 /// one chunk on that thread. [`Self::run_script`] runs the default script
-/// there too. Sleep, wake and the quanta slice run on this thread.
-/// [`Self::stop`] joins it. Drop joins it too. There is one thread,
+/// there too. The memory calls, sleep, wake and the quanta slice run on this
+/// thread. [`Self::stop`] joins it. Drop joins it too. There is one thread,
 /// and it is the only thread this value starts.
 struct Waiting {
     mailbox: usize,
     command: usize,
+}
+
+struct Ready {
+    name: String,
+    ran: Arc<Mutex<ThreadId>>,
 }
 
 /// Which reserved slot a command took.
@@ -446,6 +469,7 @@ pub struct ScriptThread {
     id: ThreadId,
     tx: SyncSender<Command>,
     waiting: Arc<Mutex<Waiting>>,
+    ran: Arc<Mutex<ThreadId>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -463,8 +487,8 @@ impl ScriptThread {
             .name(THREAD_NAME.to_owned())
             .spawn(move || script_main(ready_tx, rx, worker_waiting))
             .map_err(|_| ThreadError::Spawn)?;
-        let name = match ready_rx.recv() {
-            Ok(name) => name,
+        let ready = match ready_rx.recv() {
+            Ok(ready) => ready,
             Err(_) => {
                 let _ = thread.join();
                 return Err(ThreadError::Ready);
@@ -472,10 +496,11 @@ impl ScriptThread {
         };
         let id = thread.thread().id();
         Ok(Self {
-            name,
+            name: ready.name,
             id,
             tx,
             waiting,
+            ran: ready.ran,
             thread: Mutex::new(Some(thread)),
         })
     }
@@ -565,17 +590,20 @@ impl ScriptThread {
             chunk: body_rx,
             reply: reply_tx,
         })?;
-        body_tx.send(chunk.to_vec()).map_err(|_| ExecError::Open)?;
+        body_tx
+            .send(owned_source(chunk))
+            .map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
     /// Reserve one slot. The caller copies the source only after this
-    /// returns `Ok`. An eval takes the mailbox. The default script takes a
-    /// command slot.
+    /// returns `Ok`. An eval and a memory call take the mailbox. The default
+    /// script takes a command slot.
     fn admit_exec(&self, command: Command) -> Result<(), ExecError> {
-        let slot = match command {
-            Command::Eval { .. } => Slot::Mailbox,
-            _ => Slot::Command,
+        let slot = if is_mailbox(&command) {
+            Slot::Mailbox
+        } else {
+            Slot::Command
         };
         self.send_reserved(command, slot)
     }
@@ -665,6 +693,61 @@ impl ScriptThread {
     /// The name the running thread reported.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The thread that ran the last memory call.
+    pub fn ran_on(&self) -> ThreadId {
+        match self.ran.lock() {
+            Ok(id) => *id,
+            Err(poison) => *poison.into_inner(),
+        }
+    }
+
+    /// Run the resize source on this thread.
+    pub fn memory_grow(&self, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+        self.submit_source(source, |source, reply| Command::Grow { source, reply })
+    }
+
+    /// Run the host-function source on this thread.
+    pub fn memory_host(&self, source: &[u8]) -> Result<MemoryHost, ExecError> {
+        self.submit_source(source, |source, reply| Command::Host { source, reply })
+    }
+
+    /// Run the two-script source on this thread.
+    pub fn memory_pair(&self, source: &[u8]) -> Result<MemoryPair, ExecError> {
+        self.submit_source(source, |source, reply| Command::Pair { source, reply })
+    }
+
+    /// Run an uncaught allocation on this thread.
+    pub fn memory_fault(&self, source: &[u8]) -> Result<MemoryFault, ExecError> {
+        self.submit_source(source, |source, reply| Command::Fault { source, reply })
+    }
+
+    /// Take the mailbox slot, then copy. An overlong source is refused first
+    /// and does not take the slot. A full mailbox is refused before the copy.
+    fn submit_source<T>(
+        &self,
+        source: &[u8],
+        build: impl FnOnce(Receiver<Vec<u8>>, Sender<Result<T, ExecError>>) -> Command,
+    ) -> Result<T, ExecError> {
+        let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let (body_tx, body_rx) = mpsc::sync_channel(1);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.admit_exec(build(body_rx, reply_tx))?;
+        body_tx
+            .send(owned_source(source))
+            .map_err(|_| ExecError::Open)?;
+        wait_reply(reply_rx)
     }
 
     /// The thread has been joined, or it has already finished.
@@ -800,6 +883,25 @@ impl ScriptThread {
     }
 }
 
+fn stopped() -> ExecError {
+    ExecError::Engine("script thread stopped".to_owned())
+}
+
+fn wait_reply<T>(reply: Receiver<Result<T, ExecError>>) -> Result<T, ExecError> {
+    match reply.recv() {
+        Ok(value) => value,
+        Err(_) => Err(stopped()),
+    }
+}
+
+fn note(ran: &Mutex<ThreadId>) {
+    let id = std::thread::current().id();
+    match ran.lock() {
+        Ok(mut slot) => *slot = id,
+        Err(poison) => *poison.into_inner() = id,
+    }
+}
+
 fn eval_chunk(vm: &mut Option<Executor>, chunk: &[u8]) -> Result<i32, ExecError> {
     if vm.is_none() {
         *vm = Some(Executor::open()?);
@@ -811,26 +913,28 @@ fn eval_chunk(vm: &mut Option<Executor>, chunk: &[u8]) -> Result<i32, ExecError>
 }
 
 /// Copy `source` onto the script thread. Callers invoke this only after the
-/// command queue has accepted the request.
+/// mailbox or the command queue has accepted the request.
 fn owned_source(source: &[u8]) -> Vec<u8> {
     #[cfg(test)]
     {
-        COUNT_SOURCE.with(|flag| {
-            if flag.get() {
-                let _ = SOURCE_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        COUNT_SOURCE.with(|slot| {
+            if let Some(copies) = slot.borrow().as_ref() {
+                let _ = copies.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         });
     }
     source.to_vec()
 }
 
+// Each test counts the copies its own caller threads make, so two tests that
+// run at once do not see each other's copies.
 #[cfg(test)]
-thread_local! {
-    static COUNT_SOURCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+type Copies = Arc<std::sync::atomic::AtomicUsize>;
 
 #[cfg(test)]
-static SOURCE_COPIES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static COUNT_SOURCE: std::cell::RefCell<Option<Copies>> = const { std::cell::RefCell::new(None) };
+}
 
 fn checked_source(source: &[u8], clock_step: f64, quanta: f64) -> Result<(), ScheduleError> {
     if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
@@ -852,7 +956,11 @@ fn checked_source(source: &[u8], clock_step: f64, quanta: f64) -> Result<(), Sch
 
 fn is_mailbox(command: &Command) -> bool {
     match command {
-        Command::Eval { .. } => true,
+        Command::Eval { .. }
+        | Command::Grow { .. }
+        | Command::Host { .. }
+        | Command::Pair { .. }
+        | Command::Fault { .. } => true,
         #[cfg(test)]
         Command::Hold { .. } => true,
         _ => false,
@@ -871,12 +979,16 @@ fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
     }
 }
 
-fn script_main(ready_tx: Sender<String>, rx: Receiver<Command>, waiting: Arc<Mutex<Waiting>>) {
+fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mutex<Waiting>>) {
     let name = std::thread::current()
         .name()
         .unwrap_or(THREAD_NAME)
         .to_owned();
-    let _ = ready_tx.send(name);
+    let ran = Arc::new(Mutex::new(std::thread::current().id()));
+    let _ = ready_tx.send(Ready {
+        name,
+        ran: Arc::clone(&ran),
+    });
     let mut vm = None;
     let mut host = Host {
         running: Vec::new(),
@@ -916,6 +1028,38 @@ fn script_main(ready_tx: Sender<String>, rx: Receiver<Command>, waiting: Arc<Mut
                     Err(_) => Err(ExecError::Open),
                 };
                 let _ = reply.send(result);
+            }
+            Command::Grow { source, reply } => {
+                let value = match source.recv() {
+                    Ok(source) => memory_grow(&source),
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(value);
+            }
+            Command::Host { source, reply } => {
+                let value = match source.recv() {
+                    Ok(source) => memory_host(&source),
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(value);
+            }
+            Command::Pair { source, reply } => {
+                let value = match source.recv() {
+                    Ok(source) => memory_pair(&source),
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(value);
+            }
+            Command::Fault { source, reply } => {
+                let value = match source.recv() {
+                    Ok(source) => memory_fault(&source),
+                    Err(_) => Err(ExecError::Open),
+                };
+                note(&ran);
+                let _ = reply.send(value);
             }
             Command::Enqueue { id, reply } => {
                 let _ = reply.send(host.enqueue(id));
@@ -1116,12 +1260,12 @@ mod tests {
         let script = thread.run_script(b"print('x')", false);
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let oversize = thread.eval(&huge);
-        COUNT_SOURCE.with(|flag| flag.set(true));
-        SOURCE_COPIES.store(0, std::sync::atomic::Ordering::Relaxed);
+        let copies = Copies::default();
+        COUNT_SOURCE.with(|slot| *slot.borrow_mut() = Some(Arc::clone(&copies)));
         let quanta = thread.run_quanta(b"return 1", 0.001, 0.005);
         let began = thread.begin_script(1, b"return 1", 0.001, 0.005);
-        COUNT_SOURCE.with(|flag| flag.set(false));
-        assert_eq!(SOURCE_COPIES.load(std::sync::atomic::Ordering::Relaxed), 0);
+        COUNT_SOURCE.with(|slot| *slot.borrow_mut() = None);
+        assert_eq!(copies.load(std::sync::atomic::Ordering::Relaxed), 0);
         let _ = release_tx.send(());
         let accepted = thread.eval(b"return 7");
         assert!(matches!(script, Err(ExecError::Backlog)));
@@ -1137,6 +1281,7 @@ mod tests {
 
     #[test]
     fn a_full_mailbox_refuses_before_the_copy() {
+        let copies = Copies::default();
         let worker = std::sync::Arc::new(ScriptThread::start().unwrap());
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -1147,11 +1292,22 @@ mod tests {
 
         let (done_tx, done_rx) = mpsc::channel();
         let mut joins = Vec::new();
-        for _ in 0..4 {
+        for index in 0..4 {
             let worker = std::sync::Arc::clone(&worker);
             let done_tx = done_tx.clone();
+            let copies = Arc::clone(&copies);
             joins.push(std::thread::spawn(move || {
-                let result = worker.eval(b"return 1");
+                COUNT_SOURCE.with(|slot| *slot.borrow_mut() = Some(copies));
+                let source = b"return 1";
+                let result = if index == 0 {
+                    worker.eval(source).map(|_| ())
+                } else if index == 1 {
+                    worker.memory_host(source).map(|_| ())
+                } else if index == 2 {
+                    worker.memory_pair(source).map(|_| ())
+                } else {
+                    worker.memory_fault(source).map(|_| ())
+                };
                 let _ = done_tx.send(matches!(result, Err(ExecError::Mailbox)));
             }));
         }
@@ -1171,6 +1327,14 @@ mod tests {
             }
         }
         assert_eq!(refused, 3);
+        let copies_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while copies.load(std::sync::atomic::Ordering::Relaxed) < 1 {
+            if std::time::Instant::now() >= copies_deadline {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert_eq!(copies.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!(
             done_rx
                 .recv_timeout(std::time::Duration::from_millis(50))
@@ -1179,6 +1343,7 @@ mod tests {
 
         let huge = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         assert!(matches!(worker.eval(&huge), Err(ExecError::Chunk)));
+        assert!(matches!(worker.memory_grow(&huge), Err(ExecError::Chunk)));
 
         drop(release_tx);
         assert!(

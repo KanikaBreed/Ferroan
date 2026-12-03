@@ -965,6 +965,8 @@ mod tests {
             "object-culling-edge",
             "rez-prim",
             "rez-ray",
+            "edit-transform",
+            "edit-linkset",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -999,6 +1001,8 @@ mod tests {
                         | "object-culling-edge"
                         | "rez-prim"
                         | "rez-ray"
+                        | "edit-transform"
+                        | "edit-linkset"
                         | "prim-probes"
                 )
             );
@@ -1241,6 +1245,8 @@ mod tests {
             "object-culling-edge",
             "rez-prim",
             "rez-ray",
+            "edit-transform",
+            "edit-linkset",
             "object-cross",
             "seated-cross",
             "child-view",
@@ -1312,6 +1318,8 @@ mod tests {
                 | "object-culling-edge"
                 | "rez-prim"
                 | "rez-ray"
+                | "edit-transform"
+                | "edit-linkset"
                 | "prim-probes"
         ) && region
             && !grid
@@ -1379,6 +1387,8 @@ mod tests {
                 | "object-culling-edge"
                 | "rez-prim"
                 | "rez-ray"
+                | "edit-transform"
+                | "edit-linkset"
                 | "prim-probes"
         ) && !region))
             && (!grid || region || !physics)

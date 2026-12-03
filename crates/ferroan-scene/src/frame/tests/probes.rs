@@ -92,7 +92,7 @@ fn a_filled_cache_probes_cachable_parts_with_the_revised_crc() {
             }
             ViewerUpdate::Full { .. } => panic!("cachable part was sent in full"),
             ViewerUpdate::Kill { .. } => panic!("a probe arrival does not kill"),
-            ViewerUpdate::Terse(_) => {}
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => {}
         }
     }
     seen.sort_by_key(|row| row.1);
@@ -154,7 +154,7 @@ fn kinds(feed: &ViewerFeed) -> Vec<&'static str> {
             ViewerUpdate::Full { .. } => "full",
             ViewerUpdate::Probe { .. } => "probe",
             ViewerUpdate::Kill { .. } => "kill",
-            ViewerUpdate::Terse(_) => continue,
+            ViewerUpdate::Terse(_) | ViewerUpdate::PrimTerse(_) => continue,
         });
     }
     out
