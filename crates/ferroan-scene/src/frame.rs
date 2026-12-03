@@ -1480,6 +1480,14 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `Scene.PhysicalPrims`: `[Startup] physical_prim`, default true
+    /// (`Scene.cs` 1010), as `RegionConfig` checked it. Off, a flag edit
+    /// that sets physics leaves the active part count alone. The region
+    /// calls this once at startup, before logins.
+    pub fn set_physical_prims(&self, enabled: bool) {
+        self.objects.set_physical_prims(enabled);
+    }
+
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
     /// The region calls this once at startup, before logins. Culling stays
     /// off while `SupportViewerObjectsCache` is on.
@@ -3750,9 +3758,13 @@ fn update_presences(scene: &mut Scene) {
     let mut recipients = 0_usize;
     for (avatar_agent, local_id) in due {
         for (viewer_agent, viewer) in &scene.viewers {
-            // `SendTerseUpdateToAgent` returns when the avatar is hidden,
-            // and otherwise counts one agent update.
-            if scene.hides_from(avatar_agent, *viewer_agent) {
+            // `SendTerseUpdateToAgent` returns for a client that is not
+            // active (C# has none before `UseCircuitCode`) and when the
+            // avatar is hidden, and otherwise counts one agent update
+            // (`ScenePresence.cs` 4189–4206).
+            if !viewer.link.circuit_open.load(Ordering::Acquire)
+                || scene.hides_from(avatar_agent, *viewer_agent)
+            {
                 continue;
             }
             recipients = recipients.saturating_add(1);
@@ -4077,11 +4089,17 @@ impl Scene {
 
     /// `SendViewTo`: the full update, the appearance and the animation pack.
     /// Worn attachments are not on the avatar, so that send is omitted
-    /// (`ScenePresence.cs` 7644–7649).
+    /// (`ScenePresence.cs` 7644–7649). `SendAttachmentsToAgentNF` still
+    /// begins with `SendTerseUpdateToAgentNF`, which counts one agent update
+    /// for an active client even when no attachment follows (6058–6060,
+    /// 4209–4218).
     fn send_view_to(&self, subject: Uuid, viewer: Uuid) {
         let Some(full) = self.full_of(subject) else {
             return;
         };
+        if self.is_open(&viewer) {
+            self.count_agent_updates(1);
+        }
         let animations = self.animations_of(subject).unwrap_or_default();
         let look = Arc::clone(&full.look);
         self.send(&viewer, AvatarPacket::Full(full));
@@ -4362,7 +4380,13 @@ impl Scene {
                 self.kill_hidden(other, agent);
                 continue;
             }
-            // `count++` after the hide test (`ScenePresence.cs` 4417–4438).
+            // `SendAttachmentsToAgentNF` begins with `SendTerseUpdateToAgentNF`,
+            // one agent update for an active client even with no attachment
+            // (`ScenePresence.cs` 6058–6060, 4209–4218), then `count++`
+            // after the hide test (4417–4438).
+            if self.is_open(&agent) {
+                shown = shown.saturating_add(1);
+            }
             shown = shown.saturating_add(1);
             self.send(&agent, AvatarPacket::Appearance { agent: other, look });
             if let Some(animations) = self.animations_of(other) {
@@ -8103,10 +8127,11 @@ mod tests {
 
     /// `AddAgentUpdates` at each avatar update send: an arrival counts every
     /// open viewer it reaches and its own (`SendInitialAvatarDataToAllAgents`),
-    /// `SendInitialData` counts each other root it shows
-    /// (`SendOtherAgentsAvatarFullToMe`), and a due terse update counts each
-    /// viewer it is offered to (`SendTerseUpdateToAgent`). A report takes the
-    /// count and starts again from zero.
+    /// `SendInitialData` counts two for each other root it shows (the terse
+    /// update `SendAttachmentsToAgentNF` begins with, then `count++` in
+    /// `SendOtherAgentsAvatarFullToMe`), and a due terse update counts each
+    /// open viewer it is offered to (`SendTerseUpdateToAgent`). A report
+    /// takes the count and starts again from zero.
     #[test]
     fn avatar_update_sends_count_their_recipients() {
         let mut scene = bare_scene();
@@ -8121,7 +8146,11 @@ mod tests {
         arrive_in(&mut scene, second, [120.0, 128.0, 25.0]);
         assert_eq!(agent_updates(&scene), 2);
         arm_initial(&mut scene, second);
-        assert_eq!(agent_updates(&scene), 1, "the other root, shown");
+        assert_eq!(
+            agent_updates(&scene),
+            2,
+            "the other root shown: its attachment terse update and count++"
+        );
         // The newcomer's first tested frame owes a terse update: both
         // viewers, its own included. A still avatar then owes none.
         update_presences(&mut scene);
@@ -8131,6 +8160,25 @@ mod tests {
         scene.presences.get_mut(&second).unwrap().pose.position = [100.0, 128.0, 25.0];
         update_presences(&mut scene);
         assert_eq!(agent_updates(&scene), 2);
+    }
+
+    /// `SendTerseUpdateToAgent` returns before `AddAgentUpdates` for a client
+    /// that is not active (`ScenePresence.cs` 4189–4206): a moving avatar
+    /// counts its own open viewer, not a circuit still waiting to open.
+    #[test]
+    fn a_terse_update_skips_a_viewer_not_yet_open() {
+        let mut scene = bare_scene();
+        let moving = Uuid::from_u128(80);
+        let waiting = Uuid::from_u128(81);
+        let _ = open_viewer(&mut scene, moving, true);
+        let (feed, _open) = open_viewer(&mut scene, waiting, false);
+        arrive_in(&mut scene, moving, [128.0, 128.0, 25.0]);
+        arm_initial(&mut scene, moving);
+        let _ = agent_updates(&scene);
+        scene.presences.get_mut(&moving).unwrap().pose.position = [100.0, 128.0, 25.0];
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 1, "its own viewer only");
+        assert!(feed.take_terse(i32::MAX).is_empty());
     }
 
     /// C# has no presence for a viewer before its `UseCircuitCode`: an
