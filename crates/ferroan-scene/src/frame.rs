@@ -30,10 +30,12 @@
 //! Each tick also ends a script frame ([`FrameScriptClock`]): the frame's
 //! physics dilation and the reporter's latest unrounded sim FPS are posted to
 //! the script thread, which folds the script time measured since the last
-//! tick. Every three seconds the reporter's interval closes and the frame
-//! publishes one `SimStats` to every root viewer's feed
-//! (`Scene.SendSimStatsPackets`, `Scene.cs` 2118–2123). The script thread
-//! fills `ActiveScripts`, `ScriptMS` and `ScriptEps` into that report.
+//! tick. The tick adds one frame to the reporter's shared sums and leaves the
+//! scene part of the next report there. The reporter's own timer
+//! (`crate::sim_stats`) closes an interval every three seconds, also while
+//! the frame is stalled, and publishes one `SimStats` to every root viewer's
+//! feed (`Scene.SendSimStatsPackets`, `Scene.cs` 2118–2123). The script
+//! thread fills `ActiveScripts`, `ScriptMS` and `ScriptEps` into that report.
 //! A cached position read must not call `Physics::sample`: that call waits
 //! for the step, as `TryGetBodyState` does.
 //!
@@ -74,15 +76,11 @@ use ferroan_diag::{
     SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
-    HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StatsInputs,
-    StatsReport, StepView, accumulate_frame, console_physics, report_stats, statistics_fps_factor,
+    HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
+    console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::{
-    ExecError, HostSay, REGION_OBJECT_CAPACITY, RegionClock, RegionReport, RezError, ScriptThread,
-    VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SIM_FPS,
-    VIEWER_SLOT_TIME_DILATION, VIEWER_STAT_IDS, sim_stats_message,
-};
+use ferroan_scripting::{ExecError, HostSay, RegionClock, RezError, ScriptThread};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -102,6 +100,7 @@ use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, P
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -838,6 +837,11 @@ enum Request {
         ids: Vec<u32>,
         reply: oneshot::Sender<()>,
     },
+    /// `RegionInfo.RegionLocX` and `RegionLocY` for the stats report.
+    RegionLocation {
+        location: [u32; 2],
+        reply: oneshot::Sender<()>,
+    },
     /// The pair the last frame posted to the script thread.
     ScriptClock {
         reply: oneshot::Sender<RegionClock>,
@@ -1105,107 +1109,30 @@ impl Drop for RezTicket {
     }
 }
 
-/// `SimStatsReporter`'s default `m_statsUpdatesEveryMS`. Pin9 has no caller
-/// of `SetUpdateMS`, so the interval stays three seconds.
-const STATS_INTERVAL: Duration = Duration::from_secs(3);
-
-/// The reporter's frame sums, kept on the frame, and the script thread they
-/// update. `llGetRegionFPS` reads the unrounded FPS of the last closed
-/// interval, and `llGetRegionTimeDilation` reads the physics dilation of the
-/// last frame. The frame does not compute a second dilation.
+/// The script thread, the stats reporter's shared sums, and its timer.
+/// `llGetRegionFPS` reads the unrounded FPS of the last closed interval, and
+/// `llGetRegionTimeDilation` reads the physics dilation of the last frame.
+/// The frame does not compute a second dilation.
 struct FrameScriptClock {
-    thread: Option<ScriptThread>,
-    factor: f32,
-    fps: f32,
-    frames: u32,
-    dilation_sum: f32,
-    physics_sum: f32,
-    report_start: Instant,
-}
-
-/// One closed reporter interval.
-struct StatsInterval {
-    report: StatsReport,
-    /// `perframefactor`: one over the frames scaled by the FPS factor.
-    per_frame_factor: f32,
-    /// `updateTimeFactor`: one over the interval's seconds.
-    update_time_factor: f32,
+    /// The reporter's timer. It holds its own handle on the script thread.
+    reporter: Option<Reporter>,
+    thread: Option<Arc<ScriptThread>>,
+    stats: Arc<Mutex<StatsShared>>,
+    /// `RegionInfo.RegionLocX` and `RegionLocY`, installed by the region.
+    location: [u32; 2],
 }
 
 impl FrameScriptClock {
     fn idle() -> Self {
         Self {
+            reporter: None,
             thread: None,
-            factor: statistics_fps_factor(true, FRAME_TIME),
-            fps: 0.0,
-            frames: 0,
-            dilation_sum: 0.0,
-            physics_sum: 0.0,
-            report_start: Instant::now(),
+            stats: Arc::new(Mutex::new(StatsShared::new(
+                statistics_fps_factor(true, FRAME_TIME),
+                Instant::now(),
+            ))),
+            location: [0, 0],
         }
-    }
-
-    /// `AddFrameStats` for one frame, then the reporter's interval when it is
-    /// due. The FPS kept between reports is `lastReportedSimFPS`.
-    fn observe(&mut self, now: Instant, dilation: f32) -> (RegionClock, Option<StatsInterval>) {
-        accumulate_frame(
-            &mut self.frames,
-            &mut self.dilation_sum,
-            &mut self.physics_sum,
-            dilation,
-            1.0,
-        );
-        let elapsed = now.saturating_duration_since(self.report_start);
-        let mut closed = None;
-        if elapsed >= STATS_INTERVAL {
-            let seconds = elapsed.as_secs_f32();
-            let report = report_stats(StatsInputs {
-                frames: self.frames,
-                dilation_sum: self.dilation_sum,
-                physics_sum: self.physics_sum,
-                frame_elapsed_seconds: seconds,
-                update_elapsed_seconds: seconds,
-                factor: self.factor,
-            });
-            // `SimStatsReporter.cs` 319–333: no frames leave the factor at 1.
-            let scaled = self.frames as f32 * self.factor;
-            let per_frame_factor = if scaled > 0.0 { 1.0 / scaled } else { 1.0 };
-            self.fps = report.last_reported_sim_fps;
-            self.frames = 0;
-            self.dilation_sum = 0.0;
-            self.physics_sum = 0.0;
-            self.report_start = now;
-            closed = Some(StatsInterval {
-                report,
-                per_frame_factor,
-                update_time_factor: 1.0 / seconds,
-            });
-        }
-        (
-            RegionClock {
-                sim_fps: self.fps,
-                time_dilation: dilation,
-            },
-            closed,
-        )
-    }
-}
-
-/// The region part of the `SimStats` the reporter sends. The frame has no
-/// grid location or estate flags, so `RegionX`, `RegionY` and `RegionFlags`
-/// stay 0. The script thread writes the three script slots.
-fn region_report(report: &StatsReport) -> RegionReport {
-    let mut viewer_stats = [0.0; VIEWER_STAT_IDS.len()];
-    viewer_stats[VIEWER_SLOT_TIME_DILATION] = report.time_dilation;
-    viewer_stats[VIEWER_SLOT_SIM_FPS] = report.sim_fps;
-    viewer_stats[VIEWER_SLOT_PHYSICS_FPS] = report.physics_fps;
-    viewer_stats[VIEWER_SLOT_PHYSICS_STEP_MS] = report.physics_step_ms;
-    RegionReport {
-        region_x: 0,
-        region_y: 0,
-        region_flags: 0,
-        object_capacity: REGION_OBJECT_CAPACITY,
-        viewer_stats,
     }
 }
 
@@ -1944,6 +1871,14 @@ impl TerrainFrame {
     /// inbound slot, no answer.
     pub fn set_always_run(&self, agent: Uuid, always_run: bool) -> Result<(), TerrainError> {
         self.push(Inbound::AlwaysRun { agent, always_run })
+    }
+
+    /// `RegionInfo.RegionLocX` and `RegionLocY`, in region units, for the
+    /// `SimStats` region block. A fresh frame reports 0 and 0.
+    pub fn set_region_location(&self, location: [u32; 2]) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionLocation { location, reply })?;
+        Ok(answer)
     }
 
     /// The sim FPS and dilation the last frame posted to the script thread.
@@ -2786,6 +2721,10 @@ fn answer(
             scene.request_objects(agent, &ids);
             let _ = reply.send(());
         }
+        Request::RegionLocation { location, reply } => {
+            scene.script_clock.location = location;
+            let _ = reply.send(());
+        }
         Request::ScriptClock { reply } => {
             let clock = match scene.script_clock.thread.as_ref() {
                 Some(thread) => RegionClock {
@@ -3577,10 +3516,22 @@ fn run(
         .config
         .get("Startup", "Normalized55FPS")
         .is_none_or(|raw| !raw.trim().eq_ignore_ascii_case("false"));
-    scene.script_clock.factor = statistics_fps_factor(normalized, FRAME_TIME);
-    scene.script_clock.report_start = Instant::now();
+    let factor = statistics_fps_factor(normalized, FRAME_TIME);
+    *crate::sim_stats::lock(&scene.script_clock.stats) = StatsShared::new(factor, Instant::now());
     match ScriptThread::start() {
-        Ok(thread) => scene.script_clock.thread = Some(thread),
+        Ok(thread) => {
+            let thread = Arc::new(thread);
+            // The reporter's own timer (`SimStatsReporter.cs` 185–189).
+            match Reporter::start(
+                Arc::clone(&scene.script_clock.stats),
+                Arc::clone(&thread),
+                STATS_INTERVAL,
+            ) {
+                Ok(reporter) => scene.script_clock.reporter = Some(reporter),
+                Err(error) => log::error!("ferroan-scene: sim stats reporter: {error}"),
+            }
+            scene.script_clock.thread = Some(thread);
+        }
         Err(error) => log::error!("ferroan-scene: script thread: {error}"),
     }
     if ready.send(()).is_err() {
@@ -3662,44 +3613,28 @@ fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Se
         .take()
 }
 
-/// End one script frame. The stored physics dilation (`Scene.TimeDilation`)
-/// and the reporter's FPS go to the script thread without waiting for it.
-/// A closed interval publishes one `SimStats` to every open root viewer.
+/// End one script frame: `AddFrameStats` on the reporter's shared sums, and
+/// the scene part its next report reads. The stored physics dilation
+/// (`Scene.TimeDilation`) and the last reported FPS go to the script thread
+/// without waiting for it. The reporter's own timer publishes the report.
 fn note_script_frame(scene: &mut Scene) {
     let dilation = f32::from_bits(scene.time_dilation.load(Ordering::Acquire));
-    let (clock, closed) = scene.script_clock.observe(Instant::now(), dilation);
+    let live = scene.live_stats();
+    let sim_fps = {
+        let mut stats = crate::sim_stats::lock(&scene.script_clock.stats);
+        stats.add_frame(Instant::now(), dilation);
+        stats.set_live(live);
+        stats.last_fps()
+    };
     let Some(thread) = scene.script_clock.thread.as_ref() else {
         return;
     };
+    let clock = RegionClock {
+        sim_fps,
+        time_dilation: dilation,
+    };
     if let Err(error) = thread.end_frame(clock) {
         log::error!("ferroan-scene: script frame: {error}");
-    }
-    let Some(interval) = closed else {
-        return;
-    };
-    let feeds: Vec<Arc<ViewerFeed>> = scene
-        .viewers
-        .iter()
-        .filter(|(agent, viewer)| {
-            scene.is_root(agent) && viewer.link.circuit_open.load(Ordering::Acquire)
-        })
-        .map(|(_, viewer)| Arc::clone(&viewer.link.feed))
-        .collect();
-    let region = region_report(&interval.report);
-    // The report resets the script time and events even with no viewer, as
-    // the reporter does on every interval.
-    let published = thread.report_with(
-        interval.per_frame_factor,
-        interval.update_time_factor,
-        move |wire| {
-            let message = sim_stats_message(&region, &wire);
-            for feed in feeds {
-                feed.send_avatar_packet(AvatarPacket::SimStats(Box::new(message.clone())));
-            }
-        },
-    );
-    if let Err(error) = published {
-        log::error!("ferroan-scene: sim stats: {error}");
     }
 }
 
@@ -3899,6 +3834,39 @@ impl Scene {
             .collect();
         order.sort_by_key(|(_, local_id)| *local_id);
         order
+    }
+
+    /// The scene part of the next stats report: `RecalculateStats`' root and
+    /// child counts, every part, the region words, and the open root
+    /// viewers `ForEachRootClient` reaches.
+    fn live_stats(&self) -> LiveScene {
+        let (mut root_agents, mut child_agents) = (0_i32, 0_i32);
+        for avatar in self.presences.values() {
+            if avatar.body.is_child() {
+                child_agents = child_agents.saturating_add(1);
+            } else {
+                root_agents = root_agents.saturating_add(1);
+            }
+        }
+        let feeds = self
+            .viewers
+            .iter()
+            .filter(|(agent, viewer)| {
+                self.is_root(agent) && viewer.link.circuit_open.load(Ordering::Acquire)
+            })
+            .map(|(_, viewer)| Arc::clone(&viewer.link.feed))
+            .collect();
+        LiveScene {
+            region_x: self.script_clock.location[0],
+            region_y: self.script_clock.location[1],
+            region_flags: self.parcel_region.region_flags,
+            // `(uint)m_objectCapacity`.
+            object_capacity: self.parcel_region.object_capacity as u32,
+            root_agents,
+            child_agents,
+            total_prims: i32::try_from(self.objects.live_prim_count()).unwrap_or(i32::MAX),
+            feeds,
+        }
     }
 
     fn is_root(&self, agent: &Uuid) -> bool {
@@ -6339,45 +6307,25 @@ mod tests {
             .map(|id| frame.rez_script(id, lsl, true).unwrap())
             .collect();
         assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 3);
-        frame.rez_waiting.fetch_add(REZ_REQUESTS - 3, Ordering::AcqRel);
+        frame
+            .rez_waiting
+            .fetch_add(REZ_REQUESTS - 3, Ordering::AcqRel);
         let full = frame.rez_script(99, lsl, true).unwrap().blocking_wait();
         assert!(matches!(
             full.unwrap(),
             Err(RezError::Exec(ExecError::Backlog))
         ));
-        frame.rez_waiting.fetch_sub(REZ_REQUESTS - 3, Ordering::AcqRel);
+        frame
+            .rez_waiting
+            .fetch_sub(REZ_REQUESTS - 3, Ordering::AcqRel);
         stalled.blocking_wait().unwrap();
         for answer in waiting {
-            assert_eq!(answer.blocking_wait().unwrap().unwrap().message, b"Script running");
+            assert_eq!(
+                answer.blocking_wait().unwrap().unwrap().message,
+                b"Script running"
+            );
         }
         assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 0);
-    }
-
-    /// The FPS kept between reports is the last interval's unrounded value.
-    /// Dilation is the frame's own value each time. The interval closes at
-    /// three seconds with Pin9's per-frame and update factors.
-    #[test]
-    fn script_clock_keeps_unrounded_report_fps_between_intervals() {
-        let mut clock = FrameScriptClock::idle();
-        clock.factor = 1.0;
-        let start = clock.report_start;
-        for i in 1..=3 {
-            let (pair, closed) = clock.observe(start + Duration::from_millis(901 * i), 0.75);
-            assert_eq!(pair.sim_fps, 0.0);
-            assert!(closed.is_none());
-        }
-        let due = start + Duration::from_millis(3604);
-        let (snapshot, closed) = clock.observe(due, 0.625);
-        let closed = closed.unwrap();
-        assert_eq!(snapshot.sim_fps, 4.0_f32 / 3.604);
-        assert_eq!(snapshot.time_dilation, 0.625);
-        assert_eq!(closed.report.last_reported_sim_fps, snapshot.sim_fps);
-        assert_eq!(closed.per_frame_factor, 0.25);
-        assert_eq!(closed.update_time_factor, 1.0 / 3.604_f32);
-        let (next, closed) = clock.observe(due + Duration::from_millis(90), 0.875);
-        assert!(closed.is_none());
-        assert_eq!(next.sim_fps, snapshot.sim_fps);
-        assert_eq!(next.time_dilation, 0.875);
     }
 
     #[test]

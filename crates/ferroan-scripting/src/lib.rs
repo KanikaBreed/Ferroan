@@ -92,11 +92,13 @@ pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::{GlobalArray, assign_global_slots};
 pub use stats::{
-    FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionReport,
+    FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
     STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
-    VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_STEP_MS,
+    VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_UPDATES, VIEWER_SLOT_AGENTS,
+    VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_STEP_MS,
     VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS, VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION,
-    VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
+    VIEWER_SLOT_TOTAL_PRIM, VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks,
+    script_stats, sim_stats_message,
 };
 pub use thread::{
     REZZED, RUN_QUEUE, RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping,

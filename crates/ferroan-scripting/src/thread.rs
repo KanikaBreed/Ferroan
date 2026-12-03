@@ -82,10 +82,9 @@ use ferroan_diag::{
 };
 
 use crate::executor::{
-    admit_source_len,
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, memory_fault, memory_grow, memory_host, memory_pair,
-    run_script,
+    MemoryPair, QuantaRun, QuantaSlice, admit_source_len, memory_fault, memory_grow, memory_host,
+    memory_pair, run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -266,6 +265,8 @@ enum Command {
     Report {
         per_frame_factor: f32,
         update_time_factor: f32,
+        /// `lastReportedSimFPS` of the interval this report closes.
+        sim_fps: Option<f32>,
         publish: Box<dyn FnOnce(ScriptWire) + Send>,
     },
     /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
@@ -1037,6 +1038,28 @@ impl ScriptThread {
         self.submit_stats(Command::Report {
             per_frame_factor,
             update_time_factor,
+            sim_fps: None,
+            publish: Box::new(publish),
+        })
+    }
+
+    /// [`Self::report_with`] for the reporter's own timer. `sim_fps` is the
+    /// interval's `lastReportedSimFPS`, and `llGetRegionFPS` returns it from
+    /// this report on, even when no frame has ended since.
+    pub fn report_interval<F>(
+        &self,
+        per_frame_factor: f32,
+        update_time_factor: f32,
+        sim_fps: f32,
+        publish: F,
+    ) -> Result<(), StatsError>
+    where
+        F: FnOnce(ScriptWire) + Send + 'static,
+    {
+        self.submit_stats(Command::Report {
+            per_frame_factor,
+            update_time_factor,
+            sim_fps: Some(sim_fps),
             publish: Box::new(publish),
         })
     }
@@ -1303,9 +1326,14 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             Command::Report {
                 per_frame_factor,
                 update_time_factor,
+                sim_fps,
                 publish,
             } => {
                 note(&ran);
+                if let Some(sim_fps) = sim_fps {
+                    let dilation = account.region_time_dilation();
+                    account.set_region_clock(sim_fps, dilation);
+                }
                 let held = rezzed.len().saturating_add(sessions.len());
                 account.set_running(i32::try_from(held).unwrap_or(i32::MAX));
                 publish(account.report(per_frame_factor, update_time_factor));

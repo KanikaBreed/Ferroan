@@ -116,6 +116,7 @@ mod rez;
 mod row_cell;
 mod script_clock;
 mod settings;
+mod sim_stats;
 mod store;
 mod stored_scene;
 mod viewer_cache;

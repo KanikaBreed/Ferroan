@@ -57,7 +57,7 @@ fn inputs(case: &serde_json::Value) -> ScriptInputs {
 /// frame window (one second unless specified). The update window is `1 / update_factor`.
 fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f32) {
     use ferroan_physics::{StatsInputs, report_stats, statistics_fps_factor};
-    use ferroan_scripting::{REGION_OBJECT_CAPACITY, RegionReport};
+    use ferroan_scripting::{REGION_OBJECT_CAPACITY, RegionInputs, RegionReport};
 
     let frames = u32::try_from(case["frames"].as_array().unwrap().len()).unwrap();
     let update = bits(case["update_bits"].as_str().unwrap());
@@ -69,23 +69,31 @@ fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f3
         update_elapsed_seconds: 1.0 / update,
         factor: statistics_fps_factor(false, 0.0),
     });
-    let mut viewer_stats = [0.0; ferroan_scripting::VIEWER_STAT_IDS.len()];
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_TIME_DILATION] = stats.time_dilation;
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_SIM_FPS] = stats.sim_fps;
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_FPS] = stats.physics_fps;
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_STEP_MS] = stats.physics_step_ms;
-    viewer_stats[3] = case["agent_updates"].as_u64().unwrap_or(0) as f32 * update;
+    let field = |name: &str| {
+        case[name]
+            .as_u64()
+            .map(|value| u32::try_from(value).unwrap())
+    };
+    let region = RegionReport::from_inputs(&RegionInputs {
+        region_x: field("region_x").unwrap_or(0),
+        region_y: field("region_y").unwrap_or(0),
+        object_capacity: field("object_capacity").unwrap_or(REGION_OBJECT_CAPACITY),
+        root_agents: field("root_agents").unwrap_or(0).try_into().unwrap(),
+        child_agents: field("child_agents").unwrap_or(0).try_into().unwrap(),
+        time_dilation: stats.time_dilation,
+        sim_fps: stats.sim_fps,
+        physics_fps: stats.physics_fps,
+        physics_step_ms: stats.physics_step_ms,
+        agent_updates: case["agent_updates"]
+            .as_i64()
+            .unwrap_or(0)
+            .try_into()
+            .unwrap(),
+        update_time_factor: update,
+        ..RegionInputs::default()
+    });
 
-    (
-        RegionReport {
-            region_x: 0,
-            region_y: 0,
-            region_flags: 0,
-            object_capacity: REGION_OBJECT_CAPACITY,
-            viewer_stats,
-        },
-        stats.last_reported_sim_fps,
-    )
+    (region, stats.last_reported_sim_fps)
 }
 
 fn canonical(cases: &[serde_json::Value]) -> String {
@@ -162,8 +170,11 @@ fn script_stats_match_dotnet_digest_and_literals() {
         assert_eq!(packet.sequence, 0);
         let message = packet.decode::<SimStats>().unwrap();
         assert_eq!(message.region.object_capacity, region.object_capacity);
-        assert_eq!(message.region.region_x, 0);
+        assert_eq!(message.region.region_x, region.region_x);
+        assert_eq!(message.region.region_y, region.region_y);
         assert_eq!(message.region.region_flags, 0);
+        assert_eq!(stat_value(&message, 13), region.viewer_stats[4]);
+        assert_eq!(stat_value(&message, 14), region.viewer_stats[5]);
         assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
         assert_eq!(
             stat_value(&message, 0).to_bits(),
@@ -352,7 +363,8 @@ fn a_script_says_the_region_clock_it_reads() {
             time_dilation: 0.5,
         })
         .unwrap();
-    let lua = b"ll.Say(0, tostring(ll.GetRegionFPS()) .. ' ' .. tostring(ll.GetRegionTimeDilation()))";
+    let lua =
+        b"ll.Say(0, tostring(ll.GetRegionFPS()) .. ' ' .. tostring(ll.GetRegionTimeDilation()))";
     let (said, _) = thread.run_script(lua, false).unwrap();
     assert_eq!(said.message, b"11.25 0.5");
     let (said, _) = thread.run_script(fps, true).unwrap();

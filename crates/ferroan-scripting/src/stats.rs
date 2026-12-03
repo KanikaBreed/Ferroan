@@ -80,6 +80,18 @@ pub const VIEWER_SLOT_PHYSICS_FPS: usize = 2;
 /// `StatsIndex.SimPhysicsStepMs`. The reporter writes 20.
 pub const VIEWER_SLOT_PHYSICS_STEP_MS: usize = 22;
 
+/// `StatsIndex.AgentUpdates`.
+pub const VIEWER_SLOT_AGENT_UPDATES: usize = 3;
+
+/// `StatsIndex.Agents`, `SceneGraph.GetRootAgentCount`.
+pub const VIEWER_SLOT_AGENTS: usize = 4;
+
+/// `StatsIndex.ChildAgents`, `SceneGraph.GetChildAgentCount`.
+pub const VIEWER_SLOT_CHILD_AGENTS: usize = 5;
+
+/// `StatsIndex.TotalPrim`, `SceneGraph.GetTotalObjectsCount`.
+pub const VIEWER_SLOT_TOTAL_PRIM: usize = 6;
+
 /// `RegionInfo.ObjectCapacity` on `new RegionInfo()`. `RegionInfo.cs` line 83.
 pub const REGION_OBJECT_CAPACITY: u32 = 15_000;
 
@@ -206,6 +218,67 @@ pub struct RegionReport {
     pub object_capacity: u32,
     /// Complete viewer report before adding the script account.
     pub viewer_stats: [f32; VIEWER_STAT_IDS.len()],
+}
+
+/// What the region supplies to one report, besides the three script fields.
+///
+/// `statsHeartBeat` (`SimStatsReporter.cs` 365–375 and 405–409) reads the
+/// region words from `RegionInfo` and the estate module, the frame values
+/// from the closed interval, and the agent and object counts from the scene
+/// graph at report time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RegionInputs {
+    /// `RegionInfo.RegionLocX`, in region units.
+    pub region_x: u32,
+    /// `RegionInfo.RegionLocY`, in region units.
+    pub region_y: u32,
+    /// `IEstateModule.GetRegionFlags`.
+    pub region_flags: u32,
+    /// `RegionInfo.ObjectCapacity`.
+    pub object_capacity: u32,
+    /// `StatsIndex.TimeDilation`, already rounded by the reporter.
+    pub time_dilation: f32,
+    /// `StatsIndex.SimFPS`, already rounded.
+    pub sim_fps: f32,
+    /// `StatsIndex.PhysicsFPS`, already rounded.
+    pub physics_fps: f32,
+    /// `StatsIndex.SimPhysicsStepMs`. The reporter writes 20.
+    pub physics_step_ms: f32,
+    /// `m_agentUpdates` over the interval.
+    pub agent_updates: i32,
+    /// `updateTimeFactor`, one over the interval's seconds.
+    pub update_time_factor: f32,
+    /// `GetRootAgentCount`.
+    pub root_agents: i32,
+    /// `GetChildAgentCount`.
+    pub child_agents: i32,
+    /// `GetTotalObjectsCount`: every part in the scene.
+    pub total_prims: i32,
+}
+
+impl RegionReport {
+    /// The reporter's array before the script fields, with the region words.
+    /// A value the region does not supply stays 0.
+    pub fn from_inputs(inputs: &RegionInputs) -> Self {
+        let mut viewer_stats = [0.0; VIEWER_STAT_IDS.len()];
+        viewer_stats[VIEWER_SLOT_TIME_DILATION] = inputs.time_dilation;
+        viewer_stats[VIEWER_SLOT_SIM_FPS] = inputs.sim_fps;
+        viewer_stats[VIEWER_SLOT_PHYSICS_FPS] = inputs.physics_fps;
+        // `m_agentUpdates * updateTimeFactor`: an int times a float.
+        viewer_stats[VIEWER_SLOT_AGENT_UPDATES] =
+            inputs.agent_updates as f32 * inputs.update_time_factor;
+        viewer_stats[VIEWER_SLOT_AGENTS] = inputs.root_agents as f32;
+        viewer_stats[VIEWER_SLOT_CHILD_AGENTS] = inputs.child_agents as f32;
+        viewer_stats[VIEWER_SLOT_TOTAL_PRIM] = inputs.total_prims as f32;
+        viewer_stats[VIEWER_SLOT_PHYSICS_STEP_MS] = inputs.physics_step_ms;
+        Self {
+            region_x: inputs.region_x,
+            region_y: inputs.region_y,
+            region_flags: inputs.region_flags,
+            object_capacity: inputs.object_capacity,
+            viewer_stats,
+        }
+    }
 }
 
 /// The `SimStats` body `SendSimStats` writes, before the circuit stamps a sequence.

@@ -83,6 +83,11 @@ var scene = new Scene(new RegionInfo());
 SetField(scene, "m_active", true);
 var reporter = new SimStatsReporter(scene);
 reporter.Close();
+// The region words and agent counts a case may set. Without them a case keeps
+// the short scene's own values: `new RegionInfo()` and an empty scene graph.
+uint defaultRegionX = scene.RegionInfo.RegionLocX;
+uint defaultRegionY = scene.RegionInfo.RegionLocY;
+int defaultCapacity = (int)GetField(reporter, "m_objectCapacity");
 var sender = PacketSender.Open();
 
 var canonical = new StringBuilder();
@@ -118,6 +123,16 @@ foreach (var item in document.RootElement.EnumerateArray())
         return 1;
     }
 
+    // statsHeartBeat reads RegionLocX and RegionLocY at report time, the
+    // constructor's copy of ObjectCapacity, and GetRootAgentCount and
+    // GetChildAgentCount (SimStatsReporter.cs 185, 372-373, 405-409). This
+    // reporter is not wired to RecalculateStats, so the counts stay as set.
+    int rootAgents = TryInt(item, "root_agents", out var roots) ? roots : 0;
+    int childAgents = TryInt(item, "child_agents", out var children) ? children : 0;
+    uint regionX = TryInt(item, "region_x", out var x) ? (uint)x : defaultRegionX;
+    uint regionY = TryInt(item, "region_y", out var y) ? (uint)y : defaultRegionY;
+    int capacity = TryInt(item, "object_capacity", out var cap) ? cap : defaultCapacity;
+
     var frameInputs = new List<(long Ticks, long Frequency)>();
     foreach (var frame in frames.EnumerateArray())
     {
@@ -146,6 +161,11 @@ foreach (var item in document.RootElement.EnumerateArray())
     for (int attempt = 0; attempt < MaxAttempts; attempt++)
     {
         SetField(scene.SceneGraph, "m_activeScripts", active);
+        SetField(scene.SceneGraph, "m_numRootAgents", rootAgents);
+        SetField(scene.SceneGraph, "m_numChildAgents", childAgents);
+        scene.RegionInfo.RegionLocX = regionX;
+        scene.RegionInfo.RegionLocY = regionY;
+        SetField(reporter, "m_objectCapacity", capacity);
         SetField(reporter, "m_scriptEventsPerSecond", 0);
         reporter.addScriptEvents(events);
         if (item.TryGetProperty("agent_updates", out var agentUpdates))
@@ -175,7 +195,7 @@ foreach (var item in document.RootElement.EnumerateArray())
             scene.RegionInfo.RegionSizeX,
             scene.RegionInfo.RegionSizeY,
             0,
-            (uint)scene.RegionInfo.ObjectCapacity,
+            (uint)(int)GetField(reporter, "m_objectCapacity"),
             values,
             scene.RegionInfo.originRegionID,
             scene.RegionInfo.RegionName ?? "");

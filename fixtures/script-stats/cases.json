@@ -83,5 +83,22 @@
     "per_frame_bits": "3f800000",
     "events": 1,
     "update_bits": "3f800000"
+  },
+  {
+    "name": "region-live",
+    "region_x": 1000,
+    "region_y": 1001,
+    "object_capacity": 22,
+    "root_agents": 1,
+    "child_agents": 2,
+    "agent_updates": 3,
+    "active": 2,
+    "frames": [
+      { "ticks": 2000000, "frequency": 1000000000 },
+      { "ticks": 1000000, "frequency": 1000000000 }
+    ],
+    "per_frame_bits": "3f000000",
+    "events": 2,
+    "update_bits": "3f800000"
   }
 ]
