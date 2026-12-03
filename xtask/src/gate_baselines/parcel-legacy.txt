@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6757-6757
+scenario: parcel-legacy
+observe: 512 m legacy bitmap
+member: parcel-legacy
+fixture: fixtures/parcel-overlay/parcel-legacy-owner.bin
+sha256: 6220e8731cc59a271c2a189d454c64494b722ce9bbabb83aa784877266b46665
+literal: 512 m legacy bitmap

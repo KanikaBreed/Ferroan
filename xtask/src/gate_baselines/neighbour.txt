@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs:1134-1142
+scenario: neighbour
+observe: both ways, the Pin8 transfer path
+member: neighbour
+fixture: fixtures/neighbour-teleport/capture-udp.cap
+literal: both ways, the Pin8 transfer path

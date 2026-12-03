@@ -1,0 +1,5 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs:2315-2365
+pin9: Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs:1064-1068
+scenario: teleport
+observe: teleport: pass with the landing position
+member: teleport
