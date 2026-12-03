@@ -83,8 +83,8 @@ use uuid::Uuid;
 use crate::avatars::{AvatarPacket, AvatarPackets};
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE,
-    UPDATE_PROBE,
+    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FieldPacket, KILL, QUEUE_COUNT, QueuedUpdate,
+    TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PropertyDrain, PropertyQueue, family_payload,
@@ -109,7 +109,16 @@ pub enum ViewerUpdate {
         /// decides whether the sender uses it.
         cachable: bool,
     },
+    /// `ObjectUpdateCached`. `crc` is the revised `PseudoCRC` the compressed
+    /// block sends. Flags belong to the viewer whose queue is being drained.
+    Probe {
+        local_id: u32,
+        crc: u32,
+        flags: u32,
+    },
     Terse([u8; AVATAR_TERSE_LEN]),
+    /// `CreatePartImprovedTerseBlock` without the size byte and texture length.
+    PrimTerse([u8; PRIM_TERSE_LEN]),
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
     Kill {
         local_id: u32,
@@ -134,6 +143,9 @@ pub const UNIT_W: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The avatar `ObjectData.Data` length.
 pub const AVATAR_TERSE_LEN: usize = 60;
+
+/// A prim `ObjectData.Data` length. The size byte and the empty texture entry sit outside it.
+pub const PRIM_TERSE_LEN: usize = 44;
 
 /// `ProcessEntityUpdates`: the terse list costs 18 bytes, and each avatar
 /// block 63 (it carries no texture entry).
@@ -381,6 +393,45 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
         }
     }
     clamped_shorts(avatar.angular_velocity, 64.0, &mut out[54..60]);
+    out
+}
+
+/// `CreatePartImprovedTerseBlock` (`LLClientView.cs` 7170), without the size
+/// byte and the empty texture entry. The root writes `AbsolutePosition`. A
+/// child writes `OffsetPosition`. `attachment_point` is
+/// `ParentGroup.AttachmentPoint`, the root's shape state, written for every
+/// part of the linkset. The position follows `IsAttachment`
+/// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331;
+/// `SceneObjectPart.RelativePosition`, 973–989). A rezzed or restored group
+/// never sets that flag, so every root writes its group position until a
+/// live attachment exists. `IsAttachmentCheckFull` is the physics test and
+/// does not choose this position. A tree keeps its species in `Shape.State`
+/// and still writes `AbsolutePosition`.
+pub fn prim_block(part: &crate::ObjectPart, attachment_point: u8) -> [u8; PRIM_TERSE_LEN] {
+    let mut out = [0u8; PRIM_TERSE_LEN];
+    out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
+    if attachment_point != 0 {
+        out[4] = attachment_point.rotate_right(4);
+    }
+    // Byte 4 is the root state, including a tree's species. It is not the
+    // position selector: `IsAttachment` is false for every group this scene
+    // builds, so a root writes `AbsolutePosition`.
+    let position = if part.parent_id != 0 {
+        part.offset
+    } else {
+        part.group_position
+    };
+    for (index, component) in position.into_iter().enumerate() {
+        let at = 6 + index * 4;
+        out[at..at + 4].copy_from_slice(&component.to_le_bytes());
+    }
+    clamped_shorts(part.velocity, 128.0, &mut out[18..24]);
+    clamped_shorts(part.acceleration, 64.0, &mut out[24..30]);
+    for (index, component) in part.rotation.into_iter().enumerate() {
+        let at = 30 + index * 2;
+        out[at..at + 2].copy_from_slice(&float_to_unit_u16(component).to_le_bytes());
+    }
+    clamped_shorts(part.angular_velocity, 64.0, &mut out[38..44]);
     out
 }
 
@@ -897,27 +948,41 @@ impl ViewerFeed {
         }
     }
 
-    /// One `ProcessEntityUpdates` pass. `has_room` and `accept` take the batch
-    /// as an argument so one pass can both test and fill it. The rez follow-up
-    /// is a later frame (`Scene::schedule_rez_follow_ups`), not this pass.
+    /// One `ProcessEntityUpdates` pass. When only a probe fits in the open
+    /// datagram, check each queue head under the dequeue lock. A rez follow-up
+    /// is offered on a later frame (`Scene::schedule_rez_follow_ups`).
     pub fn drain_pass<B>(
         &self,
         supports_object_animations: bool,
         batch: &mut B,
-        mut has_room: impl FnMut(&B) -> bool,
+        mut accepts: impl FnMut(&B, bool) -> bool,
         mut accept: impl FnMut(&mut B, ViewerUpdate),
     ) {
-        while has_room(batch) {
-            let Some(update) = self.take_update_for_viewer(supports_object_animations) else {
+        while accepts(batch, true) {
+            let Some(update) =
+                self.take_update_for_viewer(supports_object_animations, !accepts(batch, false))
+            else {
                 break;
             };
             accept(batch, update);
         }
     }
 
-    pub(crate) fn offer_stored_parts(&self, viewer: &PriorityViewer) {
+    /// `SendInitialData` with culling off. `probes` is the region cache on and
+    /// the viewer's empty-cache bit clear. A cachable group then queues
+    /// `UpdateProbe`; every other group keeps its full-update flags.
+    pub(crate) fn offer_stored_parts(&self, viewer: &PriorityViewer, probes: bool) {
         let mut queued = false;
         for (entity, local_id, flags) in self.objects.initial_parts() {
+            let flags = if probes
+                && self
+                    .objects
+                    .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+            {
+                crate::entity_queue::UPDATE_PROBE
+            } else {
+                flags
+            };
             let priority = best_avatar_responsiveness(viewer, &entity);
             queued |= self.queue().enqueue(priority, local_id, flags);
         }
@@ -944,20 +1009,56 @@ impl ViewerFeed {
         });
     }
 
+    /// `RequestPrim`: queue a full update. `MaterialOvr` follows
+    /// `RenderMaterials` being present, not the arrival flags. A probe still
+    /// waiting stays a probe, matching `EntityUpdates.UpdateFromNew`.
+    pub(crate) fn request_stored(&self, viewer: &PriorityViewer, ids: &[u32]) {
+        let mut queued = false;
+        for id in ids.iter().take(255) {
+            let Some((entity, flags)) = self.objects.request_update(*id) else {
+                continue;
+            };
+            let priority = best_avatar_responsiveness(viewer, &entity);
+            queued |= self.queue().enqueue(priority, *id, flags);
+        }
+        if queued {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Queue one flag word. Tests use this for a probe that is still waiting
+    /// when a full update arrives.
+    #[cfg(test)]
+    pub(crate) fn enqueue_flags(&self, priority: u8, local_id: u32, flags: u32) -> bool {
+        let queued = self.queue().enqueue(priority, local_id, flags);
+        if queued {
+            self.wake.notify_one();
+        }
+        queued
+    }
+
     /// Dequeue one full or terse entry in Q42 priority order. A caller can
     /// stop at its batch budget without consuming the following entry.
     pub fn take_update(&self) -> Option<ViewerUpdate> {
-        self.take_update_for_viewer(false)
+        self.take_update_for_viewer(false, false)
     }
 
     /// Select a separate animation update only when this viewer supports it
     /// and the queued part still has an animation collection. The queue lock
     /// is dropped before the part is read.
-    pub fn take_update_for_viewer(&self, supports_object_animations: bool) -> Option<ViewerUpdate> {
+    pub fn take_update_for_viewer(
+        &self,
+        supports_object_animations: bool,
+        probe_only: bool,
+    ) -> Option<ViewerUpdate> {
         let pass = *self.pass_cull();
         loop {
             let queued = {
                 let mut queue = self.queue();
+                // Recheck the head under the dequeue lock after every skipped entry.
+                if probe_only && queue.peek()?.flags & UPDATE_PROBE == 0 {
+                    return None;
+                }
                 let queued = queue.dequeue()?;
                 if queued.flags & KILL != 0 {
                     let local_id = queued.local_id;
@@ -984,6 +1085,22 @@ impl ViewerFeed {
                 queued
             };
             if let Some(view) = self.objects.view(queued.local_id) {
+                if queued.flags & UPDATE_PROBE != 0 {
+                    let Ok(update) = view.update.as_ref() else {
+                        continue;
+                    };
+                    return Some(ViewerUpdate::Probe {
+                        local_id: queued.local_id,
+                        crc: update.crc(),
+                        flags: update.viewer_update_flags(pass.agent_id),
+                    });
+                }
+                let classified = classify(queued.flags, true);
+                // An animation rides on the full update. A terse-only word does not.
+                if classified.field == Some(FieldPacket::Terse) && !classified.animations {
+                    let point = self.objects.attachment_point(queued.local_id);
+                    return Some(ViewerUpdate::PrimTerse(prim_block(&view.part, point)));
+                }
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
                 {
@@ -1138,6 +1255,122 @@ fn cull_dequeued(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_still_root_packs_the_improved_terse_block() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 7;
+        part.parent_id = 0;
+        part.shape.pcode = 9;
+        part.shape.state = 0;
+        part.group_position = [128.0, 130.0, 22.25];
+        part.rotation = [0.0, 0.0, 0.0, 1.0];
+        let block = prim_block(&part, 0);
+        assert_eq!(u32::from_le_bytes(block[0..4].try_into().unwrap()), 7);
+        assert_eq!(block[4], 0);
+        assert_eq!(block[5], 0);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [128.0, 130.0, 22.25]
+        );
+        assert_eq!(&block[18..24], &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f]);
+        assert_eq!(
+            &block[30..38],
+            &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f, 0xff, 0xff]
+        );
+    }
+
+    /// A tree keeps its species in `Shape.State` (`VegetationModule.cs` 83).
+    /// Byte 4 is that species, nibble-swapped. The position stays the group
+    /// position: the tree is not an attachment (`PCode.Tree` is 255).
+    #[test]
+    fn a_tree_writes_its_species_and_its_group_position() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 11;
+        part.shape.pcode = 255;
+        part.shape.state = 3;
+        part.group_position = [10.0, 20.0, 30.0];
+        part.attached_pos = [0.0, 0.0, 0.0];
+        let block = prim_block(&part, part.shape.state);
+        assert_eq!(block[4], 0x30);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [10.0, 20.0, 30.0]
+        );
+    }
+
+    /// `ParentGroup.AttachmentPoint` is the root's shape state on every part.
+    /// The root position is the group position: this group is not attached.
+    #[test]
+    fn a_child_of_an_attachment_writes_the_root_attachment_byte() {
+        use uuid::Uuid;
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0x12;
+        root.attached_pos = [1.0, 2.0, 3.0];
+        root.group_position = [7.0, 8.0, 9.0];
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        child.shape.pcode = 9;
+        child.offset = [4.0, 5.0, 6.0];
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+        let point = 0x12u8.rotate_right(4);
+        feed.offer_terse(1, child_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("child terse missing");
+        };
+        assert_eq!(block[4], point);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [4.0, 5.0, 6.0]
+        );
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert_eq!(block[4], point);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [7.0, 8.0, 9.0]
+        );
+    }
+
     #[tokio::test]
     async fn animation_dequeue_requires_the_flag_viewer_support_and_a_collection() {
         use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
@@ -1183,7 +1416,7 @@ mod tests {
             assert!(feed.queue().enqueue(4, id, flags));
             let Some(ViewerUpdate::Full {
                 queued, animations, ..
-            }) = feed.take_update_for_viewer(supported)
+            }) = feed.take_update_for_viewer(supported, false)
             else {
                 panic!("missing full update for {id}");
             };
@@ -1202,6 +1435,89 @@ mod tests {
         };
         assert_eq!(local_id, 41);
         assert!(feed.drain_properties(1_000).objects.is_empty());
+    }
+
+    /// One slot is already spent on an open probe datagram. A probe for a
+    /// deleted child is dropped, and the following full update stays queued.
+    #[test]
+    fn a_probe_only_pass_drops_a_deleted_child_and_keeps_the_next_update() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use crate::entity_queue::{FULL_UPDATE, UPDATE_PROBE};
+        use crate::xml::blank_part;
+        use crate::{ObjectGroup, PhysicsScaleLimits};
+        use uuid::Uuid;
+
+        const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+
+        fn group(ids: &[u128], temporary: bool) -> ObjectGroup {
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: ids
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| {
+                        let mut part = blank_part();
+                        part.uuid = Uuid::from_u128(*id);
+                        part.link_num = i32::try_from(index + 1).unwrap();
+                        if temporary {
+                            part.flags |= TEMPORARY_ON_REZ;
+                        }
+                        part
+                    })
+                    .collect(),
+            }
+        }
+
+        let next = AtomicU32::new(1);
+        let scene = Arc::new(crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![
+                group(&[1], false),
+                group(&[2, 3], false),
+                group(&[4], true),
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            false,
+            true,
+            || next.fetch_add(1, Ordering::Relaxed),
+        ));
+        let local = |uuid: u128| {
+            scene
+                .groups
+                .iter()
+                .flat_map(|group| &group.parts)
+                .find(|part| part.uuid == Uuid::from_u128(uuid))
+                .unwrap()
+                .local_id
+        };
+        let good = local(1);
+        let link_root = local(2);
+        let link_child = local(3);
+        let temporary = local(4);
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::clone(&scene));
+        assert!(feed.queue().enqueue(4, good, UPDATE_PROBE));
+        assert!(feed.queue().enqueue(4, link_root, UPDATE_PROBE));
+        assert!(feed.queue().enqueue(4, link_child, UPDATE_PROBE));
+        assert!(feed.queue().enqueue(4, temporary, FULL_UPDATE));
+        assert!(scene.remove_group(link_root));
+
+        let Some(ViewerUpdate::Probe { local_id, .. }) = feed.take_update_for_viewer(false, true)
+        else {
+            panic!("the live probe");
+        };
+        assert_eq!(local_id, good);
+        let Some(ViewerUpdate::Kill { local_id }) = feed.take_update_for_viewer(false, true) else {
+            panic!("deleted root");
+        };
+        assert_eq!(local_id, link_root);
+        assert!(feed.take_update_for_viewer(false, true).is_none());
+        let Some(ViewerUpdate::Full { queued, .. }) = feed.take_update_for_viewer(false, false)
+        else {
+            panic!("temporary stayed queued");
+        };
+        assert_eq!(queued.local_id, temporary);
     }
 
     fn standing(position: [f32; 3], velocity: [f32; 3]) -> AvatarTerse {

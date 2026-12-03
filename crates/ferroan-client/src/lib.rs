@@ -39,11 +39,12 @@ pub use caps::{
     CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsError, CapsRegistry,
     CapsServer, UploaderRoutes,
 };
+pub use chat::{ChatAudience, deliver_script_say};
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, CircuitError, CircuitExpect, CircuitServer, CircuitStop,
-    CircuitTiming, LoginPose, LoginReservation, LoginScene, MAX_NAME_REPLIES, PENDING_LOGINS,
-    ParcelQuery, RootArrival, SceneAnswer, SceneCall, SceneDeparture, SceneMove, SceneRefused,
-    SceneReply, SceneResult, TeleportRequest, UdpCounters,
+    CircuitTiming, LoginPose, LoginReservation, LoginScene, MAX_NAME_REPLIES, ObjectEdit,
+    PENDING_LOGINS, ParcelQuery, RootArrival, SceneAnswer, SceneCall, SceneDeparture, SceneMove,
+    SceneRefused, SceneReply, SceneResult, TeleportRequest, UdpCounters,
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, alert_message,

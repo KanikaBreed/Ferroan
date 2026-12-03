@@ -2862,7 +2862,23 @@ mod tests {
             "{label} sample count\n{}",
             calls.join("\n")
         );
-        for (index, (sample, recorded)) in got.iter().zip(want).enumerate() {
+        // Free fall only ever lowers vz, so the first recorded sample whose vz
+        // rises is the landing: from there on the contact law has run, and its
+        // `MathF.Log` comes from the platform's libm. D150 pins those bits on
+        // Linux x64 only, so other hosts compare free flight bit for bit and
+        // stop at the landing.
+        let landed = want
+            .windows(2)
+            .position(|pair| {
+                f32::from_bits(pair[1].velocity[2]) > f32::from_bits(pair[0].velocity[2])
+            })
+            .map_or(want.len(), |before| before + 1);
+        let compared = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            want.len()
+        } else {
+            landed
+        };
+        for (index, (sample, recorded)) in got.iter().zip(want).take(compared).enumerate() {
             let fields = [
                 ("active", sample.active as u32, recorded.active as u32),
                 ("px", sample.position[0].to_bits(), recorded.position[0]),

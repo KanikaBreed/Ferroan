@@ -65,6 +65,7 @@ use ferroan_diag::{Kind, REGION_OBJECTS, refuse};
 
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
 use crate::motion::rotate_by_quat;
+use crate::object_change::{self, Applied, Change, EditDecision, LinkPart, ScaleLimits};
 use crate::objects::MAX_REGION_OBJECTS;
 use crate::prim_update::{LinksetUpdateFlags, PrimUpdateError, StoredPrimUpdate};
 use crate::viewer_cache::{self, CacheView};
@@ -86,6 +87,20 @@ impl Default for ObjectCap {
     fn default() -> Self {
         Self(AtomicU64::new(MAX_REGION_OBJECTS))
     }
+}
+
+/// `GroupRotation * OffsetPosition`. Identity rotation leaves the offset.
+fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
+    let [x, y, z, w] = rotation;
+    let [vx, vy, vz] = offset;
+    let tx = 2.0 * (y * vz - z * vy);
+    let ty = 2.0 * (z * vx - x * vz);
+    let tz = 2.0 * (x * vy - y * vx);
+    [
+        vx + w * tx + (y * tz - z * ty),
+        vy + w * ty + (z * tx - x * tz),
+        vz + w * tz + (x * ty - y * tx),
+    ]
 }
 
 /// Effective nonphysical scale limits when ClampPrimSize is enabled.
@@ -212,10 +227,97 @@ struct RuntimeObjects {
     text: HashMap<u32, (Option<String>, Option<String>)>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
+    /// An admitted part after a move, rotation or scale. The startup snapshot stays.
+    posed: HashMap<u32, PosedPart>,
+}
+
+struct PosedPart {
+    part: Arc<ObjectPart>,
+    update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+}
+
+enum EditBack {
+    Runtime {
+        part: Box<ObjectPart>,
+        update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+    },
+    Stored {
+        parts: Vec<ObjectPart>,
+        updates: Vec<Arc<Result<StoredPrimUpdate, PrimUpdateError>>>,
+    },
+}
+
+impl EditBack {
+    /// `doChangeObject` and `ScheduleTerseUpdate` read `IsAttachment`
+    /// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331, 6056;
+    /// `SceneObjectPart.cs` 3457–3463). ObjectAdd and a restored group never
+    /// set it. `IsAttachmentCheckFull` stays the physics-size test.
+    fn attachment(&self) -> bool {
+        match self {
+            Self::Runtime { .. } | Self::Stored { .. } => false,
+        }
+    }
+
+    fn root_local(&self) -> u32 {
+        match self {
+            Self::Runtime { part, .. } => part.local_id,
+            Self::Stored { parts, .. } => parts.first().map(|part| part.local_id).unwrap_or(0),
+        }
+    }
+
+    fn paint(&mut self, links: &[LinkPart]) {
+        match self {
+            Self::Runtime { part, .. } => {
+                if let Some(link) = links.first() {
+                    paint_part(part, link, true);
+                }
+            }
+            Self::Stored { parts, .. } => {
+                for (part, link) in parts.iter_mut().zip(links) {
+                    paint_part(part, link, part.local_id == links[0].local_id);
+                }
+            }
+        }
+    }
+}
+
+fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
+    if root {
+        part.group_position = link.position;
+    }
+    part.offset = link.offset;
+    part.rotation = link.rotation;
+    part.shape.scale = link.scale;
+}
+
+fn link_of(part: &ObjectPart) -> LinkPart {
+    LinkPart {
+        local_id: part.local_id,
+        position: part.group_position,
+        offset: part.offset,
+        rotation: part.rotation,
+        scale: part.shape.scale,
+    }
+}
+
+fn untouched() -> Applied {
+    Applied {
+        offers: Vec::new(),
+        changed: false,
+    }
+}
+
+fn copy_update_error(err: &PrimUpdateError) -> PrimUpdateError {
+    PrimUpdateError {
+        field: err.field,
+        length: err.length,
+        maximum: err.maximum,
+    }
 }
 
 /// One part and its shared full-update block, after the runtime lock is dropped.
 pub(crate) struct PartView {
+    flags: u32,
     pub part: Arc<ObjectPart>,
     pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
@@ -572,19 +674,30 @@ impl StoredScene {
     }
 
     pub(crate) fn initial_parts(&self) -> impl Iterator<Item = (PriorityEntity, u32, u32)> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let runtime = self.runtime();
         let mut out = Vec::new();
         for prepared in &self.parts {
             let group = &self.groups[prepared.group];
             let root = &group.parts[0];
             let part = &group.parts[prepared.part];
-            if self.hidden(part.local_id) {
+            if hidden.contains(&part.local_id) {
                 continue;
             }
+            let position = runtime
+                .posed
+                .get(&root.local_id)
+                .map(|posed| posed.part.group_position)
+                .unwrap_or(root.group_position);
             out.push((
                 PriorityEntity::Prim {
                     id: part.uuid,
                     linkset: root.uuid,
-                    position: root.group_position,
+                    position,
                     attachment: false,
                     physical: prepared.physical_root,
                 },
@@ -592,7 +705,6 @@ impl StoredScene {
                 prepared.flags,
             ));
         }
-        let runtime = self.runtime();
         for prim in runtime.parts.values() {
             out.push((
                 PriorityEntity::Prim {
@@ -610,21 +722,35 @@ impl StoredScene {
     }
 
     /// The priority entity for one queued local id. A stored part uses its
-    /// root. A rezzed runtime prim uses its own id and group position, the
-    /// same fields `initial_parts` queues. Attachments are not in this store.
-    /// An unknown id is absent so the queue walk can continue.
+    /// root. A moved root uses the posed group position, the same position
+    /// `initial_parts` and the edit offer read. A rezzed runtime prim uses
+    /// its own id and group position, the same fields `initial_parts` queues.
+    /// Attachments are not in this store. An unknown id is absent so the
+    /// queue walk can continue. Hidden stored parts stay visible to this
+    /// walk: the queue already holds them.
     pub(crate) fn priority_entity(&self, local_id: u32) -> Option<PriorityEntity> {
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let prepared = &self.parts[index];
             let group = &self.groups[prepared.group];
             let root = &group.parts[0];
             let part = &group.parts[prepared.part];
+            let root_local = root.local_id;
+            let stored_position = root.group_position;
+            let id = part.uuid;
+            let linkset = root.uuid;
+            let physical = prepared.physical_root;
+            let position = self
+                .runtime()
+                .posed
+                .get(&root_local)
+                .map(|posed| posed.part.group_position)
+                .unwrap_or(stored_position);
             return Some(PriorityEntity::Prim {
-                id: part.uuid,
-                linkset: root.uuid,
-                position: root.group_position,
+                id,
+                linkset,
+                position,
                 attachment: false,
-                physical: prepared.physical_root,
+                physical,
             });
         }
         let runtime = self.runtime();
@@ -638,13 +764,36 @@ impl StoredScene {
         })
     }
 
+    /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
+    /// `Scene.PacketHandlers.cs` 177–181 adds `MaterialOvr` whenever
+    /// `RenderMaterials` is not null, including an empty override list and a
+    /// reflection probe. Arrival's flags omit that bit for those parts.
+    pub(crate) fn request_update(&self, id: u32) -> Option<(PriorityEntity, u32)> {
+        let view = self.view(id)?;
+        let mut flags = view.flags & !MATERIAL_OVR;
+        if view.part.shape.materials.is_some() {
+            flags |= MATERIAL_OVR;
+        }
+        Some((self.priority_entity(id)?, flags))
+    }
+
     pub(crate) fn view(&self, id: u32) -> Option<PartView> {
         if self.hidden(id) {
             return None;
         }
         if let Some(&index) = self.by_local_id.get(&id) {
+            // A posed stored part keeps the flags it was admitted with.
+            let posed = self.runtime().posed.get(&id).map(|posed| PartView {
+                flags: self.parts[index].flags,
+                part: Arc::clone(&posed.part),
+                update: Arc::clone(&posed.update),
+            });
+            if let Some(view) = posed {
+                return Some(view);
+            }
             let entry = &self.parts[index];
             return Some(PartView {
+                flags: entry.flags,
                 part: Arc::clone(&entry.snapshot),
                 update: Arc::clone(&entry.update),
             });
@@ -652,6 +801,7 @@ impl StoredScene {
         let runtime = self.runtime();
         let prim = runtime.parts.get(&id)?;
         Some(PartView {
+            flags: prim.flags,
             part: Arc::new(prim.part.clone()),
             update: Arc::clone(&prim.update),
         })
@@ -671,10 +821,19 @@ impl StoredScene {
             let root_local = self.groups[entry.group].parts[0].local_id;
             let &root_index = self.by_local_id.get(&root_local)?;
             let root = &self.parts[root_index];
-            return Some((
-                self.with_text(Arc::clone(&entry.snapshot)),
-                self.with_text(Arc::clone(&root.snapshot)),
-            ));
+            let part = self
+                .runtime()
+                .posed
+                .get(&local_id)
+                .map(|posed| Arc::clone(&posed.part))
+                .unwrap_or_else(|| Arc::clone(&entry.snapshot));
+            let root_part = self
+                .runtime()
+                .posed
+                .get(&root_local)
+                .map(|posed| Arc::clone(&posed.part))
+                .unwrap_or_else(|| Arc::clone(&root.snapshot));
+            return Some((self.with_text(part), self.with_text(root_part)));
         }
         let runtime = self.runtime();
         let prim = runtime.parts.get(&local_id)?;
@@ -745,6 +904,33 @@ impl StoredScene {
             root_local_id: root.local_id,
             is_root: entry.part == 0,
         })
+    }
+
+    /// Name, owner and world position of a live part. A root is its group
+    /// position, including when that part stores a nonzero offset. A child is
+    /// the group position plus the root rotation of its offset. A removed id
+    /// is absent.
+    pub(crate) fn speaker(&self, uuid: Uuid) -> Option<([f32; 3], String, Uuid)> {
+        let local_id = *self.by_uuid.get(&uuid)?;
+        if self.hidden(local_id) {
+            return None;
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        let group = &self.groups[entry.group];
+        let root = group.parts.first()?;
+        let part = group.parts.get(entry.part)?;
+        // Pin9 AbsolutePosition returns GroupPosition for a root (`_parentID == 0`).
+        let position = if entry.part == 0 {
+            root.group_position
+        } else {
+            let turned = rotate_offset(root.rotation, part.offset);
+            [
+                root.group_position[0] + turned[0],
+                root.group_position[1] + turned[1],
+                root.group_position[2] + turned[2],
+            ]
+        };
+        Some((position, part.name.clone(), part.owner_id))
     }
 
     /// Root local id of a live part. A child and its root share that id.
@@ -983,6 +1169,120 @@ impl StoredScene {
         true
     }
 
+    /// `ClientChangeObject` and `doChangeObject` for one live part.
+    /// A rezzed prim has no physics actor, so the scale clamp is the nonphysical limit.
+    pub(crate) fn apply_change(
+        &self,
+        local_id: u32,
+        change: Change,
+        decision: EditDecision,
+    ) -> Applied {
+        if self.hidden(local_id) {
+            return untouched();
+        }
+        let Some((mut links, mut back)) = self.gather_edit(local_id) else {
+            return untouched();
+        };
+        let attachment = back.attachment();
+        let limits = ScaleLimits {
+            min: self.physics_limits.nonphys_min,
+            max: self.physics_limits.nonphys_max,
+        };
+        let applied = object_change::apply(
+            &mut links,
+            local_id,
+            change,
+            decision,
+            limits,
+            [256.0, 256.0],
+            attachment,
+        );
+        if applied.changed {
+            back.paint(&links);
+            self.store_edit(back);
+        }
+        applied
+    }
+
+    fn gather_edit(&self, local_id: u32) -> Option<(Vec<LinkPart>, EditBack)> {
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = self.parts[index].group;
+            let mut seeds = Vec::new();
+            for entry in self.parts.iter().filter(|entry| entry.group == group) {
+                seeds.push(((*entry.snapshot).clone(), Arc::clone(&entry.update)));
+            }
+            let runtime = self.runtime();
+            for (part, update) in &mut seeds {
+                if let Some(posed) = runtime.posed.get(&part.local_id) {
+                    *part = (*posed.part).clone();
+                    *update = Arc::clone(&posed.update);
+                }
+            }
+            drop(runtime);
+            let links = seeds.iter().map(|(part, _)| link_of(part)).collect();
+            return Some((
+                links,
+                EditBack::Stored {
+                    parts: seeds.iter().map(|(part, _)| part.clone()).collect(),
+                    updates: seeds.into_iter().map(|(_, update)| update).collect(),
+                },
+            ));
+        }
+        let runtime = self.runtime();
+        let prim = runtime.parts.get(&local_id)?;
+        let part = prim.part.clone();
+        let update = Arc::clone(&prim.update);
+        drop(runtime);
+        Some((
+            vec![link_of(&part)],
+            EditBack::Runtime {
+                part: Box::new(part),
+                update,
+            },
+        ))
+    }
+
+    fn store_edit(&self, back: EditBack) {
+        let mut runtime = self.runtime();
+        let root = back.root_local();
+        match back {
+            EditBack::Runtime { part, update } => {
+                let local_id = part.local_id;
+                let Some(prim) = runtime.parts.get_mut(&local_id) else {
+                    return;
+                };
+                prim.part = *part;
+                let linkset = LinksetUpdateFlags::from_parts(&prim.part, &[]);
+                let revised = match update.as_ref() {
+                    Ok(block) => block.revise(&prim.part, &linkset, local_id),
+                    Err(err) => Err(copy_update_error(err)),
+                };
+                prim.update = Arc::new(revised);
+            }
+            EditBack::Stored { parts, updates } => {
+                let Some(root_part) = parts.first() else {
+                    return;
+                };
+                let root_id = root_part.local_id;
+                let linkset = LinksetUpdateFlags::from_parts(root_part, &parts[1..]);
+                for (part, update) in parts.into_iter().zip(updates) {
+                    let revised = match update.as_ref() {
+                        Ok(block) => block.revise(&part, &linkset, root_id),
+                        Err(err) => Err(copy_update_error(err)),
+                    };
+                    runtime.posed.insert(
+                        part.local_id,
+                        PosedPart {
+                            part: Arc::new(part),
+                            update: Arc::new(revised),
+                        },
+                    );
+                }
+            }
+        }
+        Self::stamp_changed(&mut runtime, root);
+    }
+
     /// Hide every part of the group whose root has `root_local_id`.
     /// A child id, an unknown id, and a second call return false.
     /// A rezzed prim leaves the runtime set instead.
@@ -1013,13 +1313,19 @@ impl StoredScene {
         if removed.contains(&root_local_id) {
             return false;
         }
-        removed.extend(ids);
+        removed.extend(ids.iter().copied());
+        drop(removed);
+        let mut runtime = self.runtime();
+        for id in ids {
+            runtime.posed.remove(&id);
+        }
         true
     }
 
     /// World poses for the geometric rez ray. Hidden parts are skipped.
-    /// Runtime prims are their own roots. Poses are taken under the runtime
-    /// lock, and that lock is dropped before the stored walk.
+    /// Runtime prims are their own roots. A stored part that has been moved
+    /// uses its posed overlay. The arcs are cloned under the runtime lock,
+    /// and that lock is dropped before the stored walk.
     pub(crate) fn trace_parts(&self) -> Vec<crate::obb::TracePart> {
         let hidden = self
             .removed
@@ -1027,28 +1333,36 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
         let mut out = Vec::with_capacity(self.parts.len());
-        {
+        let posed = {
             let runtime = self.runtime();
             out.reserve(runtime.parts.len());
             for prim in runtime.parts.values() {
                 out.push(pose_of(&prim.part, &prim.part));
             }
-        }
+            runtime
+                .posed
+                .iter()
+                .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
+                .collect::<HashMap<_, _>>()
+        };
         for group in self.groups.iter() {
             let Some(root) = group.parts.first() else {
                 continue;
             };
+            let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
             for part in &group.parts {
                 if hidden.contains(&part.local_id) {
                     continue;
                 }
-                out.push(pose_of(part, root));
+                let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
+                out.push(pose_of(part_ref, root_part));
             }
         }
         out
     }
 
-    /// World pose of one part, when the scene still has it.
+    /// World pose of one part, when the scene still has it. A moved stored
+    /// part uses the posed overlay, including its root.
     pub(crate) fn trace_of(&self, uuid: Uuid) -> Option<crate::obb::TracePart> {
         if uuid.is_nil() {
             return None;
@@ -1060,11 +1374,73 @@ impl StoredScene {
             let &index = self.by_local_id.get(&local_id)?;
             let entry = &self.parts[index];
             let group = &self.groups[entry.group];
-            return Some(pose_of(&group.parts[entry.part], &group.parts[0]));
+            let root_id = group.parts[0].local_id;
+            let runtime = self.runtime();
+            let posed_part = runtime
+                .posed
+                .get(&local_id)
+                .map(|posed| Arc::clone(&posed.part));
+            let posed_root = runtime
+                .posed
+                .get(&root_id)
+                .map(|posed| Arc::clone(&posed.part));
+            drop(runtime);
+            let part = posed_part.as_deref().unwrap_or(&group.parts[entry.part]);
+            let root = posed_root.as_deref().unwrap_or(&group.parts[0]);
+            return Some(pose_of(part, root));
         }
         let runtime = self.runtime();
         let prim = runtime.parts.values().find(|prim| prim.part.uuid == uuid)?;
         Some(pose_of(&prim.part, &prim.part))
+    }
+
+    /// `ParentGroup.AttachmentPoint`: the root's shape state, for every part.
+    /// Only that byte is read. The part is not cloned.
+    pub(crate) fn attachment_point(&self, local_id: u32) -> u8 {
+        if self.hidden(local_id) {
+            return 0;
+        }
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let Some(entry) = self.parts.get(index) else {
+                return 0;
+            };
+            let Some(root_local) = self
+                .groups
+                .get(entry.group)
+                .and_then(|group| group.parts.first())
+                .map(|root| root.local_id)
+            else {
+                return 0;
+            };
+            {
+                let runtime = self.runtime();
+                if let Some(posed) = runtime.posed.get(&root_local) {
+                    return posed.part.shape.state;
+                }
+            }
+            return self
+                .by_local_id
+                .get(&root_local)
+                .and_then(|root_index| self.parts.get(*root_index))
+                .map(|root| root.snapshot.shape.state)
+                .unwrap_or(0);
+        }
+        self.runtime()
+            .parts
+            .get(&local_id)
+            .map(|prim| prim.part.shape.state)
+            .unwrap_or(0)
+    }
+
+    /// Posed root positions. Parcel counts use these instead of the startup snapshot.
+    pub(crate) fn posed_root_positions(&self) -> HashMap<u32, [f32; 3]> {
+        let runtime = self.runtime();
+        runtime
+            .posed
+            .iter()
+            .filter(|(_, posed)| posed.part.parent_id == 0)
+            .map(|(id, posed)| (*id, posed.part.group_position))
+            .collect()
     }
 
     /// The addressed part, its root, and every other part of the linkset.

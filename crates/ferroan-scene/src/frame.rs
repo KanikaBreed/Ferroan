@@ -7,10 +7,13 @@
 //! ground. Login, chat, a local teleport and a hop completion store the pose.
 //! An `AgentUpdate` stores movement intent. Teleport packets stay on the circuit.
 //!
-//! Nothing here blocks a caller. A call that needs an answer goes on the
-//! request channel and returns a [`Pending`] reply, a tokio oneshot the async
-//! caller awaits. Each circuit has at most one such call outstanding, so that
-//! channel is bounded by the circuits. `AgentUpdate`, `SetAlwaysRun` and the
+//! A call that needs an answer goes on the request channel and returns a
+//! [`Pending`] reply, a tokio oneshot the async caller awaits.
+//! [`TerrainFrame::object_say`] is the exception: the caller blocks on a
+//! standard-library channel, one call is in flight, and that wait is not the
+//! test-only `blocking_wait`. Each circuit has at most one
+//! [`Pending`] outstanding, so that channel is bounded by the circuits.
+//! `AgentUpdate`, `SetAlwaysRun` and the
 //! child flag are posted with no answer on the bounded inbound queue, behind
 //! one coalesced wake. Every request first applies the posts already queued,
 //! so one caller's calls apply in the order it made them. The serve's end
@@ -53,8 +56,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
-use ferroan_diag::{Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, refuse};
+use ferroan_diag::{
+    Action, Hit, Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, SCRIPT_CHAT_BYTES,
+    SCRIPT_CHAT_NAME, hit, refuse,
+};
 use ferroan_physics::{Physics, Pose};
+use ferroan_protocol::msgs::ChatFromSimulator;
+use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -68,6 +76,7 @@ use crate::entity_queue::FULL_UPDATE;
 use crate::error::TerrainError;
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z};
 use crate::motion::{Body, Motion, MotionUpdate, ReturnData, clock_ms};
+use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
@@ -132,6 +141,142 @@ pub const FRAME_TIME: f32 = 0.0909;
 /// Waiting scene posts. C# `packetInbox` is unbounded. Height queries do not
 /// use this queue.
 pub const SCENE_INBOUND: usize = 256;
+
+/// Phlox `MaxChatBytes`. The API cut, before the viewer field shortens it.
+const OBJECT_SAY_BYTES: usize = 1024;
+/// `StringToBytes1024`: the message field, terminator included.
+const OBJECT_SAY_FIELD: usize = 1024;
+/// `osUTF8Getbytes` destination for the sender name, terminator included.
+const OBJECT_SAY_NAME: usize = 255;
+/// `ChatSourceType.Object`.
+const SOURCE_OBJECT: u8 = 2;
+/// `ChatTypeEnum.Say`.
+const CHAT_SAY: u8 = 1;
+/// `ChatAudibleLevel.Fully`.
+const AUDIBLE_FULLY: u8 = 1;
+
+/// Clears the object-say flag when the blocking call returns, including
+/// [`TerrainError::Stopped`].
+struct SayFlight<'a>(&'a AtomicBool);
+
+impl Drop for SayFlight<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Phlox `CapUtf8Bytes`. A character the cut would split is dropped whole.
+fn cap_object_say(message: &str) -> &str {
+    let bytes = message.as_bytes();
+    if bytes.len() <= OBJECT_SAY_BYTES {
+        return message;
+    }
+    let mut cut = OBJECT_SAY_BYTES;
+    while cut > 0 && (bytes[cut] & 0xC0) == 0x80 {
+        cut -= 1;
+    }
+    let observed = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let configured = u64::try_from(OBJECT_SAY_BYTES).unwrap_or(u64::MAX);
+    hit(&Hit {
+        id: SCRIPT_CHAT_BYTES,
+        kind: Kind::Hard,
+        configured,
+        observed,
+        action: Action::Truncate,
+        route: "object-say",
+        agent_id: None,
+    });
+    &message[..cut]
+}
+
+/// `Utils.StringToBytes` with a maximum that includes the terminator.
+/// A U+0000 ends the text before it is encoded. Nothing written is an empty
+/// field. A nonempty field ends with one NUL and never holds more than
+/// `max_with_nul` bytes.
+fn message_field(text: &str, max_with_nul: usize) -> Vec<u8> {
+    if text.is_empty() || max_with_nul == 0 {
+        return Vec::new();
+    }
+    let room = max_with_nul - 1;
+    let mut out = Vec::new();
+    let mut cut = false;
+    for ch in text.chars() {
+        if ch == '\0' {
+            break;
+        }
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            cut = true;
+            break;
+        }
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    if cut {
+        hit(&Hit {
+            id: SCRIPT_CHAT_BYTES,
+            kind: Kind::Hard,
+            configured: u64::try_from(max_with_nul).unwrap_or(u64::MAX),
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: Action::Truncate,
+            route: "object-say",
+            agent_id: None,
+        });
+    }
+    if out.is_empty() {
+        return Vec::new();
+    }
+    out.push(0);
+    out
+}
+
+/// `Util.osUTF8Getbytes` with a terminator and a destination of `max_with_nul`
+/// bytes. Only the first `max_with_nul - 1` UTF-16 code units are read, and
+/// the encoded bytes stop on a character boundary inside that same room. An
+/// empty result is an empty field. A nonempty field ends with a NUL unless
+/// the encoded bytes already did.
+fn name_field(text: &str, max_with_nul: usize) -> Vec<u8> {
+    if text.is_empty() || max_with_nul == 0 {
+        return Vec::new();
+    }
+    let room = max_with_nul - 1;
+    let mut units_left = room;
+    let mut out = Vec::new();
+    let mut cut = false;
+    for ch in text.chars() {
+        let units = ch.len_utf16();
+        if units > units_left {
+            cut = true;
+            break;
+        }
+        let mut buf = [0u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            cut = true;
+            break;
+        }
+        units_left -= units;
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    if cut {
+        hit(&Hit {
+            id: SCRIPT_CHAT_NAME,
+            kind: Kind::Hard,
+            configured: u64::try_from(max_with_nul).unwrap_or(u64::MAX),
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: Action::Truncate,
+            route: "object-say",
+            agent_id: None,
+        });
+    }
+    if out.is_empty() {
+        return Vec::new();
+    }
+    if out.last().is_some_and(|byte| *byte != 0) {
+        out.push(0);
+    }
+    out
+}
 
 /// Waiting child notices. Pin8's queue is unbounded. A full queue rolls a
 /// movement pass back and defers an arrival.
@@ -544,6 +689,11 @@ enum Request {
         agents: Vec<Uuid>,
         reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
     },
+    /// The stored prim for one object say. The caller blocks on `reply`.
+    ObjectSay {
+        source: Uuid,
+        reply: Sender<Option<([f32; 3], String, Uuid)>>,
+    },
     Teleport {
         agent: Uuid,
         request: LocalTeleport,
@@ -603,6 +753,12 @@ enum Request {
         query: crate::parcels::PropertiesRequest,
         reply: oneshot::Sender<()>,
     },
+    /// `RequestMultipleObjects`. The answer follows the queued full updates.
+    Objects {
+        agent: Uuid,
+        ids: Vec<u32>,
+        reply: oneshot::Sender<()>,
+    },
     Wake,
     Stop,
     /// Tests hold the rez follow-up so a drain can see the first block alone.
@@ -638,9 +794,10 @@ enum Inbound {
         agent: Uuid,
         always_run: bool,
     },
-    /// `RegionHandshakeReply`.
+    /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
+        flags: u32,
     },
     /// `RequestObjectPropertiesFamily`. The frame queues the root.
     PropertiesFamily {
@@ -683,6 +840,11 @@ enum Inbound {
     ObjectDeselect {
         local_ids: Vec<u32>,
     },
+    /// `MultipleObjectUpdate`. One block is one edit.
+    ObjectChange {
+        agent: Uuid,
+        edits: Vec<PrimEdit>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -693,6 +855,10 @@ struct Interest {
     last_draw: f32,
     last_ms: i64,
 }
+
+/// `RegionHandshakeReply.Flags` bit 1 (value 2). `GetViewerCaps` treats it as
+/// an empty object cache. The bot's `0x7` sets it. Clearing it asks for probes.
+pub const CACHE_EMPTY: u32 = 2;
 
 struct Avatar {
     pose: Presence,
@@ -722,6 +888,10 @@ struct Viewer {
     initial: InitialData,
     last: LastSent,
     coarse: CoarseState,
+    /// True before any reply, and while handshake bit 1 (value 2) is set.
+    /// Pin8 starts `m_viewerHandShakeFlags` at 0. This starts set. The
+    /// difference is not on the wire: `SendInitialData` waits for the first reply.
+    cache_empty: bool,
 }
 
 /// The presences, the attached viewers and the board their blocks read.
@@ -761,6 +931,8 @@ pub struct TerrainFrame {
     /// Set by the first post after the frame last drained. Later posts do not
     /// send another wake until the frame clears it.
     wake: Arc<AtomicBool>,
+    /// One object say blocks. A second call returns while this is set.
+    say_in_flight: AtomicBool,
     thread: Option<JoinHandle<()>>,
     parcels: Option<Arc<crate::parcels::ParcelMap>>,
     has_map: bool,
@@ -855,11 +1027,12 @@ impl TerrainFrame {
             || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
-        // Disabled until `set_interest`. The region passes the parsed ini
-        // there, so this constructor does not read the keys again.
+        // Culling stays off until `set_interest`. The cache flag is the same
+        // value admission already used, so a disabled region cache sends full
+        // updates before the region replaces both settings.
         let interest = crate::culling::settings(
             false,
-            true,
+            viewer_objects_cache,
             crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
@@ -893,6 +1066,7 @@ impl TerrainFrame {
             tx,
             inbound,
             wake,
+            say_in_flight: AtomicBool::new(false),
             thread: Some(thread),
             has_map,
             parcels,
@@ -1062,9 +1236,18 @@ impl TerrainFrame {
     }
 
     /// One `RegionHandshakeReply`. A missing viewer is left alone. One
-    /// inbound slot, no answer.
-    pub fn handshake_reply(&self, agent: Uuid) -> Result<(), TerrainError> {
-        self.push(Inbound::HandshakeReply { agent })
+    /// inbound slot, no answer. `flags` updates the empty-cache bit on every
+    /// reply. Only the first reply starts `SendInitialData`'s wait.
+    pub fn handshake_reply(&self, agent: Uuid, flags: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::HandshakeReply { agent, flags })
+    }
+
+    /// `RequestMultipleObjects`. Known parts are queued before the answer.
+    /// Unknown local ids are skipped. At most 255 ids are read.
+    pub fn request_objects(&self, agent: Uuid, ids: Vec<u32>) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Objects { agent, ids, reply })?;
+        Ok(answer)
     }
 
     /// `RequestObjectPropertiesFamily`. A missing part is left alone.
@@ -1138,6 +1321,11 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::ScheduleRezFollow { reply })?;
         answer.blocking_wait()
+    }
+
+    /// `MultipleObjectUpdate`. One inbound slot, no answer. A refused post is lost.
+    pub fn object_change(&self, agent: Uuid, edits: Vec<PrimEdit>) -> Result<(), TerrainError> {
+        self.push(Inbound::ObjectChange { agent, edits })
     }
 
     pub fn has_map(&self) -> bool {
@@ -1330,6 +1518,55 @@ impl TerrainFrame {
         self.push(Inbound::AlwaysRun { agent, always_run })
     }
 
+    /// One object say on channel 0. The caller blocks until the frame returns
+    /// the stored prim's name, owner and world position. A missing prim is
+    /// `Ok(None)`. Any channel other than 0 is `Ok(None)` and is not a viewer
+    /// packet. A second call while one is blocked is [`TerrainError::SayInFlight`].
+    /// Do not call this from the frame thread: the reply would wait for the
+    /// thread that is blocked in the call. Queuing the packet on a viewer is
+    /// the client chat seat (`client.chat-queue` stays 64). This function does
+    /// not open a circuit.
+    pub fn object_say(
+        &self,
+        source: Uuid,
+        channel: i32,
+        message: &str,
+    ) -> Result<Option<ChatFromSimulator>, TerrainError> {
+        if channel != 0 {
+            return Ok(None);
+        }
+        if self
+            .say_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(TerrainError::SayInFlight);
+        }
+        let _guard = SayFlight(&self.say_in_flight);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        self.tx
+            .send(Request::ObjectSay {
+                source,
+                reply: reply_tx,
+            })
+            .map_err(|_| TerrainError::Stopped)?;
+        let Some((position, name, owner)) = reply_rx.recv().map_err(|_| TerrainError::Stopped)?
+        else {
+            return Ok(None);
+        };
+        let text = cap_object_say(message);
+        let mut packet = ChatFromSimulator::default();
+        packet.chat_data.from_name = name_field(&name, OBJECT_SAY_NAME);
+        packet.chat_data.source_id = source;
+        packet.chat_data.owner_id = owner;
+        packet.chat_data.source_type = SOURCE_OBJECT;
+        packet.chat_data.chat_type = CHAT_SAY;
+        packet.chat_data.audible = AUDIBLE_FULLY;
+        packet.chat_data.position = Vec3::from_array(position);
+        packet.chat_data.message = message_field(text, OBJECT_SAY_FIELD);
+        Ok(Some(packet))
+    }
+
     /// Positions for one forwarded `ChatFromViewer`. Missing agents are omitted.
     pub fn chat_positions(
         &self,
@@ -1487,8 +1724,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 viewer.initial.made_child();
             }
         }
-        Inbound::HandshakeReply { agent } => {
+        Inbound::HandshakeReply { agent, flags } => {
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
+                viewer.cache_empty = flags & CACHE_EMPTY != 0;
                 viewer.initial.handshake_reply();
             }
         }
@@ -1523,6 +1761,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::ObjectName { agent, edits } => scene.rename_parts(agent, &edits),
         Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
+        Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
     }
 }
 
@@ -1539,6 +1778,10 @@ fn answer(
     let culling_on = scene.interest.enabled;
     #[cfg(not(test))]
     let _ = physics_pose;
+    let said = match &request {
+        Request::ObjectSay { source, .. } => Some(scene.objects.speaker(*source)),
+        _ => None,
+    };
     let presences = &mut scene.presences;
     match request {
         Request::Height { x, y, reply } => {
@@ -1606,6 +1849,8 @@ fn answer(
                     initial: InitialData::default(),
                     last: LastSent::default(),
                     coarse: CoarseState::default(),
+                    // Set before any reply. Pin8's flags start at 0; see `Viewer`.
+                    cache_empty: true,
                 },
             );
             let _ = reply.send(local_id);
@@ -1774,6 +2019,9 @@ fn answer(
             }
             let _ = reply.send(found);
         }
+        Request::ObjectSay { reply, .. } => {
+            let _ = reply.send(said.flatten());
+        }
         Request::Teleport {
             agent,
             request,
@@ -1885,6 +2133,10 @@ fn answer(
             reply,
         } => {
             scene.answer_parcel(agent, query);
+            let _ = reply.send(());
+        }
+        Request::Objects { agent, ids, reply } => {
+            scene.request_objects(agent, &ids);
             let _ = reply.send(());
         }
         Request::Wake => {}
@@ -2837,7 +3089,8 @@ impl Scene {
                 selected: prim.selected,
             })
             .collect();
-        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live)
+        let posed = self.objects.posed_root_positions();
+        crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed)
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -3227,11 +3480,15 @@ impl Scene {
             if let (Some(viewer), Some(avatar)) =
                 (self.viewers.get(&agent), self.presences.get(&agent))
             {
-                viewer.link.feed.offer_stored_parts(&PriorityViewer {
-                    agent_id: agent,
-                    position: Some(avatar.pose.position),
-                    sitting_on: None,
-                });
+                let probes = self.interest.viewer_cache && !viewer.cache_empty;
+                viewer.link.feed.offer_stored_parts(
+                    &PriorityViewer {
+                        agent_id: agent,
+                        position: Some(avatar.pose.position),
+                        sitting_on: None,
+                    },
+                    probes,
+                );
             }
             if let Some(avatar) = self.presences.get_mut(&agent) {
                 avatar.interest.last_position = avatar.pose.position;
@@ -3273,6 +3530,22 @@ impl Scene {
             avatar.interest.last_ms = scene_now_ms();
             avatar.interest.busy = false;
         }
+    }
+
+    /// `HandleRequestMultipleObjects`. `CacheMissType` is not read.
+    fn request_objects(&self, agent: Uuid, ids: &[u32]) {
+        let (Some(viewer), Some(avatar)) = (self.viewers.get(&agent), self.presences.get(&agent))
+        else {
+            return;
+        };
+        viewer.link.feed.request_stored(
+            &PriorityViewer {
+                agent_id: agent,
+                position: Some(avatar.pose.position),
+                sitting_on: None,
+            },
+            ids,
+        );
     }
 
     /// `SendCoarseLocations`: the root avatars in scene order, the same list
@@ -3552,6 +3825,126 @@ impl Scene {
         .unwrap_or(false)
     }
 
+    fn allows_move(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        let presence = self.presence_state(agent);
+        let administrator = self.is_administrator(agent);
+        self.with_target(local_id, |target| {
+            let membership = groups
+                .get(&target.root.group_id)
+                .map(|powers| (target.root.group_id, *powers));
+            let actor = ActionPermissions {
+                agent,
+                is_god: false,
+                mode: PermissionMode::Enforce,
+                membership,
+                presence,
+                administrator,
+                bypass_value: true,
+                service_group_powers: &|group| groups.get(&group).copied(),
+                friend_grant: &no_friend_grant,
+            };
+            actor.allows(ObjectAction::Move, Some(target))
+        })
+        .unwrap_or(false)
+    }
+
+    /// `HandleMultipleObjUpdate`. A missing part is a ghost: that viewer alone
+    /// is told to kill it, including when the block's data is empty. Empty
+    /// data for a part this region has is skipped. A short block and an
+    /// unknown type are ignored.
+    fn change_objects(&self, agent: Uuid, edits: &[PrimEdit]) {
+        for edit in edits {
+            if !self.objects.contains(edit.local_id) {
+                self.kill_ghost(agent, edit.local_id);
+                continue;
+            }
+            if edit.data.is_empty() {
+                continue;
+            }
+            let Some(change) = object_change::decode(edit.kind, &edit.data) else {
+                continue;
+            };
+            let decision = object_change::EditDecision {
+                can_edit: self.allows_edit(agent, edit.local_id),
+                can_move: self.allows_move(agent, edit.local_id),
+                can_entry: self.can_object_entry(edit.local_id, change.position),
+            };
+            let applied = self.objects.apply_change(edit.local_id, change, decision);
+            self.offer_edit(&applied.offers);
+        }
+    }
+
+    /// `PermissionsModule.CanObjectEntry` with `enteringRegion` false.
+    /// A group-member grant is not applied.
+    fn can_object_entry(&self, local_id: u32, new_point: [f32; 3]) -> bool {
+        let size_x = REGION_SIZE[0] as f32;
+        let size_y = REGION_SIZE[1] as f32;
+        if new_point[0] < -1.0
+            || new_point[0] > size_x + 1.0
+            || new_point[1] < -1.0
+            || new_point[1] > size_y + 1.0
+        {
+            return true;
+        }
+        let Some((_, root)) = self.objects.parts_of(local_id) else {
+            return false;
+        };
+        let Some(parcels) = &self.parcels else {
+            return false;
+        };
+        let Some(parcel) = parcels.at_metres(new_point[0], new_point[1]) else {
+            return false;
+        };
+        const ALLOW_A_PRIMITIVE_ENTRY: u32 = 1 << 27;
+        if parcel.flags & ALLOW_A_PRIMITIVE_ENTRY != 0 {
+            return true;
+        }
+        let old = root.group_position;
+        if parcels
+            .at_metres(old[0], old[1])
+            .is_some_and(|from| from.local_id == parcel.local_id)
+        {
+            return true;
+        }
+        if parcel.owner == root.owner_id {
+            return true;
+        }
+        parcels.is_administrator(root.owner_id)
+    }
+
+    fn offer_edit(&self, offers: &[Offer]) {
+        for offer in offers {
+            let (local_id, terse) = match *offer {
+                Offer::Terse(id) => (id, true),
+                Offer::Full(id) => (id, false),
+            };
+            for (viewer_agent, _) in self.viewer_order() {
+                if !self.is_open(&viewer_agent) {
+                    continue;
+                }
+                let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
+                    continue;
+                };
+                let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                    continue;
+                };
+                if terse {
+                    viewer.link.feed.offer_terse(priority, local_id);
+                } else {
+                    viewer.link.feed.offer_full(priority, local_id);
+                }
+            }
+        }
+    }
+
+    /// `SendKillObject` to the viewer that named a part this region does not have.
+    fn kill_ghost(&self, agent: Uuid, local_id: u32) {
+        if self.is_open(&agent) {
+            self.send(&agent, AvatarPacket::Kill(vec![local_id]));
+        }
+    }
+
     fn may_select(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
@@ -3577,7 +3970,7 @@ impl Scene {
     }
 
     /// Login membership map. `CanRezObject` answers `IsGroupMember` from it,
-    /// and edit and select use the object's group the way `CanDeleteObject` does.
+    /// and edit, move and select use the object's group the way `CanDeleteObject` does.
     fn login_groups(&self, agent: Uuid) -> HashMap<Uuid, u64> {
         self.viewers
             .get(&agent)
@@ -3909,6 +4302,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod probes;
     mod stored_arrival;
     use std::time::Duration;
 
@@ -4325,6 +4719,304 @@ mod tests {
             .unwrap()
     }
 
+    #[test]
+    fn object_say_on_channel_zero_matches_the_pin() {
+        let fields = include_str!("../../../fixtures/object-say/fields.txt");
+        let say = include_bytes!("../../../fixtures/object-say/say.bin");
+        let over = include_bytes!("../../../fixtures/object-say/over.bin");
+        let split = include_bytes!("../../../fixtures/object-say/split.bin");
+        let digest = include_str!("../../../fixtures/object-say/digest.sha256");
+        let wire_text = include_str!("../../../fixtures/object-say/wire.txt");
+        let wire_say = include_bytes!("../../../fixtures/object-say/wire-say.bin");
+        let wire_empty = include_bytes!("../../../fixtures/object-say/wire-empty.bin");
+        let wire_nul = include_bytes!("../../../fixtures/object-say/wire-nul.bin");
+        let wire_over = include_bytes!("../../../fixtures/object-say/wire-over.bin");
+        let wire_split = include_bytes!("../../../fixtures/object-say/wire-split.bin");
+        let name = include_bytes!("../../../fixtures/object-say/name.bin");
+        let name_empty = include_bytes!("../../../fixtures/object-say/name-empty.bin");
+        let name_nul = include_bytes!("../../../fixtures/object-say/name-nul.bin");
+        let name_long = include_bytes!("../../../fixtures/object-say/name-long.bin");
+        let name_split = include_bytes!("../../../fixtures/object-say/name-split.bin");
+        let wire_digest = include_str!("../../../fixtures/object-say/wire.sha256");
+        let parsed = parse_say_fields(fields);
+        assert_eq!(parsed.source_type, SOURCE_OBJECT);
+        assert_eq!(parsed.chat_type, CHAT_SAY);
+        assert_eq!(parsed.audible, AUDIBLE_FULLY);
+        assert_eq!(parsed.max_bytes, OBJECT_SAY_BYTES);
+        assert_eq!(parsed.other_channel, 0);
+        assert_eq!(sha256_say(fields, say, over, split), digest.trim());
+        assert_eq!(
+            sha256_wire(
+                wire_text,
+                &[
+                    wire_say, wire_empty, wire_nul, wire_over, wire_split, name, name_empty,
+                    name_nul, name_long, name_split,
+                ],
+            ),
+            wire_digest.trim()
+        );
+
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let child_id = Uuid::from_u128(0x1112);
+        let child_owner = Uuid::from_u128(0x2223);
+        let prim_at = [12.5, 40.0, 23.0];
+        let mut root = crate::xml::blank_part();
+        root.uuid = source;
+        root.name = "Prim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        root.offset = [3.0, 0.0, 0.0];
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_id;
+        child.name = "Child".to_owned();
+        child.owner_id = child_owner;
+        child.offset = [1.0, 0.0, 0.0];
+        child.link_num = 2;
+        let long_name = "a".repeat(300);
+        let split_name = format!("{}é", "a".repeat(253));
+        let groups = vec![
+            crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            },
+            named_group(0x1113, &long_name, owner, [3.0, 4.0, 5.0]),
+            named_group(0x1114, "", owner, [6.0, 7.0, 8.0]),
+            named_group(0x1115, "\0", owner, [9.0, 10.0, 11.0]),
+            named_group(0x1116, &split_name, owner, [14.0, 15.0, 16.0]),
+        ];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let viewer = Uuid::from_u128(0x3333);
+        let seated = login(&frame, viewer, pose_at([1.0, 2.0, 3.0]));
+        assert_ne!(seated.position, prim_at);
+
+        let packet = frame
+            .object_say(source, 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.chat_data.source_type, parsed.source_type);
+        assert_eq!(packet.chat_data.chat_type, parsed.chat_type);
+        assert_eq!(packet.chat_data.audible, parsed.audible);
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(packet.chat_data.from_name, name);
+        assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
+        assert_ne!(packet.chat_data.position, Vec3::from_array(seated.position));
+        assert_eq!(packet.chat_data.message, wire_say);
+        assert_eq!(say, b"Script running");
+        assert_wire(&packet, prim_at);
+
+        let child_packet = frame
+            .object_say(child_id, 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(child_packet.chat_data.source_id, child_id);
+        assert_eq!(child_packet.chat_data.owner_id, child_owner);
+        assert_eq!(
+            child_packet.chat_data.position,
+            Vec3::from_array([13.5, 40.0, 23.0])
+        );
+        assert_eq!(child_packet.chat_data.message, wire_say);
+
+        assert!(
+            frame
+                .object_say(source, 1, "Script running")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            frame
+                .object_say(Uuid::from_u128(9), 0, "Script running")
+                .unwrap()
+                .is_none()
+        );
+        let again = frame
+            .object_say(source, 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.chat_data.message, wire_say);
+
+        assert!(
+            frame
+                .say_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        );
+        let busy = frame.object_say(source, 0, "Script running");
+        assert!(matches!(busy, Err(TerrainError::SayInFlight)));
+        frame.say_in_flight.store(false, Ordering::Release);
+
+        let empty = frame.object_say(source, 0, "").unwrap().unwrap();
+        assert_eq!(empty.chat_data.message, wire_empty);
+        assert_wire(&empty, prim_at);
+
+        let nul = frame.object_say(source, 0, "\0running").unwrap().unwrap();
+        assert_eq!(nul.chat_data.message, wire_nul);
+
+        let over_in = parsed.fill(parsed.over_len, parsed.over_byte);
+        let over_packet = frame.object_say(source, 0, &over_in).unwrap().unwrap();
+        assert_eq!(over_packet.chat_data.message, wire_over);
+        assert_eq!(over.len(), OBJECT_SAY_BYTES);
+        assert_wire(&over_packet, prim_at);
+
+        let mut split_in = parsed.fill(parsed.split_prefix, parsed.split_byte);
+        split_in.push_str(&parsed.split_char);
+        let split_packet = frame.object_say(source, 0, &split_in).unwrap().unwrap();
+        assert_eq!(split_packet.chat_data.message, wire_split);
+        assert_eq!(split.len(), parsed.split_prefix);
+
+        let long = frame
+            .object_say(Uuid::from_u128(0x1113), 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(long.chat_data.from_name, name_long);
+        let blank = frame
+            .object_say(Uuid::from_u128(0x1114), 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(blank.chat_data.from_name, name_empty);
+        let named_nul = frame
+            .object_say(Uuid::from_u128(0x1115), 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(named_nul.chat_data.from_name, name_nul);
+        let named_split = frame
+            .object_say(Uuid::from_u128(0x1116), 0, "Script running")
+            .unwrap()
+            .unwrap();
+        assert_eq!(named_split.chat_data.from_name, name_split);
+    }
+
+    fn named_group(id: u128, name: &str, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(id);
+        part.name = name.to_owned();
+        part.owner_id = owner;
+        part.group_position = position;
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }
+    }
+
+    fn assert_wire(packet: &ChatFromSimulator, position: [f32; 3]) {
+        use ferroan_protocol::Msg;
+        let mut writer = ferroan_protocol::Writer::new();
+        packet.encode_body(&mut writer);
+        let buf = &writer.buf;
+        let name_len = buf[0] as usize;
+        assert_eq!(name_len, packet.chat_data.from_name.len());
+        assert_eq!(&buf[1..1 + name_len], packet.chat_data.from_name.as_slice());
+        let fixed = 16 + 16 + 1 + 1 + 1;
+        let pos_at = 1 + name_len + fixed;
+        for (index, value) in position.iter().enumerate() {
+            let start = pos_at + index * 4;
+            assert_eq!(&buf[start..start + 4], &value.to_le_bytes());
+        }
+        let msg_at = pos_at + 12;
+        let msg_len = u16::from_le_bytes([buf[msg_at], buf[msg_at + 1]]) as usize;
+        assert_eq!(msg_len, packet.chat_data.message.len());
+        assert_eq!(
+            &buf[msg_at + 2..msg_at + 2 + msg_len],
+            packet.chat_data.message.as_slice()
+        );
+        assert_eq!(buf.len(), msg_at + 2 + msg_len);
+    }
+
+    struct SayFields {
+        source_type: u8,
+        chat_type: u8,
+        audible: u8,
+        max_bytes: usize,
+        other_channel: i32,
+        over_len: usize,
+        over_byte: u8,
+        split_prefix: usize,
+        split_byte: u8,
+        split_char: String,
+    }
+
+    impl SayFields {
+        fn fill(&self, len: usize, byte: u8) -> String {
+            String::from_utf8(vec![byte; len]).unwrap()
+        }
+    }
+
+    fn parse_say_fields(text: &str) -> SayFields {
+        let mut source_type = None;
+        let mut chat_type = None;
+        let mut audible = None;
+        let mut max_bytes = None;
+        let mut other_channel = None;
+        let mut over_len = None;
+        let mut over_byte = None;
+        let mut split_prefix = None;
+        let mut split_byte = None;
+        let mut split_char = None;
+        for line in text.lines() {
+            let mut parts = line.split_whitespace();
+            match parts.next() {
+                Some("source_type") => source_type = parts.next().and_then(|s| s.parse().ok()),
+                Some("chat_type") => chat_type = parts.next().and_then(|s| s.parse().ok()),
+                Some("audible") => audible = parts.next().and_then(|s| s.parse().ok()),
+                Some("max_bytes") => max_bytes = parts.next().and_then(|s| s.parse().ok()),
+                Some("other_channel") => other_channel = parts.next().and_then(|s| s.parse().ok()),
+                Some("over") => {
+                    over_len = parts.next().and_then(|s| s.parse().ok());
+                    over_byte = parts.next().and_then(|s| u8::from_str_radix(s, 16).ok());
+                }
+                Some("split") => {
+                    split_prefix = parts.next().and_then(|s| s.parse().ok());
+                    split_byte = parts.next().and_then(|s| u8::from_str_radix(s, 16).ok());
+                    split_char = parts.next().map(str::to_owned);
+                }
+                _ => {}
+            }
+        }
+        SayFields {
+            source_type: source_type.expect("source_type"),
+            chat_type: chat_type.expect("chat_type"),
+            audible: audible.expect("audible"),
+            max_bytes: max_bytes.expect("max_bytes"),
+            other_channel: other_channel.expect("other_channel"),
+            over_len: over_len.expect("over"),
+            over_byte: over_byte.expect("over byte"),
+            split_prefix: split_prefix.expect("split"),
+            split_byte: split_byte.expect("split byte"),
+            split_char: split_char.expect("split char"),
+        }
+    }
+
+    fn sha256_say(fields: &str, say: &[u8], over: &[u8], split: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(fields.as_bytes());
+        hasher.update(say);
+        hasher.update(over);
+        hasher.update(split);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn sha256_wire(text: &str, files: &[&[u8]]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        for file in files {
+            hasher.update(file);
+        }
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     fn read(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .presence(agent)
@@ -4610,7 +5302,7 @@ mod tests {
         // first test runs in the fifth frame after the reply is applied
         // (four frames of `SendInitialData`'s wait, which return early).
         let before = frames(&frame);
-        frame.handshake_reply(walker).unwrap();
+        frame.handshake_reply(walker, 0x7).unwrap();
         let seen = frames_at_first_terse(&frame, &walker_feed);
         assert!(
             seen >= before + 5,
@@ -4651,7 +5343,7 @@ mod tests {
         // between the arrival and the reply, the stop after the walk would
         // have been tested with the wait still over.
         let before = frames(&frame);
-        frame.handshake_reply(walker).unwrap();
+        frame.handshake_reply(walker, 0x7).unwrap();
         reuse(&frame, walker);
         // A turn is due on every frame until it is sent.
         let mut turn = walking_update(clock_ms(Instant::now()), 3, 0);
@@ -4689,7 +5381,7 @@ mod tests {
             login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
             reuse(&frame, agent);
             seeds.store(true, Ordering::Release);
-            frame.handshake_reply(agent).unwrap();
+            frame.handshake_reply(agent, 0x7).unwrap();
         }
         wait_frames(&frame, 7);
         let _ = left_feed.take_terse(0);
@@ -4734,7 +5426,7 @@ mod tests {
         let (local_id, feed, seeds) = attach(&frame, agent);
         login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
         seeds.store(true, Ordering::Release);
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         wait_frames(&frame, 8);
         assert!(!feed.has_updates());
         reuse(&frame, agent);
@@ -4836,7 +5528,7 @@ mod tests {
         // after them.
         second_seeds.store(true, Ordering::Release);
         let before = frames(&frame);
-        frame.handshake_reply(second).unwrap();
+        frame.handshake_reply(second, 0x7).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let sent = loop {
             let kinds = packet_kinds(&second_feed);
@@ -4881,7 +5573,7 @@ mod tests {
         reuse(&frame, newcomer);
         assert_eq!(packet_kinds(&feed), [('M', newcomer.as_u128())]);
         seeds.store(true, Ordering::Release);
-        frame.handshake_reply(newcomer).unwrap();
+        frame.handshake_reply(newcomer, 0x7).unwrap();
         wait_frames(&frame, 7);
         assert!(packet_kinds(&feed).is_empty());
     }
@@ -5092,7 +5784,7 @@ mod tests {
                 .link
                 .seeds_sent
                 .store(true, Ordering::Release);
-            apply(Inbound::HandshakeReply { agent }, &mut scene);
+            apply(Inbound::HandshakeReply { agent, flags: 0x7 }, &mut scene);
             for _ in 0..3 {
                 update_presences(&mut scene);
                 assert!(!feed.take_land_pass());
@@ -5101,7 +5793,7 @@ mod tests {
             assert_eq!(feed.take_land_pass(), flags == 0);
             // A second reply must not re-arm the gate. One frame cannot
             // reach SendInitialData; four frames can.
-            apply(Inbound::HandshakeReply { agent }, &mut scene);
+            apply(Inbound::HandshakeReply { agent, flags: 0x7 }, &mut scene);
             for _ in 0..4 {
                 update_presences(&mut scene);
                 assert!(!feed.take_land_pass());
@@ -5626,7 +6318,7 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent }, scene);
+        apply(Inbound::HandshakeReply { agent, flags: 0x7 }, scene);
         for _ in 0..4 {
             update_presences(scene);
         }
@@ -5720,7 +6412,13 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent: child }, &mut scene);
+        apply(
+            Inbound::HandshakeReply {
+                agent: child,
+                flags: 0x7,
+            },
+            &mut scene,
+        );
         for _ in 0..3 {
             update_presences(&mut scene);
             assert!(!feed.take_land_pass());
@@ -5954,7 +6652,13 @@ mod tests {
             .link
             .seeds_sent
             .store(true, Ordering::Release);
-        apply(Inbound::HandshakeReply { agent: child }, &mut scene);
+        apply(
+            Inbound::HandshakeReply {
+                agent: child,
+                flags: 0x7,
+            },
+            &mut scene,
+        );
         for _ in 0..4 {
             update_presences(&mut scene);
         }
@@ -7705,7 +8409,7 @@ mod tests {
             rx.try_recv().is_err(),
             "arrival armed before SendInitialData"
         );
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         let first = wait_enable(&mut rx, agent);
         assert!(!first.settle);
         std::thread::sleep(Duration::from_millis(300));
@@ -7723,7 +8427,7 @@ mod tests {
             rx.try_recv().is_err(),
             "a hop return armed before SendInitialData"
         );
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         let second = wait_enable(&mut rx, agent);
         assert_eq!(second.pass, ChildPass::Enable);
         assert!(!second.settle);
@@ -7760,7 +8464,7 @@ mod tests {
             .unwrap();
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(stored.position, [20.0, 30.0, 40.0]);
-        frame.handshake_reply(agent).unwrap();
+        frame.handshake_reply(agent, 0x7).unwrap();
         // SendInitialData is several frames after the reply. Leave the filler
         // in the queue until that offer is refused, or the retry succeeds
         // into the slot the filler occupied and nothing is reported.
@@ -7802,7 +8506,7 @@ mod tests {
         feed.drain_pass(
             false,
             &mut flags,
-            |_: &Vec<u32>| true,
+            |_: &Vec<u32>, _| true,
             |flags, update| {
                 if let ViewerUpdate::Full { update, .. } = update
                     && let Ok(stored) = update.as_ref()
@@ -8308,6 +9012,75 @@ mod tests {
         assert_eq!(found, Some(expected));
     }
 
+    /// `UpdatePriorityHandler` recomputes every queued entity from
+    /// `priority_entity`. A stored linkset that has moved keeps its new root
+    /// position in the posed overlay, and that is the position the walk reads.
+    #[test]
+    fn a_moved_stored_prim_is_reprioritized_from_its_posed_root() {
+        let owner = Uuid::from_u128(84);
+        let stored = [20.0, 20.0, 22.0];
+        let placed = [128.0, 130.0, 25.0];
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = stored;
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        frame
+            .object_change(owner, vec![prim_edit(stored_id, 1, placed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == placed
+        });
+        let looker = PriorityViewer {
+            agent_id: owner,
+            position: Some([128.0, 128.0, 25.0]),
+            sitting_on: None,
+        };
+        let entity = PriorityEntity::Prim {
+            id: Uuid::from_u128(8),
+            linkset: Uuid::from_u128(8),
+            position: placed,
+            attachment: false,
+            physical: false,
+        };
+        let stale = best_avatar_responsiveness(
+            &looker,
+            &PriorityEntity::Prim {
+                id: Uuid::from_u128(8),
+                linkset: Uuid::from_u128(8),
+                position: stored,
+                attachment: false,
+                physical: false,
+            },
+        );
+        let expected = best_avatar_responsiveness(&looker, &entity);
+        assert_ne!(stale, expected);
+        assert_eq!(frame.objects.priority_entity(stored_id), Some(entity));
+        let avatars: std::collections::HashMap<u32, Uuid> = std::collections::HashMap::new();
+        feed.reprioritize(&looker, &avatars);
+    }
+
     fn alert_texts(feed: &ViewerFeed) -> Vec<String> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -8368,6 +9141,300 @@ mod tests {
             frame.objects.view(bumped_id).unwrap().part.group_position,
             [200.0, 40.0, 30.25]
         );
+    }
+
+    /// A stored box that has been moved is traced and prioritised where it is now.
+    #[test]
+    fn a_moved_stored_prim_is_traced_at_its_new_place() {
+        let owner = Uuid::from_u128(76);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = [180.0, 40.0, 22.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let placed = [200.0, 40.0, 30.0];
+        frame
+            .object_change(owner, vec![prim_edit(stored_id, 1, placed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == placed
+        });
+        let priority = frame
+            .objects
+            .initial_parts()
+            .find_map(|(entity, id, _)| (id == stored_id).then_some(entity))
+            .expect("stored part");
+        let PriorityEntity::Prim { position, .. } = priority else {
+            panic!("stored part is not a prim");
+        };
+        assert_eq!(position, placed);
+        let mut ray = rez::tests_request(0.5, 0);
+        ray.ray_start = [200.0, 40.0, 40.0];
+        ray.ray_end = [200.0, 40.0, 10.0];
+        ray.ray_target = Uuid::from_u128(9);
+        frame.object_add(owner, ray).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+        let hit_id = frame.objects.runtime_ids()[0];
+        // An unknown target lands on the intersection. The box centre is 30,
+        // so the top face is 30.25. A stale pose at height 22 would report 22.25.
+        assert_eq!(
+            frame.objects.view(hit_id).unwrap().part.group_position,
+            [200.0, 40.0, 30.25]
+        );
+        let mut named = rez::tests_request(0.5, 0);
+        named.ray_start = [200.0, 40.0, 40.0];
+        named.ray_end = [200.0, 40.0, 10.0];
+        named.ray_target = Uuid::from_u128(8);
+        frame.object_add(owner, named).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let named_id = frame.objects.runtime_ids()[1];
+        // A known target sits on the top face plus the 0.25 placement offset.
+        assert_eq!(
+            frame.objects.view(named_id).unwrap().part.group_position,
+            [200.0, 40.0, 30.5]
+        );
+    }
+
+    /// The parcel owner may cross onto land that forbids prim entry.
+    /// The prim is counted on the parcel it now occupies. A stranger snaps back.
+    #[test]
+    fn an_owner_crosses_a_parcel_that_forbids_prim_entry() {
+        let owner = Uuid::from_u128(77);
+        let stranger = Uuid::from_u128(78);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let mut owned = crate::xml::blank_part();
+        owned.uuid = Uuid::from_u128(8);
+        owned.owner_id = owner;
+        owned.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        owned.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        owned.group_position = [6.0, 2.0, 30.0];
+        owned.shape.pcode = 9;
+        owned.shape.scale = [1.0, 1.0, 1.0];
+        let mut foreign = crate::xml::blank_part();
+        foreign.uuid = Uuid::from_u128(9);
+        foreign.owner_id = stranger;
+        foreign.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        foreign.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        foreign.group_position = [20.0, 2.0, 30.0];
+        foreign.shape.pcode = 9;
+        foreign.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_east_west(owner, flags)),
+            Arc::new(vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![owned],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![foreign],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_id, _owner_feed, _) = attach(&frame, owner);
+        let (_stranger_id, _stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([32.0, 32.0, 25.0]));
+        login(&frame, stranger, pose_at([24.0, 32.0, 25.0]));
+        let owned_id = frame.stored_groups()[0].parts[0].local_id;
+        let foreign_id = frame.stored_groups()[1].parts[0].local_id;
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = |west: f32, east: f32| {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west,
+                        south: 0.0,
+                        east,
+                        north: 8.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let west_before = ask(0.0, 8.0);
+        let east_before = ask(132.0, 140.0);
+        assert!(
+            west_before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{west_before}"
+        );
+        assert!(
+            west_before.contains("<key>OtherPrims</key><integer>1</integer>"),
+            "{west_before}"
+        );
+        assert!(
+            east_before.contains("<key>OwnerPrims</key><integer />"),
+            "{east_before}"
+        );
+        let crossed = [140.0, 2.0, 30.0];
+        frame
+            .object_change(owner, vec![prim_edit(owned_id, 9, crossed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(owned_id).unwrap().part.group_position == crossed
+        });
+        let west_after = ask(0.0, 8.0);
+        let east_after = ask(132.0, 140.0);
+        assert!(
+            west_after.contains("<key>OwnerPrims</key><integer />"),
+            "{west_after}"
+        );
+        assert!(
+            west_after.contains("<key>OtherPrims</key><integer>1</integer>"),
+            "{west_after}"
+        );
+        assert!(
+            east_after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{east_after}"
+        );
+        let stayed = [20.0, 2.0, 30.0];
+        frame
+            .object_change(stranger, vec![prim_edit(foreign_id, 9, [150.0, 2.0, 30.0])])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(
+            frame.objects.view(foreign_id).unwrap().part.group_position,
+            stayed
+        );
+    }
+
+    /// `CanObjectEntry` allows a move that stays on the parcel (`PermissionsModule.cs`
+    /// 1607–1612) before it asks who owns the land. The mover owns neither parcel.
+    #[test]
+    fn a_prim_may_move_inside_a_parcel_that_forbids_entry() {
+        let land_owner = Uuid::from_u128(90);
+        let mover = Uuid::from_u128(91);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = mover;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = [20.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_east_west(land_owner, flags)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_id, _feed, _) = attach(&frame, mover);
+        login(&frame, mover, pose_at([24.0, 32.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let inside = [40.0, 2.0, 30.0];
+        frame
+            .object_change(mover, vec![prim_edit(stored_id, 9, inside)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == inside
+        });
+        frame
+            .object_change(mover, vec![prim_edit(stored_id, 9, [140.0, 2.0, 30.0])])
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(
+            frame.objects.view(stored_id).unwrap().part.group_position,
+            inside
+        );
+    }
+
+    /// `CanObjectEntry` grants an administrator who is not the parcel owner
+    /// (`PermissionsModule.cs` 1615–1621). The grant reads the object's owner.
+    #[test]
+    fn an_administrator_may_move_onto_a_parcel_that_forbids_entry() {
+        let land_owner = Uuid::from_u128(92);
+        let admin = Uuid::from_u128(93);
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 29);
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = admin;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_east_west(land_owner, flags)),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        frame
+            .parcels()
+            .expect("parcels")
+            .set_administrator(Arc::new(move |agent| agent == admin));
+        let (_id, _feed, _) = attach(&frame, admin);
+        login(&frame, admin, pose_at([32.0, 32.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let crossed = [140.0, 2.0, 30.0];
+        frame
+            .object_change(admin, vec![prim_edit(stored_id, 9, crossed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == crossed
+        });
     }
 
     /// ParcelProperties counts a rezzed prim, including when it is selected.
@@ -8520,5 +9587,275 @@ mod tests {
             flags: 0,
             experience_id: Uuid::nil(),
         }
+    }
+    /// Move, rotate and scale one rezzed prim, and stamp a stored group's clock.
+    #[test]
+    fn an_edit_moves_rotates_and_scales_and_restarts_the_cache_clock() {
+        use crate::avatars::AvatarPacket;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(80);
+        let stranger = Uuid::from_u128(81);
+        let parcels = crate::parcels::ParcelMap::test_cover(
+            owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(8);
+        root.owner_id = owner;
+        root.name = "Stored".into();
+        root.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        root.group_position = [6.0, 2.0, 30.0];
+        root.shape.pcode = 9;
+        root.shape.scale = [1.0, 1.0, 1.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_owner_avatar, owner_feed, _) = attach(&frame, owner);
+        let (_stranger_avatar, stranger_feed, _) = attach(&frame, stranger);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([120.0, 128.0, 25.0]));
+        let stored_id = frame.stored_groups()[0].parts[0].local_id;
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
+        let local_id = frame.objects.runtime_ids()[0];
+        // The rez and its follow-up leave the queue before the move.
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+        let _ = full_flags(&owner_feed, owner);
+        let _ = full_flags(&stranger_feed, stranger);
+
+        let moved = [140.0, 130.0, 22.25];
+        // The rez already stamped the clock. The move has to stamp it again.
+        let ticks_before = frame.objects.changed_ticks_for_test(local_id);
+        frame
+            .object_change(owner, vec![prim_edit(local_id, 1, moved)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(local_id).unwrap().part.group_position == moved
+        });
+        assert!(frame.objects.changed_ticks_for_test(local_id) > ticks_before);
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(local_id, crate::viewer_cache::utc_ticks())
+        );
+        let owner_move = prim_terses(&owner_feed);
+        let stranger_move = prim_terses(&stranger_feed);
+        assert_eq!(owner_move.len(), 1);
+        assert_eq!(stranger_move, owner_move);
+        assert_eq!(terse_position(&owner_move[0]), moved);
+
+        let yaw_z = std::f32::consts::FRAC_PI_4.sin();
+        frame
+            .object_change(owner, vec![prim_edit(local_id, 2, [0.0, 0.0, yaw_z])])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(local_id).unwrap().part.rotation[2] == yaw_z
+        });
+        let owner_turn = full_blocks(&owner_feed, owner);
+        let stranger_turn = full_blocks(&stranger_feed, stranger);
+        assert_eq!(owner_turn.len(), 1);
+        assert_eq!(stranger_turn.len(), 1);
+        let turned = frame.objects.view(local_id).unwrap();
+        let expected_w = (1.0 - yaw_z * yaw_z).sqrt();
+        assert!((turned.part.rotation[3] - expected_w).abs() < 1.0e-6);
+        // ObjectData packs X, Y and Z the way Quaternion.ToBytes does.
+        let packed = ferroan_protocol::pack_quat(glam::Quat::from_xyzw(
+            turned.part.rotation[0],
+            turned.part.rotation[1],
+            turned.part.rotation[2],
+            turned.part.rotation[3],
+        ));
+        assert_eq!(packed_quat(&owner_turn[0].object_data), packed);
+        assert_eq!(
+            packed_quat(&stranger_turn[0].object_data),
+            packed_quat(&owner_turn[0].object_data)
+        );
+        assert_eq!(owner_turn[0].scale.to_array(), [0.5, 0.5, 0.5]);
+        assert_eq!(owner_turn[0].update_flags & 2, 0);
+
+        frame
+            .object_change(owner, vec![prim_edit(local_id, 4, [1.5, 0.5, 2.0])])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(local_id).unwrap().part.shape.scale == [1.5, 0.5, 2.0]
+        });
+        let owner_scale = full_blocks(&owner_feed, owner);
+        assert_eq!(owner_scale.len(), 1);
+        assert_eq!(owner_scale[0].scale.to_array(), [1.5, 0.5, 2.0]);
+
+        frame
+            .object_change(stranger, vec![prim_edit(local_id, 4, [3.0, 3.0, 3.0])])
+            .unwrap();
+        frame
+            .object_change(stranger, vec![prim_edit(local_id, 1, [1.0, 1.0, 1.0])])
+            .unwrap();
+        wait_frames(&frame, 2);
+        let kept = frame.objects.view(local_id).unwrap();
+        assert_eq!(kept.part.shape.scale, [1.5, 0.5, 2.0]);
+        assert_eq!(kept.part.group_position, moved);
+
+        assert_eq!(frame.objects.changed_ticks_for_test(stored_id), 0);
+        frame
+            .object_change(owner, vec![prim_edit(stored_id, 1, [8.0, 2.0, 30.0])])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.parts_of(stored_id).unwrap().0.group_position == [8.0, 2.0, 30.0]
+        });
+        assert!(frame.objects.changed_ticks_for_test(stored_id) > 0);
+        assert!(
+            !frame
+                .objects
+                .viewer_cachable(stored_id, crate::viewer_cache::utc_ticks())
+        );
+
+        let _ = owner_feed.take_avatar_packets(8);
+        frame
+            .object_change(owner, vec![prim_edit(u32::MAX, 1, [0.0, 0.0, 0.0])])
+            .unwrap();
+        wait_until(&frame, |_frame| {
+            owner_feed.take_avatar_packets(8).iter().any(
+                |packet| matches!(packet, AvatarPacket::Kill(ids) if ids.as_slice() == [u32::MAX]),
+            )
+        });
+
+        // An empty block still names a missing part (TB186). The other viewer is not told.
+        let missing = u32::MAX - 1;
+        let _ = owner_feed.take_avatar_packets(8);
+        let _ = stranger_feed.take_avatar_packets(8);
+        frame
+            .object_change(
+                owner,
+                vec![crate::object_change::PrimEdit {
+                    local_id: missing,
+                    kind: 1,
+                    data: Vec::new(),
+                }],
+            )
+            .unwrap();
+        wait_until(&frame, |_frame| {
+            owner_feed.take_avatar_packets(8).iter().any(
+                |packet| matches!(packet, AvatarPacket::Kill(ids) if ids.as_slice() == [missing]),
+            )
+        });
+        assert!(
+            !stranger_feed
+                .take_avatar_packets(8)
+                .iter()
+                .any(|packet| matches!(packet, AvatarPacket::Kill(ids) if ids.contains(&missing)))
+        );
+
+        // Empty or short data for a part this region has is not applied.
+        frame
+            .object_change(
+                owner,
+                vec![crate::object_change::PrimEdit {
+                    local_id,
+                    kind: 1,
+                    data: Vec::new(),
+                }],
+            )
+            .unwrap();
+        frame
+            .object_change(
+                owner,
+                vec![crate::object_change::PrimEdit {
+                    local_id,
+                    kind: 1,
+                    data: vec![1, 2, 3],
+                }],
+            )
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(
+            frame.objects.view(local_id).unwrap().part.group_position,
+            moved
+        );
+    }
+
+    fn prim_edit(local_id: u32, kind: u8, value: [f32; 3]) -> crate::object_change::PrimEdit {
+        let mut data = Vec::new();
+        for axis in value {
+            data.extend(axis.to_le_bytes());
+        }
+        crate::object_change::PrimEdit {
+            local_id,
+            kind,
+            data,
+        }
+    }
+
+    fn drain_updates(feed: &ViewerFeed) -> Vec<crate::terse::ViewerUpdate> {
+        let mut updates = Vec::new();
+        feed.drain_pass(
+            false,
+            &mut updates,
+            |_, _| true,
+            |updates, update| {
+                updates.push(update);
+            },
+        );
+        updates
+    }
+
+    fn prim_terses(feed: &ViewerFeed) -> Vec<[u8; crate::terse::PRIM_TERSE_LEN]> {
+        drain_updates(feed)
+            .into_iter()
+            .filter_map(|update| match update {
+                crate::terse::ViewerUpdate::PrimTerse(block) => Some(block),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn full_blocks(
+        feed: &ViewerFeed,
+        agent: Uuid,
+    ) -> Vec<ferroan_protocol::msgs::object_update::ObjectData> {
+        drain_updates(feed)
+            .into_iter()
+            .filter_map(|update| match update {
+                crate::terse::ViewerUpdate::Full { update, .. } => match update.as_ref() {
+                    Ok(stored) => Some(stored.block_for(agent)),
+                    Err(_) => None,
+                },
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn terse_position(block: &[u8]) -> [f32; 3] {
+        [
+            f32::from_le_bytes(block[6..10].try_into().unwrap()),
+            f32::from_le_bytes(block[10..14].try_into().unwrap()),
+            f32::from_le_bytes(block[14..18].try_into().unwrap()),
+        ]
+    }
+
+    fn packed_quat(data: &[u8]) -> [f32; 3] {
+        let mut quat = [0.0; 3];
+        for (index, component) in quat.iter_mut().enumerate() {
+            let at = 36 + index * 4;
+            *component = f32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        }
+        quat
     }
 }

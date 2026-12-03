@@ -100,6 +100,7 @@ mod motion;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
+mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
@@ -153,6 +154,7 @@ pub use oar::{
     OarTerrain, SimulatorRegion, load_oar, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
     parse_load_oar,
 };
+pub use object_change::PrimEdit;
 pub use objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, ObjectGroup, ObjectPart, ObjectRaw,
     ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, open_objects,
@@ -170,6 +172,7 @@ pub use store::{
     store_loaded_baked_terrain,
 };
 pub use walk::AVATAR_SIZE_Z;
+pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
     to_original_xml, to_xml2,

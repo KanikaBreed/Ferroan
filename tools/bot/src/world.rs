@@ -41,8 +41,16 @@ const MATERIAL_WOOD: u8 = 3;
 const CREATE_SELECTED: u32 = 2;
 /// `MultipleObjectUpdate` position.
 pub const UPDATE_POSITION: u8 = 1;
+/// `MultipleObjectUpdate` rotation. The twelve data bytes are packed X, Y and Z.
+pub const UPDATE_ROTATION: u8 = 2;
 /// `MultipleObjectUpdate` scale.
 pub const UPDATE_SCALE: u8 = 4;
+/// Group position. `ObjectChangeType.groupP`.
+pub const UPDATE_GROUP_POSITION: u8 = 9;
+/// Group rotation. The twelve data bytes are packed X, Y and Z.
+pub const UPDATE_GROUP_ROTATION: u8 = 0x0A;
+/// Uniform group scale. `ObjectChangeType.groupUS`.
+pub const UPDATE_GROUP_SCALE: u8 = 0x1C;
 /// `DeRezAction.Delete`. The region does not handle `ObjectDelete`.
 const DEREZ_DELETE: u8 = 6;
 const CHAT_BYTES: usize = 1023;
@@ -54,6 +62,8 @@ pub struct SeenObject {
     pub position: [f32; 3],
     pub scale: [f32; 3],
     pub pcode: u8,
+    /// Rebuilt from the packed X, Y and Z in a 60-byte full update.
+    pub rotation: [f32; 4],
 }
 
 pub fn agent_update(agent: Agent, position: Vec3, facing: Quat, controls: u32) -> AgentUpdate {
@@ -282,6 +292,7 @@ pub fn objects_in(packet: &IncomingPacket) -> Vec<SeenObject> {
                 position: [position.x, position.y, position.z],
                 scale: [block.scale.x, block.scale.y, block.scale.z],
                 pcode: block.p_code,
+                rotation: rotation_in_object_data(&block.object_data),
             })
         })
         .collect()
@@ -453,6 +464,25 @@ fn vec3_bytes(value: Vec3) -> Vec<u8> {
     bytes.extend(value.y.to_le_bytes());
     bytes.extend(value.z.to_le_bytes());
     bytes
+}
+
+/// Packed X, Y and Z at offset 36 of a 60-byte prim update. W is rebuilt.
+fn rotation_in_object_data(data: &[u8]) -> [f32; 4] {
+    if data.len() != 60 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let mut xyz = [0.0; 3];
+    for (index, component) in xyz.iter_mut().enumerate() {
+        let at = 36 + index * 4;
+        let Ok(bytes) = <[u8; 4]>::try_from(&data[at..at + 4]) else {
+            return [0.0, 0.0, 0.0, 1.0];
+        };
+        *component = f32::from_le_bytes(bytes);
+    }
+    let [x, y, z] = xyz;
+    let sum = 1.0 - x * x - y * y - z * z;
+    let w = if sum > 1.0e-6 { sum.sqrt() } else { 0.0 };
+    [x, y, z, w]
 }
 
 fn read_vec3(data: &[u8], offset: usize) -> Option<Vec3> {
