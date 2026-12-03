@@ -769,7 +769,16 @@ fn store(error: sqlx::Error) -> ObjectError {
 /// `quote()` of every column of the five region tables, in `cid` order.
 /// Both sides of a comparison call this, so the text does not depend on which
 /// process wrote the file. An empty table still has a header line.
+///
+/// A REAL is the one value whose `quote()` text depends on the host: SQLite
+/// first tries `%!.15g`, and when that does not read back to the same double
+/// it falls back to `%!.20e`, whose digits come from an 80-bit `long double`
+/// on x86 Linux and from double-double arithmetic on macOS and Windows. The
+/// dump keeps the `%!.15g` text when it reads back exactly and otherwise
+/// writes the shortest exact digits itself (see [`real_text`]).
 pub async fn column_dump(pool: &Pool) -> Result<String, ObjectError> {
+    use sqlx::Row;
+
     let Some(sqlite) = pool.sqlite() else {
         return Err(ObjectError::Store("connection is not SQLite".to_owned()));
     };
@@ -791,25 +800,67 @@ pub async fn column_dump(pool: &Pool) -> Result<String, ObjectError> {
         }
         let exprs: Vec<String> = names
             .iter()
-            .map(|name| format!("quote({})", quote_ident(name)))
+            .map(|name| {
+                let column = quote_ident(name);
+                format!(
+                    "quote({column}), \
+                     CASE WHEN typeof({column}) = 'real' THEN printf('%!.15g', {column}) END, \
+                     CASE WHEN typeof({column}) = 'real' THEN {column} END"
+                )
+            })
             .collect();
         let order: Vec<String> = names.iter().map(|name| quote_ident(name)).collect();
         let sql = format!(
             "SELECT {} FROM {} ORDER BY {}",
-            exprs.join(" || char(9) || "),
+            exprs.join(", "),
             quote_ident(table),
             order.join(", ")
         );
-        let rows: Vec<String> = sqlx::query_scalar(&sql)
-            .fetch_all(sqlite)
-            .await
-            .map_err(store)?;
+        let rows = sqlx::query(&sql).fetch_all(sqlite).await.map_err(store)?;
         for row in rows {
-            out.push_str(&row);
+            for index in 0..names.len() {
+                if index > 0 {
+                    out.push('\t');
+                }
+                let base = index * 3;
+                let short: Option<String> = row.try_get(base + 1).map_err(store)?;
+                let real: Option<f64> = row.try_get(base + 2).map_err(store)?;
+                match (short, real) {
+                    (Some(short), Some(real)) => out.push_str(&real_text(&short, real)),
+                    _ => {
+                        let quoted: String = row.try_get(base).map_err(store)?;
+                        out.push_str(&quoted);
+                    }
+                }
+            }
             out.push('\n');
         }
     }
     Ok(out)
+}
+
+/// The text of one REAL in [`column_dump`]: SQLite's `%!.15g` text when it
+/// reads back to the same double, as `quote()` writes it, and otherwise the
+/// shortest digits that read back exactly, in `quote()`'s `d.ddde-XX` form.
+/// Unlike `quote()`'s `%!.20e` fallback, that form is the same on every host.
+fn real_text(short: &str, value: f64) -> String {
+    if short.parse::<f64>().ok() == Some(value) {
+        return short.to_owned();
+    }
+    let exact = format!("{value:e}");
+    let Some((mantissa, exponent)) = exact.split_once('e') else {
+        return exact;
+    };
+    let (sign, digits) = match exponent.strip_prefix('-') {
+        Some(digits) => ('-', digits),
+        None => ('+', exponent),
+    };
+    let mantissa = if mantissa.contains('.') {
+        mantissa.to_owned()
+    } else {
+        format!("{mantissa}.0")
+    };
+    format!("{mantissa}e{sign}{digits:0>2}")
 }
 
 fn quote_ident(name: &str) -> String {
@@ -956,6 +1007,19 @@ mod tests {
         assert!(!persists(&facts));
         facts.now = min + 2;
         assert!(persists(&facts));
+    }
+
+    #[test]
+    fn a_real_dump_is_the_same_on_every_host() {
+        let value = f64::from(0.6_f32);
+        // `%!.15g` does not read back, so x86 Linux and macOS `quote()` differ.
+        assert_eq!(real_text("0.600000023841858", value), "6.000000238418579e-01");
+        assert_eq!(real_text("128.0", 128.0), "128.0");
+        assert_eq!(real_text("0.25", 0.25), "0.25");
+        assert_eq!(real_text("4.9e-324", 5e-324), "4.9e-324");
+        assert_eq!(real_text("0.0", 5e-324), "5.0e-324");
+        assert_eq!(real_text("1.0e+300", 1.5e300), "1.5e+300");
+        assert_eq!(real_text("-0.600000023841858", -value), "-6.000000238418579e-01");
     }
 
     #[test]
