@@ -201,6 +201,9 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(falling.contains("box half step 2 "));
     assert!(falling.contains("box seam step 2 "));
     assert!(manifest.lines().any(|line| line == "body-flags"));
+    assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(manifest.lines().any(|line| line == "hover-ground"));
+    assert!(manifest.lines().any(|line| line == "hover-ground-east"));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!flags.contains(banned), "{banned}");
@@ -217,6 +220,26 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(flags.contains("leaving_z "));
     assert!(flags.contains("state held beat 9 "));
     assert!(manifest.lines().any(|line| line == "terrain-refusal"));
+    let targets = std::fs::read_to_string(root.join("targets.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!targets.contains(banned), "{banned}");
+    }
+    assert!(targets.len() < 65_536);
+    assert_eq!(value(&targets, "format "), "1");
+    assert_eq!(value(&targets, "channel "), "harness");
+    assert_eq!(value(&targets, "scenario "), "targets");
+    assert_eq!(value(&targets, "collision_steps "), "6");
+    assert!(targets.contains("terrain not_off_grid\n"));
+    assert!(targets.contains("vehicle not_used\n"));
+    assert!(targets.contains("native stepped\n"));
+    assert!(targets.contains("phase cancel steps 1\n"));
+    assert!(targets.contains("phase mode SecondLife steps 2\n"));
+    assert!(targets.contains("phase spin 00000000 00000000 3F800000 steps 3\n"));
+    assert!(targets.contains("phase move 43020000 43000000 42200000 tau 3E4CCCCD steps 90\n"));
+    assert_eq!(value(&targets, "water "), "41A00000");
+    assert_eq!(value(&targets, "phases "), "20");
+    assert!(targets.contains("phase hover 40000000 tau 3F000000 repel 0 water 41F00000 steps 2\n"));
+    assert_eq!(value(&targets, "samples "), "121");
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");

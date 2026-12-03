@@ -23,8 +23,9 @@
 //! a 64×64 stride, a resized torus, mirror, invert and a missing image. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
 //! `vehicle_params` replays that fixture. It names the console compile;
-//! `console_cmds` replays that fixture. It names the physics-enabled
-//! compile; `physics_enabled` replays that fixture.
+//! `console_cmds` replays that fixture. It names the physics-enabled compile;
+//! `physics_enabled` replays that fixture. `targets` calls
+//! `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover`.
 
 use std::path::PathBuf;
 
@@ -79,6 +80,9 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
             .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n")
     );
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n"));
+    assert!(
+        manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/HalcyonBasicForces.cs\n")
+    );
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs\n"));
     assert!(
         manifest
@@ -141,6 +145,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "console"));
     assert!(manifest.lines().any(|line| line == "physics-enabled"));
     assert!(manifest.lines().any(|line| line == "sculpt"));
+    assert!(manifest.lines().any(|line| line == "targets"));
     assert!(
         manifest
             .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n")

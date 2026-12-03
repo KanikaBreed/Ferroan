@@ -67,6 +67,13 @@
 //! same console key. The next simulate answers a queued script ray and inserts
 //! a queued body before the step, then advances the pose. A failed heartbeat
 //! leaves both queued.
+//! P3.47 steps a move-to-target, a hover and a ground repel from the pose at
+//! the start of the step. A cancelled repel leaves the velocity it was given.
+//! Settling at the hover height turns gravity off. An off-grid height is the
+//! supplied ground, not a terrain sample. The same laws run on one physical
+//! body: a move, a cancel that restores gravity, hover and repel at two
+//! heights, a grab that suppresses hover, and a switch to the Second Life
+//! spring. This is not vehicle hover.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -91,6 +98,8 @@ mod physics_enabled;
 mod prim_rings;
 mod sculpt;
 mod substep;
+mod target_body;
+mod targets;
 mod terrain;
 mod thread;
 mod vehicle_params;
@@ -156,7 +165,15 @@ pub use sculpt::{
     sculpt_mesh,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
-pub use terrain::{TerrainOwner, pad_heightfield};
+pub use target_body::{
+    TargetCommand, TargetDrive, TargetFlags, TargetPose, TargetSettings, TargetWrite,
+};
+pub use targets::{
+    AT_HOVER_HEIGHT_TOLERANCE, HOVER_DAMPING_MULTIPLIER, HoverMeasure, HoverStep,
+    MIN_HOVER_DAMPING_VELOCITY, SCRIPT_HOVER_DAMPING, STEP_SECONDS, height_above, hover,
+    move_to_velocity,
+};
+pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield};
 pub use thread::{
     BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step,
 };

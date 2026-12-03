@@ -191,6 +191,8 @@ pub struct StepView {
     pub position: [f32; 3],
     /// Linear velocity.
     pub velocity: [f32; 3],
+    /// Angular velocity, radians per second.
+    pub angular: [f32; 3],
     /// Awake after the last wake or step.
     pub awake: bool,
     /// Still waiting for `DrainPendingActivation`.
@@ -213,6 +215,7 @@ struct Live {
     id: u32,
     position: [f32; 3],
     velocity: [f32; 3],
+    angular: [f32; 3],
     awake: bool,
     pending: bool,
     score: f32,
@@ -225,6 +228,7 @@ impl Live {
         StepView {
             position: self.position,
             velocity: self.velocity,
+            angular: self.angular,
             awake: self.awake,
             pending: self.pending,
             score: self.score,
@@ -262,6 +266,8 @@ pub enum InsertError {
 /// count a script event. A selected body stays kinematic and asleep.
 pub struct StepOwner {
     bodies: Vec<Live>,
+    /// One controller per stored body, in insert order. Removal drops that slot.
+    targets: Vec<Option<crate::target_body::TargetDrive>>,
     world: Option<crate::native::FlagWorld>,
     gravity: [f32; 3],
     damping: f32,
@@ -288,6 +294,7 @@ impl StepOwner {
     ) -> Self {
         Self {
             bodies: Vec::new(),
+            targets: Vec::new(),
             world: None,
             gravity,
             damping,
@@ -342,6 +349,7 @@ impl StepOwner {
             id,
             position: placed.position,
             velocity: [0.0; 3],
+            angular: [0.0; 3],
             awake: false,
             pending: created.activation_pending,
             score: 0.0,
@@ -350,18 +358,89 @@ impl StepOwner {
         };
         let view = body.view();
         self.bodies.push(body);
+        self.targets.push(None);
         Ok(view)
     }
 
     /// Drops the most recently stored body and frees its backend slot.
+    ///
+    /// The controller for that slot goes with it. A body stored afterwards
+    /// does not inherit the move.
     pub fn remove_last(&mut self) -> bool {
         let Some(body) = self.bodies.pop() else {
             return false;
         };
+        self.targets.pop();
         if let Some(world) = self.world.as_mut() {
             world.remove(body.id);
         }
         true
+    }
+
+    /// True when any stored body has a controller.
+    #[must_use]
+    pub(crate) fn has_target(&self) -> bool {
+        self.targets.iter().any(Option::is_some)
+    }
+
+    /// Attach a controller to one stored body.
+    ///
+    /// A missing index or a non-finite setting leaves the existing controller in place.
+    pub(crate) fn arm_at(
+        &mut self,
+        index: usize,
+        settings: crate::target_body::TargetSettings,
+    ) -> bool {
+        if !crate::target_body::settings_admitted(&settings) {
+            return false;
+        }
+        let Some(slot) = self.targets.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(crate::target_body::TargetDrive::new(settings));
+        true
+    }
+
+    /// Store one script request on the body that was armed.
+    ///
+    /// False means that body has no controller, or the request was not finite.
+    /// A spin grab also writes that angular velocity on this body.
+    pub(crate) fn command_at(
+        &mut self,
+        index: usize,
+        command: crate::target_body::TargetCommand,
+    ) -> bool {
+        let Some(drive) = self.targets.get_mut(index).and_then(Option::as_mut) else {
+            return false;
+        };
+        let spin = match &command {
+            crate::target_body::TargetCommand::SpinGrab { angular } => Some(*angular),
+            _ => None,
+        };
+        let applied = drive.apply(command);
+        if applied && let Some(angular) = spin {
+            let _ = self.set_angular_velocity(index, angular);
+        }
+        applied
+    }
+
+    /// The controller's plan after the last heartbeat. A missing controller is idle.
+    #[must_use]
+    pub(crate) fn target_flags_at(&self, index: usize) -> crate::target_body::TargetFlags {
+        match self.targets.get(index).and_then(Option::as_ref) {
+            Some(drive) => drive.flags(),
+            None => crate::target_body::TargetFlags {
+                move_on: false,
+                hover: false,
+                grab: false,
+                inworldz: true,
+            },
+        }
+    }
+
+    /// Publish the pairs gathered across one heartbeat.
+    pub(crate) fn publish_scores(&mut self, pairs: &std::collections::BTreeSet<(usize, usize)>) {
+        self.apply_pair_scores(pairs);
     }
 
     /// One rate-0 simulate: drain activation, then one backend step of `heartbeat`.
@@ -400,6 +479,86 @@ impl StepOwner {
     #[must_use]
     pub fn views(&self) -> Vec<StepView> {
         self.bodies.iter().copied().map(Live::view).collect()
+    }
+
+    /// Drain pending activation and read the pose before a target heartbeat.
+    pub fn begin_target_step(&mut self) {
+        self.drain_activation();
+        self.read_poses();
+    }
+
+    /// Read the pose back from the backend.
+    pub fn refresh_poses(&mut self) {
+        self.read_poses();
+    }
+
+    /// One solver slice of `dt` seconds, then the pose.
+    pub fn integrate_slice(&mut self, dt: f32) {
+        if let Some(world) = self.world.as_mut() {
+            let _ = world.step(dt, 1);
+        }
+        self.read_poses();
+    }
+
+    /// The gravity factor stored on this body.
+    #[must_use]
+    pub fn gravity_factor(&self, index: usize) -> Option<f32> {
+        let id = self.bodies.get(index)?.id;
+        self.world.as_ref().map(|world| world.gravity_factor(id))
+    }
+
+    /// Replace one body's linear velocity. The index must already be stored.
+    pub fn set_linear_velocity(&mut self, index: usize, velocity: [f32; 3]) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        let wrote = match self.world.as_mut() {
+            Some(world) => world.set_linear_velocity(id, velocity),
+            None => false,
+        };
+        if wrote && let Some(body) = self.bodies.get_mut(index) {
+            body.velocity = velocity;
+        }
+        wrote
+    }
+
+    /// Replace one body's angular velocity. The index must already be stored.
+    pub fn set_angular_velocity(&mut self, index: usize, angular: [f32; 3]) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        let wrote = match self.world.as_mut() {
+            Some(world) => world.set_angular_velocity(id, angular),
+            None => false,
+        };
+        if wrote && let Some(body) = self.bodies.get_mut(index) {
+            body.angular = angular;
+        }
+        wrote
+    }
+
+    /// Replace one body's gravity factor.
+    pub fn set_gravity_factor(&mut self, index: usize, factor: f32) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        match self.world.as_mut() {
+            Some(world) => world.set_gravity_factor(id, factor),
+            None => false,
+        }
+    }
+
+    /// Wake one stored body.
+    pub fn activate_stored(&mut self, index: usize) -> bool {
+        let Some(id) = self.bodies.get(index).map(|body| body.id) else {
+            return false;
+        };
+        if let Some(world) = self.world.as_mut() {
+            world.activate(id);
+            true
+        } else {
+            false
+        }
     }
 
     fn add_backend(&mut self, placed: &PlacedBody, created: CreatedBody) -> u32 {
@@ -461,8 +620,138 @@ impl StepOwner {
         for (body, pose) in self.bodies.iter_mut().zip(poses) {
             body.position = pose.position;
             body.velocity = pose.velocity;
+            body.angular = pose.angular;
             body.awake = pose.active;
         }
+    }
+
+    /// One backend step while at least one body has a controller.
+    ///
+    /// Each controller writes only its own body. An armed controller is a step
+    /// listener, as `BasicForcesStepProvider.OnStep` is, so Jolt tests sleep
+    /// only on the last slice. An unarmed controller keeps one update per
+    /// slice and no listener. Contact reports are added to `pairs` and are
+    /// not published here: the heartbeat publishes once.
+    pub(crate) fn drive_scene(
+        &mut self,
+        duration: f32,
+        pairs: &mut std::collections::BTreeSet<(usize, usize)>,
+    ) {
+        if self.bodies.is_empty() || !duration.is_finite() || duration <= 0.0 {
+            let steps = if duration.is_finite() && duration > 0.0 {
+                1
+            } else {
+                0
+            };
+            self.simulate(steps, duration);
+            return;
+        }
+        self.begin_target_step();
+        let mut drives = std::mem::take(&mut self.targets);
+        for (index, slot) in drives.iter_mut().enumerate() {
+            let Some(drive) = slot else {
+                continue;
+            };
+            let Some(pose) = self
+                .bodies
+                .get(index)
+                .map(|body| crate::target_body::TargetPose {
+                    position: body.position,
+                    velocity: body.velocity,
+                    angular: body.angular,
+                    awake: body.awake,
+                })
+            else {
+                continue;
+            };
+            let prepared = drive.prepare(pose);
+            let _ = self.apply_target_write(index, prepared);
+        }
+        self.refresh_poses();
+        let slices = self.collision_steps.max(1);
+        let slice = duration / slices as f32;
+        let armed = drives
+            .iter()
+            .any(|slot| slot.as_ref().is_some_and(|drive| drive.armed()));
+        if armed {
+            let ids: Vec<(usize, u32)> = self
+                .bodies
+                .iter()
+                .enumerate()
+                .map(|(index, body)| (index, body.id))
+                .collect();
+            if let Some(world) = self.world.as_mut() {
+                let steps = i32::try_from(slices).unwrap_or(i32::MAX);
+                let _ = world.step_with_listener(duration, steps, |step_seconds, access| {
+                    for &(index, id) in &ids {
+                        let Some(drive) = drives.get_mut(index).and_then(Option::as_mut) else {
+                            continue;
+                        };
+                        let pose = access.pose(id);
+                        if !pose.active || !drive.armed() {
+                            continue;
+                        }
+                        let written = drive.on_slice(
+                            crate::target_body::TargetPose {
+                                position: pose.position,
+                                velocity: pose.velocity,
+                                angular: pose.angular,
+                                awake: true,
+                            },
+                            step_seconds,
+                        );
+                        if let Some(velocity) = written.velocity {
+                            let _ = access.set_linear_velocity(id, velocity);
+                        }
+                        if let Some(angular) = written.angular {
+                            let _ = access.set_angular_velocity(id, angular);
+                        }
+                        if let Some(factor) = written.gravity {
+                            let _ = access.set_gravity_factor(id, factor);
+                        }
+                    }
+                });
+            }
+            self.note_reports(pairs);
+            self.refresh_poses();
+        } else {
+            for _ in 0..slices {
+                self.integrate_slice(slice);
+                self.note_reports(pairs);
+            }
+        }
+        self.targets = drives;
+    }
+
+    /// Contact reports from the update that just returned, kept for the heartbeat.
+    fn note_reports(&mut self, pairs: &mut std::collections::BTreeSet<(usize, usize)>) {
+        if !self.sensor_detection {
+            return;
+        }
+        let Some(world) = self.world.as_mut() else {
+            return;
+        };
+        let reports = world.drain_contacts();
+        self.collect_reports(&reports, pairs);
+    }
+
+    fn apply_target_write(&mut self, index: usize, write: crate::target_body::TargetWrite) -> bool {
+        if let Some(factor) = write.gravity
+            && !self.set_gravity_factor(index, factor)
+        {
+            return false;
+        }
+        if let Some(velocity) = write.velocity
+            && !self.set_linear_velocity(index, velocity)
+        {
+            return false;
+        }
+        if let Some(angular) = write.angular
+            && !self.set_angular_velocity(index, angular)
+        {
+            return false;
+        }
+        !write.wake || self.activate_stored(index)
     }
 
     /// Distinct pairs named by this step's reports.

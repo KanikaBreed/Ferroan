@@ -41,6 +41,8 @@ key, and runs one `Update` with physics off and one `Update` on a separate scene
 It writes `fixtures/jolt-file/physics-enabled`. The same capture turns
 physics back on through the estate request and through the console key, and
 the next `Update` drains the held ray.
+It calls `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover` and writes
+`fixtures/jolt-file/targets`. It does not start native and it does not sample terrain.
 A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
@@ -220,7 +222,7 @@ The command clears `JOLT_HARNESS_PHYSICS_RATE` before it builds the harness
 options. After the drop and the analytic envelope, it initialises a backend
 with `MaxBodies` 16, fills that table, and calls `SetTerrain` twice. Both
 calls leave the terrain missing. A second backend with room stores the
-terrain body. That text is `terrain-refusal.txt`. The same command also runs one harness scene for create-time body flags and writes `body-flags.txt`: a static box, an inert physical box, a phantom falling through a static box, a volume-detect overlap with no collision subscription, the next heartbeat while both boxes remain inside, one heartbeat whose second box starts at 37.76 m and leaves during the step, and a selected physical box. The same command writes `scene-settings.txt` from three harness scenes with `[Jolt]` keys set: a 45 Hz drop under `Gravity = 0` and under `Gravity = -3.5`, and a `MaxBodies = 2` table given terrain and three boxes. It does not patch the pin and it does not start a region.
+terrain body. That text is `terrain-refusal.txt`. It then writes `targets.txt`: one physical box through a move, a cancel that restores gravity, hover and repel at two heights, a grab, a grab that starts with spin, a hover-only Second Life interval, and a move held until the box is at rest. The physics worker runs those collision slices. The same command also runs one harness scene for create-time body flags and writes `body-flags.txt`: a static box, an inert physical box, a phantom falling through a static box, a volume-detect overlap with no collision subscription, the next heartbeat while both boxes remain inside, one heartbeat whose second box starts at 37.76 m and leaves during the step, and a selected physical box. The same command writes `scene-settings.txt` from three harness scenes with `[Jolt]` keys set: a 45 Hz drop under `Gravity = 0` and under `Gravity = -3.5`, and a `MaxBodies = 2` table given terrain and three boxes. The ground height is the recorded flat course. `hover-ground.txt` records one box on a slope: the spring reads the ground under the box and the ground one slice ahead. `hover-ground-east.txt` records that ramp transposed and the box moving east. It does not patch the pin and it does not start a region.
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

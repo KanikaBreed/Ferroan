@@ -206,6 +206,24 @@ enum Job {
     ReadPlaced {
         reply: Sender<Result<Vec<crate::body_flags::StepView>, Refusal>>,
     },
+    PlacedGravity {
+        index: usize,
+        reply: Sender<Result<Option<f32>, Refusal>>,
+    },
+    ArmTarget {
+        index: usize,
+        settings: crate::target_body::TargetSettings,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    CommandTarget {
+        index: usize,
+        command: crate::target_body::TargetCommand,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    TargetFlags {
+        index: usize,
+        reply: Sender<Result<crate::target_body::TargetFlags, Refusal>>,
+    },
     RemoveBody {
         reply: Sender<Result<BodyReply, Refusal>>,
     },
@@ -419,6 +437,50 @@ impl Physics {
     /// Views of the bodies [`Self::create_placed`] stored, in insert order.
     pub fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
         self.share.placed_views()
+    }
+
+    /// Gravity factor of one stored body.
+    pub fn placed_gravity(&self, index: usize) -> Result<Option<f32>, Refusal> {
+        self.share
+            .call(move |reply| Job::PlacedGravity { index, reply })
+    }
+
+    /// Attach the move, hover and grab controller to one stored body.
+    ///
+    /// A missing body or non-finite setting returns false. A refused request
+    /// leaves any existing controller attached.
+    pub fn arm_target(
+        &self,
+        index: usize,
+        settings: crate::target_body::TargetSettings,
+    ) -> Result<bool, Refusal> {
+        self.share.call(move |reply| Job::ArmTarget {
+            index,
+            settings,
+            reply,
+        })
+    }
+
+    /// Store one script request on the controller for `index`.
+    ///
+    /// False means that body has no controller, or the request was not finite.
+    /// A spin grab also writes that angular velocity on the same body.
+    pub fn command_target(
+        &self,
+        index: usize,
+        command: crate::target_body::TargetCommand,
+    ) -> Result<bool, Refusal> {
+        self.share.call(move |reply| Job::CommandTarget {
+            index,
+            command,
+            reply,
+        })
+    }
+
+    /// The controller's plan for `index` after the last heartbeat.
+    pub fn target_flags(&self, index: usize) -> Result<crate::target_body::TargetFlags, Refusal> {
+        self.share
+            .call(move |reply| Job::TargetFlags { index, reply })
     }
 
     /// Drop the most recently stored body and free its slot.
@@ -863,7 +925,20 @@ fn dispatch(engine: &mut Engine, job: Job) {
             // and DrainPendingActivation do. A zero step still drains.
             let bodies = accept_held(engine, held);
             let step = engine.take_steps(frame_seconds);
-            engine.owner.simulate(step.count, engine.step_seconds());
+            let owner_dt = engine.step_seconds();
+            if engine.owner.has_target() {
+                if step.count <= 0 {
+                    engine.owner.simulate(0, owner_dt);
+                } else {
+                    let mut pairs = std::collections::BTreeSet::new();
+                    for _ in 0..step.count {
+                        engine.owner.drive_scene(owner_dt, &mut pairs);
+                    }
+                    engine.owner.publish_scores(&pairs);
+                }
+            } else {
+                engine.owner.simulate(step.count, owner_dt);
+            }
             let dt = engine
                 .accumulator
                 .as_ref()
@@ -918,6 +993,32 @@ fn dispatch(engine: &mut Engine, job: Job) {
         Job::ReadPlaced { reply } => {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(engine.owner.views()));
+        }
+        Job::PlacedGravity { index, reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.gravity_factor(index)));
+        }
+        Job::ArmTarget {
+            index,
+            settings,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let armed = engine.owner.arm_at(index, settings);
+            let _ = reply.send(Ok(armed));
+        }
+        Job::CommandTarget {
+            index,
+            command,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let applied = engine.owner.command_at(index, command);
+            let _ = reply.send(Ok(applied));
+        }
+        Job::TargetFlags { index, reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.target_flags_at(index)));
         }
         Job::Scene(work) => work(engine),
         Job::Native { reply } => {

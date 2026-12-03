@@ -1,0 +1,31 @@
+format 1
+channel harness
+scenario hover-ground
+baseline det-886e0886-linux-x64
+source JoltScene.cs 197-209
+source JoltPrim.Targets.cs 366-380
+source BasicForcesStepProvider.cs 417-441
+source Tests/JoltPhysicsHarness/Harness.cs 393-398
+heartbeat 3CB60B61
+collision_steps 1
+gravity 00000000 00000000 C11CE80A
+linear_damping 40A00000
+max_linear_speed 43FA0000
+script_gravity 3F800000
+water 41A00000
+level 41C80000
+bottom_y 42200000
+top_y 42C80000
+slope_tan 3E8930A3
+side 256
+hover_height 40000000
+hover_tau 3F000000
+start 43000000 42480000 420EB7CD
+velocity 00000000 40800000 00000000
+half 3F000000 3F000000 3F000000
+ground_now 41DD6F9A
+ground_next 41DDA062
+sample_position 43000000 424850E9 420EB2F8
+sample_velocity 00000000 40638E39 BE596560
+sample_angular 00000000 00000000 00000000
+sample_gravity 00000000
