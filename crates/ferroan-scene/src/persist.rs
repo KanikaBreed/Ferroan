@@ -770,12 +770,12 @@ fn store(error: sqlx::Error) -> ObjectError {
 /// Both sides of a comparison call this, so the text does not depend on which
 /// process wrote the file. An empty table still has a header line.
 ///
-/// A REAL is the one value whose `quote()` text depends on the host: SQLite
-/// first tries `%!.15g`, and when that does not read back to the same double
-/// it falls back to `%!.20e`, whose digits come from an 80-bit `long double`
-/// on x86 Linux and from double-double arithmetic on macOS and Windows. The
-/// dump keeps the `%!.15g` text when it reads back exactly and otherwise
-/// writes the shortest exact digits itself (see [`real_text`]).
+/// A REAL is the one value whose SQLite text depends on the host: `quote()`
+/// and `printf('%!.15g')` take their digits from an 80-bit `long double` on
+/// x86 Linux and from double-double arithmetic on macOS and Windows, so even
+/// the 15-digit text of a subnormal can end in a different digit. The dump
+/// therefore reads each REAL as its double and writes the text itself (see
+/// [`real_text`]).
 pub async fn column_dump(pool: &Pool) -> Result<String, ObjectError> {
     use sqlx::Row;
 
@@ -802,11 +802,7 @@ pub async fn column_dump(pool: &Pool) -> Result<String, ObjectError> {
             .iter()
             .map(|name| {
                 let column = quote_ident(name);
-                format!(
-                    "quote({column}), \
-                     CASE WHEN typeof({column}) = 'real' THEN printf('%!.15g', {column}) END, \
-                     CASE WHEN typeof({column}) = 'real' THEN {column} END"
-                )
+                format!("quote({column}), CASE WHEN typeof({column}) = 'real' THEN {column} END")
             })
             .collect();
         let order: Vec<String> = names.iter().map(|name| quote_ident(name)).collect();
@@ -822,11 +818,10 @@ pub async fn column_dump(pool: &Pool) -> Result<String, ObjectError> {
                 if index > 0 {
                     out.push('\t');
                 }
-                let base = index * 3;
-                let short: Option<String> = row.try_get(base + 1).map_err(store)?;
-                let real: Option<f64> = row.try_get(base + 2).map_err(store)?;
-                match (short, real) {
-                    (Some(short), Some(real)) => out.push_str(&real_text(&short, real)),
+                let base = index * 2;
+                let real: Option<f64> = row.try_get(base + 1).map_err(store)?;
+                match real {
+                    Some(real) if real.is_finite() => out.push_str(&real_text(real)),
                     _ => {
                         let quoted: String = row.try_get(base).map_err(store)?;
                         out.push_str(&quoted);
@@ -839,28 +834,81 @@ pub async fn column_dump(pool: &Pool) -> Result<String, ObjectError> {
     Ok(out)
 }
 
-/// The text of one REAL in [`column_dump`]: SQLite's `%!.15g` text when it
-/// reads back to the same double, as `quote()` writes it, and otherwise the
-/// shortest digits that read back exactly, in `quote()`'s `d.ddde-XX` form.
-/// Unlike `quote()`'s `%!.20e` fallback, that form is the same on every host.
-fn real_text(short: &str, value: f64) -> String {
+/// The text of one finite REAL in [`column_dump`], built from the stored
+/// double alone. It is SQLite's `%!.15g` form with correctly rounded digits
+/// when that reads back to the same double, as `quote()` writes it, and
+/// otherwise the shortest digits that read back exactly, in `quote()`'s
+/// `d.ddde-XX` form. Rust's float formatting is exact, so the text is the same
+/// on every host.
+fn real_text(value: f64) -> String {
+    let short = sqlite_g15(value);
     if short.parse::<f64>().ok() == Some(value) {
-        return short.to_owned();
+        return short;
     }
-    let exact = format!("{value:e}");
-    let Some((mantissa, exponent)) = exact.split_once('e') else {
-        return exact;
-    };
-    let (sign, digits) = match exponent.strip_prefix('-') {
-        Some(digits) => ('-', digits),
-        None => ('+', exponent),
-    };
-    let mantissa = if mantissa.contains('.') {
-        mantissa.to_owned()
+    let (digits, exponent) = decimal_digits(&format!("{:e}", value.abs()));
+    exponent_text(value < 0.0, &digits, exponent)
+}
+
+/// SQLite's `printf('%!.15g')` of a finite double: 15 significant digits,
+/// fixed notation for decimal exponents -4 to 14 and `d.ddde+XX` otherwise,
+/// trailing zeros dropped but at least one digit after the point. A negative
+/// zero has no sign, as in SQLite.
+fn sqlite_g15(value: f64) -> String {
+    if value == 0.0 {
+        return "0.0".to_owned();
+    }
+    let (digits, exponent) = decimal_digits(&format!("{:.14e}", value.abs()));
+    let negative = value < 0.0;
+    if !(-4..=14).contains(&exponent) {
+        return exponent_text(negative, &digits, exponent);
+    }
+    let mut text = String::new();
+    if negative {
+        text.push('-');
+    }
+    let (whole, fraction) = if exponent < 0 {
+        let zeros = "0".repeat(exponent.unsigned_abs() as usize - 1);
+        ("0".to_owned(), format!("{zeros}{digits}"))
     } else {
-        format!("{mantissa}.0")
+        let split = (exponent as usize + 1).min(digits.len());
+        (digits[..split].to_owned(), digits[split..].to_owned())
     };
-    format!("{mantissa}e{sign}{digits:0>2}")
+    text.push_str(&whole);
+    text.push('.');
+    text.push_str(&trimmed_fraction(&fraction));
+    text
+}
+
+/// The significant digits and decimal exponent of Rust's `{:e}` text of a
+/// non-negative double, such as `"6.000000238418579e-1"`.
+fn decimal_digits(text: &str) -> (String, i32) {
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    // Rust always writes an exponent it can read back; zero stands in for none.
+    let exponent = exponent.parse::<i32>().unwrap_or(0);
+    (digits, exponent)
+}
+
+/// `d.ddde+XX` with trailing zeros dropped from the fraction but at least one
+/// fraction digit, and at least two exponent digits, as SQLite writes it.
+fn exponent_text(negative: bool, digits: &str, exponent: i32) -> String {
+    let (first, rest) = digits.split_at(digits.len().min(1));
+    let sign = if exponent < 0 { '-' } else { '+' };
+    let minus = if negative { "-" } else { "" };
+    format!(
+        "{minus}{first}.{}e{sign}{:02}",
+        trimmed_fraction(rest),
+        exponent.unsigned_abs()
+    )
+}
+
+fn trimmed_fraction(fraction: &str) -> String {
+    let trimmed = fraction.trim_end_matches('0');
+    if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 fn quote_ident(name: &str) -> String {
@@ -1013,19 +1061,41 @@ mod tests {
     fn a_real_dump_is_the_same_on_every_host() {
         let value = f64::from(0.6_f32);
         // `%!.15g` does not read back, so x86 Linux and macOS `quote()` differ.
-        assert_eq!(
-            real_text("0.600000023841858", value),
-            "6.000000238418579e-01"
-        );
-        assert_eq!(real_text("128.0", 128.0), "128.0");
-        assert_eq!(real_text("0.25", 0.25), "0.25");
-        assert_eq!(real_text("4.9e-324", 5e-324), "4.9e-324");
-        assert_eq!(real_text("0.0", 5e-324), "5.0e-324");
-        assert_eq!(real_text("1.0e+300", 1.5e300), "1.5e+300");
-        assert_eq!(
-            real_text("-0.600000023841858", -value),
-            "-6.000000238418579e-01"
-        );
+        assert_eq!(real_text(value), "6.000000238418579e-01");
+        assert_eq!(real_text(-value), "-6.000000238418579e-01");
+        // The 15-digit text of this subnormal ends in 6 with an 80-bit
+        // `long double` and in 5 with double-double arithmetic; both read
+        // back, so the dump must not take either from SQLite.
+        let subnormal = f64::from_bits(0xc9);
+        assert_eq!(real_text(subnormal), "9.93071948140906e-322");
+        assert_eq!(real_text(5e-324), "4.94065645841247e-324");
+        assert_eq!(real_text(1.5e300), "1.5e+300");
+        assert_eq!(real_text(-0.0), "0.0");
+    }
+
+    #[test]
+    fn the_real_text_is_sqlite_fifteen_digit_g() {
+        // Each expected text is `printf('%!.15g', x)` from SQLite 3.54.
+        for (value, text) in [
+            (1e15, "1.0e+15"),
+            (1e16, "1.0e+16"),
+            (1.5e17, "1.5e+17"),
+            (1e14, "100000000000000.0"),
+            (123_456_789_012_345_680.0, "1.23456789012346e+17"),
+            (1e-4, "0.0001"),
+            (1.25e-5, "1.25e-05"),
+            (0.0, "0.0"),
+            (-0.0, "0.0"),
+            (0.1, "0.1"),
+            (1e100, "1.0e+100"),
+            (999_999_999_999_999.4, "999999999999999.0"),
+            (9_999_999_999_999_995.0, "1.0e+16"),
+            (128.0, "128.0"),
+            (0.25, "0.25"),
+            (-2.5, "-2.5"),
+        ] {
+            assert_eq!(sqlite_g15(value), text, "{value:e}");
+        }
     }
 
     #[test]
