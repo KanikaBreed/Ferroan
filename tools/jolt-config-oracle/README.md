@@ -21,6 +21,9 @@ It calls the same method for a torus, a square tube on that hole and
 It calls the same method for a hollow box, that box with `ProfileBegin` 9375,
 a circle with a square hole, a square with a circular hole, and that torus with `ProfileHollow` 27500, and
 writes `fixtures/jolt-file/hollow`.
+It calls the same method for a tapered box, a twisted box, a sheared box, a
+path-cut box, and a torus with skew, radius offset, revolutions, twist or
+shear, including that skewed torus with path taper X +100 and Y −100, and writes `fixtures/jolt-file/sweep`.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.

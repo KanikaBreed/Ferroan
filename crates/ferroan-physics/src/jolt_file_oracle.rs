@@ -15,7 +15,9 @@
 //! profile-ring compile; `rings` replays that fixture. `straight` is the
 //! uncut box, prism and cylinder. `circular` is the torus, the tube and the
 //! sphere. `hollow` is the hollow box, the cut hollow box, the circle with a
-//! square hole, the square with a circular hole, and the hollow torus. It names the crossing
+//! square hole, the square with a circular hole, and the hollow torus. `sweep` is one path-parameter family
+//! at a time: taper, twist, shear and a path cut on the box, then skew,
+//! radius offset, revolutions, twist and shear on the torus. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
 //! `vehicle_params` replays that fixture. It names the console compile;
 //! `console_cmds` replays that fixture. It names the physics-enabled
@@ -128,6 +130,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "straight"));
     assert!(manifest.lines().any(|line| line == "circular"));
     assert!(manifest.lines().any(|line| line == "hollow"));
+    assert!(manifest.lines().any(|line| line == "sweep"));
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
     assert!(manifest.lines().any(|line| line == "console"));
@@ -174,6 +177,23 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(hollow.contains("bottom_cap per-case\n"));
     assert!(hollow.contains("hollow 27500\n"));
     assert!(!hollow.contains("/home") && !hollow.contains("/mnt") && !hollow.contains("/tmp"));
+
+    let sweep = std::fs::read_to_string(root.join("sweep/extrude.txt")).expect("sweep");
+    assert!(sweep.starts_with("format 1\n"), "{sweep}");
+    assert!(sweep.contains("case taper-box\n"));
+    assert!(sweep.contains("case twist-box\n"));
+    assert!(sweep.contains("case shear-box\n"));
+    assert!(sweep.contains("case path-cut-box\n"));
+    assert!(sweep.contains("case skew-torus\n"));
+    assert!(sweep.contains("case radius-torus\n"));
+    assert!(sweep.contains("case turn-torus\n"));
+    assert!(sweep.contains("case twist-torus\n"));
+    assert!(sweep.contains("case shear-torus\n"));
+    assert!(sweep.contains("case taper-skew-torus\n"));
+    assert!(sweep.contains("path mixed\n"));
+    assert!(sweep.contains("bottom_cap per-case\n"));
+    assert!(sweep.contains("source_create PrimMesher.cs 1263\n"));
+    assert!(!sweep.contains("/home") && !sweep.contains("/mnt") && !sweep.contains("/tmp"));
 
     let wire = std::fs::read_to_string(root.join("note-dilation/wire.txt")).expect("wire");
     assert!(wire.starts_with("format 1\n"), "{wire}");
