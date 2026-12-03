@@ -19,7 +19,7 @@ mod entity_feed;
 mod material;
 mod task_batch;
 pub use material::{Face, packet as material_packet};
-pub use task_batch::{TaskBatch, TaskPackets, object_property_packets};
+pub use task_batch::{TaskBatch, TaskPackets, object_animation_payload, object_property_packets};
 mod event_queue;
 mod handshake;
 mod names;
@@ -41,10 +41,11 @@ pub use caps::{
 };
 pub use chat::{ChatAudience, deliver_script_say};
 pub use circuit::{
-    AddedPrim, AgentMotionUpdate, CircuitError, CircuitExpect, CircuitServer, CircuitStop,
-    CircuitTiming, LoginPose, LoginReservation, LoginScene, MAX_NAME_REPLIES, ObjectEdit,
-    PENDING_LOGINS, ParcelQuery, RootArrival, SceneAnswer, SceneCall, SceneDeparture, SceneMove,
-    SceneRefused, SceneReply, SceneResult, TeleportRequest, UdpCounters,
+    AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
+    CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, LoginPose, LoginReservation,
+    LoginScene, MAX_NAME_REPLIES, ObjectEdit, PENDING_LOGINS, ParcelQuery, PermissionUpdate,
+    RootArrival, SceneAnswer, SceneCall, SceneDeparture, SceneMove, SceneRefused, SceneReply,
+    SceneResult, ShapeUpdate, TeleportRequest, UdpCounters,
 };
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, alert_message,

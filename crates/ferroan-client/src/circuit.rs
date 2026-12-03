@@ -88,11 +88,13 @@ use ferroan_diag::{
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentPause, AgentResume, AgentThrottle, AgentUpdate, ChatFromViewer,
     CompleteAgentMovement, CompletePingCheck, DeRezObject, DisableSimulator, KickUser, LayerData,
-    LogoutReply, LogoutRequest, MultipleObjectUpdate, ObjectAdd, ObjectDescription, ObjectDeselect,
-    ObjectName, ObjectSelect, PacketAck, ParcelOverlay, ParcelPropertiesRequest,
-    RegionHandshakeReply, RequestMultipleObjects, RequestObjectPropertiesFamily, SetAlwaysRun,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
-    logout_reply, packet_ack, start_ping_check,
+    LogoutReply, LogoutRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction,
+    ObjectDescription, ObjectDeselect, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
+    ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
+    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -378,6 +380,12 @@ pub enum SceneCall {
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
     MultipleObjectUpdate(Vec<ObjectEdit>),
+    /// Texture, shape, extra parameters, click action or material. One post, no answer.
+    PrimAppearance(Vec<AppearanceUpdate>),
+    /// `ObjectFlagUpdate`. One object. An empty extra-physics block is the flag path.
+    PrimFlags(FlagUpdate),
+    /// `ObjectPermissions`. One post carries every block. A mismatched agent or session is dropped.
+    PrimPermissions(Vec<PermissionUpdate>),
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
@@ -423,6 +431,86 @@ pub struct ObjectEdit {
     pub local_id: u32,
     pub kind: u8,
     pub data: Vec<u8>,
+}
+
+/// The eighteen `ObjectShape` fields. The frame copies them onto the part.
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeUpdate {
+    pub path_begin: u16,
+    pub path_end: u16,
+    pub path_scale_x: u8,
+    pub path_scale_y: u8,
+    pub path_shear_x: u8,
+    pub path_shear_y: u8,
+    pub path_skew: i8,
+    pub profile_begin: u16,
+    pub profile_end: u16,
+    pub path_curve: u8,
+    pub profile_curve: u8,
+    pub profile_hollow: u16,
+    pub path_radius_offset: i8,
+    pub path_revolutions: u8,
+    pub path_taper_x: i8,
+    pub path_taper_y: i8,
+    pub path_twist: i8,
+    pub path_twist_begin: i8,
+}
+
+/// One appearance block. The frame applies the edit check and the part update.
+#[derive(Clone, Debug)]
+pub enum AppearanceUpdate {
+    Texture {
+        local_id: u32,
+        bytes: Vec<u8>,
+    },
+    Shape {
+        local_id: u32,
+        fields: ShapeUpdate,
+    },
+    Extra {
+        local_id: u32,
+        kind: u16,
+        in_use: bool,
+        data: Vec<u8>,
+    },
+    Click {
+        local_id: u32,
+        action: u8,
+    },
+    Material {
+        local_id: u32,
+        material: u8,
+    },
+}
+
+/// One `ObjectFlagUpdate`. `casts_shadows` is not used.
+#[derive(Clone, Debug)]
+pub struct FlagUpdate {
+    pub local_id: u32,
+    pub use_physics: bool,
+    pub temporary: bool,
+    pub phantom: bool,
+    /// Absent when the packet has no extra-physics block. That is `PhysShapeType.invalid`.
+    pub extra: Option<ExtraPhysicsUpdate>,
+}
+
+/// The first `ExtraPhysics` block.
+#[derive(Clone, Copy, Debug)]
+pub struct ExtraPhysicsUpdate {
+    pub shape_type: u8,
+    pub density: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub gravity_multiplier: f32,
+}
+
+/// One `ObjectPermissions` block. The frame decides god and whether the edit is allowed.
+#[derive(Clone, Copy, Debug)]
+pub struct PermissionUpdate {
+    pub local_id: u32,
+    pub field: u8,
+    pub set: u8,
+    pub mask: u32,
 }
 
 /// Bounds from `ParcelPropertiesRequest`. `MathF.Round` happens on the frame.
@@ -645,6 +733,65 @@ struct Payload {
     /// False only for a task packet C# sends unreliable.
     reliable: bool,
 }
+/// Distinct `ObjectImage` local ids remembered on one circuit.
+/// C# `objImageSeqs` is unbounded. This matches `region.objects`.
+const MAX_IMAGE_SEQUENCES: usize = 100_000;
+
+/// `objImageSeqs` in `HandleObjectImage`. A packet sequence that is not
+/// greater than the last one for that local id is ignored. The map clears
+/// when 30 seconds have passed since the last image packet. A new local id
+/// past [`MAX_IMAGE_SEQUENCES`] is refused.
+#[derive(Clone)]
+struct ImageSequences {
+    last: HashMap<u32, u32>,
+    reset_ms: u32,
+    origin: Instant,
+}
+
+impl Default for ImageSequences {
+    fn default() -> Self {
+        Self {
+            last: HashMap::new(),
+            reset_ms: 0,
+            origin: Instant::now(),
+        }
+    }
+}
+
+impl ImageSequences {
+    fn now_ms(&self) -> u32 {
+        u32::try_from(self.origin.elapsed().as_millis()).unwrap_or(u32::MAX)
+    }
+
+    fn accept(&mut self, now_ms: u32, local_id: u32, sequence: u32) -> bool {
+        // `lastobjImageSeqsMS` moves on every image packet. The map clears
+        // only after 30 seconds with none, not 30 seconds after the first.
+        if self.reset_ms == 0 || now_ms.wrapping_sub(self.reset_ms) > 30_000 {
+            self.last.clear();
+        }
+        self.reset_ms = if now_ms == 0 { 1 } else { now_ms };
+        if self
+            .last
+            .get(&local_id)
+            .is_some_and(|previous| sequence <= *previous)
+        {
+            return false;
+        }
+        if !self.last.contains_key(&local_id) && self.last.len() >= MAX_IMAGE_SEQUENCES {
+            ferroan_diag::refuse(
+                ferroan_diag::UDP_IMAGE_SEQUENCES,
+                Kind::Hard,
+                MAX_IMAGE_SEQUENCES as u64,
+                self.last.len() as u64 + 1,
+                "object-image",
+            );
+            return false;
+        }
+        self.last.insert(local_id, sequence);
+        true
+    }
+}
+
 struct State {
     sequence: SequenceCounter,
     peer: Option<SocketAddr>,
@@ -733,6 +880,8 @@ struct State {
     names: Option<CircuitNames>,
     /// `HandlerDeRezObject`'s multi-packet collection, keyed by TransactionID.
     derez: HashMap<Uuid, DeRezCollect>,
+    /// `HandleObjectImage`'s per-local-id sequence, cleared after 30 seconds.
+    image_seq: ImageSequences,
 }
 impl State {
     #[cfg(test)]
@@ -837,6 +986,7 @@ impl State {
             handshake_reply: None,
             names: None,
             derez: HashMap::new(),
+            image_seq: ImageSequences::default(),
         })
     }
 
@@ -1006,7 +1156,8 @@ impl State {
     /// `BeginFireQueueEmpty` for the task category: when its outbox holds
     /// fewer than five packets and the feed has updates, at most every 20 ms,
     /// take what the task bucket drips in 30 ms and queue full, then compressed,
-    /// then probes, then terse, then plain material packets. True when packets were queued.
+    /// then probes, then terse, then object animations, then plain material
+    /// packets. True when packets were queued.
     fn take_entity_updates(&mut self) -> Result<bool, CircuitError> {
         let Some(feed) = self.feed.as_ref() else {
             return Ok(false);
@@ -1029,6 +1180,7 @@ impl State {
             probes,
             terse: blocks,
             materials,
+            animations,
             kills,
         } = crate::TaskBatch::drain(feed.updates.as_ref(), region_handle, budget, room);
         let mut queued = !full.is_empty() || !compressed.is_empty() || !probes.is_empty();
@@ -1055,11 +1207,21 @@ impl State {
                 reliable: true,
             });
         }
-        for packet in terse_packets(region_handle, &blocks) {
+        let time_dilation = feed.updates.time_dilation();
+        for packet in terse_packets(region_handle, &blocks, time_dilation) {
             // `terseUpdateHeader` zero-codes a message the template leaves plain.
             let mut payload = encode_payload(&packet)?;
             payload.coding = Coding::Zero;
             self.pending_task.push_back(payload);
+            queued = true;
+        }
+        for bytes in animations {
+            // `ObjectAnimationHeader` is reliable and not zero-coded.
+            self.pending_task.push_back(Payload {
+                bytes,
+                coding: Coding::Plain,
+                reliable: true,
+            });
             queued = true;
         }
         for bytes in materials {
@@ -1658,6 +1820,143 @@ impl State {
                     .collect();
                 self.post_scene(expect.agent_id, SceneCall::MultipleObjectUpdate(edits));
             }
+        } else if packet.id == ObjectImage::ID {
+            // HandleObjectImage ignores MediaURL. A sequence that is not newer
+            // for that local id is dropped. The map resets after 30 seconds.
+            if let Ok(request) = packet.decode::<ObjectImage>() {
+                let now = self.image_seq.now_ms();
+                let mut edits = Vec::new();
+                for block in &request.object_data {
+                    if self
+                        .image_seq
+                        .accept(now, block.object_local_id, packet.sequence)
+                    {
+                        edits.push(AppearanceUpdate::Texture {
+                            local_id: block.object_local_id,
+                            bytes: block.texture_entry.clone(),
+                        });
+                    }
+                }
+                if !edits.is_empty() {
+                    self.post_scene(expect.agent_id, SceneCall::PrimAppearance(edits));
+                }
+            }
+        } else if packet.id == ObjectShape::ID {
+            if let Ok(request) = packet.decode::<ObjectShape>() {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| AppearanceUpdate::Shape {
+                        local_id: block.object_local_id,
+                        fields: ShapeUpdate {
+                            path_begin: block.path_begin,
+                            path_end: block.path_end,
+                            path_scale_x: block.path_scale_x,
+                            path_scale_y: block.path_scale_y,
+                            path_shear_x: block.path_shear_x,
+                            path_shear_y: block.path_shear_y,
+                            path_skew: block.path_skew,
+                            profile_begin: block.profile_begin,
+                            profile_end: block.profile_end,
+                            path_curve: block.path_curve,
+                            profile_curve: block.profile_curve,
+                            profile_hollow: block.profile_hollow,
+                            path_radius_offset: block.path_radius_offset,
+                            path_revolutions: block.path_revolutions,
+                            path_taper_x: block.path_taper_x,
+                            path_taper_y: block.path_taper_y,
+                            path_twist: block.path_twist,
+                            path_twist_begin: block.path_twist_begin,
+                        },
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::PrimAppearance(edits));
+            }
+        } else if packet.id == ObjectExtraParams::ID {
+            if let Ok(request) = packet.decode::<ObjectExtraParams>() {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| AppearanceUpdate::Extra {
+                        local_id: block.object_local_id,
+                        kind: block.param_type,
+                        in_use: block.param_in_use,
+                        data: block.param_data.clone(),
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::PrimAppearance(edits));
+            }
+        } else if packet.id == ObjectClickAction::ID {
+            if let Ok(request) = packet.decode::<ObjectClickAction>() {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| AppearanceUpdate::Click {
+                        local_id: block.object_local_id,
+                        action: block.click_action,
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::PrimAppearance(edits));
+            }
+        } else if packet.id == ObjectMaterial::ID {
+            if let Ok(request) = packet.decode::<ObjectMaterial>() {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| AppearanceUpdate::Material {
+                        local_id: block.object_local_id,
+                        material: block.material,
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::PrimAppearance(edits));
+            }
+        } else if packet.id == ObjectFlagUpdate::ID {
+            // HandleObjectFlagUpdate does not check the session again. casts_shadows is unused.
+            if let Ok(request) = packet.decode::<ObjectFlagUpdate>() {
+                let extra = request
+                    .extra_physics
+                    .first()
+                    .map(|block| ExtraPhysicsUpdate {
+                        shape_type: block.physics_shape_type,
+                        density: block.density,
+                        friction: block.friction,
+                        restitution: block.restitution,
+                        gravity_multiplier: block.gravity_multiplier,
+                    });
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::PrimFlags(FlagUpdate {
+                        local_id: request.agent_data.object_local_id,
+                        use_physics: request.agent_data.use_physics,
+                        temporary: request.agent_data.is_temporary,
+                        phantom: request.agent_data.is_phantom,
+                        extra,
+                    }),
+                );
+            }
+        } else if packet.id == ObjectPermissions::ID {
+            // HandleObjectPermissionsUpdate drops a mismatched agent or session.
+            // HeaderData.Override is unused. An empty object list posts nothing.
+            if let Ok(request) = packet.decode::<ObjectPermissions>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+                && !request.object_data.is_empty()
+            {
+                let edits = request
+                    .object_data
+                    .iter()
+                    .map(|block| PermissionUpdate {
+                        local_id: block.object_local_id,
+                        field: block.field,
+                        set: block.set,
+                        mask: block.mask,
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::PrimPermissions(edits));
+            }
         } else if packet.id == LogoutRequest::ID {
             let mut reply = LogoutReply::default();
             reply.agent_data.agent_id = expect.agent_id;
@@ -1699,7 +1998,12 @@ impl State {
         // the task category (`SendEntityFullUpdateImmediate`, `SendAppearance`).
         // Land stays queued until its bucket and the reliable window have room.
         if let Some(avatar) = avatar {
-            let update = avatar.object_update(region_handle, position, look_at);
+            let time_dilation = self
+                .feed
+                .as_ref()
+                .map(|feed| feed.updates.time_dilation())
+                .unwrap_or(1.0);
+            let update = avatar.object_update(region_handle, position, look_at, time_dilation);
             self.enqueue_task(&update)?;
             let appearance = avatar.appearance();
             self.enqueue_task(&appearance)?;
@@ -4112,7 +4416,10 @@ mod tests {
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
                 | SceneCall::ObjectDeselect(_)
-                | SceneCall::MultipleObjectUpdate(_) => Ok(SceneReply::Applied),
+                | SceneCall::MultipleObjectUpdate(_)
+                | SceneCall::PrimAppearance(_)
+                | SceneCall::PrimFlags(_)
+                | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
                     pose: crate::source_hop::HopPose::default(),
@@ -4551,5 +4858,36 @@ mod tests {
         assert_eq!(udp.unacked.load(Ordering::Relaxed), 1);
         drop(second);
         assert_eq!(udp.unacked.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[cfg(test)]
+mod image_seq_tests {
+    use super::ImageSequences;
+
+    #[test]
+    fn an_image_sequence_must_increase_until_the_map_resets() {
+        let mut seq = ImageSequences::default();
+        assert!(seq.accept(1_000, 7, 5));
+        assert!(!seq.accept(1_000, 7, 5));
+        assert!(!seq.accept(1_000, 7, 4));
+        assert!(seq.accept(1_000, 7, 6));
+        assert!(seq.accept(1_000, 8, 1));
+        assert!(seq.accept(20_000, 7, 7));
+        assert!(!seq.accept(31_001, 7, 1));
+        assert!(seq.accept(61_002, 7, 1));
+    }
+
+    #[test]
+    fn a_new_image_local_id_past_the_cap_is_refused() {
+        let mut seq = ImageSequences::default();
+        for id in 0..super::MAX_IMAGE_SEQUENCES as u32 {
+            assert!(seq.accept(1_000, id, 1));
+        }
+        assert!(!seq.accept(1_000, super::MAX_IMAGE_SEQUENCES as u32, 1));
+        assert_eq!(seq.last.len(), super::MAX_IMAGE_SEQUENCES);
+        assert!(seq.accept(1_000, 0, 2));
+        assert!(seq.accept(31_001, 7, 1));
+        assert_eq!(seq.last.len(), 1);
     }
 }

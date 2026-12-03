@@ -32,16 +32,23 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! ProcessEntityUpdates at Pin8, LLClientView.cs 4996–5431 and LLUDPZeroEncoder.cs.
-//! Dequeue estimates and the encoded packet split are independent. Material
-//! bodies ride along after the full and terse lists and do not spend the budget.
+//! ProcessEntityUpdates at Pin9, LLClientView.cs 4996–5431, 5685–5727 and
+//! LLUDPZeroEncoder.cs. Dequeue estimates and the encoded packet split are
+//! independent. An object-animation body follows the terse list and does not
+//! spend another budget: the full or compressed update already reserved
+//! `24 + 20 * count`.
+//! Material bodies ride along after that and do not spend the budget.
 
 use crate::AVATAR_TERSE_LEN;
+use ferroan_diag::{Kind, UDP_DATAGRAM};
 use ferroan_protocol::{
     Msg, Writer,
     msgs::{
-        ObjectProperties, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed,
-        object_update::ObjectData, object_update_compressed::ObjectData as CompressedObjectData,
+        ObjectAnimation, ObjectProperties, ObjectUpdate, ObjectUpdateCached,
+        ObjectUpdateCompressed,
+        object_animation::{AnimationList, Sender},
+        object_update::ObjectData,
+        object_update_compressed::ObjectData as CompressedObjectData,
     },
     packet::{HEADER_SIZE, MAX_DATAGRAM},
 };
@@ -63,6 +70,8 @@ pub struct TaskPackets {
     pub probes: Vec<Vec<u8>>,
     pub terse: Vec<Vec<u8>>,
     pub materials: Vec<Vec<u8>>,
+    /// Reliable unencoded `ObjectAnimation` bodies, after terse and before materials.
+    pub animations: Vec<Vec<u8>>,
     /// Local ids recorded from `PrimUpdateFlags.Kill` during this drain.
     pub kills: Vec<u32>,
 }
@@ -78,11 +87,13 @@ pub struct TaskBatch {
     budget: i32,
     slots: usize,
     region_handle: u64,
+    time_dilation: f32,
     full: Option<FullPackets>,
     compressed: Option<FullPackets>,
     probes: Vec<ProbeRecord>,
     terse: Vec<Vec<u8>>,
     materials: Vec<Vec<u8>>,
+    animations: Vec<Vec<u8>>,
     kills: Vec<u32>,
 }
 
@@ -94,21 +105,23 @@ impl TaskBatch {
         budget: i32,
         slots: usize,
     ) -> TaskPackets {
-        let mut batch = Self::new(handle, budget, slots);
+        let mut batch = Self::new(handle, budget, slots, feed.time_dilation());
         feed.take_updates(&mut batch);
         batch.finish()
     }
 
-    fn new(handle: u64, budget: i32, slots: usize) -> Self {
+    fn new(handle: u64, budget: i32, slots: usize, time_dilation: f32) -> Self {
         Self {
             budget: if budget <= 0 { i32::MAX } else { budget },
             slots,
             region_handle: handle,
+            time_dilation,
             full: None,
             compressed: None,
             probes: Vec::new(),
             terse: Vec::new(),
             materials: Vec::new(),
+            animations: Vec::new(),
             kills: Vec::new(),
         }
     }
@@ -154,23 +167,28 @@ impl TaskBatch {
             150
         };
         self.budget -= cost + if self.full.is_none() { 18 } else { 0 };
-        if let Some(count) = animation_count {
-            let bytes = 24usize.saturating_add(20usize.saturating_mul(count));
-            self.budget = self
-                .budget
-                .saturating_sub(i32::try_from(bytes).unwrap_or(i32::MAX));
-        }
+        self.charge_animations(animation_count);
         let mut writer = Writer::new();
         block.encode(&mut writer);
+        let region_handle = self.region_handle;
+        let time_dilation = self.time_dilation;
         self.full
-            .get_or_insert_with(|| FullPackets::new(self.region_handle))
+            .get_or_insert_with(|| FullPackets::new(region_handle, time_dilation))
             .push(&writer.buf);
     }
 
     /// One compressed part. Trees cost 64 and other prims 120. The first
     /// compressed packet of the callback costs 18, separate from the full list.
     /// The split is `MAXPAYLOAD - 200` (position 1000), not the full update's 900.
-    pub fn push_compressed(&mut self, update_flags: u32, data: &[u8], pcode: u8) {
+    /// A queued animation is charged here too: Pin9 reserves it at dequeue,
+    /// before it chooses compressed or full output (`LLClientView.cs` 5196–5207).
+    pub fn push_compressed(
+        &mut self,
+        update_flags: u32,
+        data: &[u8],
+        pcode: u8,
+        animation_count: Option<usize>,
+    ) {
         self.slots -= 1;
         let cost = if matches!(pcode, 95 | 111 | 255) {
             64
@@ -178,15 +196,29 @@ impl TaskBatch {
             120
         };
         self.budget -= cost + if self.compressed.is_none() { 18 } else { 0 };
+        self.charge_animations(animation_count);
         let mut writer = Writer::new();
         CompressedObjectData {
             update_flags,
             data: data.to_vec(),
         }
         .encode(&mut writer);
+        let region_handle = self.region_handle;
+        let time_dilation = self.time_dilation;
         self.compressed
-            .get_or_insert_with(|| FullPackets::compressed(self.region_handle))
+            .get_or_insert_with(|| FullPackets::compressed(region_handle, time_dilation))
             .push(&writer.buf);
+    }
+
+    /// `24 + 20 * count` for a dequeued animation collection, even when the
+    /// `ObjectAnimation` packet is later skipped.
+    fn charge_animations(&mut self, animation_count: Option<usize>) {
+        if let Some(count) = animation_count {
+            let bytes = 24usize.saturating_add(20usize.saturating_mul(count));
+            self.budget = self
+                .budget
+                .saturating_sub(i32::try_from(bytes).unwrap_or(i32::MAX));
+        }
     }
 
     /// One cached probe. The first probe of this callback costs 18, then each
@@ -210,13 +242,19 @@ impl TaskBatch {
         self.materials.push(body);
     }
 
+    /// One `ObjectAnimation` body. The full or compressed update already reserved its bytes.
+    pub fn push_animation(&mut self, body: Vec<u8>) {
+        self.animations.push(body);
+    }
+
     fn finish(self) -> TaskPackets {
         TaskPackets {
             full: self.full.map(FullPackets::finish).unwrap_or_default(),
             compressed: self.compressed.map(FullPackets::finish).unwrap_or_default(),
-            probes: encode_probes(self.region_handle, &self.probes),
+            probes: encode_probes(self.region_handle, self.time_dilation, &self.probes),
             terse: self.terse,
             materials: self.materials,
+            animations: self.animations,
             kills: self.kills,
         }
     }
@@ -225,6 +263,43 @@ impl TaskBatch {
     pub(crate) fn budget(&self) -> i32 {
         self.budget
     }
+}
+
+/// `ProcessEntityUpdates` writes one reliable unencoded High 30 body.
+/// The count byte holds at most 255, and the finished datagram stays inside
+/// `udp.datagram`. A longer collection is reported and the tail is left out.
+pub fn object_animation_payload(part: uuid::Uuid, anims: &[(uuid::Uuid, i32)]) -> Vec<u8> {
+    let prefix = 1 + 16 + 1;
+    let room = MAX_DATAGRAM.saturating_sub(HEADER_SIZE + prefix);
+    let cap = (room / 20).min(255).min(anims.len());
+    if cap < anims.len() {
+        let observed = HEADER_SIZE
+            .saturating_add(prefix)
+            .saturating_add(anims.len().saturating_mul(20));
+        ferroan_diag::refuse(
+            UDP_DATAGRAM,
+            Kind::Hard,
+            MAX_DATAGRAM as u64,
+            observed as u64,
+            "udp",
+        );
+    }
+    let message = ObjectAnimation {
+        sender: Sender { id: part },
+        animation_list: anims
+            .iter()
+            .take(cap)
+            .map(|(id, sequence)| AnimationList {
+                anim_id: *id,
+                anim_sequence_id: *sequence,
+            })
+            .collect(),
+        omitted_trailing_blocks: 0,
+    };
+    let mut writer = Writer::new();
+    ObjectAnimation::ID.encode(&mut writer.buf);
+    message.encode_body(&mut writer);
+    writer.buf
 }
 
 /// LLUDPZeroEncoder.Position excludes the open run until Finish. Payloads
@@ -268,20 +343,26 @@ struct FullPackets {
 }
 
 impl FullPackets {
-    fn new(handle: u64) -> Self {
-        Self::assemble(ObjectUpdate::ID, handle, 900)
+    fn new(handle: u64, time_dilation: f32) -> Self {
+        Self::assemble(ObjectUpdate::ID, handle, time_dilation, 900)
     }
 
     /// `CompressedObjectHeader` plus the `MAXPAYLOAD - 200` split.
-    fn compressed(handle: u64) -> Self {
-        Self::assemble(ObjectUpdateCompressed::ID, handle, 1000)
+    fn compressed(handle: u64, time_dilation: f32) -> Self {
+        Self::assemble(ObjectUpdateCompressed::ID, handle, time_dilation, 1000)
     }
 
-    fn assemble(id: ferroan_protocol::MsgId, handle: u64, limit: usize) -> Self {
+    fn assemble(
+        id: ferroan_protocol::MsgId,
+        handle: u64,
+        time_dilation: f32,
+        limit: usize,
+    ) -> Self {
         let mut prefix = Vec::new();
         id.encode(&mut prefix);
         prefix.extend_from_slice(&handle.to_le_bytes());
-        prefix.extend_from_slice(&u16::MAX.to_le_bytes());
+        prefix
+            .extend_from_slice(&ferroan_types::float_zero_one_to_u16(time_dilation).to_le_bytes());
         prefix.push(1); // nonzero placeholder closes the header's pending run
         let mut header = CodedBody::default();
         header.append(&prefix);
@@ -420,13 +501,17 @@ impl PropertyPackets {
     }
 }
 
-fn encode_probes(handle: u64, probes: &[ProbeRecord]) -> Vec<Vec<u8>> {
+/// Pin9 `LLClientView.cs:5341` samples the dilation once per send pass and
+/// writes it into the cached header at line 5535; a split copies that header
+/// (line 5580), so every probe packet of the pass carries the same word.
+fn encode_probes(handle: u64, time_dilation: f32, probes: &[ProbeRecord]) -> Vec<Vec<u8>> {
+    let dilation = ferroan_types::float_zero_one_to_u16(time_dilation);
     probes
         .chunks(PROBES_PER_PACKET)
         .map(|chunk| {
             let mut message = ObjectUpdateCached::default();
             message.region_data.region_handle = handle;
-            message.region_data.time_dilation = u16::MAX;
+            message.region_data.time_dilation = dilation;
             message.object_data = chunk
                 .iter()
                 .map(
@@ -453,7 +538,7 @@ mod tests {
     #[test]
     fn position_899_keeps_a_block_and_900_splits_with_the_open_run() {
         for position in [899, 900] {
-            let mut full = FullPackets::new(7);
+            let mut full = FullPackets::new(7, 1.0);
             let header = full.header.bytes.len();
             full.push(&[7, 0, 0, 0]);
             // The next nonzero closes the three pending zeros. Its final
@@ -478,7 +563,7 @@ mod tests {
 
     #[test]
     fn a_large_first_part_that_fits_is_sent_alone_without_an_empty_packet() {
-        let mut full = FullPackets::new(7);
+        let mut full = FullPackets::new(7, 1.0);
         let at = full.header.bytes.len();
         let part = vec![1; 1000];
         full.push(&part);
@@ -493,7 +578,7 @@ mod tests {
     /// `emit` returns without a datagram when that count is zero.
     #[test]
     fn a_large_first_compressed_part_that_fits_is_sent_alone_without_an_empty_packet() {
-        let mut full = FullPackets::compressed(7);
+        let mut full = FullPackets::compressed(7, 1.0);
         let at = full.header.bytes.len();
         let part = vec![1; 1000];
         full.push(&part);
@@ -506,7 +591,7 @@ mod tests {
     #[test]
     fn a_block_larger_than_one_datagram_leaves_the_next_part_deliverable() {
         for prefix in [false, true] {
-            let mut full = FullPackets::new(99);
+            let mut full = FullPackets::new(99, 1.0);
             let at = full.header.bytes.len();
             if prefix {
                 full.push(&[1, 0]);
@@ -524,7 +609,7 @@ mod tests {
 
     #[test]
     fn dequeue_charges_each_list_once_and_each_part_by_kind() {
-        let mut batch = TaskBatch::new(7, 469, 6);
+        let mut batch = TaskBatch::new(7, 469, 6, 1.0);
         for code in [95, 111, 255, 9] {
             batch.push_full(
                 &ObjectData {
@@ -539,17 +624,57 @@ mod tests {
         assert_eq!(batch.budget(), 10);
         batch.push_terse(&[0; AVATAR_TERSE_LEN]);
         assert!(!batch.has_room());
-        let mut flush = TaskBatch::new(7, 0, 1);
+        let mut flush = TaskBatch::new(7, 0, 1, 1.0);
         flush.push_terse(&[0; AVATAR_TERSE_LEN]);
         assert!(!flush.has_room());
     }
 
     #[test]
+    fn one_known_animation_is_a_reliable_unencoded_object_animation() {
+        use ferroan_protocol::{PacketFlags, parse_packet};
+
+        let part = uuid::Uuid::from_u128(0x1111);
+        let anim = uuid::Uuid::from_u128(0x2222);
+        let body = object_animation_payload(part, &[(anim, 41)]);
+        let mut wire = vec![PacketFlags::RELIABLE, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&body);
+        let packet = parse_packet(&wire).unwrap();
+        assert!(packet.reliable());
+        assert_eq!(packet.flags & PacketFlags::ZEROCODED, 0);
+        assert_eq!(packet.id, ObjectAnimation::ID);
+        let message = packet.decode::<ObjectAnimation>().unwrap();
+        assert_eq!(message.sender.id, part);
+        assert_eq!(message.animation_list.len(), 1);
+        assert_eq!(message.animation_list[0].anim_id, anim);
+        assert_eq!(message.animation_list[0].anim_sequence_id, 41);
+
+        let empty = object_animation_payload(part, &[]);
+        assert_eq!(empty.len(), 18);
+        assert_eq!(empty[17], 0);
+    }
+
+    #[test]
     fn a_selected_empty_animation_collection_costs_24_bytes() {
         for (count, cost) in [(None, 0), (Some(0), 24), (Some(3), 84)] {
-            let mut batch = TaskBatch::new(7, 500, 1);
+            let mut batch = TaskBatch::new(7, 500, 1, 1.0);
             batch.push_full(&ObjectData::default(), count);
             assert_eq!(batch.budget(), 500 - 18 - 150 - cost);
+        }
+    }
+
+    #[test]
+    fn a_compressed_part_charges_its_animations_before_the_next_part() {
+        // Pin9: 18 for the first compressed packet, 120 for the part and
+        // 24 + 20 for one animation. 182 exhausts a 169-byte budget.
+        let mut batch = TaskBatch::new(7, 169, 4, 1.0);
+        assert!(batch.has_room());
+        batch.push_compressed(0x11, &[1], 9, Some(1));
+        assert_eq!(batch.budget(), 169 - 18 - 120 - 44);
+        assert!(!batch.has_room());
+        for (count, cost) in [(None, 0), (Some(0), 24), (Some(3), 84)] {
+            let mut batch = TaskBatch::new(7, 500, 1, 1.0);
+            batch.push_compressed(0x11, &[1], 255, count);
+            assert_eq!(batch.budget(), 500 - 18 - 64 - cost);
         }
     }
 
@@ -582,7 +707,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [754, 733]
         );
-        let mut batch = TaskBatch::new(handle.unwrap(), 0, 8);
+        let mut batch = TaskBatch::new(handle.unwrap(), 0, 8, 1.0);
         for part in parts {
             batch.push_full(&part, None);
         }
@@ -591,7 +716,7 @@ mod tests {
 
     #[test]
     fn a_large_texture_is_charged_by_its_coded_size_and_later_updates_survive() {
-        let mut batch = TaskBatch::new(7, 0, 4);
+        let mut batch = TaskBatch::new(7, 0, 4, 1.0);
         // Pin8's room estimate for this single field already exceeds its buffer.
         let compressible = vec![0; 3000];
         assert!(compressible.len() + compressible.len() / 2 + 4 > MAX_DATAGRAM);
@@ -647,7 +772,7 @@ mod tests {
                 if update.object_data.iter().any(|part| part.p_code == 47) {
                     continue;
                 }
-                let mut batch = TaskBatch::new(update.region_data.region_handle, 0, 255);
+                let mut batch = TaskBatch::new(update.region_data.region_handle, 0, 255, 1.0);
                 for part in &update.object_data {
                     batch.push_full(part, None);
                 }
@@ -668,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_material_body_does_not_spend_the_budget_or_the_slot() {
-        let mut batch = TaskBatch::new(7, 100, 1);
+        let mut batch = TaskBatch::new(7, 100, 1, 1.0);
         batch.push_material(vec![31, 1]);
         assert_eq!(batch.budget(), 100);
         assert!(batch.has_room());
@@ -694,10 +819,10 @@ mod tests {
 
     #[test]
     fn a_compressed_part_is_message_13_between_the_full_and_terse_budgets() {
-        let mut batch = TaskBatch::new(u64::MAX, 500, 4);
+        let mut batch = TaskBatch::new(u64::MAX, 500, 4, 1.0);
         batch.push_full(&ObjectData::default(), None);
-        batch.push_compressed(0x11, &[7, 8, 9], 255);
-        batch.push_compressed(0x12, &[4, 5], 9);
+        batch.push_compressed(0x11, &[7, 8, 9], 255, None);
+        batch.push_compressed(0x12, &[4, 5], 9, None);
         assert_eq!(batch.budget(), 500 - 18 - 150 - 18 - 64 - 120);
         batch.push_terse(&[0; AVATAR_TERSE_LEN]);
         let TaskPackets {
@@ -731,7 +856,7 @@ mod tests {
     fn full_blocks_still_split_at_position_900() {
         let first = vec![1u8; 850];
         let across_900 = vec![1u8; 40];
-        let mut full = FullPackets::new(u64::MAX);
+        let mut full = FullPackets::new(u64::MAX, 1.0);
         full.push(&first);
         full.push(&across_900);
         let packets = full.finish();
@@ -771,7 +896,7 @@ mod tests {
         assert_eq!(packet0[HEADER_SIZE], 13);
         assert_eq!(packet1[0], packet0[0]);
         assert_eq!(&packet1[1..HEADER_SIZE], &[0, 0, 0, 0, 0]);
-        let mut compressed = FullPackets::compressed(handle);
+        let mut compressed = FullPackets::compressed(handle, 1.0);
         for block in &blocks {
             compressed.push(block);
         }
@@ -831,7 +956,7 @@ mod tests {
 
     #[test]
     fn a_kill_costs_thirty_bytes_and_no_slot() {
-        let mut batch = TaskBatch::new(7, 40, 1);
+        let mut batch = TaskBatch::new(7, 40, 1, 1.0);
         batch.note_kill(9);
         assert_eq!(batch.budget(), 10);
         assert!(batch.has_room());
@@ -910,7 +1035,7 @@ mod tests {
     /// eight zero bytes, so a zero-coded body would not decode as this message.
     #[test]
     fn probes_split_after_98_and_are_not_zero_coded() {
-        let mut batch = TaskBatch::new(0, 5_000, 200);
+        let mut batch = TaskBatch::new(0, 5_000, 200, 1.0);
         batch.push_probe(0, 0, 0);
         assert_eq!(batch.budget(), 5_000 - 18 - 12);
         for index in 1..99 {
@@ -942,11 +1067,11 @@ mod tests {
         assert_eq!(counts[0][97].crc, 97 * 3);
         assert_eq!(counts[0][97].update_flags, 0x1002_093c);
         assert_eq!(counts[1][0].id, 98);
-        let mut one = TaskBatch::new(7, 100, 2);
+        let mut one = TaskBatch::new(7, 100, 2, 1.0);
         one.push_probe(4, 6509, 1);
         // One slot carries the whole datagram. A second record does not
         // spend another, and the 99th needs a new slot.
-        let mut packed = TaskBatch::new(1, 10_000, 1);
+        let mut packed = TaskBatch::new(1, 10_000, 1, 1.0);
         let mut packed_count = 0u32;
         while packed.accepts(true) && packed_count < 200 {
             packed.push_probe(packed_count, 1, 1);
@@ -956,7 +1081,68 @@ mod tests {
         assert_eq!(packed.finish().probes.len(), 1);
         let TaskPackets { probes, .. } = one.finish();
         assert_eq!(probes.len(), 1);
-        let empty = TaskBatch::new(7, 100, 2);
+        let empty = TaskBatch::new(7, 100, 2, 1.0);
         assert!(empty.finish().probes.is_empty());
+    }
+
+    /// One send pass samples the dilation once, and every packet of the
+    /// pass carries the converted word: the full and compressed headers and
+    /// each cached-probe packet, including the one a split opens (Pin9
+    /// `LLClientView.cs:5341,5535,5580`). The 0.75 word comes from the Pin9
+    /// fixture, not from our converter.
+    #[test]
+    fn every_packet_of_a_slow_pass_carries_the_sampled_dilation() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-file/note-dilation/wire.txt");
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        let at = lines
+            .iter()
+            .position(|line| *line == "dilation 3F400000")
+            .unwrap();
+        let word = u16::from_str_radix(lines[at + 1].strip_prefix("wire ").unwrap(), 16).unwrap();
+        assert_eq!(word, 0xBFFF);
+        let mut batch = TaskBatch::new(
+            0x0003_e800_0003_e800,
+            100_000,
+            200,
+            f32::from_bits(0x3F40_0000),
+        );
+        batch.push_full(&ObjectData::default(), None);
+        batch.push_compressed(0x11, &[7, 8, 9], 255, None);
+        for index in 0..99 {
+            batch.push_probe(index, 1, 1);
+        }
+        let TaskPackets {
+            full,
+            compressed,
+            probes,
+            ..
+        } = batch.finish();
+        assert_eq!((full.len(), compressed.len(), probes.len()), (1, 1, 2));
+        let mut full_wire = vec![0xc0, 0, 0, 0, 1, 0];
+        full_wire.extend(&full[0]);
+        let update = parse_packet(&full_wire)
+            .unwrap()
+            .decode::<ObjectUpdate>()
+            .unwrap();
+        assert_eq!(update.region_data.time_dilation, word);
+        let mut compressed_wire = vec![0xc0, 0, 0, 0, 1, 0];
+        compressed_wire.extend(&compressed[0]);
+        let update = parse_packet(&compressed_wire)
+            .unwrap()
+            .decode::<ObjectUpdateCompressed>()
+            .unwrap();
+        assert_eq!(update.region_data.time_dilation, word);
+        for body in &probes {
+            let mut wire = vec![0x40, 0, 0, 0, 1, 0];
+            wire.extend(body);
+            let update = parse_packet(&wire)
+                .unwrap()
+                .decode::<ObjectUpdateCached>()
+                .unwrap();
+            assert_eq!(update.region_data.time_dilation, word);
+            assert_eq!(update.region_data.region_handle, 0x0003_e800_0003_e800);
+        }
     }
 }

@@ -424,7 +424,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
             | SceneCall::ObjectDeselect(_)
-            | SceneCall::MultipleObjectUpdate(_) => Ok(SceneReply::Applied),
+            | SceneCall::MultipleObjectUpdate(_)
+            | SceneCall::PrimAppearance(_)
+            | SceneCall::PrimFlags(_)
+            | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -3556,9 +3559,11 @@ async fn avatar_packets_leave_in_order_before_the_terse_blocks() {
     };
     {
         let mut packets = source.packets.lock().unwrap();
-        packets.push(crate::AvatarPacket::Full(
-            other.live_update(0x0003_e800_0003_e800, &live),
-        ));
+        packets.push(crate::AvatarPacket::Full(other.live_update(
+            0x0003_e800_0003_e800,
+            &live,
+            crate::EntityUpdates::time_dilation(source.as_ref()),
+        )));
         packets.push(crate::AvatarPacket::Appearance(other.appearance()));
         packets.push(crate::AvatarPacket::Animation(crate::avatar_animation(
             Uuid::from_u128(1),
@@ -3786,7 +3791,10 @@ async fn a_waiting_terse_block_leaves_reliable_and_zero_coded_on_the_task_bucket
         .decode::<ferroan_protocol::msgs::ImprovedTerseObjectUpdate>()
         .unwrap();
     assert_eq!(message.region_data.region_handle, 0x0003_e800_0003_e800);
-    assert_eq!(message.region_data.time_dilation, 0xffff);
+    assert_eq!(
+        message.region_data.time_dilation,
+        ferroan_types::float_zero_one_to_u16(crate::EntityUpdates::time_dilation(source.as_ref()))
+    );
     assert_eq!(message.object_data.len(), 1);
     assert_eq!(message.object_data[0].data, block.to_vec());
     assert!(message.object_data[0].texture_entry.is_empty());

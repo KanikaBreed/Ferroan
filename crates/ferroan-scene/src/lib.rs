@@ -106,6 +106,9 @@ pub mod object_properties;
 mod objects;
 pub mod parcels;
 mod payloads;
+mod persist;
+mod prim_appearance;
+mod prim_flags;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -163,6 +166,14 @@ pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
     ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle,
 };
+pub use persist::{
+    BACKUP_COPY_TICKS, BackupBatch, BackupFacts, BackupPolicy, DEFAULT_BACKUP_FRAMES,
+    DEFAULT_MAX_SECONDS, DEFAULT_MIN_SECONDS, DefaultParcel, MAX_BACKUP_FRAMES, QueuedBackup,
+    TICKS_PER_SECOND, backup_copy_crc, backup_interval, column_dump, periodic_due, persist_window,
+    persists, remove_group, save_groups, stamp_backup_copy, store_default_parcel_if_absent,
+};
+pub use prim_appearance::{AppearanceEdit, ShapeFields};
+pub use prim_flags::{ExtraPhysics, PrimFlagEdit};
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
 pub use rez::RezRequest;

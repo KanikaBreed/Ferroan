@@ -19,8 +19,11 @@
 //! so one caller's calls apply in the order it made them. The serve's end
 //! removes the presence, so a later login starts fresh.
 //!
-//! Each tick posts one physics heartbeat and reads the pose only after that
-//! reply. The pose is not written onto avatars. The stand-in still steps them.
+//! Each tick posts one physics heartbeat while physics is enabled and reads
+//! the pose only after that reply. A disabled interval skips the heartbeat.
+//! Objects, presences and the frame count still run, and a pending ray stays.
+//! A sample still reaches the worker. Draining those rays is P3.59. The pose
+//! is not written onto avatars. The stand-in still steps them.
 //! A cached position read must not call `Physics::sample`: that call waits
 //! for the step, as `TryGetBodyState` does.
 //!
@@ -60,7 +63,9 @@ use ferroan_diag::{
     Action, Hit, Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, SCRIPT_CHAT_BYTES,
     SCRIPT_CHAT_NAME, hit, refuse,
 };
-use ferroan_physics::{Physics, Pose};
+#[cfg(test)]
+use ferroan_physics::Refusal;
+use ferroan_physics::{Physics, Pose, console_physics};
 use ferroan_protocol::msgs::ChatFromSimulator;
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -589,6 +594,14 @@ impl<T> Pending<T> {
     }
 }
 
+fn backup_channel() -> (
+    tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
+    tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>,
+) {
+    // A concurrency guard for the one writer task, not a sized cache.
+    tokio::sync::mpsc::channel(4)
+}
+
 fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
     let (tx, rx) = oneshot::channel();
     (tx, Pending(rx))
@@ -618,6 +631,32 @@ enum Request {
     #[cfg(test)]
     PhysicsPose {
         reply: oneshot::Sender<Pose>,
+    },
+    /// The console `physics` key. `bool.TryParse` on `token` sets the flag.
+    SetPhysics {
+        token: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The flag without changing it. The estate path reads this when the
+    /// commands module is absent.
+    PhysicsFlag {
+        reply: oneshot::Sender<bool>,
+    },
+    /// Count one ray that simulate has not taken. Tests only.
+    #[cfg(test)]
+    NotePendingRay {
+        reply: oneshot::Sender<u32>,
+    },
+    /// The rays still waiting. Tests only.
+    #[cfg(test)]
+    PendingRays {
+        reply: oneshot::Sender<u32>,
+    },
+    /// `Physics::sample` on the worker. Tests only. Skipping the heartbeat
+    /// must not stop this reply.
+    #[cfg(test)]
+    SamplePhysics {
+        reply: oneshot::Sender<Result<Pose, Refusal>>,
     },
     /// The serve ended. `owner` removes only that generation's presence.
     /// `None` removes whatever is seated.
@@ -753,6 +792,15 @@ enum Request {
         query: crate::parcels::PropertiesRequest,
         reply: oneshot::Sender<()>,
     },
+    /// `[Startup] UseSceneBackup` and the persistence window.
+    InstallBackup {
+        policy: crate::persist::BackupPolicy,
+        reply: oneshot::Sender<()>,
+    },
+    /// `Backup(true)`. The batch is collected here. The region task writes it.
+    ForcedBackup {
+        reply: oneshot::Sender<crate::persist::BackupBatch>,
+    },
     /// `RequestMultipleObjects`. The answer follows the queued full updates.
     Objects {
         agent: Uuid,
@@ -845,6 +893,21 @@ enum Inbound {
         agent: Uuid,
         edits: Vec<PrimEdit>,
     },
+    /// Texture, shape, extra parameters, click action or material.
+    PrimAppearance {
+        agent: Uuid,
+        edits: Vec<crate::AppearanceEdit>,
+    },
+    /// `ObjectFlagUpdate`. One object. Dynamics stay on the later physics row.
+    PrimFlags {
+        agent: Uuid,
+        edit: crate::PrimFlagEdit,
+    },
+    /// `ObjectPermissions`. One post carries every block. A spoofed agent was dropped.
+    PrimPermissions {
+        agent: Uuid,
+        edits: Vec<crate::PrimFlagEdit>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -922,6 +985,23 @@ struct Scene {
     /// While set, only an explicit schedule sends the follow-up.
     #[cfg(test)]
     rez_follow_hold: bool,
+    /// `Scene.PhysicsEnabled`. The constructor default is true. The estate
+    /// and console keys change it through [`console_physics`].
+    physics_enabled: bool,
+    /// Rays waiting for simulate. A disabled frame leaves them. The simulate
+    /// that drains them is P3.59. The counter is the frame test's pending work.
+    #[cfg(test)]
+    pending_rays: u32,
+    /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
+    time_dilation: Arc<AtomicU32>,
+    /// Installed by the region. Off until then, so a bare scene does not back up.
+    backup: crate::persist::BackupPolicy,
+    backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
+    /// Keeps the channel open when no region task has taken the receiver.
+    /// The value is held for its drop, so nothing reads it.
+    _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
+    /// Set by the shutdown backup so a later tick does not queue an older batch.
+    backup_stopped: bool,
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -940,6 +1020,10 @@ pub struct TerrainFrame {
     local_ids: Arc<LocalIds>,
     board: AvatarBoard,
     watch: Arc<ChildWatch>,
+    /// Same atomic the frame thread stores after each heartbeat.
+    time_dilation: Arc<AtomicU32>,
+    backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
+    backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
 }
 
 impl TerrainFrame {
@@ -1036,6 +1120,8 @@ impl TerrainFrame {
             crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
+        let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
+        let (backup_tx, backup_rx) = backup_channel();
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -1054,6 +1140,18 @@ impl TerrainFrame {
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
+            physics_enabled: true,
+            #[cfg(test)]
+            pending_rays: 0,
+            time_dilation: Arc::clone(&time_dilation),
+            backup: crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            },
+            backup_tx: backup_tx.clone(),
+            _backup_hold: None,
+            backup_stopped: false,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -1074,7 +1172,44 @@ impl TerrainFrame {
             local_ids,
             board,
             watch,
+            time_dilation,
+            backup_tx,
+            backup_rx: Mutex::new(Some(backup_rx)),
         })
+    }
+
+    /// The region task takes this once and writes each queued batch.
+    pub fn take_backup_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>> {
+        self.backup_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// A clone the region uses for the shutdown batch. The frame keeps its own.
+    pub fn backup_sender(&self) -> tokio::sync::mpsc::Sender<crate::persist::QueuedBackup> {
+        self.backup_tx.clone()
+    }
+
+    /// `UseSceneBackup`, `PeriodicBackup` and the persistence window.
+    pub fn install_backup(
+        &self,
+        policy: crate::persist::BackupPolicy,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::InstallBackup { policy, reply })?;
+        Ok(answer)
+    }
+
+    /// `Backup(true)` after circuits have drained. The returned batch is what
+    /// the region task writes. Dirty groups are cleared as C# clears
+    /// `HasGroupChanged` before `StoreObject`.
+    pub fn force_backup(&self) -> Result<Pending<crate::persist::BackupBatch>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ForcedBackup { reply })?;
+        Ok(answer)
     }
 
     /// Where child notices go. The scene thread never waits on this sender.
@@ -1220,9 +1355,10 @@ impl TerrainFrame {
 
     /// A feed for one viewer, reading this frame's board.
     pub fn new_feed(&self) -> Arc<ViewerFeed> {
-        Arc::new(ViewerFeed::with_objects(
+        Arc::new(ViewerFeed::sharing(
             self.board.clone(),
             Arc::clone(&self.objects),
+            Arc::clone(&self.time_dilation),
         ))
     }
 
@@ -1326,6 +1462,30 @@ impl TerrainFrame {
     /// `MultipleObjectUpdate`. One inbound slot, no answer. A refused post is lost.
     pub fn object_change(&self, agent: Uuid, edits: Vec<PrimEdit>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectChange { agent, edits })
+    }
+
+    /// `ObjectImage`, `ObjectShape`, `ObjectExtraParams`, `ObjectClickAction`
+    /// or `ObjectMaterial`. One inbound slot, no answer. A refused post is lost.
+    pub fn prim_appearance(
+        &self,
+        agent: Uuid,
+        edits: Vec<crate::AppearanceEdit>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::PrimAppearance { agent, edits })
+    }
+
+    /// `ObjectFlagUpdate`. One inbound slot, no answer. A refused post is lost.
+    pub fn prim_flags(&self, agent: Uuid, edit: crate::PrimFlagEdit) -> Result<(), TerrainError> {
+        self.push(Inbound::PrimFlags { agent, edit })
+    }
+
+    /// `ObjectPermissions`. One inbound slot, no answer. A refused post is lost.
+    pub fn prim_permissions(
+        &self,
+        agent: Uuid,
+        edits: Vec<crate::PrimFlagEdit>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::PrimPermissions { agent, edits })
     }
 
     pub fn has_map(&self) -> bool {
@@ -1641,6 +1801,65 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The console `physics` key. A token `bool.TryParse` accepts sets the
+    /// flag. Any other token leaves it. Returns the flag after the key.
+    pub fn set_physics(&self, token: &str) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetPhysics {
+            token: token.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The estate debug request (`EstateManagementModule.cs` 1633–1657).
+    ///
+    /// The stored disable flag is the caller's. `PhysicsEnabled` changes only
+    /// when the commands module is present, through the physics key
+    /// `(!disablePhysics).ToString()` (`SceneCommandsModule.cs` 195–199).
+    /// Without that module the worker's flag stays. The viewer packet that
+    /// delivers this request is not decoded here.
+    pub fn estate_debug(
+        &self,
+        commands_present: bool,
+        disable_physics: bool,
+    ) -> Result<Pending<bool>, TerrainError> {
+        if commands_present {
+            let token = if disable_physics { "False" } else { "True" };
+            self.set_physics(token)
+        } else {
+            let (reply, answer) = pending();
+            self.request(Request::PhysicsFlag { reply })?;
+            Ok(answer)
+        }
+    }
+
+    /// Note one ray that the next simulate would drain. The disabled frame
+    /// leaves it. Draining it is P3.59.
+    #[cfg(test)]
+    pub(crate) fn note_pending_ray(&self) -> Result<Pending<u32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::NotePendingRay { reply })?;
+        Ok(answer)
+    }
+
+    /// Rays still waiting for simulate.
+    #[cfg(test)]
+    pub(crate) fn pending_rays(&self) -> Result<Pending<u32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PendingRays { reply })?;
+        Ok(answer)
+    }
+
+    /// Ask the physics worker for its pose. This waits on the worker, so a
+    /// disabled interval must still answer it.
+    #[cfg(test)]
+    pub(crate) fn sample_physics(&self) -> Result<Pending<Result<Pose, Refusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SamplePhysics { reply })?;
+        Ok(answer)
+    }
+
     fn request(&self, request: Request) -> Result<(), TerrainError> {
         self.tx.send(request).map_err(|_| TerrainError::Stopped)
     }
@@ -1699,6 +1918,7 @@ fn next_tick(due: Instant, started: Instant) -> Instant {
 }
 
 fn drain_inbound(rx: &Receiver<Inbound>, wake: &AtomicBool, scene: &mut Scene) {
+    scene.note_occupancy();
     // Clear before draining. A post that still finds the flag set relies on
     // a wake already sent, and every request drains again on receipt.
     wake.swap(false, Ordering::AcqRel);
@@ -1762,6 +1982,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::ObjectDescription { agent, edits } => scene.describe_parts(agent, &edits),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
+        Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
+        Inbound::PrimFlags { agent, edit } => scene.apply_flag_packet(agent, &edit),
+        Inbound::PrimPermissions { agent, edits } => scene.apply_permission_packet(agent, &edits),
     }
 }
 
@@ -1803,6 +2026,28 @@ fn answer(
         #[cfg(test)]
         Request::PhysicsPose { reply } => {
             let _ = reply.send(physics_pose);
+        }
+        Request::SetPhysics { token, reply } => {
+            scene.physics_enabled = console_physics(scene.physics_enabled, &token);
+            let _ = reply.send(scene.physics_enabled);
+        }
+        Request::PhysicsFlag { reply } => {
+            let _ = reply.send(scene.physics_enabled);
+        }
+        #[cfg(test)]
+        Request::NotePendingRay { reply } => {
+            scene.pending_rays = scene.pending_rays.saturating_add(1);
+            let _ = reply.send(scene.pending_rays);
+        }
+        #[cfg(test)]
+        Request::PendingRays { reply } => {
+            let _ = reply.send(scene.pending_rays);
+        }
+        #[cfg(test)]
+        Request::SamplePhysics { reply } => {
+            // The frame loop answers this with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(Refusal::Stopped));
         }
         Request::Remove {
             agent,
@@ -2134,6 +2379,30 @@ fn answer(
         } => {
             scene.answer_parcel(agent, query);
             let _ = reply.send(());
+        }
+        Request::InstallBackup { policy, reply } => {
+            scene
+                .objects
+                .set_persist_window(policy.min_ticks, policy.max_ticks);
+            scene.backup = policy;
+            let _ = reply.send(());
+        }
+        Request::ForcedBackup { reply } => {
+            scene.backup_stopped = true;
+            scene.note_occupancy();
+            let mut clock = crate::viewer_cache::utc_ticks;
+            let prepared = scene.objects.collect_backup(
+                crate::viewer_cache::utc_ticks(),
+                &scene.backup,
+                true,
+                true,
+                &mut clock,
+            );
+            for id in &prepared.full {
+                scene.offer_edit(&[Offer::Full(*id)]);
+            }
+            scene.objects.commit_backup(&prepared.roots);
+            let _ = reply.send(prepared.batch);
         }
         Request::Objects { agent, ids, reply } => {
             scene.request_objects(agent, &ids);
@@ -2749,6 +3018,7 @@ fn run(
         ready: false,
         last_count: 0,
         total_steps: 0,
+        time_dilation_bits: 1.0f32.to_bits(),
     };
     let mut next = Instant::now() + frame_wait();
     loop {
@@ -2758,10 +3028,20 @@ fn run(
         if wait.is_zero() {
             // Pose after the reply, then the stand-in. P3.64 reads a box pose.
             // P3.76 is what removes the stand-in. A refused heartbeat is logged.
-            // The time is not dropped without a trace.
-            match physics.frame_tick(f64::from(FRAME_TIME)) {
-                Ok(pose) => physics_pose = pose,
-                Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
+            // The time is not dropped without a trace. Physics off skips the
+            // worker and keeps the last dilation word. Objects and presences
+            // still run. Draining pending rays on the next enabled simulate
+            // is P3.59.
+            if scene.physics_enabled {
+                match physics.frame_tick(f64::from(FRAME_TIME)) {
+                    Ok(pose) => {
+                        scene
+                            .time_dilation
+                            .store(pose.time_dilation_bits, Ordering::Release);
+                        physics_pose = pose;
+                    }
+                    Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
+                }
             }
             frames = tick(&mut scene, map.as_ref(), frames);
             next = next_tick(next, now);
@@ -2774,6 +3054,15 @@ fn run(
         };
         // A call sees every post its caller made before it.
         drain_inbound(&inbound, &wake, &mut scene);
+        // A sample goes to the worker even when the heartbeat is skipped.
+        #[cfg(test)]
+        let request = match request {
+            Request::SamplePhysics { reply } => {
+                let _ = reply.send(physics.sample());
+                continue;
+            }
+            other => other,
+        };
         if !answer(
             request,
             &mut scene,
@@ -2807,6 +3096,10 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     let frames = frames.saturating_add(1);
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
+    }
+    scene.note_occupancy();
+    if !scene.backup_stopped {
+        scene.maybe_backup(frames);
     }
     frames
 }
@@ -3875,6 +4168,228 @@ impl Scene {
         }
     }
 
+    /// `CanEditObject`, then the part update. A missing part is left alone.
+    /// Click action does not schedule a full update. Material sends physics
+    /// properties to the editing client. An extra-params edit uses
+    /// `ScheduleFullAnimUpdate`. A child shape edit restarts the root rez clock.
+    fn apply_appearances(&self, agent: Uuid, edits: &[crate::AppearanceEdit]) {
+        for edit in edits {
+            let local_id = match edit {
+                crate::AppearanceEdit::Texture { local_id, .. }
+                | crate::AppearanceEdit::Shape { local_id, .. }
+                | crate::AppearanceEdit::Extra { local_id, .. }
+                | crate::AppearanceEdit::Click { local_id, .. }
+                | crate::AppearanceEdit::Material { local_id, .. } => *local_id,
+            };
+            if !self.allows_edit(agent, local_id) {
+                continue;
+            }
+            let effect = self.objects.apply_appearance(local_id, edit);
+            if effect.full {
+                self.offer_appearance(local_id, effect.anim);
+            }
+            if effect.physics {
+                self.offer_physics(agent, local_id);
+            }
+        }
+    }
+
+    /// `CanEditObject`, then the flag or extra-physics update. A missing part
+    /// is left alone. Each part whose flags change gets a full update. A valid
+    /// extra-physics block queues physics properties for the editing client.
+    /// Physics actors and the complexity alert are not run (D147).
+    fn apply_flag_packet(&self, agent: Uuid, edit: &crate::PrimFlagEdit) {
+        let local_id = edit.local_id();
+        if local_id == 0 || !self.allows_edit(agent, local_id) {
+            return;
+        }
+        let effect = self.objects.apply_flag_edit(edit);
+        self.offer_flag_effect(&effect);
+        if effect.physics {
+            self.offer_physics(agent, local_id);
+        }
+        self.flush_storage_deletes();
+    }
+
+    /// `HandleObjectPermissionsUpdate` on each block. God is the administrator
+    /// rule. Every block offers the root full update and queues object
+    /// properties for the requester, including a refused or unchanged edit.
+    fn apply_permission_packet(&self, agent: Uuid, edits: &[crate::PrimFlagEdit]) {
+        for edit in edits {
+            let crate::PrimFlagEdit::Permissions {
+                local_id,
+                field,
+                set,
+                mask,
+                ..
+            } = *edit
+            else {
+                continue;
+            };
+            if local_id == 0 || !self.objects.contains(local_id) {
+                continue;
+            }
+            let god = self.is_administrator(agent);
+            let can_change = god || self.allows_permission_change(agent, local_id);
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::PrimFlagEdit::Permissions {
+                    local_id,
+                    field,
+                    set,
+                    mask,
+                    god,
+                    can_change,
+                });
+            self.offer_flag_effect(&effect);
+            if effect.properties && effect.root != 0 {
+                self.offer_properties(agent, effect.root);
+            }
+        }
+    }
+
+    /// `GetRootAgentCount() == 0` for the persistence window.
+    fn note_occupancy(&self) {
+        let occupied = self
+            .presences
+            .values()
+            .any(|avatar| !avatar.body.is_child());
+        self.objects.set_empty_region(!occupied);
+    }
+
+    /// `PeriodicBackup && Frame % m_update_backup == 0`, then `Backup(false)`.
+    fn maybe_backup(&mut self, frames: u64) {
+        if !crate::persist::periodic_due(self.backup.periodic, frames, self.backup.every_n_frames) {
+            return;
+        }
+        let mut clock = crate::viewer_cache::utc_ticks;
+        let prepared = self.objects.collect_backup(
+            crate::viewer_cache::utc_ticks(),
+            &self.backup,
+            false,
+            false,
+            &mut clock,
+        );
+        let full = prepared.full.clone();
+        self.enqueue_backup(prepared);
+        if !full.is_empty() {
+            let offers: Vec<Offer> = full.into_iter().map(Offer::Full).collect();
+            self.offer_edit(&offers);
+        }
+    }
+
+    /// `DeleteFromStorage` does not wait for the backup frame.
+    fn flush_storage_deletes(&self) {
+        let delete = self.objects.take_pending_deletes();
+        if delete.is_empty() {
+            return;
+        }
+        self.enqueue_backup(crate::persist::PreparedBackup {
+            batch: crate::persist::BackupBatch {
+                save: Vec::new(),
+                delete,
+            },
+            full: Vec::new(),
+            roots: Vec::new(),
+        });
+    }
+
+    fn enqueue_backup(&self, prepared: crate::persist::PreparedBackup) {
+        if prepared.batch.save.is_empty() && prepared.batch.delete.is_empty() {
+            return;
+        }
+        let roots = prepared.roots.clone();
+        match self.backup_tx.try_send(crate::persist::QueuedBackup {
+            batch: prepared.batch,
+            done: None,
+            finish: false,
+        }) {
+            Ok(()) => self.objects.commit_backup(&roots),
+            Err(tokio::sync::mpsc::error::TrySendError::Full(queued))
+            | Err(tokio::sync::mpsc::error::TrySendError::Closed(queued)) => {
+                self.objects.restore_deletes(&queued.batch.delete);
+            }
+        }
+    }
+
+    /// Full updates for parts whose wire CRC advanced. A shape-type change
+    /// is stored and is not offered. Two scalar changes advance the CRC
+    /// twice and still offer one full update; the queue may coalesce them.
+    fn offer_flag_effect(&self, effect: &crate::prim_flags::FlagEffect) {
+        let offers: Vec<crate::object_change::Offer> = effect
+            .crc_delta
+            .iter()
+            .filter(|(_, steps)| *steps > 0)
+            .map(|(id, _)| crate::object_change::Offer::Full(*id))
+            .collect();
+        if !offers.is_empty() {
+            self.offer_edit(&offers);
+        }
+    }
+
+    /// `CanEditObjectPermissions`: the owner, an administrator, or a deeded
+    /// group member with modify and `ObjectManipulate`.
+    fn allows_permission_change(&self, agent: Uuid, local_id: u32) -> bool {
+        let groups = self.login_groups(agent);
+        self.with_target(local_id, |target| {
+            if target.root.owner_id == agent {
+                return true;
+            }
+            if target.root.group_id.is_nil() || target.root.group_id != target.root.owner_id {
+                return false;
+            }
+            if target.masks.effective_owner & ferroan_types::PERM_MODIFY == 0 {
+                return false;
+            }
+            groups
+                .get(&target.root.group_id)
+                .is_some_and(|powers| powers & crate::client_flags::OBJECT_MANIPULATE != 0)
+        })
+        .unwrap_or(false)
+    }
+
+    /// `SendPropertiesToClient` for the root, to the client that sent the edit.
+    fn offer_properties(&self, agent: Uuid, local_id: u32) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
+        viewer.link.feed.enqueue_object(local_id);
+    }
+
+    /// `SendPartPhysicsProprieties` to the client that sent the edit.
+    fn offer_physics(&self, agent: Uuid, local_id: u32) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
+        viewer.link.feed.enqueue_physics(local_id);
+    }
+
+    /// A full update for one part. `anim` is `FullUpdatewithAnim`.
+    fn offer_appearance(&self, local_id: u32, anim: bool) {
+        for (viewer_agent, _) in self.viewer_order() {
+            if !self.is_open(&viewer_agent) {
+                continue;
+            }
+            let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
+                continue;
+            };
+            let Some(viewer) = self.viewers.get(&viewer_agent) else {
+                continue;
+            };
+            if anim {
+                viewer.link.feed.offer_full_anim(priority, local_id);
+            } else {
+                viewer.link.feed.offer_full(priority, local_id);
+            }
+        }
+    }
+
     /// `PermissionsModule.CanObjectEntry` with `enteringRegion` false.
     /// A group-member grant is not applied.
     fn can_object_entry(&self, local_id: u32, new_point: [f32; 3]) -> bool {
@@ -4344,6 +4859,7 @@ mod tests {
                 id
             },
         ));
+        let (backup_tx, backup_rx) = backup_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -4361,6 +4877,17 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            physics_enabled: true,
+            pending_rays: 0,
+            time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            backup: crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            },
+            backup_tx,
+            _backup_hold: Some(backup_rx),
+            backup_stopped: false,
         }
     }
 
@@ -5040,6 +5567,7 @@ mod tests {
             ready: false,
             last_count: 0,
             total_steps: 0,
+            time_dilation_bits: 1.0f32.to_bits(),
         }
     }
 
@@ -5704,6 +6232,7 @@ mod tests {
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
+        let (backup_tx, backup_rx) = backup_channel();
         Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
@@ -5728,6 +6257,17 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            physics_enabled: true,
+            pending_rays: 0,
+            time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            backup: crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: false,
+                ..crate::persist::BackupPolicy::default()
+            },
+            backup_tx,
+            _backup_hold: Some(backup_rx),
+            backup_stopped: false,
         }
     }
 
@@ -7309,6 +7849,124 @@ mod tests {
         assert_eq!(snapped.position, [4.0, 5.0, AVATAR_SIZE_Z]);
         assert_eq!(snapped.velocity, [0.0, 0.0, 0.0]);
         assert_eq!(snapped.rotation, pose.rotation);
+    }
+
+    /// Physics off skips the worker. The frame still counts, the pending ray
+    /// stays, and a sample still returns.
+    #[test]
+    fn a_disabled_interval_skips_the_worker_and_keeps_the_frame() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let started = wait_for_physics_steps(&frame, 4);
+        assert!(started.total_steps >= 4);
+        // `\0false\0` is false from a true start, as `bool.TryParse` reads it.
+        assert!(
+            !frame
+                .set_physics("\0false\0")
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        let frames_at_disable = frames(&frame);
+        assert_eq!(
+            frame.note_pending_ray().unwrap().blocking_wait().unwrap(),
+            1
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        let frames_after = frames(&frame);
+        let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert!(
+            frames_after > frames_at_disable,
+            "frames {frames_at_disable} -> {frames_after}"
+        );
+        assert_eq!(pose.total_steps, frozen.total_steps);
+        assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = frame.sample_physics().unwrap();
+        std::thread::spawn(move || {
+            let _ = tx.send(pending.blocking_wait());
+        });
+        let sampled = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("sample did not return")
+            .unwrap()
+            .expect("sample");
+        assert_eq!(sampled.total_steps, frozen.total_steps);
+        assert!(!frame.set_physics("nope").unwrap().blocking_wait().unwrap());
+    }
+
+    /// A disabled frame does not publish a new dilation sample. The viewer
+    /// feed keeps the last non-unit word (`Scene.TimeDilation`).
+    #[test]
+    fn a_disabled_frame_keeps_the_last_dilation() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let _started = wait_for_physics_steps(&frame, 1);
+        let feed = frame.new_feed();
+        assert!(!frame.set_physics("false").unwrap().blocking_wait().unwrap());
+        let kept = 0.75f32.to_bits();
+        frame.time_dilation.store(kept, Ordering::Release);
+        assert_eq!(feed.time_dilation().to_bits(), kept);
+        let frames_at_disable = frames(&frame);
+        std::thread::sleep(Duration::from_millis(400));
+        let frames_after = frames(&frame);
+        assert!(
+            frames_after > frames_at_disable,
+            "frames {frames_at_disable} -> {frames_after}"
+        );
+        assert_eq!(
+            feed.time_dilation().to_bits(),
+            kept,
+            "a disabled frame published a new dilation"
+        );
+    }
+
+    /// The estate request reaches the worker only when the commands module
+    /// is present. Absent, the flag and the step count stay.
+    #[test]
+    fn estate_debug_reaches_the_worker_only_with_the_commands_module() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let started = wait_for_physics_steps(&frame, 4);
+        assert!(started.total_steps >= 4);
+        assert!(
+            frame
+                .estate_debug(false, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        let still = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert!(still.total_steps > started.total_steps);
+        assert!(
+            !frame
+                .estate_debug(true, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(pose.total_steps, frozen.total_steps);
+        assert!(
+            !frame
+                .estate_debug(false, false)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        let still_off = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(still_off.total_steps, frozen.total_steps);
+        assert!(
+            frame
+                .estate_debug(true, false)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 2);
+        assert!(resumed.total_steps >= frozen.total_steps + 2);
     }
 
     #[test]
@@ -9636,9 +10294,9 @@ mod tests {
         frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
         let local_id = frame.objects.runtime_ids()[0];
-        // The rez and its follow-up leave the queue before the move.
-        let _ = full_flags(&owner_feed, owner);
-        let _ = full_flags(&stranger_feed, stranger);
+        // The rez and its follow-up leave the queue before the move. The
+        // forced follow-up answers on the frame thread, so both are offered.
+        frame.schedule_rez_follow_ups().unwrap();
         let _ = full_flags(&owner_feed, owner);
         let _ = full_flags(&stranger_feed, stranger);
 
@@ -9651,6 +10309,8 @@ mod tests {
         wait_until(&frame, |frame| {
             frame.objects.view(local_id).unwrap().part.group_position == moved
         });
+        // The part changes before the offers; one answered request waits them out.
+        let _ = frames(&frame);
         assert!(frame.objects.changed_ticks_for_test(local_id) > ticks_before);
         assert!(
             !frame
@@ -9670,6 +10330,7 @@ mod tests {
         wait_until(&frame, |frame| {
             frame.objects.view(local_id).unwrap().part.rotation[2] == yaw_z
         });
+        let _ = frames(&frame);
         let owner_turn = full_blocks(&owner_feed, owner);
         let stranger_turn = full_blocks(&stranger_feed, stranger);
         assert_eq!(owner_turn.len(), 1);
@@ -9698,6 +10359,7 @@ mod tests {
         wait_until(&frame, |frame| {
             frame.objects.view(local_id).unwrap().part.shape.scale == [1.5, 0.5, 2.0]
         });
+        let _ = frames(&frame);
         let owner_scale = full_blocks(&owner_feed, owner);
         assert_eq!(owner_scale.len(), 1);
         assert_eq!(owner_scale[0].scale.to_array(), [1.5, 0.5, 2.0]);

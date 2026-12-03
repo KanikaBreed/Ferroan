@@ -225,14 +225,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | DONE (this PR) |
 | Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | READY after Q68 |
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
-| Q210 | P2.8b21: texture, shape, extra params, click action and material | READY after Q69 |
-| Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | READY after Q210 |
+| Q210 | P2.8b21: texture, shape, extra params, click action and material | DONE (this PR) |
+| Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | DONE (this PR) |
 | Q71 | P2.8c: link and unlink, then duplicate, `link: pass`. Both parts stay on this id | READY after Q211 |
 | Q72 | P2.8d: take and delete to trash, `take: pass` | BLOCKED (split into Q212–Q213) |
 | Q212 | P2.8d1: take and take-copy. Take and delete use different permission checks | READY after Q68 |
 | Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | READY after Q212 and Q74 |
 | Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | READY after Q212 and Q58 |
-| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup | READY after Q211 |
+| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. | IN PROGRESS until Q74b |
 | Q75 | P2.9b: persistence on MySQL and PostgreSQL | READY after Q74 and Q55 |
 | Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (this PR) |
 | Q214 | P2.0e4.1: OAR control file and region path. The path lookup is `ArchiveReadRequest.cs` 460, the skip is 461, and `LoadControlFile` begins at 1298 | DONE (this PR) |
@@ -353,7 +353,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q115 | P3.3: Physics thread and the request queue | DONE (this PR) |
 | Q184 | P3.64: Stock stepped frame reads the box pose | READY after Q115 and Q183 |
 | Q116 | P3.3b: Dilation window and stats transform | DONE (this PR) |
-| Q194 | P3.74: Wired terse dilation field | READY after Q116 and Q115 |
+| Q194 | P3.74: Wired terse dilation field | DONE (this PR) |
 | Q117 | P3.4: Analytic box, sphere and cylinder | DONE (this PR) |
 | Q118 | P3.5: Create-time body flags | DONE (this PR) |
 | Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
@@ -430,7 +430,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
 | Q175 | P3.27: `jolt` console commands | DONE (this PR) |
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
-| Q178 | P3.58: `PhysicsEnabled` off | READY after Q115 |
+| Q178 | P3.58: `PhysicsEnabled` off | DONE (this PR) |
 | Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |
 | Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 and Q392 |
 | Q181 | P3.61: Compound hull-count threshold | READY after Q142 |

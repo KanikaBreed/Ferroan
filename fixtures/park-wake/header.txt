@@ -1,0 +1,24 @@
+pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+slua a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1
+heap 64
+run 64
+resumes 32
+clock_step 0.001
+quanta 0.005
+first Preempted
+yield_due 1
+handler_active 1
+min_preemptions 1
+sleep 0.0
+printed finished
+due ready_on<=now
+status Ok 0
+status Preempted 1
+status StateChange 2
+status Fault 3
+status NotRun 4
+status Refused 5
+policy none returns
+policy timer drops
+policy touch drops
+policy mindelay drops

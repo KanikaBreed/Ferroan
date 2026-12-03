@@ -54,8 +54,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferroan_client::{
-    AddedPrim, CapsRegistry, CircuitServer, CircuitStop, LandLayer, ObjectEdit, SceneAnswer,
-    SceneCall, SceneRefused, SceneReply,
+    AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
+    FlagUpdate, LandLayer, ObjectEdit, PermissionUpdate, SceneAnswer, SceneCall, SceneRefused,
+    SceneReply, ShapeUpdate,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError};
@@ -194,6 +195,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         );
     }
     let terrain = load_terrain(&config).await?;
+    let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
     let region_settings = load_stored_settings(&mut config).await?;
     let region_environment = load_stored_environment(&config).await?;
     config.resolve_control_plane().await?;
@@ -415,6 +417,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        if let Err(backup) =
+            finish_object_backup(terrain, &mut object_backup, &mut simulation).await
+        {
+            tracing::error!("ferroan-region: shutdown backup failed: {backup}");
+        }
         return Err(error.into());
     }
     meters.set_registered(true);
@@ -422,6 +429,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     tracing::info!("INITIALIZATION COMPLETE FOR {region_name} - LOGINS ENABLED");
     let (stop_circuits, stopped_circuits) = watch::channel(false);
     let hop = HopEnv::from_region(&config, caps.clone(), HopPresence::live(simulation.clone()));
+    let terrain_hold = terrain.clone();
     let mut circuits = tokio::spawn(dispatch_circuits(
         circuit,
         config.clone(),
@@ -502,9 +510,204 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         http.abort();
         let _ = http.await;
     }
-    deregistered?;
-    tracing::info!("ferroan-region: deregistered");
-    outcome
+    if let Err(error) = &deregistered {
+        tracing::error!("ferroan-region: deregistration failed: {error}");
+    } else {
+        tracing::info!("ferroan-region: deregistered");
+    }
+    let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
+    finish_region(outcome, deregistered, saved)
+}
+
+/// The deregistration error and the backup error are both reported. The save
+/// has already run. An earlier shutdown error is kept when only the backup fails.
+fn finish_region(
+    outcome: Result<(), RunError>,
+    deregistered: Result<(), GridError>,
+    saved: Result<(), String>,
+) -> Result<(), RunError> {
+    match (deregistered, saved) {
+        (Ok(()), Ok(())) => outcome,
+        (Err(grid), Ok(())) => {
+            if let Err(error) = &outcome {
+                tracing::error!("ferroan-region: shutdown stopped early: {error}");
+            }
+            Err(grid.into())
+        }
+        (Ok(()), Err(backup)) => {
+            if outcome.is_err() {
+                tracing::error!("ferroan-region: shutdown backup failed: {backup}");
+                outcome
+            } else {
+                Err(RunError::Objects(backup))
+            }
+        }
+        (Err(grid), Err(backup)) => Err(RunError::Objects(format!(
+            "grid deregistration failed: {grid}; object backup failed: {backup}"
+        ))),
+    }
+}
+
+struct LiveBackup {
+    tx: tokio::sync::mpsc::Sender<ferroan_scene::QueuedBackup>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// SQLite regions queue prim backup on the frame and write it here.
+/// Another store logs once and does not write. `PeriodicBackup` stays the
+/// scene default, true.
+async fn start_object_backup(
+    frame: Option<&Arc<TerrainFrame>>,
+    config: &RegionConfig,
+) -> Option<LiveBackup> {
+    let frame = frame?;
+    let mut policy = config.backup.clone();
+    let sqlite = matches!(
+        config.object_store.as_ref().map(|store| store.kind),
+        Some(ferroan_scene::ObjectStoreKind::Sqlite)
+    );
+    if !sqlite {
+        if config.object_store.is_some() {
+            tracing::info!(
+                "ferroan-region: object backup writes SQLite only; this store is not written"
+            );
+        }
+        policy.use_backup = false;
+        policy.periodic = false;
+        if let Err(error) = install_backup(frame, policy).await {
+            tracing::warn!("ferroan-region: backup policy was not installed: {error}");
+        }
+        return None;
+    }
+    let store = config.object_store.clone()?;
+    let Some(rx) = frame.take_backup_inbox() else {
+        tracing::warn!("ferroan-region: backup queue was already taken");
+        return None;
+    };
+    let parcel = default_parcel_identity(frame, config);
+    let tx = frame.backup_sender();
+    let task = ferroan_region::objects::spawn_backup_writer(rx, store, config.id, parcel);
+    if let Err(error) = install_backup(frame, policy).await {
+        tracing::warn!("ferroan-region: backup policy was not installed: {error}");
+    }
+    Some(LiveBackup { tx, task })
+}
+
+async fn install_backup(
+    frame: &TerrainFrame,
+    policy: ferroan_scene::BackupPolicy,
+) -> Result<(), String> {
+    frame
+        .install_backup(policy)
+        .map_err(|error| error.to_string())?
+        .wait()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+fn default_parcel_identity(
+    frame: &TerrainFrame,
+    config: &RegionConfig,
+) -> ferroan_scene::DefaultParcel {
+    if let Some(map) = frame.parcels() {
+        let parcel = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 1)
+            .or_else(|| map.parcels().first());
+        if let Some(parcel) = parcel {
+            return ferroan_scene::DefaultParcel {
+                id: parcel.id,
+                owner: parcel.owner,
+                claim_date: parcel.claim_date,
+                local_id: parcel.local_id,
+            };
+        }
+    }
+    ferroan_scene::DefaultParcel {
+        id: Uuid::nil(),
+        owner: config.estate_owner,
+        claim_date: 0,
+        local_id: 1,
+    }
+}
+
+/// `Backup(true)` after the circuits have drained, then tell the writer to exit.
+/// The finish message is acknowledged before this drops the frame. The circuit's
+/// login callback can still hold that frame, so the writer must not wait for
+/// every sender to disappear.
+async fn finish_object_backup(
+    frame: Option<Arc<TerrainFrame>>,
+    backup: &mut Option<LiveBackup>,
+    simulation: &mut SimulationState,
+) -> Result<(), String> {
+    let mut failure: Option<String> = None;
+    if let Some(frame) = frame.as_ref() {
+        match frame.force_backup() {
+            Ok(pending) => match pending.wait().await {
+                Ok(batch) => {
+                    if let Some(live) = backup.as_ref()
+                        && let Err(error) = send_backup(live, batch, false).await
+                    {
+                        tracing::error!("ferroan-region: shutdown backup failed: {error}");
+                        remember(&mut failure, error);
+                    }
+                }
+                Err(error) => {
+                    let error = error.to_string();
+                    tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
+                    remember(&mut failure, error);
+                }
+            },
+            Err(error) => {
+                let error = error.to_string();
+                tracing::warn!("ferroan-region: shutdown backup was not collected: {error}");
+                remember(&mut failure, error);
+            }
+        }
+    }
+    if let Some(live) = backup.as_ref()
+        && let Err(error) = send_backup(live, ferroan_scene::BackupBatch::default(), true).await
+    {
+        tracing::error!("ferroan-region: shutdown backup did not finish: {error}");
+        remember(&mut failure, error);
+    }
+    simulation.release_scene();
+    drop(frame);
+    if let Some(live) = backup.take() {
+        drop(live.tx);
+        let _ = live.task.await;
+    }
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn remember(failure: &mut Option<String>, error: String) {
+    *failure = Some(match failure.take() {
+        Some(first) => format!("{first}; {error}"),
+        None => error,
+    });
+}
+
+async fn send_backup(
+    live: &LiveBackup,
+    batch: ferroan_scene::BackupBatch,
+    finish: bool,
+) -> Result<(), String> {
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    live.tx
+        .send(ferroan_scene::QueuedBackup {
+            batch,
+            done: Some(done_tx),
+            finish,
+        })
+        .await
+        .map_err(|_| "shutdown backup was not queued".to_owned())?;
+    done_rx
+        .await
+        .map_err(|_| "shutdown backup did not answer".to_owned())?
 }
 
 async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
@@ -1030,6 +1233,103 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::Objects(ids) => answered(frame.request_objects(agent, ids), |()| {
             Ok(SceneReply::Applied)
         }),
+        SceneCall::PrimAppearance(edits) => {
+            queued(frame.prim_appearance(agent, appearances_of(edits)))
+        }
+        SceneCall::PrimFlags(update) => queued(frame.prim_flags(agent, flag_of(update))),
+        SceneCall::PrimPermissions(edits) => {
+            queued(frame.prim_permissions(agent, permissions_of(edits)))
+        }
+    }
+}
+
+fn flag_of(update: FlagUpdate) -> ferroan_scene::PrimFlagEdit {
+    ferroan_scene::PrimFlagEdit::Flags {
+        local_id: update.local_id,
+        use_physics: update.use_physics,
+        temporary: update.temporary,
+        phantom: update.phantom,
+        extra: update.extra.map(extra_of),
+    }
+}
+
+fn extra_of(extra: ExtraPhysicsUpdate) -> ferroan_scene::ExtraPhysics {
+    ferroan_scene::ExtraPhysics {
+        shape_type: extra.shape_type,
+        density: extra.density,
+        friction: extra.friction,
+        restitution: extra.restitution,
+        gravity_multiplier: extra.gravity_multiplier,
+    }
+}
+
+/// God and the permission gate are decided on the frame. These two fields are placeholders.
+fn permissions_of(edits: Vec<PermissionUpdate>) -> Vec<ferroan_scene::PrimFlagEdit> {
+    edits
+        .into_iter()
+        .map(|edit| ferroan_scene::PrimFlagEdit::Permissions {
+            local_id: edit.local_id,
+            field: edit.field,
+            set: edit.set,
+            mask: edit.mask,
+            god: false,
+            can_change: false,
+        })
+        .collect()
+}
+
+fn appearances_of(edits: Vec<AppearanceUpdate>) -> Vec<ferroan_scene::AppearanceEdit> {
+    edits
+        .into_iter()
+        .map(|edit| match edit {
+            AppearanceUpdate::Texture { local_id, bytes } => {
+                ferroan_scene::AppearanceEdit::Texture { local_id, bytes }
+            }
+            AppearanceUpdate::Shape { local_id, fields } => ferroan_scene::AppearanceEdit::Shape {
+                local_id,
+                fields: shape_of(fields),
+            },
+            AppearanceUpdate::Extra {
+                local_id,
+                kind,
+                in_use,
+                data,
+            } => ferroan_scene::AppearanceEdit::Extra {
+                local_id,
+                kind,
+                in_use,
+                data,
+            },
+            AppearanceUpdate::Click { local_id, action } => {
+                ferroan_scene::AppearanceEdit::Click { local_id, action }
+            }
+            AppearanceUpdate::Material { local_id, material } => {
+                ferroan_scene::AppearanceEdit::Material { local_id, material }
+            }
+        })
+        .collect()
+}
+
+fn shape_of(fields: ShapeUpdate) -> ferroan_scene::ShapeFields {
+    ferroan_scene::ShapeFields {
+        path_begin: fields.path_begin,
+        path_end: fields.path_end,
+        path_scale_x: fields.path_scale_x,
+        path_scale_y: fields.path_scale_y,
+        path_shear_x: fields.path_shear_x,
+        path_shear_y: fields.path_shear_y,
+        path_skew: fields.path_skew,
+        profile_begin: fields.profile_begin,
+        profile_end: fields.profile_end,
+        path_curve: fields.path_curve,
+        profile_curve: fields.profile_curve,
+        profile_hollow: fields.profile_hollow,
+        path_radius_offset: fields.path_radius_offset,
+        path_revolutions: fields.path_revolutions,
+        path_taper_x: fields.path_taper_x,
+        path_taper_y: fields.path_taper_y,
+        path_twist: fields.path_twist,
+        path_twist_begin: fields.path_twist_begin,
     }
 }
 
@@ -1626,6 +1926,7 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ViewerUpdate::Full {
                     update,
                     animations,
+                    animation_count,
                     part,
                     queued,
                     cachable,
@@ -1637,14 +1938,21 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         && cachable
                         && let Some((flags, data)) = update.compressed_for(viewer)
                     {
-                        batch.push_compressed(flags, data, part.shape.pcode);
+                        // Pin9 subtracts 24 + 20 * count at dequeue, before it
+                        // chooses compressed or full output, then may skip the
+                        // packet. The count stays when the packet does not.
+                        batch.push_compressed(flags, data, part.shape.pcode, animation_count);
                     } else if update.sends_full() {
-                        batch.push_full(
-                            &update.block_for(viewer),
-                            animations.as_deref().map(<[_]>::len),
-                        );
+                        batch.push_full(&update.block_for(viewer), animation_count);
                     } else {
                         return;
+                    }
+                    if let Some(anims) = animations.as_deref() {
+                        let listed: Vec<(uuid::Uuid, i32)> =
+                            anims.iter().map(|anim| (anim.id, anim.sequence)).collect();
+                        batch.push_animation(ferroan_client::object_animation_payload(
+                            part.uuid, &listed,
+                        ));
                     }
                     if pbr && queued.flags & ferroan_scene::MATERIAL_OVR != 0 {
                         push_part_material(batch, part.as_ref());
@@ -1658,6 +1966,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
 
     fn take_land_pass(&self) -> bool {
         self.feed.take_land_pass()
+    }
+
+    fn time_dilation(&self) -> f32 {
+        self.feed.time_dilation()
     }
 
     fn take_properties(&self, budget: i32) -> ferroan_client::PropertySend {
@@ -1687,9 +1999,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         velocity: full.velocity,
                         rotation: full.rotation,
                     };
-                    out.push(ferroan_client::AvatarPacket::Full(
-                        wire.live_update(self.region_handle, &live),
-                    ));
+                    out.push(ferroan_client::AvatarPacket::Full(wire.live_update(
+                        self.region_handle,
+                        &live,
+                        self.feed.time_dilation(),
+                    )));
                 }
                 ferroan_scene::AvatarPacket::Appearance { agent, look } => {
                     out.push(ferroan_client::AvatarPacket::Appearance(
@@ -1961,6 +2275,176 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The circuit's login callback keeps the frame, and therefore a backup
+    /// sender, for the whole call. Deregistration has already failed. The
+    /// writer still stores the edited linkset and then exits.
+    #[tokio::test]
+    async fn shutdown_saves_when_deregister_fails_while_the_circuit_holds_the_frame() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-region-shutdown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-0000-0000-000000000074").unwrap();
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let groups = ferroan_scene::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        let frame = Arc::new(TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap());
+        let inbox = frame.take_backup_inbox().expect("backup inbox");
+        let mut backup = Some(LiveBackup {
+            tx: frame.backup_sender(),
+            task: ferroan_region::objects::spawn_backup_writer(
+                inbox,
+                ferroan_region::config::ObjectStore {
+                    connection: connection.clone(),
+                    kind: ferroan_scene::ObjectStoreKind::Sqlite,
+                },
+                region,
+                ferroan_scene::DefaultParcel {
+                    id: Uuid::nil(),
+                    owner: Uuid::nil(),
+                    claim_date: 0,
+                    local_id: 1,
+                },
+            ),
+        });
+        install_backup(&frame, ferroan_scene::BackupPolicy::default())
+            .await
+            .unwrap();
+        let owner = frame.stored_groups()[0].parts[0].owner_id;
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let link = ferroan_scene::ViewerLink {
+            feed: frame.new_feed(),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Owner".to_owned(),
+                last_name: "Resident".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+        };
+        frame.attach(owner, link).unwrap().wait().await.unwrap();
+        // Attach registers the viewer. Edit still needs a seated presence;
+        // a missing presence denies the name change.
+        frame
+            .post_login(
+                owner,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let start = frame.frames().unwrap().wait().await.unwrap();
+        frame
+            .object_name(owner, vec![(root_id, "edited root".to_owned())])
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let now = frame.frames().unwrap().wait().await.unwrap();
+            if now >= start.saturating_add(2) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "frame did not tick");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let circuit = CircuitServer::bind().await.unwrap();
+        let scene_frame = Arc::clone(&frame);
+        circuit.set_login_scene(Arc::new(move |agent, call| {
+            scene_call(&scene_frame, agent, call)
+        }));
+        let server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source=127.0.0.1;Version=3\"\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let (agents, _accepted) = mpsc::channel(4);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let mut simulation = SimulationState::new(&config, caps, agents);
+        simulation.bind_circuit(circuit.clone());
+        simulation.keep_scene(Arc::clone(&frame));
+        let saved = tokio::time::timeout(
+            Duration::from_secs(15),
+            finish_object_backup(Some(Arc::clone(&frame)), &mut backup, &mut simulation),
+        )
+        .await
+        .expect("shutdown backup timed out while the circuit held the frame");
+        assert!(saved.is_ok(), "{saved:?}");
+        let shutdown = finish_region(
+            Ok(()),
+            Err(GridError::Rejected {
+                message: "grid down".to_owned(),
+            }),
+            saved,
+        );
+        match shutdown {
+            Err(RunError::Grid(GridError::Rejected { message })) => {
+                assert!(message.contains("grid down"), "{message}");
+            }
+            other => panic!("expected the deregister error, got {other:?}"),
+        }
+        drop(circuit);
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let stored = ferroan_scene::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].parts.len(), 2);
+        assert!(
+            stored[0]
+                .parts
+                .iter()
+                .any(|part| part.name == "edited root")
+        );
+        // Each part copy reads the clock. Two real readings can share a low
+        // 32 bits, so this reopen does not require the CRCs to differ.
+        for part in &stored[0].parts {
+            assert!(part.pseudo_crc.is_some());
+            assert_ne!(part.pseudo_crc, Some(7401));
+            assert_ne!(part.pseudo_crc, Some(7402));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[tokio::test]
     async fn mysql_storage_provider_startup_does_not_open_sqlite() {
@@ -2476,6 +2960,301 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(found.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A restored animesh root with one known animation sends that
+    /// `ObjectAnimation` when the viewer negotiated the capability, and only
+    /// the full update when it did not (`LLClientView.cs` 5196–5203, 5685–5727).
+    #[tokio::test]
+    async fn a_restored_animesh_sends_one_object_animation_when_the_viewer_supports_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ferroan_protocol::msgs::ObjectAnimation;
+        use ferroan_protocol::{PacketFlags, parse_packet};
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-object-anim-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0a11);
+        let mut armed = false;
+        for group in &mut groups {
+            let Some(part) = group
+                .parts
+                .iter_mut()
+                .find(|part| part.shape.extra_params.contains(&0x70))
+            else {
+                continue;
+            };
+            part.animations = Some(vec![StoredAnimation {
+                id: known,
+                name: "turn".into(),
+                sequence: 41,
+            }]);
+            armed = true;
+            break;
+        }
+        assert!(armed, "animesh root");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let part = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .expect("animated mesh")
+            .clone();
+        let feed = frame.new_feed();
+        let support = std::sync::Arc::new(AtomicBool::new(true));
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::clone(&support),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: part.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        feed.offer_full_anim(4, part.local_id);
+        let on = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert_eq!(on.animations.len(), 1);
+        assert!(!on.full.is_empty());
+        let mut wire = vec![PacketFlags::RELIABLE, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&on.animations[0]);
+        let message = parse_packet(&wire)
+            .unwrap()
+            .decode::<ObjectAnimation>()
+            .unwrap();
+        assert_eq!(message.sender.id, part.uuid);
+        assert_eq!(message.animation_list.len(), 1);
+        assert_eq!(message.animation_list[0].anim_id, known);
+        assert_eq!(message.animation_list[0].anim_sequence_id, 41);
+
+        support.store(false, Ordering::Release);
+        feed.offer_full_anim(4, part.local_id);
+        let off = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(off.animations.is_empty());
+        assert!(!off.full.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A queued animation whose root no longer has the mesh-flags entry still
+    /// sends the full update and skips `ObjectAnimation` (`LLClientView.cs`
+    /// 5698–5700). `offer_full_anim` does not repeat the schedule-time check.
+    #[tokio::test]
+    async fn a_queued_animation_without_the_root_mesh_entry_sends_no_packet() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-object-anim-stale-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0b22);
+        let mut armed = false;
+        for group in &mut groups {
+            let root = &mut group.parts[0];
+            if root.shape.extra_params.contains(&0x70) {
+                continue;
+            }
+            root.animations = Some(vec![StoredAnimation {
+                id: known,
+                name: "turn".into(),
+                sequence: 41,
+            }]);
+            armed = true;
+            break;
+        }
+        assert!(armed, "plain root");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let part = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .expect("queued animation")
+            .clone();
+        assert!(
+            !part.shape.extra_params.contains(&0x70),
+            "root still has the mesh-flags entry"
+        );
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: part.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        feed.offer_full_anim(4, part.local_id);
+        let sent = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
+        assert!(sent.animations.is_empty());
+        assert!(!sent.full.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One ordinary full update with one animation and no root mesh entry costs
+    /// 212 bytes (18 + 150 + 44). A 169-byte budget therefore takes that part
+    /// and leaves the next one queued (`LLClientView.cs` 5037, 5196–5203,
+    /// 5309–5321, 5698–5700). The suppressed packet is not refunded.
+    #[tokio::test]
+    async fn a_missing_root_mesh_entry_still_reserves_one_animation_on_a_169_byte_budget() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_protocol::msgs::ObjectUpdate;
+        use ferroan_protocol::parse_packet;
+        use ferroan_scene::terse::ViewerUpdate;
+        use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
+
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-object-anim-budget-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scene.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/prim-updates/scene.db"),
+            &path,
+        )
+        .unwrap();
+        let region = uuid::Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let mut groups = ferroan_scene::open_objects(
+            &format!("Data Source={};Version=3", path.display()),
+            region,
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let known = uuid::Uuid::from_u128(0x0c33);
+        let mut armed = false;
+        for group in &mut groups {
+            let root = &mut group.parts[0];
+            if root.shape.extra_params.contains(&0x70) || matches!(root.shape.pcode, 95 | 111 | 255)
+            {
+                continue;
+            }
+            root.animations = Some(vec![StoredAnimation {
+                id: known,
+                name: "turn".into(),
+                sequence: 41,
+            }]);
+            armed = true;
+            break;
+        }
+        assert!(armed, "ordinary root");
+        let frame = TerrainFrame::with_objects(None, std::sync::Arc::new(groups), None).unwrap();
+        let stored = frame.stored_groups();
+        let first = stored
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| {
+                part.animations
+                    .as_ref()
+                    .is_some_and(|anims| anims.iter().any(|anim| anim.id == known))
+            })
+            .expect("queued animation")
+            .clone();
+        assert!(
+            !first.shape.extra_params.contains(&0x70),
+            "root still has the mesh-flags entry"
+        );
+        assert!(
+            !matches!(first.shape.pcode, 95 | 111 | 255),
+            "a tree costs 70 and would not cross 169"
+        );
+        let second = stored
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.local_id != first.local_id)
+            .expect("second part")
+            .clone();
+        let feed = frame.new_feed();
+        let scene = SceneFeed {
+            object_animations: std::sync::Arc::new(AtomicBool::new(true)),
+            supports_pbr: std::sync::Arc::new(AtomicBool::new(false)),
+            viewer: first.owner_id,
+            feed: std::sync::Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+        feed.offer_full_anim(4, first.local_id);
+        feed.offer_full(4, second.local_id);
+        let sent = ferroan_client::TaskBatch::drain(&scene, 0, 169, 8);
+        assert!(sent.animations.is_empty());
+        let mut sent_ids = Vec::new();
+        for body in &sent.full {
+            let mut wire = vec![0xc0, 0, 0, 0, 1, 0];
+            wire.extend_from_slice(body);
+            let packet = parse_packet(&wire)
+                .unwrap()
+                .decode::<ObjectUpdate>()
+                .unwrap();
+            sent_ids.extend(packet.object_data.iter().map(|block| block.id));
+        }
+        assert_eq!(sent_ids, vec![first.local_id]);
+        let Some(ViewerUpdate::Full { part: waiting, .. }) = feed.take_update() else {
+            panic!("the 169-byte budget drained the second part");
+        };
+        assert_eq!(waiting.local_id, second.local_id);
+        assert!(feed.take_update().is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -166,6 +166,7 @@ mod oar;
 mod oracle;
 mod oracle_reference;
 mod owner_lookups;
+mod persist;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
@@ -266,6 +267,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask pin3 generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
+       cargo xtask prim-edit generate|verify
+       cargo xtask prim-flags generate|verify
+       cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
@@ -330,6 +334,12 @@ fn main() -> ExitCode {
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
         ["permissions", "verify"] => access_oracle::run("permissions", "PermissionsOracle", false),
+        ["prim-edit", "generate"] => access_oracle::run("prim-edit", "PrimEditOracle", true),
+        ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
+        ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
+        ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["persist", "generate"] => persist::generate(),
+        ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
         ["oar-owners", "verify"] => access_oracle::run("oar-owners", "OarOwnersOracle", false),
         ["creator-name", "generate"] => {

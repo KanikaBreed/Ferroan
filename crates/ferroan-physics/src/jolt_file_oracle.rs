@@ -14,7 +14,9 @@
 //! also names the mesh compile; `mesh` replays that fixture. It names the
 //! profile-ring compile; `rings` replays that fixture. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
-//! `vehicle_params` replays that fixture.
+//! `vehicle_params` replays that fixture. It names the console compile;
+//! `console_cmds` replays that fixture. It names the physics-enabled
+//! compile; `physics_enabled` replays that fixture.
 
 use std::path::PathBuf;
 
@@ -102,6 +104,15 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
         manifest
             .contains("compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs\n")
     );
+    assert!(manifest.contains("compile OpenSim.Region.Framework/Scenes/Scene.cs\n"));
+    assert!(
+        manifest.contains(
+            "compile OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs\n"
+        )
+    );
+    assert!(manifest.contains(
+        "compile OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs\n"
+    ));
     assert!(manifest.lines().any(|line| line == "note-dilation"));
     assert!(manifest.lines().any(|line| line == "character"));
     assert!(manifest.lines().any(|line| line == "stats"));
@@ -114,6 +125,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
     assert!(manifest.lines().any(|line| line == "console"));
+    assert!(manifest.lines().any(|line| line == "physics-enabled"));
 
     let calls = std::fs::read_to_string(root.join("note-dilation/calls.txt")).expect("calls");
     assert_eq!(calls, expected_calls());
@@ -123,6 +135,12 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
 
     let native = std::fs::read_to_string(root.join("note-dilation/native.txt")).expect("native");
     assert_eq!(native, expected_native());
+
+    let wire = std::fs::read_to_string(root.join("note-dilation/wire.txt")).expect("wire");
+    assert!(wire.starts_with("format 1\n"), "{wire}");
+    assert!(wire.contains("method FloatZeroOneToushort\n"));
+    assert!(wire.contains("packet RegionData.TimeDilation\n"));
+    assert!(!wire.contains("/home") && !wire.contains("/mnt") && !wire.contains("/tmp"));
 }
 
 fn expected_calls() -> String {

@@ -57,7 +57,7 @@
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
@@ -227,8 +227,16 @@ struct RuntimeObjects {
     text: HashMap<u32, (Option<String>, Option<String>)>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
+    /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
+    rezzed: HashMap<u32, i64>,
     /// An admitted part after a move, rotation or scale. The startup snapshot stays.
     posed: HashMap<u32, PosedPart>,
+    /// Roots `HasGroupChanged` has marked since the last queued backup.
+    dirty: HashSet<u32>,
+    /// `timeFirstChanged` and the window captured when the root became dirty.
+    windows: HashMap<u32, (i64, i64, i64)>,
+    /// Root uuids `DeleteFromStorage` still has to remove.
+    pending_delete: Vec<Uuid>,
 }
 
 struct PosedPart {
@@ -375,6 +383,11 @@ pub(crate) struct StoredScene {
     physics_limits: PhysicsScaleLimits,
     collidable_prims: bool,
     object_cap: ObjectCap,
+    /// `GetRootAgentCount() == 0`. The frame sets this before it stamps a change.
+    empty_region: AtomicBool,
+    /// Scene persistence window, in ticks. Zero is the refill inside `isTimeToPersist`.
+    backup_min: AtomicI64,
+    backup_max: AtomicI64,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -603,6 +616,9 @@ impl StoredScene {
             physics_limits: physics,
             collidable_prims,
             object_cap: ObjectCap::default(),
+            empty_region: AtomicBool::new(false),
+            backup_min: AtomicI64::new(0),
+            backup_max: AtomicI64::new(0),
         }
     }
 
@@ -954,8 +970,14 @@ impl StoredScene {
         selected: bool,
     ) {
         let local_id = part.local_id;
+        let temporary = part.flags & TEMPORARY_ON_REZ != 0;
+        let window = self.persist_sample();
         let mut runtime = self.runtime();
-        runtime.changed.insert(local_id, viewer_cache::utc_ticks());
+        if temporary {
+            runtime.changed.insert(local_id, viewer_cache::utc_ticks());
+        } else {
+            Self::stamp_changed(&mut runtime, local_id, window);
+        }
         runtime.parts.insert(
             local_id,
             RuntimePrim {
@@ -1052,6 +1074,27 @@ impl StoredScene {
         .cachable_at(now)
     }
 
+    /// Mesh-flags entry on the root after `edited` has taken this extra write.
+    fn root_mesh_flags(&self, local_id: u32, edited: &ObjectPart) -> bool {
+        let root_id = self.root_local(local_id).unwrap_or(local_id);
+        if root_id == local_id {
+            return crate::xml::shape_update_entries(&edited.shape.extra_params).0;
+        }
+        self.parts_of(root_id)
+            .is_some_and(|(root, _)| crate::xml::shape_update_entries(&root.shape.extra_params).0)
+    }
+
+    /// Mesh-flags entry on the stored root right now. `ProcessEntityUpdates`
+    /// checks this again immediately before `ObjectAnimation`
+    /// (`LLClientView.cs` 5698–5700).
+    pub(crate) fn root_has_mesh_flags(&self, local_id: u32) -> bool {
+        let Some(root_id) = self.root_local(local_id) else {
+            return false;
+        };
+        self.parts_of(root_id)
+            .is_some_and(|(root, _)| crate::xml::shape_update_entries(&root.shape.extra_params).0)
+    }
+
     fn root_local(&self, local_id: u32) -> Option<u32> {
         if let Some(&index) = self.by_local_id.get(&local_id) {
             let group = self.parts[index].group;
@@ -1098,8 +1141,27 @@ impl StoredScene {
             .any(|part| runtime.selected.contains(&part.local_id))
     }
 
-    fn stamp_changed(runtime: &mut RuntimeObjects, root: u32) {
-        runtime.changed.insert(root, viewer_cache::utc_ticks());
+    fn persist_sample(&self) -> (i64, i64, bool) {
+        (
+            self.backup_min.load(Ordering::Relaxed),
+            self.backup_max.load(Ordering::Relaxed),
+            self.empty_region.load(Ordering::Relaxed),
+        )
+    }
+
+    /// `HasGroupChanged`. The first dirty timestamp stays. Every later edit
+    /// refreshes the minimum and maximum from the region at that edit.
+    fn stamp_changed(runtime: &mut RuntimeObjects, root: u32, window: (i64, i64, bool)) {
+        let now = viewer_cache::utc_ticks();
+        runtime.changed.insert(root, now);
+        let first = runtime
+            .windows
+            .get(&root)
+            .map(|(first, _, _)| *first)
+            .unwrap_or(now);
+        let (min, max) = crate::persist::persist_window(window.0, window.1, window.2);
+        runtime.windows.insert(root, (first, min, max));
+        runtime.dirty.insert(root);
     }
 
     /// Write a name, a description, or both. A missing part is left alone.
@@ -1119,6 +1181,7 @@ impl StoredScene {
             return false;
         };
         let stored = self.by_local_id.contains_key(&local_id);
+        let window = self.persist_sample();
         let mut runtime = self.runtime();
         if runtime.parts.contains_key(&local_id) {
             if let Some(prim) = runtime.parts.get_mut(&local_id) {
@@ -1129,7 +1192,7 @@ impl StoredScene {
                     prim.part.description = description;
                 }
             }
-            Self::stamp_changed(&mut runtime, root);
+            Self::stamp_changed(&mut runtime, root, window);
             return true;
         }
         if !stored {
@@ -1144,7 +1207,7 @@ impl StoredScene {
                 slot.1 = Some(description);
             }
         }
-        Self::stamp_changed(&mut runtime, root);
+        Self::stamp_changed(&mut runtime, root, window);
         true
     }
 
@@ -1243,6 +1306,7 @@ impl StoredScene {
     }
 
     fn store_edit(&self, back: EditBack) {
+        let window = self.persist_sample();
         let mut runtime = self.runtime();
         let root = back.root_local();
         match back {
@@ -1280,7 +1344,201 @@ impl StoredScene {
                 }
             }
         }
-        Self::stamp_changed(&mut runtime, root);
+        Self::stamp_changed(&mut runtime, root, window);
+    }
+
+    /// Texture, shape, extra parameters, click action or material.
+    /// A denied size and a texture that did not change leave the part alone.
+    /// A child shape edit stamps the root rez clock.
+    pub(crate) fn apply_appearance(
+        &self,
+        local_id: u32,
+        edit: &crate::prim_appearance::AppearanceEdit,
+    ) -> crate::prim_appearance::AppearanceEffect {
+        let none = crate::prim_appearance::AppearanceEffect {
+            stored: false,
+            full: false,
+            anim: false,
+            physics: false,
+            child_shape: false,
+        };
+        if self.hidden(local_id) {
+            return none;
+        }
+        let Some(view) = self.view(local_id) else {
+            return none;
+        };
+        let mut part = (*self.with_text(Arc::clone(&view.part))).clone();
+        let mut effect = crate::prim_appearance::apply_edit(&mut part, edit);
+        // `UpdateExtraParam` calls `ScheduleFullAnimUpdate` after the shape write.
+        if matches!(edit, crate::prim_appearance::AppearanceEdit::Extra { .. }) && effect.full {
+            effect.anim = crate::prim_appearance::extra_full_with_anim(
+                part.animations.is_some(),
+                self.root_mesh_flags(local_id, &part),
+            );
+        }
+        if !effect.stored {
+            return none;
+        }
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        let linkset = self.linkset_for_edit(local_id, &part);
+        let revised = match view.update.as_ref() {
+            Ok(block) => block.revise(&part, &linkset, root),
+            Err(err) => Err(copy_update_error(err)),
+        };
+        let revised = Arc::new(revised);
+        let window = self.persist_sample();
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part = part;
+            prim.update = revised;
+        } else if self.by_local_id.contains_key(&local_id) {
+            runtime.posed.insert(
+                local_id,
+                PosedPart {
+                    part: Arc::new(part),
+                    update: revised,
+                },
+            );
+        } else {
+            return none;
+        }
+        if effect.child_shape && local_id != root {
+            runtime.rezzed.insert(root, viewer_cache::utc_ticks());
+        }
+        Self::stamp_changed(&mut runtime, root, window);
+        effect
+    }
+
+    /// Flags, extra physics columns, a permission-mask edit, or a transfer.
+    /// A missing part is left alone. A permission edit revises the root and
+    /// stamps the cache clock even when no mask changes (`ScheduleFullUpdate`).
+    pub(crate) fn apply_flag_edit(
+        &self,
+        edit: &crate::prim_flags::PrimFlagEdit,
+    ) -> crate::prim_flags::FlagEffect {
+        let local_id = edit.local_id();
+        if local_id == 0 || self.hidden(local_id) {
+            return crate::prim_flags::FlagEffect::none();
+        }
+        let Some(ids) = self.group_local_ids(local_id) else {
+            return crate::prim_flags::FlagEffect::none();
+        };
+        let Some(views) = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return crate::prim_flags::FlagEffect::none();
+        };
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_text(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        let effect = crate::prim_flags::apply_group(&mut parts, edit);
+        self.note_temporary_storage(&parts, edit);
+        if !effect.stored && effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
+            return effect;
+        }
+        let root = ids[0];
+        let Some((root_part, children)) = parts.split_first() else {
+            return effect;
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            let steps = effect
+                .crc_delta
+                .iter()
+                .find(|(id, _)| *id == part.local_id)
+                .map(|(_, steps)| *steps)
+                .unwrap_or(0);
+            if part == previous && steps == 0 {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, steps),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        Self::stamp_changed(&mut self.runtime(), root, window);
+        effect
+    }
+
+    fn group_local_ids(&self, local_id: u32) -> Option<Vec<u32>> {
+        if let Some(&index) = self.by_local_id.get(&local_id) {
+            let group = self.parts[index].group;
+            return Some(
+                self.groups[group]
+                    .parts
+                    .iter()
+                    .map(|part| part.local_id)
+                    .collect(),
+            );
+        }
+        self.runtime()
+            .parts
+            .contains_key(&local_id)
+            .then_some(vec![local_id])
+    }
+
+    fn linkset_for_edit(&self, local_id: u32, edited: &ObjectPart) -> LinksetUpdateFlags {
+        let Some(&index) = self.by_local_id.get(&local_id) else {
+            return LinksetUpdateFlags::from_parts(edited, &[]);
+        };
+        let group = self.parts[index].group;
+        let borrowed: Vec<(u32, Arc<ObjectPart>)> = {
+            let runtime = self.runtime();
+            self.parts
+                .iter()
+                .filter(|entry| entry.group == group)
+                .map(|entry| {
+                    let id = entry.snapshot.local_id;
+                    let part = if id == local_id {
+                        Arc::new(edited.clone())
+                    } else if let Some(posed) = runtime.posed.get(&id) {
+                        Arc::clone(&posed.part)
+                    } else {
+                        Arc::clone(&entry.snapshot)
+                    };
+                    (id, part)
+                })
+                .collect()
+        };
+        let mut parts = Vec::with_capacity(borrowed.len());
+        for (id, part) in borrowed {
+            if id == local_id {
+                parts.push((*part).clone());
+            } else {
+                parts.push((*self.with_text(part)).clone());
+            }
+        }
+        let Some((root, children)) = parts.split_first() else {
+            return LinksetUpdateFlags::from_parts(edited, &[]);
+        };
+        LinksetUpdateFlags::from_parts(root, children)
+    }
+
+    /// `RootPart.Rezzed` after a child shape edit. Zero means the group has not had one.
+    #[cfg(test)]
+    pub(crate) fn rezzed_for_test(&self, local_id: u32) -> i64 {
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        self.runtime().rezzed.get(&root).copied().unwrap_or(0)
     }
 
     /// Hide every part of the group whose root has `root_local_id`.
@@ -1290,6 +1548,9 @@ impl StoredScene {
         let Some(&index) = self.by_local_id.get(&root_local_id) else {
             let mut runtime = self.runtime();
             runtime.changed.remove(&root_local_id);
+            runtime.dirty.remove(&root_local_id);
+            runtime.windows.remove(&root_local_id);
+            runtime.rezzed.remove(&root_local_id);
             return runtime.parts.remove(&root_local_id).is_some();
         };
         if self.parts[index].part != 0 {
@@ -1319,6 +1580,9 @@ impl StoredScene {
         for id in ids {
             runtime.posed.remove(&id);
         }
+        runtime.dirty.remove(&root_local_id);
+        runtime.windows.remove(&root_local_id);
+        runtime.rezzed.remove(&root_local_id);
         true
     }
 
@@ -1501,6 +1765,254 @@ impl StoredScene {
             .contains(&local_id)
     }
 
+    pub(crate) fn set_empty_region(&self, empty: bool) {
+        self.empty_region.store(empty, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_persist_window(&self, min_ticks: i64, max_ticks: i64) {
+        self.backup_min.store(min_ticks, Ordering::Relaxed);
+        self.backup_max.store(max_ticks, Ordering::Relaxed);
+    }
+
+    /// Ordinary flag path only. A valid extra-physics block does not queue or
+    /// cancel a delete. Returning to permanent drops a delete that has not
+    /// been written, so a later save is not erased.
+    fn note_temporary_storage(&self, parts: &[ObjectPart], edit: &crate::prim_flags::PrimFlagEdit) {
+        let crate::prim_flags::PrimFlagEdit::Flags {
+            temporary, extra, ..
+        } = edit
+        else {
+            return;
+        };
+        let ordinary = match extra {
+            Some(extra) => extra.shape_type == crate::prim_flags::PHYS_INVALID,
+            None => true,
+        };
+        if !ordinary {
+            return;
+        }
+        let Some(uuid) = parts.first().map(|part| part.uuid) else {
+            return;
+        };
+        if *temporary {
+            self.queue_storage_delete(uuid);
+        } else {
+            self.cancel_storage_delete(uuid);
+        }
+    }
+
+    /// `DeleteFromStorage` for a group that `UpdatePartFlags` marked temporary.
+    fn queue_storage_delete(&self, uuid: Uuid) {
+        if uuid.is_nil() {
+            return;
+        }
+        let mut runtime = self.runtime();
+        if runtime.pending_delete.contains(&uuid) {
+            return;
+        }
+        if runtime.pending_delete.len() as u64 >= MAX_REGION_OBJECTS {
+            refuse(
+                REGION_OBJECTS,
+                Kind::Hard,
+                MAX_REGION_OBJECTS,
+                (runtime.pending_delete.len() as u64).saturating_add(1),
+                "backup",
+            );
+            return;
+        }
+        runtime.pending_delete.push(uuid);
+    }
+
+    fn cancel_storage_delete(&self, uuid: Uuid) {
+        self.runtime()
+            .pending_delete
+            .retain(|queued| *queued != uuid);
+    }
+
+    pub(crate) fn take_pending_deletes(&self) -> Vec<Uuid> {
+        std::mem::take(&mut self.runtime().pending_delete)
+    }
+
+    /// Groups due for `ProcessBackup`, plus any temporary-group deletes.
+    /// A state rewrite is applied to the live part and to the saved copy.
+    /// Dirty bits stay set until [`Self::commit_backup`].
+    pub(crate) fn collect_backup(
+        &self,
+        now: i64,
+        policy: &crate::persist::BackupPolicy,
+        forced: bool,
+        shutting_down: bool,
+        clock: &mut impl FnMut() -> i64,
+    ) -> crate::persist::PreparedBackup {
+        let (roots, deletes) = {
+            let mut runtime = self.runtime();
+            let deletes = std::mem::take(&mut runtime.pending_delete);
+            let mut roots: Vec<u32> = runtime.dirty.iter().copied().collect();
+            roots.sort_unstable();
+            (roots, deletes)
+        };
+        let mut prepared = crate::persist::PreparedBackup {
+            batch: crate::persist::BackupBatch {
+                save: Vec::new(),
+                delete: deletes,
+            },
+            full: Vec::new(),
+            roots: Vec::new(),
+        };
+        if !policy.use_backup {
+            return prepared;
+        }
+        for root in roots {
+            if self.hidden(root) {
+                self.drop_dirty(root);
+                continue;
+            }
+            let Some(mut group) = self.snapshot_group(root) else {
+                self.drop_dirty(root);
+                continue;
+            };
+            let Some(root_part) = group.parts.first() else {
+                continue;
+            };
+            let (first, min_ticks, max_ticks, last) = {
+                let runtime = self.runtime();
+                let window = runtime.windows.get(&root).copied().unwrap_or((0, 0, 0));
+                let last = runtime.changed.get(&root).copied().unwrap_or(0);
+                (window.0, window.1, window.2, last)
+            };
+            let facts = crate::persist::BackupFacts {
+                backup: true,
+                deleted: false,
+                in_transit: false,
+                uuid_zero: root_part.uuid.is_nil(),
+                temporary: root_part.flags & TEMPORARY_ON_REZ != 0,
+                selected: self.group_selected(root),
+                attachment: false,
+                dirty: true,
+                use_backup: policy.use_backup,
+                forced,
+                shutting_down,
+                min_ticks,
+                max_ticks,
+                now,
+                last_changed: last,
+                first_changed: first,
+            };
+            if !crate::persist::persists(&facts) {
+                continue;
+            }
+            let rewritten = self.rewrite_attach_state(root, &mut group);
+            crate::persist::stamp_backup_copy(&mut group, &mut *clock);
+            prepared.full.extend(rewritten);
+            prepared.batch.save.push(group);
+            prepared.roots.push(root);
+        }
+        prepared.batch.delete.retain(|uuid| {
+            !prepared
+                .batch
+                .save
+                .iter()
+                .any(|group| group.parts.first().is_some_and(|part| part.uuid == *uuid))
+        });
+        prepared
+    }
+
+    pub(crate) fn commit_backup(&self, roots: &[u32]) {
+        let mut runtime = self.runtime();
+        for root in roots {
+            runtime.dirty.remove(root);
+            runtime.windows.remove(root);
+        }
+    }
+
+    pub(crate) fn restore_deletes(&self, deletes: &[Uuid]) {
+        for uuid in deletes {
+            self.queue_storage_delete(*uuid);
+        }
+    }
+
+    fn drop_dirty(&self, root: u32) {
+        let mut runtime = self.runtime();
+        runtime.dirty.remove(&root);
+        runtime.windows.remove(&root);
+    }
+
+    fn snapshot_group(&self, root: u32) -> Option<crate::ObjectGroup> {
+        if let Some(&index) = self.by_local_id.get(&root) {
+            if self.parts[index].part != 0 {
+                return None;
+            }
+            let group_index = self.parts[index].group;
+            let stored = &self.groups[group_index];
+            let mut parts = Vec::with_capacity(stored.parts.len());
+            for part in &stored.parts {
+                if self.hidden(part.local_id) {
+                    return None;
+                }
+                let view = self.view(part.local_id)?;
+                parts.push((*self.with_text(Arc::clone(&view.part))).clone());
+            }
+            return Some(crate::ObjectGroup {
+                from_item_id: stored.from_item_id,
+                rez_parameter: stored.rez_parameter.clone(),
+                parts,
+            });
+        }
+        let part = {
+            let runtime = self.runtime();
+            runtime.parts.get(&root).map(|prim| prim.part.clone())
+        }?;
+        Some(crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        })
+    }
+
+    /// `ProcessBackup`: a primitive root with a nonzero state is saved with
+    /// `LastAttachPoint = State` and `State = 0`, and every part is scheduled.
+    fn rewrite_attach_state(&self, root: u32, group: &mut crate::ObjectGroup) -> Vec<u32> {
+        let Some(part) = group.parts.first_mut() else {
+            return Vec::new();
+        };
+        if part.shape.pcode != 9 || part.shape.state == 0 {
+            return Vec::new();
+        }
+        let state = part.shape.state;
+        part.shape.last_attach_point = state;
+        part.shape.state = 0;
+        let Some((root_part, children)) = group.parts.split_first() else {
+            return Vec::new();
+        };
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let mut full = Vec::new();
+        for part in &group.parts {
+            let Some(view) = self.view(part.local_id) else {
+                continue;
+            };
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise(part, &linkset, root),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+            full.push(part.local_id);
+        }
+        full
+    }
+
     fn runtime(&self) -> MutexGuard<'_, RuntimeObjects> {
         self.runtime
             .lock()
@@ -1528,4 +2040,707 @@ fn cut_description(text: &str) -> String {
         return text.to_owned();
     }
     text[..text.floor_char_boundary(DESCRIPTION_LIMIT)].to_owned()
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use std::sync::Arc;
+
+    use super::StoredScene;
+    use crate::PhysicsScaleLimits;
+    use crate::prim_appearance::{AppearanceEdit, shape_fields};
+
+    fn linkset() -> (StoredScene, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        let mut child = crate::xml::blank_part();
+        child.uuid = uuid::Uuid::from_u128(2);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        (scene, root_id, child_id)
+    }
+
+    #[test]
+    fn a_child_shape_edit_restarts_the_root_rez_clock() {
+        let (scene, root_id, child_id) = linkset();
+        let before = scene.view(child_id).expect("child").part.shape.clone();
+        let mut fields = shape_fields(&before);
+        fields.path_begin = 1000;
+        let effect = scene.apply_appearance(
+            child_id,
+            &AppearanceEdit::Shape {
+                local_id: child_id,
+                fields,
+            },
+        );
+        assert!(effect.stored && effect.full && effect.child_shape);
+        assert!(scene.rezzed_for_test(root_id) > 0);
+        assert_eq!(
+            scene
+                .view(child_id)
+                .expect("posed child")
+                .part
+                .shape
+                .path_begin,
+            1000
+        );
+
+        let (scene, root_id, _) = linkset();
+        let mut fields = shape_fields(&scene.view(root_id).expect("root").part.shape);
+        fields.path_begin = 500;
+        let effect = scene.apply_appearance(
+            root_id,
+            &AppearanceEdit::Shape {
+                local_id: root_id,
+                fields,
+            },
+        );
+        assert!(effect.stored && effect.child_shape);
+        assert_eq!(scene.rezzed_for_test(root_id), 0);
+    }
+
+    fn light_edit(local_id: u32) -> AppearanceEdit {
+        AppearanceEdit::Extra {
+            local_id,
+            kind: 0x20,
+            in_use: true,
+            data: vec![0; 16],
+        }
+    }
+
+    #[test]
+    fn an_extra_edit_carries_animations_only_for_an_animesh_root() {
+        let mesh = vec![1, 0x70, 0, 4, 0, 0, 0, 1, 0, 0, 0];
+        let (scene, root_id, _) = linkset();
+        let effect = scene.apply_appearance(root_id, &light_edit(root_id));
+        assert!(effect.full && !effect.anim);
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.animations = Some(Vec::new());
+        root.shape.extra_params = mesh.clone();
+        let mut child = crate::xml::blank_part();
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.animations = Some(Vec::new());
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let root_effect = scene.apply_appearance(root_id, &light_edit(root_id));
+        assert!(root_effect.full && root_effect.anim);
+        let child_effect = scene.apply_appearance(child_id, &light_edit(child_id));
+        assert!(child_effect.full && child_effect.anim);
+
+        let mut plain = crate::xml::blank_part();
+        plain.uuid = uuid::Uuid::from_u128(3);
+        plain.animations = Some(Vec::new());
+        let mut next = 20u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![plain],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let id = scene.groups[0].parts[0].local_id;
+        let effect = scene.apply_appearance(id, &light_edit(id));
+        assert!(effect.full && !effect.anim);
+    }
+}
+
+#[cfg(test)]
+mod flag_tests {
+    use std::sync::Arc;
+
+    use ferroan_types::{
+        PERM_ALL_AND_EXPORT, PERM_COPY, PERM_EXPORT, PERM_MODIFY, PERM_MOVE, PERM_TRANSFER,
+    };
+
+    use super::StoredScene;
+    use crate::PhysicsScaleLimits;
+    use crate::prim_flags::PrimFlagEdit;
+
+    fn owned_linkset() -> (StoredScene, u32, u32) {
+        let owner = uuid::Uuid::from_u128(0x210);
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.owner_id = owner;
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        root.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(2);
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        (scene, root_id, child_id)
+    }
+
+    /// A cache-on region keeps the compressed payload through an edit. The
+    /// child's texture animation is past the full block's u8 prefix, so it
+    /// can only leave compressed once the edit window closes.
+    #[test]
+    fn an_edited_cached_part_keeps_its_compressed_payload() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.owner_id = uuid::Uuid::from_u128(0x210);
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        root.owner_mask = PERM_ALL_AND_EXPORT;
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.texture_animation = vec![3; 300];
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let before = wire_crc(&scene, child_id);
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(effect.stored);
+        let view = scene.view(child_id).expect("child");
+        let update = view.update.as_ref().as_ref().expect("update");
+        assert!(!update.sends_full());
+        let crc = update.wire_crc();
+        assert_ne!(crc, before);
+        let (_, data) = update
+            .compressed_for(uuid::Uuid::nil())
+            .expect("compressed payload");
+        assert_eq!(
+            data,
+            crate::compressed_update::payload(&view.part, child_id, root_id, crc)
+        );
+        assert!(!scene.viewer_cachable(root_id, 0));
+        assert!(scene.viewer_cachable(root_id, i64::MAX));
+    }
+
+    #[test]
+    fn physics_and_temporary_flags_change_viewer_cache_eligibility() {
+        let (scene, root_id, child_id) = owned_linkset();
+        let later = i64::MAX;
+        assert!(scene.viewer_cachable(root_id, later));
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: true,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        });
+        assert!(effect.stored && effect.full);
+        assert!(effect.updated.contains(&root_id) && effect.updated.contains(&child_id));
+        assert!(!effect.physics && !effect.root_always);
+        assert_ne!(scene.view(root_id).expect("root").part.flags & 1, 0);
+        assert_ne!(scene.view(child_id).expect("child").part.flags & 1, 0);
+        assert!(!scene.viewer_cachable(root_id, later));
+
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: child_id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert!(effect.stored);
+        assert!(!scene.viewer_cachable(root_id, later));
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: true,
+            extra: None,
+        });
+        assert!(scene.viewer_cachable(root_id, later));
+        assert_ne!(scene.view(root_id).expect("root").part.flags & 0x400, 0);
+    }
+
+    #[test]
+    fn a_denied_permission_edit_leaves_the_masks_and_a_next_owner_edit_sticks() {
+        let (scene, root_id, child_id) = owned_linkset();
+        let before = scene.view(root_id).expect("root").part.clone();
+        let root_crc = wire_crc(&scene, root_id);
+        let child_crc = wire_crc(&scene, child_id);
+        assert_eq!(scene.changed_ticks_for_test(root_id), 0);
+        let denied = scene.apply_flag_edit(&PrimFlagEdit::Permissions {
+            local_id: root_id,
+            field: 2,
+            set: 0,
+            mask: PERM_COPY,
+            god: false,
+            can_change: false,
+        });
+        assert!(!denied.stored);
+        assert!(denied.root_always && denied.properties && denied.updated.is_empty());
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(1));
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
+        assert_ne!(scene.changed_ticks_for_test(root_id), 0);
+        assert_eq!(
+            scene.view(root_id).expect("root").part.owner_mask,
+            before.owner_mask
+        );
+        assert_eq!(
+            scene.view(root_id).expect("root").part.next_owner_mask,
+            before.next_owner_mask
+        );
+
+        let edited = scene.apply_flag_edit(&PrimFlagEdit::Permissions {
+            local_id: root_id,
+            field: 16,
+            set: 1,
+            mask: PERM_MODIFY,
+            god: false,
+            can_change: true,
+        });
+        assert!(edited.stored && edited.full);
+        assert!(edited.updated.contains(&root_id));
+        assert_eq!(
+            edited
+                .crc_delta
+                .iter()
+                .find(|(id, _)| *id == root_id)
+                .map(|(_, steps)| *steps),
+            Some(2)
+        );
+        // Denial schedules the root once. An allowed edit sends a full update
+        // and then schedules the root again, so the two edits advance it by three.
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(3));
+        let next = scene.view(root_id).expect("root").part.next_owner_mask;
+        assert_ne!(next & PERM_MODIFY, 0);
+        assert_eq!(next & PERM_COPY, 0);
+        assert_ne!(next & PERM_TRANSFER, 0);
+        assert_ne!(next & PERM_MOVE, 0);
+    }
+
+    #[test]
+    fn a_shape_change_keeps_the_wire_crc_and_two_scalars_advance_it_by_two() {
+        use crate::prim_flags::ExtraPhysics;
+
+        let (scene, root_id, child_id) = owned_linkset();
+        let root_crc = wire_crc(&scene, root_id);
+        let child_crc = wire_crc(&scene, child_id);
+        let same = scene.view(root_id).expect("root").part.clone();
+        let shape = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(ExtraPhysics {
+                shape_type: 2,
+                density: same.density,
+                friction: same.friction,
+                restitution: same.restitution,
+                gravity_multiplier: same.gravity_modifier,
+            }),
+        });
+        assert!(shape.stored && shape.physics && !shape.full);
+        assert_eq!(wire_crc(&scene, root_id), root_crc);
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
+        assert_eq!(
+            scene.view(root_id).expect("root").part.physics_shape_type,
+            2
+        );
+
+        let scalars = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: Some(ExtraPhysics {
+                shape_type: 2,
+                density: 2.0,
+                friction: 0.5,
+                restitution: same.restitution,
+                gravity_multiplier: same.gravity_modifier,
+            }),
+        });
+        assert!(scalars.stored && scalars.physics && scalars.full);
+        assert_eq!(
+            scalars
+                .crc_delta
+                .iter()
+                .find(|(id, _)| *id == root_id)
+                .map(|(_, steps)| *steps),
+            Some(2)
+        );
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(2));
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
+    }
+
+    /// A god base-mask edit on a cache-on linkset revises the root twice and
+    /// leaves the child's CRC alone (`SceneObjectGroup.cs` 5452–5462,
+    /// `SceneObjectPart.cs` 4883–4899). The child still keeps its compressed
+    /// payload: its texture animation is past the full block's u8 prefix, so
+    /// it can only leave compressed once the edit window closes
+    /// (`LLClientView.cs` 5206–5207).
+    #[test]
+    fn a_permission_edit_keeps_a_cached_childs_compressed_payload() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.owner_id = uuid::Uuid::from_u128(0x211);
+        root.base_mask = PERM_ALL_AND_EXPORT;
+        // No export bit on the owner mask, so the base edit changes none of
+        // the four masks that schedule the child.
+        root.owner_mask = PERM_ALL_AND_EXPORT & !PERM_EXPORT;
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(2);
+        child.texture_animation = vec![3; 300];
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let root_crc = wire_crc(&scene, root_id);
+        let child_crc = wire_crc(&scene, child_id);
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Permissions {
+            local_id: root_id,
+            field: 1,
+            set: 0,
+            mask: PERM_EXPORT,
+            god: true,
+            can_change: true,
+        });
+        assert!(effect.stored);
+        assert_eq!(wire_crc(&scene, root_id), root_crc.wrapping_add(2));
+        assert_eq!(wire_crc(&scene, child_id), child_crc);
+        let view = scene.view(child_id).expect("child");
+        assert_eq!(view.part.base_mask, 581_632);
+        let update = view.update.as_ref().as_ref().expect("revised child");
+        assert!(!update.sends_full());
+        let (_, data) = update
+            .compressed_for(uuid::Uuid::nil())
+            .expect("compressed payload");
+        assert_eq!(
+            data,
+            crate::compressed_update::payload(&view.part, child_id, root_id, child_crc)
+        );
+        assert!(!scene.viewer_cachable(root_id, crate::viewer_cache::utc_ticks()));
+        assert!(scene.viewer_cachable(root_id, i64::MAX));
+    }
+
+    fn wire_crc(scene: &StoredScene, local_id: u32) -> u32 {
+        scene
+            .view(local_id)
+            .expect("part")
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("update")
+            .wire_crc()
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use std::sync::Arc;
+
+    use super::StoredScene;
+    use crate::PhysicsScaleLimits;
+    use crate::persist::BackupPolicy;
+    use crate::prim_flags::PrimFlagEdit;
+
+    fn policy() -> BackupPolicy {
+        BackupPolicy {
+            use_backup: true,
+            periodic: true,
+            every_n_frames: 200,
+            min_ticks: 1,
+            max_ticks: 1,
+        }
+    }
+
+    fn admit(parts: Vec<crate::ObjectPart>) -> StoredScene {
+        let mut next = 10u32;
+        StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    #[test]
+    fn a_forced_backup_includes_a_name_edit() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(1);
+        root.name = "before".to_owned();
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.set_text(id, Some("after".to_owned()), None));
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert_eq!(prepared.batch.save.len(), 1);
+        assert_eq!(prepared.batch.save[0].parts[0].name, "after");
+        assert_eq!(prepared.roots, vec![id]);
+        scene.commit_backup(&prepared.roots);
+        let again = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(again.batch.save.is_empty());
+    }
+
+    #[test]
+    fn a_backup_copy_reads_the_clock_once_per_part_and_leaves_the_live_revision() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(21);
+        root.pseudo_crc = Some(7401);
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(22);
+        child.pseudo_crc = Some(7402);
+        let scene = admit(vec![root, child]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        assert!(scene.set_text(root_id, Some("edited root".to_owned()), None));
+        let first = 6_380_000_000_000_740_200_i64;
+        let mut step = 0i64;
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || {
+            let tick = first + step;
+            step += 1;
+            tick
+        });
+        assert_eq!(step, 2);
+        let saved = &prepared.batch.save[0].parts;
+        assert_eq!(
+            saved[0].pseudo_crc,
+            Some(crate::persist::backup_copy_crc(first))
+        );
+        assert_eq!(
+            saved[1].pseudo_crc,
+            Some(crate::persist::backup_copy_crc(first + 1))
+        );
+        assert_ne!(saved[0].pseudo_crc, saved[1].pseudo_crc);
+        assert_eq!(
+            scene.view(root_id).expect("root").part.pseudo_crc,
+            Some(7401)
+        );
+        assert_eq!(
+            scene.view(child_id).expect("child").part.pseudo_crc,
+            Some(7402)
+        );
+    }
+
+    #[test]
+    fn a_primitive_root_state_becomes_the_last_attach_point() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(4);
+        root.shape.pcode = 9;
+        root.shape.state = 4;
+        let mut child = root.clone();
+        child.uuid = uuid::Uuid::from_u128(5);
+        child.shape.state = 0;
+        let scene = admit(vec![root, child]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        assert!(scene.set_text(root_id, Some("worn".to_owned()), None));
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert_eq!(prepared.full, vec![root_id, child_id]);
+        let live = scene.view(root_id).expect("root");
+        assert_eq!(live.part.shape.state, 0);
+        assert_eq!(live.part.shape.last_attach_point, 4);
+        assert_eq!(prepared.batch.save[0].parts[0].shape.state, 0);
+        assert_eq!(prepared.batch.save[0].parts[0].shape.last_attach_point, 4);
+        assert_eq!(prepared.batch.save[0].parts[0].name, "worn");
+    }
+
+    #[test]
+    fn a_temporary_group_is_queued_for_deletion_and_not_saved() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(8);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        assert!(scene.set_text(id, Some("temp".to_owned()), None));
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert!(effect.stored);
+        assert_eq!(scene.take_pending_deletes(), vec![uuid::Uuid::from_u128(8)]);
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(prepared.batch.save.is_empty());
+        assert!(prepared.batch.delete.is_empty());
+
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        assert_eq!(scene.take_pending_deletes(), vec![uuid::Uuid::from_u128(8)]);
+    }
+
+    #[test]
+    fn an_unchanged_extra_physics_block_does_not_queue_a_delete() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(11);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        let effect = scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: Some(crate::prim_flags::ExtraPhysics {
+                shape_type: 0,
+                density: 1000.0,
+                friction: 0.6,
+                restitution: 0.5,
+                gravity_multiplier: 1.0,
+            }),
+        });
+        assert!(!effect.stored);
+        assert!(scene.take_pending_deletes().is_empty());
+        let flags = scene.view(id).expect("root").part.flags;
+        assert_eq!(flags & 0x2000_0000, 0);
+    }
+
+    #[test]
+    fn a_return_to_permanent_drops_a_delete_that_has_not_been_written() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(12);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: true,
+            phantom: false,
+            extra: None,
+        });
+        let queued = scene.take_pending_deletes();
+        scene.restore_deletes(&queued);
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: id,
+            use_physics: false,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        });
+        assert!(scene.take_pending_deletes().is_empty());
+        scene.restore_deletes(&queued);
+        assert!(scene.set_text(id, Some("permanent".to_owned()), None));
+        let prepared = scene.collect_backup(i64::MAX, &policy(), true, true, &mut || 0);
+        assert!(prepared.batch.delete.is_empty());
+        assert_eq!(prepared.batch.save.len(), 1);
+        assert_eq!(prepared.batch.save[0].parts[0].name, "permanent");
+        assert_eq!(prepared.batch.save[0].parts[0].flags & 0x2000_0000, 0);
+    }
+
+    #[test]
+    fn a_later_edit_refreshes_the_persistence_window() {
+        let mut root = crate::xml::blank_part();
+        root.uuid = uuid::Uuid::from_u128(13);
+        let scene = admit(vec![root]);
+        let id = scene.groups[0].parts[0].local_id;
+        scene.set_persist_window(100, 1_000_000);
+        scene.set_empty_region(true);
+        assert!(scene.set_text(id, Some("one".to_owned()), None));
+        let first = scene.changed_ticks_for_test(id);
+        let withheld = scene.collect_backup(first + 150, &policy(), false, false, &mut || 0);
+        assert!(withheld.batch.save.is_empty());
+        scene.set_empty_region(false);
+        assert!(scene.set_text(id, Some("two".to_owned()), None));
+        let last = scene.changed_ticks_for_test(id);
+        let saved = scene.collect_backup(last + 150, &policy(), false, false, &mut || 0);
+        assert_eq!(saved.batch.save.len(), 1);
+        assert_eq!(saved.batch.save[0].parts[0].name, "two");
+    }
 }
