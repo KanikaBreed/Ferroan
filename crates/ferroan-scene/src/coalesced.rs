@@ -191,6 +191,34 @@ fn product(a: Rotation, b: Rotation) -> Rotation {
     ]
 }
 
+/// The group `FromOriginalXmlFormat` reserializes when `TryFromXml` is false.
+///
+/// A single object is that object. A coalesced document is its first
+/// `SceneObjectGroup`. The caller decides whether the tail is one this reader
+/// accepts. `parse` stops at the first root, which is what `ReadToFollowing`
+/// does before it reaches bytes past that element.
+pub fn first_stored_group(xml: &str) -> Option<ObjectGroup> {
+    bounded(xml.len())?;
+    let root = ferroan_llsd::xml::parse(xml.as_bytes()).ok()?;
+    let now = unix_now();
+    if root.name == "SceneObjectGroup" {
+        return read_original(&root, now);
+    }
+    if root.name != "CoalescedObject" {
+        return None;
+    }
+    for wrapper in root
+        .elements()
+        .filter(|element| element.name == "SceneObjectGroup")
+    {
+        let member = wrapper.child("SceneObjectGroup").unwrap_or(wrapper);
+        if let Some(group) = read_original(member, now) {
+            return Some(group);
+        }
+    }
+    None
+}
+
 /// Read members in document order as TryFromXml does, skipping unreadable members.
 /// The rez path additionally requires valid wrapper sizes and offsets to place each
 /// linkset. Its caller needs those values as well as the members.
