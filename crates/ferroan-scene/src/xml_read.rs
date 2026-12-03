@@ -986,7 +986,7 @@ pub(crate) fn blank_item(now: u32) -> InventoryItem {
     }
 }
 
-pub(crate) fn blank_part() -> ObjectPart {
+pub fn blank_part() -> ObjectPart {
     ObjectPart {
         uuid: Uuid::nil(),
         link_num: 0,
