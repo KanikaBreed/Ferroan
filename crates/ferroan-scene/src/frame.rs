@@ -3787,7 +3787,7 @@ impl Scene {
     /// `CanEditObject`, then the flag or extra-physics update. A missing part
     /// is left alone. Each part whose flags change gets a full update. A valid
     /// extra-physics block queues physics properties for the editing client.
-    /// Physics actors and the complexity alert are not run (D152).
+    /// Physics actors and the complexity alert are not run (D147).
     fn apply_flag_packet(&self, agent: Uuid, edit: &crate::PrimFlagEdit) {
         let local_id = edit.local_id();
         if local_id == 0 || !self.allows_edit(agent, local_id) {
