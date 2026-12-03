@@ -29,6 +29,7 @@
     <Compile Include="MatchedProgram.cs" />
     <Compile Include="MatchedDocument.cs" />
     <Compile Include="../jolt-config-oracle/RecordOracle.cs" Link="RecordOracle.cs" />
+    <Compile Include="../jolt-config-oracle/FallingOracle.cs" Link="FallingOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>

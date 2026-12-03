@@ -479,3 +479,168 @@ pub(crate) fn participates(ch: u16) -> bool {
 pub(crate) fn participates_span(units: &[u16]) -> bool {
     units.iter().any(|unit| participates(*unit))
 }
+
+const SPACE_CATEGORY: u16 = 0x0064;
+
+/// `CharInClass`. A character is in the set when a range or a category says so,
+/// the negate flag flips that, and a trailing subtraction removes its members.
+pub(crate) fn contains(set: &[u16], ch: u16) -> bool {
+    contains_at(set, 0, ch)
+}
+
+/// `\w`, including a category group. Used by `\b`.
+pub(crate) fn is_word(ch: u16) -> bool {
+    contains(WORD, ch)
+}
+
+fn contains_at(set: &[u16], start: usize, ch: u16) -> bool {
+    let Some(&negate) = set.get(start) else {
+        return false;
+    };
+    let Some(&set_len) = set.get(start.saturating_add(1)) else {
+        return false;
+    };
+    let Some(&cat_len) = set.get(start.saturating_add(2)) else {
+        return false;
+    };
+    let range_at = start.saturating_add(SET_START);
+    let range_end = range_at.saturating_add(usize::from(set_len));
+    let cat_end = range_end.saturating_add(usize::from(cat_len));
+    if range_end > set.len() || cat_end > set.len() {
+        return false;
+    }
+    let mut inside = set_len > 0 && range_has(ch, &set[range_at..range_end]);
+    if !inside && cat_len > 0 {
+        let Some(categories) = set.get(range_end..cat_end) else {
+            return false;
+        };
+        inside = category_has(ch, categories);
+    }
+    if negate != 0 {
+        inside = !inside;
+    }
+    if set.len() > cat_end {
+        inside && !contains_at(set, cat_end, ch)
+    } else {
+        inside
+    }
+}
+
+fn range_has(ch: u16, ranges: &[u16]) -> bool {
+    let mut lo = 0;
+    let mut hi = ranges.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let Some(&bound) = ranges.get(mid) else {
+            break;
+        };
+        if bound <= ch {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo % 2 == 1
+}
+
+fn category_has(ch: u16, categories: &[u16]) -> bool {
+    let code = category_code(ch);
+    let mut index = 0;
+    while index < categories.len() {
+        let Some(&current) = categories.get(index) else {
+            return false;
+        };
+        if current == 0 {
+            let mut found = false;
+            index += 1;
+            while index < categories.len() {
+                let Some(&member) = categories.get(index) else {
+                    return false;
+                };
+                if member == 0 {
+                    break;
+                }
+                if category_one(ch, code, member) {
+                    found = true;
+                }
+                index += 1;
+            }
+            if !found {
+                return false;
+            }
+            if index < categories.len() && categories.get(index).copied() == Some(0) {
+                index += 1;
+            }
+        } else {
+            if !category_one(ch, code, current) {
+                return false;
+            }
+            index += 1;
+        }
+    }
+    true
+}
+
+fn category_one(ch: u16, code: u16, category: u16) -> bool {
+    let (negated, kind) = if category >= 0x8000 {
+        (true, category.wrapping_neg())
+    } else {
+        (false, category)
+    };
+    let hit = if kind == SPACE_CATEGORY {
+        is_space(ch)
+    } else {
+        code == kind
+    };
+    if negated { !hit } else { hit }
+}
+
+fn is_space(ch: u16) -> bool {
+    matches!(ch, 0x0009 | 0x000A | 0x000B | 0x000C | 0x000D | 0x0085)
+        || matches!(category_code(ch), 12..=14)
+}
+
+/// .NET `UnicodeCategory` plus one. A surrogate unit is `Cs`.
+fn category_code(ch: u16) -> u16 {
+    if (0xD800..=0xDFFF).contains(&ch) {
+        return 17;
+    }
+    let Some(scalar) = char::from_u32(u32::from(ch)) else {
+        return 17;
+    };
+    match get_general_category(scalar) {
+        GeneralCategory::UppercaseLetter => 1,
+        GeneralCategory::LowercaseLetter => 2,
+        GeneralCategory::TitlecaseLetter => 3,
+        GeneralCategory::ModifierLetter => 4,
+        GeneralCategory::OtherLetter => 5,
+        GeneralCategory::NonspacingMark => 6,
+        GeneralCategory::SpacingMark => 7,
+        GeneralCategory::EnclosingMark => 8,
+        GeneralCategory::DecimalNumber => 9,
+        GeneralCategory::LetterNumber => 10,
+        GeneralCategory::OtherNumber => 11,
+        GeneralCategory::SpaceSeparator => 12,
+        GeneralCategory::LineSeparator => 13,
+        GeneralCategory::ParagraphSeparator => 14,
+        GeneralCategory::Control => 15,
+        GeneralCategory::Format => 16,
+        GeneralCategory::Surrogate => 17,
+        GeneralCategory::PrivateUse => 18,
+        GeneralCategory::ConnectorPunctuation => 19,
+        GeneralCategory::DashPunctuation => 20,
+        GeneralCategory::OpenPunctuation => 21,
+        GeneralCategory::ClosePunctuation => 22,
+        GeneralCategory::InitialPunctuation => 23,
+        GeneralCategory::FinalPunctuation => 24,
+        GeneralCategory::OtherPunctuation => 25,
+        GeneralCategory::MathSymbol => 26,
+        GeneralCategory::CurrencySymbol => 27,
+        GeneralCategory::ModifierSymbol => 28,
+        GeneralCategory::OtherSymbol => 29,
+        GeneralCategory::Unassigned => 30,
+        // The crate marks the enum non-exhaustive. An unknown category matches
+        // no class. 0 is not a .NET category code.
+        _ => 0,
+    }
+}

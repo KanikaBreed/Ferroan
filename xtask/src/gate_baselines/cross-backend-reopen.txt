@@ -1,0 +1,5 @@
+pin9: Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs:2978-2988
+scenario: cross-backend-reopen
+observe: both region stores reopened on another backend after the crossing
+member: source
+member: destination

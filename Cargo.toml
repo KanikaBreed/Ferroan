@@ -19,6 +19,7 @@ members = [
     "crates/ferroan-regex",
     "crates/ferroan-format",
     "tools/bot",
+    "tools/script-link",
     "xtask",
 ]
 resolver = "3"
