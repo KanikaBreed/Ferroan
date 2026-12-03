@@ -262,6 +262,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
+       cargo xtask oar-assets generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -332,6 +333,8 @@ fn main() -> ExitCode {
         }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
+        ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
+        ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
