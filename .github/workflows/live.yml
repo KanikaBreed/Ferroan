@@ -93,8 +93,10 @@ jobs:
           cargo xtask oar-owners verify
           cargo xtask creator-name verify
           cargo xtask oar-parcels verify
+          cargo xtask oar-assets verify
           cargo xtask raw32 verify
           cargo xtask load-oar-options verify
+          cargo xtask terrain-member verify
       - name: Run the live harness
         run: |
           set -euo pipefail
@@ -228,6 +230,10 @@ jobs:
         run: cargo xtask live run animations grid --physics basicphysics
       - name: See the other avatar walk, stop and start an animation on the Ferroan region
         run: cargo xtask live run animations grid --region ferroan
+      - name: Hide an avatar on a SeeAVs parcel from a viewer outside it on the C# region
+        run: cargo xtask live run parcel-hide grid --physics basicphysics
+      - name: Hide an avatar on a SeeAVs parcel from a viewer outside it on the Ferroan region
+        run: cargo xtask live run parcel-hide grid --region ferroan
       - name: Teleport inside the Ferroan region
         run: cargo xtask live run teleport grid --region ferroan
       - name: Teleport from the Ferroan region onto the C# neighbour
@@ -280,6 +286,12 @@ jobs:
         run: cargo xtask live run login grid --rust auth
       - name: Compare C# and Ferroan user account services
         run: cargo xtask live compare accounts
+      - name: Compare C# and Ferroan avatar services
+        run: cargo xtask live compare avatar
+      - name: Check login through Robust and record the avatar appearance
+        run: cargo xtask live run login grid
+      - name: Check login with the Rust avatar service
+        run: cargo xtask live run login grid --rust avatar
       - name: Compare C# and Ferroan authentication services
         run: cargo xtask live compare auth
       - name: Compare C# and Ferroan grid-user services

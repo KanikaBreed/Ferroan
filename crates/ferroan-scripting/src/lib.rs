@@ -37,15 +37,27 @@
 //! YEngine token stream, source hash, object-file header and global slots.
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
-//! records. [`ScriptThread`] starts one script thread and joins it. Linden's
-//! SLua engine is not linked, and this crate has no unsafe code.
+//! records. [`ScriptThread`] starts one script thread and joins it. That
+//! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
+//! that chunk before it is copied. [`ScriptThread::run_script`]
+//! runs the default script on that thread. A command is refused once 64 are
+//! already waiting, and the source is copied only after the queue accepts it.
+//! Park and wake are a later row.
+//! Unsafe is allowed only in the executor module.
+
+#![deny(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod error;
+#[allow(unsafe_code)]
+mod executor;
 mod number;
 mod object;
 mod slots;
 mod thread;
 mod tokenize;
+
+pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
 
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};

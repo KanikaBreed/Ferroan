@@ -33,6 +33,8 @@ tools/format-oracle/bin/
 tools/format-oracle/obj/
 tools/load-oar-options-oracle/bin/
 tools/load-oar-options-oracle/obj/
+tools/terrain-member-oracle/bin/
+tools/terrain-member-oracle/obj/
 tools/instant-message-oracle/bin/
 tools/instant-message-oracle/obj/
 tools/email-oracle/bin/
@@ -41,3 +43,5 @@ tools/script-http-oracle/bin/
 tools/script-http-oracle/obj/
 tools/lsl-http-oracle/bin/
 tools/lsl-http-oracle/obj/
+tools/lsl-default-oracle/bin/
+tools/lsl-default-oracle/obj/

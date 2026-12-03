@@ -9,6 +9,7 @@ pub(super) enum Seed {
     Multi,
     Lone,
     Legacy,
+    Hide,
 }
 
 impl Seed {
@@ -18,6 +19,7 @@ impl Seed {
             Some(ferroan_bot::register::Seed::Multi) => Some(Self::Multi),
             Some(ferroan_bot::register::Seed::Lone) => Some(Self::Lone),
             Some(ferroan_bot::register::Seed::Legacy) => Some(Self::Legacy),
+            Some(ferroan_bot::register::Seed::Hide) => Some(Self::Hide),
             None => None,
         }
     }
@@ -34,14 +36,24 @@ impl Seed {
         fs::copy(fixtures.join("db/sqlite/os_groups_Store.db"), &groups)
             .map_err(|e| e.to_string())?;
         let mut scripts = Vec::new();
-        if self != Self::Empty {
-            scripts.push(fixtures.join("regionstore/parcels.sql"));
-            match self {
-                Self::Lone => scripts.push(capture.join("lone.sql")),
-                Self::Legacy => scripts.push(capture.join("legacy.sql")),
-                _ => {}
+        match self {
+            Self::Empty => {}
+            // The east half alone would be absorbed into the one stored parcel
+            // (`ParcelMap::fill_unclaimed`). hide.sql covers both halves.
+            Self::Hide => {
+                scripts.push(fixtures.join("regionstore/hide.sql"));
+                scripts.push(capture.join("home-region.sql"));
             }
-            scripts.push(capture.join("home-region.sql"));
+            Self::Multi | Self::Lone | Self::Legacy => {
+                scripts.push(fixtures.join("regionstore/parcels.sql"));
+                if self == Self::Lone {
+                    scripts.push(capture.join("lone.sql"));
+                }
+                if self == Self::Legacy {
+                    scripts.push(capture.join("legacy.sql"));
+                }
+                scripts.push(capture.join("home-region.sql"));
+            }
         }
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

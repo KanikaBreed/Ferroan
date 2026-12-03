@@ -33,7 +33,6 @@
 //!
 //! Compressed blocks are P2.5b1. The predicate is here so a rez, a selection
 //! or a name edit is already not cachable when that row reads it.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

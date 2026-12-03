@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs:3285-3285
+scenario: prim-arrival
+observe: two circuits, digest per datagram
+member: prim-arrival
+fixture: fixtures/prim-arrival/arrival.txt
+literal: two circuits, digest per datagram

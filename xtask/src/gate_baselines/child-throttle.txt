@@ -1,0 +1,4 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs:5170-5187
+scenario: child-throttle
+observe: the child throttle on a nonstandard-sized neighbour
+member: child-throttle

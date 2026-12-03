@@ -21,21 +21,30 @@
 //! enumerates is separate: its length is the slot count, and index `i` is a
 //! hole unless `i` itself is a declared number, so a sparse number is never
 //! visited. `osMatchString` keeps only the successful entries of that walk.
-//! Matching, replacement and the match timeout are later rows. A null pattern
-//! is not representable here; the script wrapper turns a null pattern into an
-//! empty one before it compiles.
+//! [`captures`] is that sequence for `Regex.Match` and `Match.NextMatch`. A
+//! balancing group is refused. [`replace`] applies the `$` substitutions of
+//! `Regex.Replace`. [`captures_timeout`] stops each search at 250 ms.
+//! [`is_match_timeout`] stops after the first match. [`replace_timeout`]
+//! shares one 250 ms across the whole replacement. [`captures`] and
+//! [`replace`] have no deadline. A null
+//! pattern is not representable here; the script wrapper turns a null pattern
+//! into an empty one before it compiles.
 
 use std::fmt;
 
 mod case_data;
 mod class;
+mod r#match;
 mod names;
 mod parse;
 mod props;
+mod replace;
 mod tree;
 
 use parse::Parser;
 
+pub use r#match::{Capture, MatchError, captures, captures_timeout, is_match_timeout};
+pub use replace::{replace, replace_timeout};
 pub use tree::Node;
 
 /// Most UTF-16 code units `parse` will read. .NET has no pattern-length cap.

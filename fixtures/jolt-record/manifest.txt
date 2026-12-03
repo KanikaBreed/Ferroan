@@ -5,3 +5,6 @@ scenario drop
 
 drop
 analytic-envelope
+falling
+terrain-refusal
+body-flags
