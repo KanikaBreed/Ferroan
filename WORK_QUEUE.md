@@ -384,7 +384,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q136 | P3.40b: Toggle that re-cooks a cut prim | READY after Q121 and Q191 |
 | Q137 | P3.41b: Resize and reshape a cut prim | READY after Q122 and Q191 |
 | Q138 | P3.51: Physics shape type | READY after Q134, Q191 and Q142 |
-| Q139 | P3.10a: Sculpt vertices | READY after Q132 |
+| Q139 | P3.10a: Sculpt vertices | DONE (this PR) |
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
 | Q141 | P3.11b: Hull-list and triangle selection | READY after Q110 |
 | Q193 | P3.73: Shared mesh cache and asynchronous cook | READY after Q141 and Q117 |

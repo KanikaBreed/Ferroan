@@ -17,7 +17,10 @@
 //! sphere. `hollow` is the hollow box, the cut hollow box, the circle with a
 //! square hole, the square with a circular hole, and the hollow torus. `sweep` is one path-parameter family
 //! at a time: taper, twist, shear and a path cut on the box, then skew,
-//! radius offset, revolutions, twist and shear on the torus. It names the crossing
+//! radius offset, revolutions, twist and shear on the torus. `cells` is the
+//! sector and span candidates for a box, a cut box, a hollow box, a circle
+//! with a square hole and a hollow torus. `sculpt` samples an asymmetric map,
+//! a 64×64 stride, a resized torus, mirror, invert and a missing image. It names the crossing
 //! compile; `crossing` replays that fixture. It names the vehicle compile;
 //! `vehicle_params` replays that fixture. It names the console compile;
 //! `console_cmds` replays that fixture. It names the physics-enabled
@@ -76,6 +79,7 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
             .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n")
     );
     assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n"));
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs\n"));
     assert!(
         manifest
             .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs\n")
@@ -131,10 +135,16 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "circular"));
     assert!(manifest.lines().any(|line| line == "hollow"));
     assert!(manifest.lines().any(|line| line == "sweep"));
+    assert!(manifest.lines().any(|line| line == "cells"));
     assert!(manifest.lines().any(|line| line == "crossing"));
     assert!(manifest.lines().any(|line| line == "vehicle"));
     assert!(manifest.lines().any(|line| line == "console"));
     assert!(manifest.lines().any(|line| line == "physics-enabled"));
+    assert!(manifest.lines().any(|line| line == "sculpt"));
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n")
+    );
 
     let calls = std::fs::read_to_string(root.join("note-dilation/calls.txt")).expect("calls");
     assert_eq!(calls, expected_calls());
