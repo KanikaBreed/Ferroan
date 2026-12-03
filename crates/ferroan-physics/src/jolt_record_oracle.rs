@@ -200,6 +200,22 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(falling.contains("box full step 2 "));
     assert!(falling.contains("box half step 2 "));
     assert!(falling.contains("box seam step 2 "));
+    assert!(manifest.lines().any(|line| line == "body-flags"));
+    let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!flags.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&flags, "format "), "1");
+    assert_eq!(value(&flags, "scenario "), "body-flags");
+    assert!(flags.contains("state stay beat 0 "));
+    assert!(flags.contains("state fall beat 9 "));
+    assert!(flags.contains("state phantom beat 9 "));
+    assert!(flags.contains("state detect beat 1 "));
+    assert!(flags.contains("state detect beat 2 "));
+    assert!(flags.contains("state leave-overlap-b beat 1 "));
+    assert!(flags.contains("source_persist JoltPhysicsBackend.cs 1628-1635\n"));
+    assert!(flags.contains("leaving_z "));
+    assert!(flags.contains("state held beat 9 "));
     assert!(manifest.lines().any(|line| line == "terrain-refusal"));
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {

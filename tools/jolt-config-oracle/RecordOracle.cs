@@ -8,7 +8,12 @@
 // free-flight position and velocity after each of the first two heartbeats.
 // It also writes falling.txt: three boxes under the gravity law, before contact.
 // It also writes terrain-refusal.txt: SetTerrain when the body table is full,
-// and the same call when the table still has room. The pinned checkout is not modified.
+// and the same call when the table still has room.
+// It also writes body-flags.txt: create-time layer, the inert wake, a selected
+// body held still, a phantom falling through a static box, and a volume-detect
+// overlap scored without a collision subscription. A second dynamic box, one
+// metre from the first and still inside the detector, makes that score 2.
+// The pinned checkout is not modified.
 
 using System.Globalization;
 using System.Reflection;
@@ -136,6 +141,7 @@ static partial class RecordOracle
         manifest.Append("falling").Append('\n');
         manifest.Append("terrain-refusal").Append('\n');
         manifest.Append("rest\nslope\n");
+        manifest.Append("body-flags").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -152,6 +158,402 @@ static partial class RecordOracle
         string refusal = TerrainRefusalText();
         RejectMachinePaths(refusal, reference);
         File.WriteAllText(Path.Combine(directory, "terrain-refusal.txt"), refusal);
+        string flags = BodyFlagsText();
+        RejectMachinePaths(flags, reference);
+        File.WriteAllText(Path.Combine(directory, "body-flags.txt"), flags);
+    }
+
+
+    // Create-time flags on one rate-0 scene (JoltScene.Simulate 2798-2811,
+    // JoltPrim selection 1856-1894, ApplyCollisionLayer 2257-2267).
+    // Ten heartbeats so beat 9 is read before the tenth step. Two reads must match.
+    const float FlagsDuration = 10f / 11f;
+
+    static string BodyFlagsText()
+    {
+        string first = CaptureBodyFlags();
+        string second = CaptureBodyFlags();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("body flags differed between two reads");
+        string leave = LeavingText();
+        return first + leave;
+    }
+
+    // One heartbeat. The second box starts at 37.76 m, touching the detector, and leaves during the six slices.
+    const float LeavingCentre = 37.76f;
+    const float LeavingDuration = 2f / 11f;
+
+    static string LeavingText()
+    {
+        string first = CaptureLeaving();
+        string second = CaptureLeaving();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("leaving contact differed between two reads");
+        return first;
+    }
+
+    static string CaptureBodyFlags()
+    {
+        var snaps = new List<FlagSnap>();
+        var watched = new List<(string Name, PhysicsActor Actor)>();
+        var events = new Dictionary<PhysicsActor, int>();
+        PhysicsActor solidSlab = null;
+        PhysicsActor phantomSlab = null;
+        float gravityX = float.NaN, gravityY = float.NaN, gravityZ = float.NaN;
+        float linearDamping = float.NaN, heartbeat = float.NaN;
+        int collisionSteps = -1;
+
+        void Watch(string name, PhysicsActor actor)
+        {
+            events[actor] = 0;
+            actor.OnCollisionUpdate += _ => events[actor] = events[actor] + 1;
+            watched.Add((name, actor));
+        }
+
+        void Snapshot(int beat)
+        {
+            foreach ((string name, PhysicsActor actor) in watched)
+                snaps.Add(FlagSnap.Read(name, beat, actor, events[actor]));
+        }
+
+        var scenario = new Scenario
+        {
+            Name = "body-flags",
+            Description = "Create-time body flags: stay, fall, phantom through a static box, volume detect, selected.",
+            DefaultDuration = _ => FlagsDuration,
+            Setup = run =>
+            {
+                object scene = run.PhysicsScene;
+                object gravity = Member(scene, "DefaultGravity");
+                gravityX = Component(gravity, "X");
+                gravityY = Component(gravity, "Y");
+                gravityZ = Component(gravity, "Z");
+                linearDamping = (float)Member(scene, "PrimLinearDamping");
+                collisionSteps = (int)Member(scene, "CollisionSteps");
+                heartbeat = (float)run.Dt;
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                PhysicsActor stay = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(40f, 40f, 30f), Quaternion.Identity, false, 5101);
+                PhysicsActor fall = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 40f, 30.5f), Quaternion.Identity, true, 5102);
+                solidSlab = run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(120f, 40f, 27.75f), Quaternion.Identity, false, 5103);
+                PhysicsActor solid = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(120f, 40f, 30f), Quaternion.Identity, true, 5104);
+                phantomSlab = run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(160f, 40f, 27.75f), Quaternion.Identity, false, 5105);
+                PhysicsActor phantom = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(160f, 40f, 30f), Quaternion.Identity, true, 5106);
+                phantom.Phantom = true;
+                PhysicsActor detect = run.AddPart(box, new Vector3(4f, 4f, 4f), new Vector3(40f, 120f, 40f), Quaternion.Identity, false, 5107);
+                detect.Phantom = true;
+                detect.SetVolumeDetect(1);
+                PhysicsActor overlap = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(40f, 120f, 40f), Quaternion.Identity, true, 5108);
+                PhysicsActor overlapB = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(41f, 120f, 40f), Quaternion.Identity, true, 5110);
+                PhysicsActor held = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 120f, 30.5f), Quaternion.Identity, true, 5109);
+                held.Selected = true;
+                Watch("stay", stay);
+                Watch("fall", fall);
+                Watch("slab-solid", solidSlab);
+                Watch("solid", solid);
+                Watch("slab-phantom", phantomSlab);
+                Watch("phantom", phantom);
+                Watch("detect", detect);
+                Watch("overlap", overlap);
+                Watch("overlap-b", overlapB);
+                Watch("held", held);
+                run.Actor = stay;
+                run.ActorSize = stay.Size;
+                Snapshot(0);
+            },
+            Input = run =>
+            {
+                if (run.Heartbeats == 1 || run.Heartbeats == 2 || run.Heartbeats == 9)
+                    Snapshot(run.Heartbeats);
+            },
+        };
+        var options = new HarnessOptions
+        {
+            PhysicsRateHz = 0,
+            Duration = FlagsDuration,
+            WarmUpStep = false,
+        };
+        RunResult result = Harness.Run(scenario, options);
+        if (result.PhysicsRateHz != 0)
+            throw new InvalidOperationException("body flags physics rate was " + result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture));
+        // 10f/11f divided by the 1/11 heartbeat is a hair over 10, so the harness runs 11 frames.
+        // Beat 9 is read on the input before frame 10.
+        if (result.Samples.Count != 11)
+            throw new InvalidOperationException("body flags samples were " + result.Samples.Count.ToString(CultureInfo.InvariantCulture));
+        if (solidSlab == null || phantomSlab == null)
+            throw new InvalidOperationException("body flags slabs were not created");
+        float solidTop = solidSlab.Position.Z + solidSlab.Size.Z * 0.5f;
+        float phantomBottom = phantomSlab.Position.Z - phantomSlab.Size.Z * 0.5f;
+        RequireFlags(snaps, solidTop, phantomBottom);
+
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel harness\n");
+        text.Append("scenario body-flags\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source_scene JoltScene.cs 2798-2819\n");
+        text.Append("source_select JoltPrim.cs 1856-1894\n");
+        text.Append("source_layer JoltPrim.cs 2257-2267\n");
+        text.Append("source_body JoltPrim.cs 241-245\n");
+        text.Append("source_wake JoltPrim.cs 664-668\n");
+        text.Append("source_score JoltScene.cs 3135-3154\n");
+        text.Append("source_pairs JoltScene.cs 3295-3309\n");
+        text.Append("source_count CollisionFrameTracker.cs 113-120\n");
+        text.Append("source_persist JoltPhysicsBackend.cs 1628-1635\n");
+        text.Append("rate_hz 11\n");
+        text.Append("physics_rate_hz 0\n");
+        text.Append("samples ").Append(result.Samples.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("beats 0 1 2 9\n");
+        text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("gravity ").Append(F(gravityX)).Append(' ').Append(F(gravityY)).Append(' ').Append(F(gravityZ)).Append('\n');
+        text.Append("linear_damping ").Append(F(linearDamping)).Append('\n');
+        text.Append("heartbeat ").Append(F(heartbeat)).Append('\n');
+        text.Append("solid_top ").Append(F(solidTop)).Append('\n');
+        text.Append("phantom_bottom ").Append(F(phantomBottom)).Append('\n');
+        text.Append("subscribed_required 0\n");
+        text.Append("reads 2\n");
+        text.Append('\n');
+        foreach (FlagSnap snap in snaps)
+            text.Append(snap.Line()).Append('\n');
+        return text.ToString();
+    }
+
+    static string CaptureLeaving()
+    {
+        var snaps = new List<FlagSnap>();
+        var events = new Dictionary<PhysicsActor, int>();
+        PhysicsActor detect = null;
+        PhysicsActor overlap = null;
+        PhysicsActor overlapB = null;
+
+        void Watch(PhysicsActor actor)
+        {
+            events[actor] = 0;
+            actor.OnCollisionUpdate += _ => events[actor] = events[actor] + 1;
+        }
+
+        var scenario = new Scenario
+        {
+            Name = "body-flags-leave",
+            Description = "Second box starts at 37.76 m, touching the detector, and leaves during the six collision steps.",
+            DefaultDuration = _ => LeavingDuration,
+            Setup = run =>
+            {
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(40f, 40f, 30f), Quaternion.Identity, false, 5101);
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 40f, 30.5f), Quaternion.Identity, true, 5102);
+                run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(120f, 40f, 27.75f), Quaternion.Identity, false, 5103);
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(120f, 40f, 30f), Quaternion.Identity, true, 5104);
+                run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(160f, 40f, 27.75f), Quaternion.Identity, false, 5105);
+                PhysicsActor phantom = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(160f, 40f, 30f), Quaternion.Identity, true, 5106);
+                phantom.Phantom = true;
+                detect = run.AddPart(box, new Vector3(4f, 4f, 4f), new Vector3(40f, 120f, 40f), Quaternion.Identity, false, 5107);
+                detect.Phantom = true;
+                detect.SetVolumeDetect(1);
+                overlap = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(40f, 120f, 40f), Quaternion.Identity, true, 5108);
+                overlapB = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(41f, 120f, LeavingCentre), Quaternion.Identity, true, 5110);
+                PhysicsActor held = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 120f, 30.5f), Quaternion.Identity, true, 5109);
+                held.Selected = true;
+                Watch(detect);
+                Watch(overlap);
+                Watch(overlapB);
+                run.Actor = detect;
+                run.ActorSize = detect.Size;
+            },
+            Input = run =>
+            {
+                if (run.Heartbeats != 1 || detect == null || overlap == null || overlapB == null)
+                    return;
+                snaps.Add(FlagSnap.Read("leave-detect", 1, detect, events[detect]));
+                snaps.Add(FlagSnap.Read("leave-overlap", 1, overlap, events[overlap]));
+                snaps.Add(FlagSnap.Read("leave-overlap-b", 1, overlapB, events[overlapB]));
+            },
+        };
+        RunResult result = Harness.Run(scenario, new HarnessOptions
+        {
+            PhysicsRateHz = 0,
+            Duration = LeavingDuration,
+            WarmUpStep = false,
+        });
+        if (result.Samples.Count < 2)
+            throw new InvalidOperationException("leaving samples were " + result.Samples.Count.ToString(CultureInfo.InvariantCulture));
+        FlagSnap detectSnap = Need(snaps, "leave-detect", 1);
+        FlagSnap overlapSnap = Need(snaps, "leave-overlap", 1);
+        FlagSnap overlapBSnap = Need(snaps, "leave-overlap-b", 1);
+        if (detectSnap.Score != 2f || overlapSnap.Score != 1f || overlapBSnap.Score != 1f
+            || detectSnap.Events != 0 || overlapSnap.Events != 0 || overlapBSnap.Events != 0)
+            throw new InvalidOperationException(
+                "leaving score " + F(detectSnap.Score) + " " + F(overlapSnap.Score) + " " + F(overlapBSnap.Score)
+                + " events " + detectSnap.Events.ToString(CultureInfo.InvariantCulture));
+        if (MathF.Abs(overlapBSnap.Pos.Z - 37.71276f) > 0.00005f)
+            throw new InvalidOperationException("leaving overlap z " + overlapBSnap.Pos.Z.ToString("R", CultureInfo.InvariantCulture));
+        var text = new StringBuilder();
+        text.Append("leaving 1\n");
+        text.Append("leaving_z ").Append(F(LeavingCentre)).Append('\n');
+        foreach (FlagSnap snap in snaps)
+            text.Append(snap.Line()).Append('\n');
+        return text.ToString();
+    }
+
+    static void RequireFlags(List<FlagSnap> snaps, float solidTop, float phantomBottom)
+    {
+        FlagSnap stay0 = Need(snaps, "stay", 0);
+        FlagSnap stay9 = Need(snaps, "stay", 9);
+        if (stay0.Layer != "Static" || stay0.Motion != "Static" || stay0.Pending || stay0.Awake)
+            throw new InvalidOperationException("static box was not created asleep on Static");
+        if (!Same(stay0.Pos, stay9.Pos) || !Same(stay9.Vel, Vector3.Zero))
+            throw new InvalidOperationException("static box moved");
+
+        FlagSnap fall0 = Need(snaps, "fall", 0);
+        FlagSnap fall1 = Need(snaps, "fall", 1);
+        FlagSnap fall9 = Need(snaps, "fall", 9);
+        if (fall0.Layer != "Dynamic" || fall0.Motion != "Dynamic" || !fall0.Pending || fall0.Awake)
+            throw new InvalidOperationException("physical box was not created inert");
+        if (fall1.Pending || !fall1.Awake || !(fall1.Pos.Z < fall0.Pos.Z) || !(fall9.Pos.Z < fall1.Pos.Z))
+            throw new InvalidOperationException("physical box did not wake and fall " + F(fall0.Pos.Z) + " " + F(fall1.Pos.Z) + " " + F(fall9.Pos.Z));
+
+        FlagSnap phantom0 = Need(snaps, "phantom", 0);
+        FlagSnap phantom9 = Need(snaps, "phantom", 9);
+        FlagSnap solid9 = Need(snaps, "solid", 9);
+        if (phantom0.Layer != "Phantom" || phantom0.Motion != "Dynamic")
+            throw new InvalidOperationException("phantom layer was " + phantom0.Layer + " " + phantom0.Motion);
+        if (!(phantom9.Pos.Z < phantomBottom) || !(solid9.Pos.Z > solidTop))
+            throw new InvalidOperationException(
+                "phantom through static failed phantom " + F(phantom9.Pos.Z)
+                + " bottom " + F(phantomBottom)
+                + " solid " + F(solid9.Pos.Z)
+                + " top " + F(solidTop));
+
+        FlagSnap detect0 = Need(snaps, "detect", 0);
+        FlagSnap detect1 = Need(snaps, "detect", 1);
+        FlagSnap overlap1 = Need(snaps, "overlap", 1);
+        FlagSnap overlapB1 = Need(snaps, "overlap-b", 1);
+        if (detect0.Layer != "Sensor" || !detect0.Volume || detect0.Wants)
+            throw new InvalidOperationException("volume detect was not a sensor");
+        if (detect1.Score != 2f || overlap1.Score != 1f || overlapB1.Score != 1f
+            || detect1.Subscribed || overlap1.Subscribed || overlapB1.Subscribed
+            || detect1.Events != 0 || overlap1.Events != 0 || overlapB1.Events != 0)
+            throw new InvalidOperationException(
+                "sensor score " + F(detect1.Score) + " " + F(overlap1.Score) + " " + F(overlapB1.Score)
+                + " events " + detect1.Events.ToString(CultureInfo.InvariantCulture)
+                + " " + overlap1.Events.ToString(CultureInfo.InvariantCulture)
+                + " " + overlapB1.Events.ToString(CultureInfo.InvariantCulture));
+
+        FlagSnap detect2 = Need(snaps, "detect", 2);
+        FlagSnap overlap2 = Need(snaps, "overlap", 2);
+        FlagSnap overlapB2 = Need(snaps, "overlap-b", 2);
+        if (detect2.Score != 0f || overlap2.Score != 0f || overlapB2.Score != 0f
+            || detect2.Events != 0 || overlap2.Events != 0 || overlapB2.Events != 0)
+            throw new InvalidOperationException(
+                "continuing score " + F(detect2.Score) + " " + F(overlap2.Score) + " " + F(overlapB2.Score));
+        if (MathF.Abs(overlapB2.Pos.Z - 39.82465f) > 0.00005f)
+            throw new InvalidOperationException("continuing overlap z " + overlapB2.Pos.Z.ToString("R", CultureInfo.InvariantCulture));
+
+        FlagSnap held0 = Need(snaps, "held", 0);
+        FlagSnap held1 = Need(snaps, "held", 1);
+        FlagSnap held9 = Need(snaps, "held", 9);
+        if (held0.Layer != "Dynamic" || held0.Motion != "Kinematic" || !held0.Pending || held0.Awake || !held0.Selected)
+            throw new InvalidOperationException("selected box was not held kinematic");
+        if (held1.Pending || held1.Awake || !Same(held0.Pos, held9.Pos) || !Same(held9.Vel, Vector3.Zero))
+            throw new InvalidOperationException("selected box fell");
+    }
+
+    static FlagSnap Need(List<FlagSnap> snaps, string name, int beat)
+    {
+        foreach (FlagSnap snap in snaps)
+            if (snap.Name == name && snap.Beat == beat)
+                return snap;
+        throw new InvalidOperationException(name + " beat " + beat.ToString(CultureInfo.InvariantCulture) + " is missing");
+    }
+
+    static bool Same(Vector3 left, Vector3 right)
+        => left.X == right.X && left.Y == right.Y && left.Z == right.Z;
+
+    sealed class FlagSnap
+    {
+        internal string Name;
+        internal int Beat;
+        internal uint Local;
+        internal bool Physical;
+        internal bool Phantom;
+        internal bool Volume;
+        internal bool Selected;
+        internal string Layer;
+        internal string Motion;
+        internal bool Sensor;
+        internal bool Pending;
+        internal bool Awake;
+        internal bool Subscribed;
+        internal bool Wants;
+        internal float Score;
+        internal int Events;
+        internal Vector3 Pos;
+        internal Vector3 Vel;
+
+        internal static FlagSnap Read(string name, int beat, PhysicsActor actor, int events)
+        {
+            object backend = Member(actor, "_backend");
+            object body = Member(actor, "_body");
+            object table = Member(backend, "_bodies");
+            object raw = Member(body, "Value");
+            if (raw is not uint handle)
+                throw new InvalidOperationException("body handle is not a uint");
+            MethodInfo tryGet = table.GetType().GetMethod("TryGet")
+                ?? throw new InvalidOperationException("TryGet is missing");
+            object[] args = { handle, null };
+            if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+                throw new InvalidOperationException(name + " body record is missing");
+            object record = args[1];
+            MethodInfo awake = backend.GetType().GetMethod("IsBodyAwake")
+                ?? throw new InvalidOperationException("IsBodyAwake is missing");
+            if (awake.Invoke(backend, new[] { body }) is not bool isAwake)
+                throw new InvalidOperationException("IsBodyAwake did not return a bool");
+            return new FlagSnap
+            {
+                Name = name,
+                Beat = beat,
+                Local = Convert.ToUInt32(Member(actor, "LocalID"), CultureInfo.InvariantCulture),
+                Physical = (bool)Member(actor, "_isPhysical"),
+                Phantom = (bool)Member(actor, "_isPhantom"),
+                Volume = (bool)Member(actor, "_isVolumeDetect"),
+                Selected = (bool)Member(actor, "_selected"),
+                Layer = Member(record, "Layer").ToString(),
+                Motion = Member(record, "MotionType").ToString(),
+                Sensor = (bool)Member(actor, "_isVolumeDetect"),
+                Pending = (bool)Member(actor, "_activationPending"),
+                Awake = isAwake,
+                Subscribed = actor.SubscribedEvents(),
+                Wants = (bool)Member(record, "WantsContactEvents"),
+                Score = actor.CollisionScore,
+                Events = events,
+                Pos = actor.Position,
+                Vel = actor.Velocity,
+            };
+        }
+
+        internal string Line()
+        {
+            return string.Join(' ',
+                "state", Name,
+                "beat", Beat.ToString(CultureInfo.InvariantCulture),
+                "local", Local.ToString(CultureInfo.InvariantCulture),
+                "physical", Bit(Physical),
+                "phantom", Bit(Phantom),
+                "volume", Bit(Volume),
+                "selected", Bit(Selected),
+                "layer", Layer,
+                "motion", Motion,
+                "sensor", Bit(Sensor),
+                "pending", Bit(Pending),
+                "awake", Bit(Awake),
+                "subscribed", Bit(Subscribed),
+                "wants", Bit(Wants),
+                "score", F(Score),
+                "events", Events.ToString(CultureInfo.InvariantCulture),
+                "pos", F(Pos.X), F(Pos.Y), F(Pos.Z),
+                "vel", F(Vel.X), F(Vel.Y), F(Vel.Z));
+        }
+
+        static string Bit(bool value) => value ? "1" : "0";
     }
 
     // SetTerrain's invalid-id branch (JoltPhysicsBackend.cs 4573-4582).
