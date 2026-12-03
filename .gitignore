@@ -47,3 +47,5 @@ tools/lsl-http-oracle/bin/
 tools/lsl-http-oracle/obj/
 tools/lsl-default-oracle/bin/
 tools/lsl-default-oracle/obj/
+tools/event-queue-oracle/bin/
+tools/event-queue-oracle/obj/
