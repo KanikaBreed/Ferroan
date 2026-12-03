@@ -2248,7 +2248,22 @@ mod tests {
             "{label} sample count\n{}",
             calls.join("\n")
         );
+        // Free fall only ever lowers vz, so the first recorded sample whose vz
+        // rises is the landing: from there on the contact law has run, and its
+        // `MathF.Log` comes from the platform's libm. D150 pins those bits on
+        // Linux x64; elsewhere the rebound is held to a tolerance and free
+        // flight stays exact.
+        let landed = want
+            .windows(2)
+            .position(|pair| {
+                f32::from_bits(pair[1].velocity[2]) > f32::from_bits(pair[0].velocity[2])
+            })
+            .map_or(want.len(), |before| before + 1);
         for (index, (sample, recorded)) in got.iter().zip(want).enumerate() {
+            if index >= landed && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+                assert_near(label, index, sample, recorded);
+                continue;
+            }
             let fields = [
                 ("active", sample.active as u32, recorded.active as u32),
                 ("px", sample.position[0].to_bits(), recorded.position[0]),
@@ -2271,6 +2286,50 @@ mod tests {
                     expected,
                     "{label} sample {index} {name}: got {actual:08X} want {expected:08X}\n{}",
                     calls.join("\n")
+                );
+            }
+        }
+    }
+
+    /// The rebound off Linux x64: the same sleep state, with the pose within
+    /// the tolerances the gravity-settings test uses after its landing.
+    fn assert_near(label: &str, index: usize, sample: &SceneBodyState, recorded: &RecordedPose) {
+        assert_eq!(
+            sample.active, recorded.active,
+            "{label} sample {index} active"
+        );
+        let groups = [
+            (
+                "position",
+                sample.position.to_vec(),
+                recorded.position.to_vec(),
+                0.001,
+            ),
+            (
+                "velocity",
+                sample.velocity.to_vec(),
+                recorded.velocity.to_vec(),
+                0.01,
+            ),
+            (
+                "angular",
+                sample.angular.to_vec(),
+                recorded.angular.to_vec(),
+                0.01,
+            ),
+            (
+                "rotation",
+                sample.rotation.to_vec(),
+                recorded.rotation.to_vec(),
+                0.001,
+            ),
+        ];
+        for (name, actual, expected, tolerance) in groups {
+            for (axis, (actual, expected)) in actual.iter().zip(expected).enumerate() {
+                let expected = f32::from_bits(expected);
+                assert!(
+                    (actual - expected).abs() <= tolerance,
+                    "{label} sample {index} {name} {axis}: got {actual} want {expected}"
                 );
             }
         }
