@@ -232,7 +232,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q212 | P2.8d1: take and take-copy. Take and delete use different permission checks | READY after Q68 |
 | Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | READY after Q212 and Q74 |
 | Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | READY after Q212 and Q58 |
-| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup | READY after Q211 |
+| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. | IN PROGRESS until Q74b |
 | Q75 | P2.9b: persistence on MySQL and PostgreSQL | READY after Q74 and Q55 |
 | Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (this PR) |
 | Q214 | P2.0e4.1: OAR control file and region path. The path lookup is `ArchiveReadRequest.cs` 460, the skip is 461, and `LoadControlFile` begins at 1298 | DONE (this PR) |
