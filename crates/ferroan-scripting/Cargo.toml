@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-scripting"
-description = "YEngine token stream, source hash, object-file header and script thread"
+description = "YEngine token stream, source hash, object-file header, global slots, MigrateOut values, script thread and the C interface over Executor"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,5 +15,19 @@ md-5 = "0.10.6"
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 
-[lints]
-workspace = true
+[build-dependencies]
+sha2 = "0.10.9"
+
+# The workspace forbids unsafe. This crate denies it too, and `src/lib.rs`
+# allows it only on `mod executor` (AGENTS.md section 2). Every unsafe block
+# has a SAFETY comment covering ownership, lifetime, threading and bounds.
+# `workspace = true` cannot sit beside these overrides. The copied clippy
+# lints must follow `[workspace.lints]`.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

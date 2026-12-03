@@ -664,8 +664,21 @@ pub fn generate(directory: &Path) -> Result<String, String> {
 }
 
 pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), String> {
-    let online = read(&directory.join("root-arrival-online.json"))?;
-    let records = super::login_capture::records(&directory.join("proxy-robust-private.cap"))?;
+    verify_csharp_login_files(
+        &directory.join("root-arrival-online.json"),
+        &directory.join("proxy-robust-private.cap"),
+    )
+}
+
+/// `setposition` from one capture against one saved GridUser observation.
+/// `--rust avatar` keeps the first login's files, because the relog appends
+/// another report and rewrites `root-arrival-online.json`.
+pub(super) fn verify_csharp_login_files(
+    online_path: &Path,
+    capture_path: &Path,
+) -> Result<(), String> {
+    let online = read(online_path)?;
+    let records = super::login_capture::records(capture_path)?;
     let stored: [f32; 3] = serde_json::from_value(online["last_position"].clone())
         .map_err(|e| format!("invalid observed GridUser LastPosition: {e}"))?;
     super::login_capture::verify_login_set_position(&records, stored)

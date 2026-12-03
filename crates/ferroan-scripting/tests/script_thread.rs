@@ -19,15 +19,16 @@ fn script_thread_starts_and_joins() {
 }
 
 #[test]
-fn crate_is_a_member_and_links_nothing() {
+fn crate_is_a_member_and_does_not_vendor_the_engine() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    assert!(!manifest.join("build.rs").exists());
+    assert!(manifest.join("build.rs").is_file());
     let own = fs::read_to_string(manifest.join("Cargo.toml")).unwrap();
     let own_lower = own.to_ascii_lowercase();
     assert!(!own_lower.contains("slua"));
     assert!(!own_lower.contains("lua"));
     assert!(!own.contains("cc "));
     assert!(!own.contains("cc="));
+    assert!(own.contains("unsafe_code = \"deny\""));
 
     let workspace = manifest.join("../../Cargo.toml");
     let workspace_text = fs::read_to_string(&workspace).unwrap();
@@ -38,8 +39,17 @@ fn crate_is_a_member_and_links_nothing() {
     let mut found = Vec::new();
     collect_cargo(&root, &mut found);
     let own_cargo = manifest.join("Cargo.toml");
+    let link_cargo = root.join("tools/script-link/Cargo.toml");
+    let link_text = fs::read_to_string(&link_cargo).unwrap();
+    assert!(
+        link_text.contains("ferroan-scripting"),
+        "tools/script-link must depend on ferroan-scripting"
+    );
     for path in found {
-        if same_file(&path, &own_cargo) || same_file(&path, &workspace) {
+        if same_file(&path, &own_cargo)
+            || same_file(&path, &workspace)
+            || same_file(&path, &link_cargo)
+        {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();

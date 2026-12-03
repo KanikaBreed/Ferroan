@@ -105,6 +105,9 @@ pub enum ViewerUpdate {
         /// Collection selected for a separate object-animation update at dequeue.
         animations: Option<Vec<crate::ObjectAnimation>>,
         update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+        /// `IsViewerCachable` for this part's group. The region cache flag
+        /// decides whether the sender uses it.
+        cachable: bool,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
     /// `CreatePartImprovedTerseBlock` without the size byte and texture length.
@@ -1043,6 +1046,10 @@ impl ViewerFeed {
                     part: view.part,
                     animations,
                     update: view.update,
+                    cachable: pass.viewer_cache
+                        && self
+                            .objects
+                            .viewer_cachable(queued.local_id, crate::viewer_cache::utc_ticks()),
                 });
             }
             // `ProcessEntityUpdates`: a queued update for a deleted group's root
@@ -1258,6 +1265,7 @@ mod tests {
             None,
             crate::PhysicsScaleLimits::default(),
             true,
+            false,
             || {
                 let id = next;
                 next += 1;
@@ -1648,6 +1656,7 @@ mod tests {
             Arc::new(vec![group]),
             None,
             PhysicsScaleLimits::default(),
+            false,
             false,
             || next.fetch_add(1, Ordering::Relaxed),
         ));

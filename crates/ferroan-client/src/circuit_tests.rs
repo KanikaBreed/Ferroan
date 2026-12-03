@@ -2314,7 +2314,6 @@ async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
             .push(call);
         Ok(SceneReply::Applied).into()
     }));
-    let before = limit_hits(REGION_INBOUND_RETRY, "refuse");
     let io = FakeIo::default();
     let packets = [
         (4, &[(7u128, true)][..]),
@@ -2350,7 +2349,6 @@ async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
         vec![(7, true), (7, false), (8, true)]
     );
     assert!(state.pending_animations.is_empty());
-    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before);
 }
 
 /// The 65th refused post reports `region.inbound-retry` and is dropped.
@@ -2376,6 +2374,11 @@ async fn a_full_inbound_retry_queue_reports_and_keeps_the_first_posts() {
     let before = limit_hits(REGION_INBOUND_RETRY, "refuse");
     let io = FakeIo::default();
     for n in 1..=INBOUND_RETRY_CAP as u32 + 1 {
+        // This test owns the process-wide refusal counter for this limit.
+        if n == INBOUND_RETRY_CAP as u32 + 1 {
+            assert_eq!(state.pending_animations.len(), INBOUND_RETRY_CAP);
+            assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before);
+        }
         let bytes = animation_blocks(&expect, 3 + n, &[(u128::from(n), true)]);
         state
             .handle(
@@ -2399,6 +2402,7 @@ async fn a_full_inbound_retry_queue_reports_and_keeps_the_first_posts() {
     closed.store(false, Ordering::Relaxed);
     state.maintain(&io).await.unwrap();
     assert!(state.pending_animations.is_empty());
+    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before + 1);
     assert_eq!(
         posted_animations(&seen.lock().unwrap()),
         (1..=INBOUND_RETRY_CAP as u128)

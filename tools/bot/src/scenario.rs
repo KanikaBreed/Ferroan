@@ -35,7 +35,9 @@ use std::time::{Duration, Instant};
 
 use ferroan_llsd::{Llsd, from_xml, to_xml};
 use ferroan_protocol::Msg;
-use ferroan_protocol::msgs::{AvatarAppearance, ObjectUpdate, UUIDNameRequest, uuid_name_request};
+use ferroan_protocol::msgs::{
+    AvatarAppearance, ObjectUpdate, ObjectUpdateCompressed, UUIDNameRequest, uuid_name_request,
+};
 use glam::Vec3;
 use uuid::Uuid;
 
@@ -51,6 +53,9 @@ const UPLOAD_NAME: &str = "Ferroan Harness Texture";
 
 /// Number of parts in the persisted Pin8 prim-update capture scene.
 pub const PRIM_CAPTURE_COUNT: usize = 8;
+/// The compressed capture adds a spinning child, an 86-byte legacy particle
+/// root and an 87-byte new-particle root on a disposable copy of that scene.
+pub const COMPRESSED_STORE_PARTS: usize = PRIM_CAPTURE_COUNT + 3;
 pub const PRIM_LOAD_COUNT: usize = 500;
 pub const HANDOFF_TASK_BPS: f32 = 512_000.0;
 
@@ -133,6 +138,9 @@ pub struct Harness {
     /// Region metrics listener. Set for the Ferroan `roots` scenario.
     /// The C# region leaves this empty.
     pub metrics: Option<String>,
+    /// Visual-parameter bytes the avatar service stored before login.
+    /// `None` only requires a non-empty parameter block.
+    pub stored_visual_params: Option<Vec<u8>>,
 }
 
 /// Region handle from map tiles, as `Util.RegionGridLocToHandle` packs it.
@@ -207,7 +215,12 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
                     true,
                 ),
                 crate::register::Stored::Capture => {
-                    (PRIM_CAPTURE_COUNT, ArrivalThrottle::Default, false)
+                    let count = if crate::register::get(name).is_some_and(|row| row.viewer_cache) {
+                        COMPRESSED_STORE_PARTS
+                    } else {
+                        PRIM_CAPTURE_COUNT
+                    };
+                    (count, ArrivalThrottle::Default, false)
                 }
             };
             let (mut session, _) =
@@ -229,8 +242,13 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
                 std::fs::write(harness.region_log.with_extension("viewer.cap"), bytes)
                     .map_err(|e| e.to_string())?;
             }
+            let received = if crate::register::get(name).is_some_and(|row| row.viewer_cache) {
+                "stored prim updates"
+            } else {
+                "distinct full prim updates"
+            };
             Ok(format!(
-                "{name}: viewer received {count} distinct full prim updates\nlive: run passed"
+                "{name}: viewer received {count} {received}\nlive: run passed"
             ))
         }
         Some(Bot::Avatars) => {
@@ -432,6 +450,22 @@ async fn wait_for_stored_prims(session: &mut Session, count: usize) -> Result<()
                     }
                 }
             }
+            if packet.id == ObjectUpdateCompressed::ID {
+                let update = packet
+                    .decode::<ObjectUpdateCompressed>()
+                    .map_err(|error| error.to_string())?;
+                for block in update.object_data {
+                    let bytes = block
+                        .data
+                        .get(..16)
+                        .ok_or("compressed prim update is shorter than a UUID")?;
+                    let id = Uuid::from_slice(bytes).map_err(|error| error.to_string())?;
+                    ids.insert(id);
+                    if ids.len() > count {
+                        return Err("unexpected extra stored prim".into());
+                    }
+                }
+            }
         }
         if ids.len() == count {
             return Ok(());
@@ -450,7 +484,13 @@ async fn login_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
         let _ = leave(harness, &mut session, &harness.owner).await;
         return Err(format!("region {region}"));
     }
-    if let Err(error) = require_avatar(&mut session, &harness.owner).await {
+    if let Err(error) = require_avatar(
+        &mut session,
+        &harness.owner,
+        harness.stored_visual_params.as_deref(),
+    )
+    .await
+    {
         let _ = leave(harness, &mut session, &harness.owner).await;
         return Err(error);
     }
@@ -459,9 +499,13 @@ async fn login_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
 }
 
 /// The avatar is not a cloud: one avatar `ObjectUpdate` and one unbaked
-/// `AvatarAppearance` for this agent. Visual-param bytes come from the avatar
-/// service, so this check does not require the constructor defaults.
-async fn require_avatar(session: &mut Session, account: &Account) -> Result<(), String> {
+/// `AvatarAppearance` for this agent, on this login circuit. When `stored`
+/// is set, those visual-parameter bytes have to be the stored appearance.
+async fn require_avatar(
+    session: &mut Session,
+    account: &Account,
+    stored: Option<&[u8]>,
+) -> Result<(), String> {
     let agent = session.agent().agent_id;
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let mut saw_object = false;
@@ -487,8 +531,17 @@ async fn require_avatar(session: &mut Session, account: &Account) -> Result<(), 
             if packet.id == AvatarAppearance::ID
                 && let Ok(message) = packet.decode::<AvatarAppearance>()
             {
+                let params: Vec<u8> = message
+                    .visual_param
+                    .iter()
+                    .map(|param| param.param_value)
+                    .collect();
+                let params_match = match stored {
+                    Some(expected) => params.as_slice() == expected,
+                    None => !params.is_empty(),
+                };
                 saw_appearance |= message.sender.id == agent
-                    && !message.visual_param.is_empty()
+                    && params_match
                     && !message.object_data.texture_entry.is_empty()
                     && message.appearance_data.is_empty()
                     && message.appearance_hover.len() == 1;
