@@ -9,4 +9,5 @@ falling
 terrain-refusal
 rest
 slope
+body-flags
 scene-rays

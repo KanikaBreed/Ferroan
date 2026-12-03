@@ -11,6 +11,12 @@
 //! P3.63 compares the stock drop's pre-contact samples with free flight until
 //! the first land-start. A terrain body the backend cannot allocate is counted
 //! and leaves the terrain missing.
+//!
+//! P3.5 creates a body asleep. A physical body wakes on the next simulate
+//! unless it is selected, and a selected body stays kinematic. Volume detect
+//! is the sensor layer. A phantom touches terrain only. The step reads pose,
+//! activation and raw contact from the backend. Zero elapsed steps leave the
+//! body where it was. The live set stops at `physics.max-bodies`.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
 //! and reads the pose after the reply. P3.3c steps the harness drop on a
 //! region scene: both stored drop fixtures match bit for bit. P3.3d casts the
@@ -27,6 +33,8 @@
 //! A successful contact is delivered or held, and a sound is the absolute
 //! speed past 0.2 m/s. P3.11a decodes a mesh asset. Triangles come from the
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
+//! P3.7a extrudes one cut box's profile and path rings and its indexed
+//! triangles. Vertices and triangles stop at `physics.prim-points`.
 //! P3.27 records the twelve `jolt` command names, capacity text and metrics
 //! text from fixed counts. Process RSS and the process thread count are
 //! masked. `charframe` keeps a step window. Body queries are later rows. No
@@ -38,6 +46,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod analytic;
+mod body_flags;
 mod character;
 mod collision;
 mod console_cmds;
@@ -48,6 +57,7 @@ mod jolt_config;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
+mod prim_rings;
 mod substep;
 mod terrain;
 mod thread;
@@ -55,6 +65,10 @@ mod thread;
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
     free_flight,
+};
+pub use body_flags::{
+    BodyLayer, BodyMotion, CreatedBody, FlagBody, InsertError, PlacedBody, StepOwner, StepView,
+    TableFull, Wake, activate_pending, create_body,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,
@@ -90,6 +104,7 @@ pub use native::{
     AnalyticKind, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError,
     PhysicsSystem, SceneBodyState, SceneRayHit,
 };
+pub use prim_rings::{CutBox, PrimRings, cut_box_rings};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use terrain::{TerrainOwner, pad_heightfield};
 pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};

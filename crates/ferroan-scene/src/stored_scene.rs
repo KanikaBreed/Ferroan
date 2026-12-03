@@ -75,7 +75,6 @@ const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
-#[cfg_attr(not(test), allow(dead_code))] // Read by `viewer_cachable`. P2.5b1 sends the block.
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
@@ -396,6 +395,7 @@ impl StoredScene {
         limits: Option<PrimScaleLimits>,
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
+        compress: bool,
         mut allocate: impl FnMut() -> u32,
     ) -> Self {
         let mut parts = Vec::new();
@@ -403,6 +403,7 @@ impl StoredScene {
         let mut by_uuid = HashMap::new();
         let mut link_order = Vec::new();
         for (group_index, group) in Arc::make_mut(&mut groups).iter_mut().enumerate() {
+            let cachable = crate::compressed_update::viewer_cachable(group);
             let Some((root, children)) = group.parts.split_first() else {
                 continue;
             };
@@ -466,11 +467,13 @@ impl StoredScene {
                 } else {
                     update_flags
                 };
-                let update = Arc::new(StoredPrimUpdate::from_store(
+                let update = Arc::new(StoredPrimUpdate::from_stored_part(
                     part,
                     &permissions,
                     part.local_id,
                     root_id,
+                    compress,
+                    compress && cachable,
                 ));
                 let snapshot = Arc::new(part.clone());
                 by_uuid.insert(part.uuid, part.local_id);
@@ -840,7 +843,6 @@ impl StoredScene {
 
     /// `IsViewerCachable` for the group that contains `local_id`.
     /// P2.5b1 is the production reader. Rez, selection and edits stamp the clock.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn viewer_cachable(&self, local_id: u32, now: i64) -> bool {
         let Some(root_id) = self.root_local(local_id) else {
             return false;

@@ -86,15 +86,43 @@ pub struct StoredPrimUpdate {
     permissions: PartPermissions,
     /// The owner consumes this on the first full block. A restored part leaves it clear.
     create_selected: AtomicBool,
+    /// Built when the region cache is on. The dispatcher sends it only for a
+    /// cachable group.
+    compressed: Option<Vec<u8>>,
+    /// The full block was refused. A compressed payload may still be sent.
+    full_error: Option<PrimUpdateError>,
 }
 
 impl StoredPrimUpdate {
     /// The frame supplies this part's local ID and its root's local ID.
+    /// `compress` follows `[ClientStack.LindenUDP] SupportViewerObjectsCache`.
+    /// The full path still refuses texture animation, particles and extra
+    /// parameters past 255 bytes. The compressed path keeps only the u16
+    /// texture-entry and texture-animation limits, so a part that fails the
+    /// full block for those three fields is still returned when `compress` is set.
+    /// Callers that pass `compress` for a part they will send compressed also
+    /// skip the full-block refusal: the part is delivered.
     pub fn from_store(
         part: &ObjectPart,
         linkset: &LinksetUpdateFlags,
         local_id: u32,
         root_local_id: u32,
+        compress: bool,
+    ) -> Result<Self, PrimUpdateError> {
+        Self::from_stored_part(part, linkset, local_id, root_local_id, compress, compress)
+    }
+
+    /// `deliver_compressed` is set when this part leaves as
+    /// `ObjectUpdateCompressed`. The full-block size limits still mark
+    /// `sends_full` false, and they record a refusal only when the full block
+    /// is the one that would be sent.
+    pub(crate) fn from_stored_part(
+        part: &ObjectPart,
+        linkset: &LinksetUpdateFlags,
+        local_id: u32,
+        root_local_id: u32,
+        compress: bool,
+        deliver_compressed: bool,
     ) -> Result<Self, PrimUpdateError> {
         let shape = &part.shape;
         let is_root = part.uuid == linkset.root;
@@ -141,14 +169,36 @@ impl StoredPrimUpdate {
             text_color: vec![0; 4],
             ..Default::default()
         };
-        if vegetation {
-            block.data.push(shape.state);
+        let parent = if is_root { 0 } else { root_local_id };
+        let compressed = if compress {
+            if !vegetation {
+                // Texture entry and texture animation use a u16 prefix. Particles
+                // and extra parameters are written with no prefix.
+                check_size("TextureEntry", shape.texture.len(), u16::MAX.into())?;
+                check_size("TextureAnim", part.texture_animation.len(), u16::MAX.into())?;
+            }
+            Some(crate::compressed_update::payload(
+                part, local_id, parent, block.crc,
+            ))
         } else {
-            fill_prim(&mut block, part)?;
+            None
+        };
+        let full_error = if vegetation {
+            block.data.push(shape.state);
+            None
+        } else {
+            fill_prim(&mut block, part, !deliver_compressed).err()
+        };
+        if compressed.is_none()
+            && let Some(error) = full_error
+        {
+            return Err(error);
         }
         Ok(Self {
             block,
             permissions: PartPermissions::new(part, *linkset, false), // stored world prim
+            compressed,
+            full_error,
             create_selected: AtomicBool::new(false),
         })
     }
@@ -161,7 +211,7 @@ impl StoredPrimUpdate {
         local_id: u32,
         create_selected: bool,
     ) -> Result<Self, PrimUpdateError> {
-        let mut update = Self::from_store(part, linkset, local_id, local_id)?;
+        let mut update = Self::from_store(part, linkset, local_id, local_id, false)?;
         update.block.crc = raw_ticks();
         update
             .create_selected
@@ -169,9 +219,27 @@ impl StoredPrimUpdate {
         Ok(update)
     }
 
+    /// The full `ObjectUpdate` block was built. Callers skip `block_for` when
+    /// this is false.
+    pub fn sends_full(&self) -> bool {
+        self.full_error.is_none()
+    }
+
+    /// Prim flags and compressed `Data` for one recipient. `None` when the
+    /// region cache was off at admission. The flags are the same word
+    /// `block_for` writes on a full update.
+    pub fn compressed_for(&self, viewer: impl Into<ViewerPermissions>) -> Option<(u32, &[u8])> {
+        let data = self.compressed.as_deref()?;
+        let flags = self
+            .permissions
+            .viewer_flags(self.block.update_flags, viewer.into());
+        Some((flags, data))
+    }
+
     /// Apply the scene dispatcher's flag word for this recipient immediately before sending.
     pub fn block_for(&self, viewer: impl Into<ViewerPermissions>) -> ObjectData {
         let viewer = viewer.into();
+        debug_assert!(self.full_error.is_none());
         let mut block = self.block.clone();
         block.update_flags = self.permissions.viewer_flags(block.update_flags, viewer);
         if self.permissions.owns(viewer.agent) && self.create_selected.swap(false, Ordering::AcqRel)
@@ -209,16 +277,27 @@ fn restored_crc(stored: Option<i32>, root_update: bool) -> u32 {
 }
 
 fn check_size(field: &'static str, length: usize, maximum: usize) -> Result<(), PrimUpdateError> {
+    check_size_reported(field, length, maximum, true)
+}
+
+fn check_size_reported(
+    field: &'static str,
+    length: usize,
+    maximum: usize,
+    report: bool,
+) -> Result<(), PrimUpdateError> {
     if length <= maximum {
         return Ok(());
     }
-    ferroan_diag::refuse(
-        OBJECT_UPDATE_FIELD,
-        Kind::Hard,
-        maximum as u64,
-        length as u64,
-        field,
-    );
+    if report {
+        ferroan_diag::refuse(
+            OBJECT_UPDATE_FIELD,
+            Kind::Hard,
+            maximum as u64,
+            length as u64,
+            field,
+        );
+    }
     Err(PrimUpdateError {
         field,
         length,
@@ -226,7 +305,7 @@ fn check_size(field: &'static str, length: usize, maximum: usize) -> Result<(), 
     })
 }
 
-fn short_text(field: &'static str, text: &str) -> Vec<u8> {
+pub(crate) fn short_text(field: &'static str, text: &str) -> Vec<u8> {
     const MAX: usize = 254;
     let prefix = &text.as_bytes()[..text.len().min(MAX + 1)];
     let len = if let Some(nul) = prefix.iter().position(|b| *b == 0) {
@@ -252,15 +331,24 @@ fn short_text(field: &'static str, text: &str) -> Vec<u8> {
     bytes
 }
 
-fn fill_prim(block: &mut ObjectData, part: &ObjectPart) -> Result<(), PrimUpdateError> {
+fn fill_prim(
+    block: &mut ObjectData,
+    part: &ObjectPart,
+    report: bool,
+) -> Result<(), PrimUpdateError> {
     let shape = &part.shape;
-    check_size("TextureEntry", shape.texture.len(), u16::MAX.into())?;
-    check_size("TextureAnim", part.texture_animation.len(), u8::MAX.into())?;
-    check_size("PSBlock", part.particles.len(), u8::MAX.into())?;
+    check_size_reported("TextureEntry", shape.texture.len(), u16::MAX.into(), report)?;
+    check_size_reported(
+        "TextureAnim",
+        part.texture_animation.len(),
+        u8::MAX.into(),
+        report,
+    )?;
+    check_size_reported("PSBlock", part.particles.len(), u8::MAX.into(), report)?;
     // The store setter reads at most 255 records and 255 material entries per record;
     // the wire limit applies to the bytes the shape getter actually emits.
     let (sculpt_type, extra) = shape_update_extras(&shape.extra_params);
-    check_size("ExtraParams", extra.len(), u8::MAX.into())?;
+    check_size_reported("ExtraParams", extra.len(), u8::MAX.into(), report)?;
 
     block.material = part.material;
     block.click_action = part.click_action;
@@ -312,7 +400,9 @@ fn fill_prim(block: &mut ObjectData, part: &ObjectPart) -> Result<(), PrimUpdate
         block.sound = part.sound;
         block.gain = part.sound_gain as f32;
         block.flags = part.sound_flags;
-        // SoundRadius is not persisted; a restored part starts at zero.
+        // `CreatePrimUpdateBlock` writes `part.SoundRadius` (`LLClientView.cs`
+        // 7854). SQLite, MySQL and PostgreSQL leave the field at zero.
+        block.radius = part.sound_radius as f32;
     }
     if has_sound || !part.particles.is_empty() {
         block.owner_id = part.owner_id;
@@ -338,7 +428,13 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn single(part: &ObjectPart) -> Result<StoredPrimUpdate, PrimUpdateError> {
-        StoredPrimUpdate::from_store(part, &LinksetUpdateFlags::from_parts(part, &[]), 1, 1)
+        StoredPrimUpdate::from_store(
+            part,
+            &LinksetUpdateFlags::from_parts(part, &[]),
+            1,
+            1,
+            false,
+        )
     }
 
     const FIXTURE: &str = "../../fixtures/prim-updates";
@@ -448,9 +544,10 @@ mod tests {
             for part in &group.parts {
                 let (alias, entry) = aliases[&part.uuid];
                 let local = alias.as_u128() as u32;
-                let mut block = StoredPrimUpdate::from_store(part, &flags, local, root_local)
-                    .unwrap()
-                    .block_for(viewer);
+                let mut block =
+                    StoredPrimUpdate::from_store(part, &flags, local, root_local, false)
+                        .unwrap()
+                        .block_for(viewer);
                 assert_eq!(block.full_id, part.uuid);
                 block.full_id = alias;
                 if !block.owner_id.is_nil() {
@@ -467,6 +564,118 @@ mod tests {
                 let expected = std::fs::read(dir.join(file)).unwrap();
                 assert_eq!(writer.buf, expected, "full block for {}", part.name);
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn stored_parts_match_every_byte_of_the_pin8_compressed_updates() {
+        use ferroan_protocol::msgs::object_update_compressed::ObjectData as CompressedObjectData;
+        use std::collections::BTreeSet;
+
+        let copy = CopiedStore::new("prim-updates/scene.db");
+        let connection = copy.connection();
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        sqlx::raw_sql(include_str!("../../../fixtures/prim-compressed/extend.sql"))
+            .execute(pool.sqlite().unwrap())
+            .await
+            .unwrap();
+        pool.close().await;
+        let region = Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let groups = open_objects(&connection, region, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/prim-compressed");
+        let map: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("map.json")).unwrap()).unwrap();
+        let owner = &map["owner"];
+        let store_owner: Uuid = owner["store_uuid"].as_str().unwrap().parse().unwrap();
+        let capture_owner: Uuid = owner["capture_uuid"].as_str().unwrap().parse().unwrap();
+        let mut ordered: Vec<Uuid> = groups
+            .iter()
+            .flat_map(|group| group.parts.iter().map(|part| part.uuid))
+            .collect();
+        ordered.sort();
+        let aliases: BTreeMap<_, _> = ordered
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index as u32 + 1))
+            .collect();
+        let mut cachable = BTreeSet::new();
+        for group in &groups {
+            if crate::compressed_update::viewer_cachable(group) {
+                cachable.extend(group.parts.iter().map(|part| part.uuid));
+            }
+        }
+        let mut published = BTreeSet::new();
+        let mut files = BTreeMap::new();
+        for entry in map["parts"].as_array().unwrap() {
+            let store: Uuid = entry["store_uuid"].as_str().unwrap().parse().unwrap();
+            let alias: Uuid = entry["capture_uuid"].as_str().unwrap().parse().unwrap();
+            assert_eq!(u128::from(aliases[&store]), alias.as_u128());
+            published.insert(store);
+            files.insert(store, entry["block"].as_str().unwrap().to_string());
+        }
+        assert_eq!(published, cachable);
+        for group in &groups {
+            if !crate::compressed_update::viewer_cachable(group) {
+                continue;
+            }
+            let (root, children) = group.parts.split_first().unwrap();
+            let flags = LinksetUpdateFlags::from_parts(root, children);
+            let root_local = aliases[&root.uuid];
+            for part in &group.parts {
+                let local = aliases[&part.uuid];
+                let parent = if part.uuid == root.uuid {
+                    0
+                } else {
+                    root_local
+                };
+                let update =
+                    StoredPrimUpdate::from_store(part, &flags, local, root_local, true).unwrap();
+                let (update_flags, raw) = update.compressed_for(store_owner).unwrap();
+                if matches!(part.shape.pcode, GRASS | NEW_TREE | TREE) {
+                    assert_eq!(raw.len(), 113, "{}", part.name);
+                }
+                let mut data = raw.to_vec();
+                redact_compressed(&mut data, local, parent, store_owner, capture_owner);
+                let mut writer = Writer::new();
+                CompressedObjectData { update_flags, data }.encode(&mut writer);
+                let expected = std::fs::read(dir.join(&files[&part.uuid])).unwrap();
+                assert_eq!(writer.buf, expected, "compressed block for {}", part.name);
+            }
+        }
+    }
+
+    fn redact_compressed(
+        data: &mut [u8],
+        alias: u32,
+        parent_alias: u32,
+        store_owner: Uuid,
+        capture_owner: Uuid,
+    ) {
+        data[..16].copy_from_slice(Uuid::from_u128(u128::from(alias)).as_bytes());
+        data[16..20].copy_from_slice(&alias.to_le_bytes());
+        if matches!(data[20], GRASS | NEW_TREE | TREE) {
+            assert_eq!(data.len(), 113);
+            return;
+        }
+        let found = Uuid::from_slice(&data[68..84]).unwrap();
+        if found == store_owner {
+            data[68..84].copy_from_slice(capture_owner.as_bytes());
+        } else {
+            assert!(found.is_nil());
+        }
+        let flags = u32::from_le_bytes(data[64..68].try_into().unwrap());
+        if flags & 0x20 != 0 {
+            let mut at = 84;
+            if flags & 0x80 != 0 {
+                at += 12;
+            }
+            data[at..at + 4].copy_from_slice(&parent_alias.to_le_bytes());
         }
     }
 
@@ -544,6 +753,7 @@ mod tests {
     async fn sound_or_particles_send_owner_independently_of_viewer_permissions() {
         let mut part = load_capture_store().await.remove(0).parts.remove(0);
         part.sound_gain = 0.625;
+        part.sound_radius = 12.5;
         part.base_mask = PERM_MODIFY;
         part.owner_mask = PERM_MODIFY; // modify on a locked root gives no modify privilege
         part.flags |= VIEWER_FLAGS | 2;
@@ -574,6 +784,7 @@ mod tests {
             );
             assert_eq!(other.gain, if sound { 0.625 } else { 0. });
             assert_eq!(other.flags, sound_flags);
+            assert_eq!(other.radius, if sound { 12.5 } else { 0. });
         }
     }
 
@@ -585,7 +796,7 @@ mod tests {
         root.base_mask = 0;
         root.owner_mask = 0;
         let encode = |part: &ObjectPart, flags: &LinksetUpdateFlags| {
-            StoredPrimUpdate::from_store(part, flags, 1, 1)
+            StoredPrimUpdate::from_store(part, flags, 1, 1, false)
                 .unwrap()
                 .block_for(part.owner_id)
         };
@@ -624,7 +835,7 @@ mod tests {
         for (inv_type, can_copy) in [(6, false), (3, true)] {
             children[0].items[0].inv_type = inv_type;
             let flags = LinksetUpdateFlags::from_parts(root, children);
-            let prim = StoredPrimUpdate::from_store(root, &flags, 1, 1).unwrap();
+            let prim = StoredPrimUpdate::from_store(root, &flags, 1, 1, false).unwrap();
             let bits = prim.block_for(root.owner_id).update_flags;
             assert_eq!(bits & OBJECT_COPY != 0, can_copy);
             assert_eq!(
@@ -708,5 +919,254 @@ mod tests {
                 maximum: 255
             }
         );
+    }
+
+    #[tokio::test]
+    async fn compressed_updates_keep_fields_past_the_full_block_prefix() {
+        let part = load_capture_store().await.remove(0).parts.remove(0);
+        let owner = part.owner_id;
+        let encode = |part: &ObjectPart| {
+            StoredPrimUpdate::from_store(
+                part,
+                &LinksetUpdateFlags::from_parts(part, &[]),
+                1,
+                1,
+                true,
+            )
+        };
+
+        let mut particles = part.clone();
+        particles.particles = vec![0xA5; 300];
+        let update = encode(&particles).unwrap();
+        assert!(!update.sends_full());
+        let (_, data) = update.compressed_for(owner).unwrap();
+        assert!(
+            data.windows(300)
+                .any(|window| window == particles.particles.as_slice())
+        );
+
+        let mut extra = part.clone();
+        extra.shape.extra_params = vec![1, 0x80, 0, 0x11, 1, 0, 0, 16];
+        extra.shape.extra_params.resize(7 + 273, 0);
+        let update = encode(&extra).unwrap();
+        assert!(!update.sends_full());
+        assert!(update.compressed_for(owner).is_some());
+
+        let mut animation = part.clone();
+        animation.texture_animation = vec![1; 300];
+        let update = encode(&animation).unwrap();
+        assert!(!update.sends_full());
+        let (_, data) = update.compressed_for(owner).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(data[64..68].try_into().unwrap()) & 0x40,
+            0x40
+        );
+
+        let mut texture = part.clone();
+        texture.shape.texture.resize(usize::from(u16::MAX) + 1, 1);
+        let error = encode(&texture).err().unwrap();
+        assert_eq!(
+            error,
+            PrimUpdateError {
+                field: "TextureEntry",
+                length: usize::from(u16::MAX) + 1,
+                maximum: 65535
+            }
+        );
+
+        let mut wide_animation = part;
+        wide_animation
+            .texture_animation
+            .resize(usize::from(u16::MAX) + 1, 1);
+        let error = encode(&wide_animation).err().unwrap();
+        assert_eq!(
+            error,
+            PrimUpdateError {
+                field: "TextureAnim",
+                length: usize::from(u16::MAX) + 1,
+                maximum: 65535
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn extended_compressed_store_keeps_the_spin_and_both_particle_lengths() {
+        let copy = CopiedStore::new("prim-updates/scene.db");
+        let connection = copy.connection();
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        sqlx::raw_sql(include_str!("../../../fixtures/prim-compressed/extend.sql"))
+            .execute(pool.sqlite().unwrap())
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let region = Uuid::from_u128(0x6d1a7f4e_0c3b_4f53_9a1e_5f0e3c2a9b01);
+        let groups = open_objects(&connection, region, ObjectStoreKind::Sqlite)
+            .await
+            .unwrap();
+        assert_eq!(
+            groups.iter().map(|group| group.parts.len()).sum::<usize>(),
+            11
+        );
+        let id = |value: u128| Uuid::from_u128(0x65000000_0000_4000_8000_000000000000 | value);
+        let box_group = groups
+            .iter()
+            .find(|group| group.parts[0].uuid == id(1))
+            .unwrap();
+        assert_eq!(box_group.parts.len(), 3);
+        assert_eq!(box_group.parts[1].link_num, 2);
+        assert_eq!(box_group.parts[2].link_num, 3);
+        assert_eq!(box_group.parts[2].uuid, id(9));
+        assert_eq!(box_group.parts[2].angular_velocity[2], 0.25);
+        let (root, children) = box_group.parts.split_first().unwrap();
+        let flags = LinksetUpdateFlags::from_parts(root, children);
+        let child = StoredPrimUpdate::from_store(&box_group.parts[2], &flags, 3, 1, true).unwrap();
+        let (_, data) = child.compressed_for(root.owner_id).unwrap();
+        let bits = u32::from_le_bytes(data[64..68].try_into().unwrap());
+        assert_eq!(bits & 0x80, 0x80);
+        assert_eq!(bits & 0x20, 0x20);
+
+        let legacy = &groups
+            .iter()
+            .find(|group| group.parts[0].uuid == id(0xa))
+            .unwrap()
+            .parts[0];
+        assert_eq!(legacy.particles.len(), 86);
+        let [x, y, z] = legacy.angular_velocity;
+        assert!(x > 0.0);
+        assert!(x * x + y * y + z * z < 1e-8);
+        let legacy_update = StoredPrimUpdate::from_store(
+            legacy,
+            &LinksetUpdateFlags::from_parts(legacy, &[]),
+            1,
+            1,
+            true,
+        )
+        .unwrap();
+        let (_, data) = legacy_update.compressed_for(legacy.owner_id).unwrap();
+        let bits = u32::from_le_bytes(data[64..68].try_into().unwrap());
+        assert_eq!(bits & 0x08, 0x08);
+        assert_eq!(bits & 0x400, 0);
+        assert_eq!(bits & 0x80, 0);
+
+        let fresh = &groups
+            .iter()
+            .find(|group| group.parts[0].uuid == id(0xb))
+            .unwrap()
+            .parts[0];
+        assert_eq!(fresh.particles.len(), 87);
+        let fresh_update = StoredPrimUpdate::from_store(
+            fresh,
+            &LinksetUpdateFlags::from_parts(fresh, &[]),
+            1,
+            1,
+            true,
+        )
+        .unwrap();
+        let (_, data) = fresh_update.compressed_for(fresh.owner_id).unwrap();
+        let bits = u32::from_le_bytes(data[64..68].try_into().unwrap());
+        assert_eq!(bits & 0x400, 0x400);
+        assert_eq!(bits & 0x08, 0);
+        assert_eq!(bits & 0x80, 0);
+    }
+
+    /// A cache-on admission reports the full-path particle limit only for a
+    /// part that will be sent in full. The cachable neighbour keeps its
+    /// 300-byte block on the compressed path and does not count a refusal.
+    #[test]
+    fn a_cache_on_scene_refuses_the_full_path_particles_only() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        use crate::xml::blank_part;
+        use crate::{ObjectGroup, PhysicsScaleLimits};
+
+        const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
+
+        fn one(id: u128, temporary: bool) -> ObjectGroup {
+            let mut part = blank_part();
+            part.uuid = Uuid::from_u128(id);
+            part.particles = vec![0xA5; 300];
+            if temporary {
+                part.flags |= TEMPORARY_ON_REZ;
+            }
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }
+        }
+
+        fn refusals() -> u64 {
+            let prefix =
+                "ferroan_limit_hits_total{limit=\"object.update-field\",action=\"refuse\"} ";
+            ferroan_diag::metrics()
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+                .unwrap_or(0)
+        }
+
+        // The counter does not name the part. The cachable root alone must
+        // add nothing, so the later hit belongs to the temporary neighbour.
+        let before = refusals();
+        let next = AtomicU32::new(1);
+        let alone = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![one(1, false)]),
+            None,
+            PhysicsScaleLimits::default(),
+            false,
+            true,
+            || next.fetch_add(1, Ordering::Relaxed),
+        );
+        assert_eq!(refusals() - before, 0);
+        let view = alone.view(1).expect("the cachable root");
+        assert!(alone.viewer_cachable(1, crate::viewer_cache::utc_ticks()));
+        let update = view
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("compressed admission keeps the part");
+        assert!(!update.sends_full());
+        let (_, data) = update
+            .compressed_for(Uuid::nil())
+            .expect("compressed payload");
+        assert!(data.windows(300).any(|window| window == [0xA5; 300]));
+
+        let before = refusals();
+        let next = AtomicU32::new(1);
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![one(1, false), one(2, true)]),
+            None,
+            PhysicsScaleLimits::default(),
+            false,
+            true,
+            || next.fetch_add(1, Ordering::Relaxed),
+        );
+        assert_eq!(refusals() - before, 1);
+
+        let view = scene.view(1).expect("the cachable root");
+        assert!(scene.viewer_cachable(1, crate::viewer_cache::utc_ticks()));
+        let update = view
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("compressed admission keeps the part");
+        assert!(!update.sends_full());
+        let (_, data) = update
+            .compressed_for(Uuid::nil())
+            .expect("compressed payload");
+        assert!(data.windows(300).any(|window| window == [0xA5; 300]));
+
+        let view = scene.view(2).expect("the temporary root");
+        assert!(!scene.viewer_cachable(2, crate::viewer_cache::utc_ticks()));
+        let update = view
+            .update
+            .as_ref()
+            .as_ref()
+            .expect("the cache-on scene still keeps the part");
+        assert!(!update.sends_full());
     }
 }

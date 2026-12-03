@@ -79,6 +79,11 @@
 //! digest is the global name, type and index. It does not start the live
 //! harness and it is not part of `cargo xtask check`.
 //!
+//! `yengine-values generate` rebuilds the MigrateOut value oracle at the pin
+//! and writes `fixtures/yengine-values`. `yengine-values verify` diffs that
+//! fixture. Neither starts the live harness, and neither is part of
+//! `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
@@ -174,6 +179,7 @@ mod trailing_fixtures;
 mod twice;
 mod xasset_live;
 mod yengine_tokens;
+mod yengine_values;
 
 use std::env;
 use std::ffi::OsString;
@@ -203,6 +209,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
+       cargo xtask compressed-split generate
+       cargo xtask compressed-split verify
        cargo xtask jolt substeps
        cargo xtask jolt substeps-verify
        cargo xtask jolt config
@@ -245,6 +253,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore verify
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
+       cargo xtask yengine-values generate|verify   (MigrateOut value fixture)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -380,6 +389,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/throttle"),
             "verify",
         ),
+        ["compressed-split", "generate"] => fixture_oracle::run(
+            "compressed-split",
+            "CompressedSplitOracle.csproj",
+            &repo_root().join("fixtures/compressed-split"),
+            "generate",
+        ),
+        ["compressed-split", "verify"] => fixture_oracle::run(
+            "compressed-split",
+            "CompressedSplitOracle.csproj",
+            &repo_root().join("fixtures/compressed-split"),
+            "verify",
+        ),
         ["jolt", "substeps"] => jolt::substeps(true),
         ["jolt", "substeps-verify"] => jolt::substeps(false),
         ["jolt", "config"] => jolt::config(true),
@@ -440,6 +461,8 @@ fn main() -> ExitCode {
         ["regionstore", "verify"] => regionstore::verify(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["yengine-values", "generate"] => yengine_values::generate(),
+        ["yengine-values", "verify"] => yengine_values::verify(),
         ["terrain-member", "generate"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", true)
         }
@@ -795,6 +818,8 @@ mod tests {
             "       cargo xtask live run prim-load grid --physics basicphysics\n",
             "       cargo xtask live run store-handoff grid --physics basicphysics\n",
             "       cargo xtask live run prim-capture grid --physics basicphysics\n",
+            "       cargo xtask live run prim-compressed grid --physics basicphysics\n",
+            "       cargo xtask live run prim-compressed grid --region ferroan\n",
             "       cargo xtask live run child-view grid --physics basicphysics\n",
             "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run child-mirror grid --physics basicphysics\n",
