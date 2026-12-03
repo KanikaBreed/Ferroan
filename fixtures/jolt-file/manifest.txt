@@ -33,6 +33,7 @@ gravity
 collision
 mesh
 rings
+straight
 crossing
 vehicle
 console
