@@ -159,6 +159,7 @@ pub const FORMAT_CHARS: &str = "format.chars";
 pub const FORMAT_PRECISION: &str = "format.precision";
 pub const FORMAT_OUTPUT_CHARS: &str = "format.output-chars";
 pub const REGEX_TREE_DEPTH: &str = "regex.tree-depth";
+pub const REGEX_MATCH_TIMEOUT: &str = "regex.match-timeout";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";
 pub const IM_MESSAGE_BYTES: &str = "im.message-bytes";
