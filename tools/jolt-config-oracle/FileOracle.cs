@@ -11,6 +11,7 @@
 // JoltPrim.Buoyancy, VehicleType and HalcyonBasicForces.LegacyBuoyancy and
 // records the gravity factor, then calls DispatchContacts and records the
 // actor sets, then decodes mesh assets through CreateMeshFromPrimMesher,
+// then calls the jolt console formatters and the charframe handler,
 // before the final native proof. The physics scene is
 // constructed and never initialised, so
 // JoltNative stays unloaded and Foundation.Init is not called.
@@ -78,7 +79,8 @@ static class FileOracle
             || first.Heightfield != second.Heightfield
             || first.Gravity != second.Gravity
             || first.Collision != second.Collision
-            || first.Mesh != second.Mesh)
+            || first.Mesh != second.Mesh
+            || first.Console != second.Console)
             throw new InvalidOperationException(CaseId + " differed between two reads");
         RejectMachinePaths(first.Calls, reference);
         RejectMachinePaths(first.Result, reference);
@@ -91,6 +93,7 @@ static class FileOracle
         RejectMachinePaths(first.Gravity, reference);
         RejectMachinePaths(first.Collision, reference);
         RejectMachinePaths(first.Mesh, reference);
+        RejectMachinePaths(first.Console, reference);
 
         var manifest = new StringBuilder();
         manifest.Append(FormatLine).Append('\n');
@@ -103,6 +106,10 @@ static class FileOracle
         manifest.Append("compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/CapacityReport.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltMetrics.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/SubstepAccumulator.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs\n");
         manifest.Append('\n');
         manifest.Append(CaseId).Append('\n');
         manifest.Append("character\n");
@@ -112,6 +119,7 @@ static class FileOracle
         manifest.Append("gravity\n");
         manifest.Append("collision\n");
         manifest.Append("mesh\n");
+        manifest.Append("console\n");
 
         string caseDir = Path.Combine(directory, CaseId);
         Directory.CreateDirectory(caseDir);
@@ -140,6 +148,9 @@ static class FileOracle
         string meshDir = Path.Combine(directory, "mesh");
         Directory.CreateDirectory(meshDir);
         File.WriteAllText(Path.Combine(meshDir, "decode.txt"), first.Mesh);
+        string consoleDir = Path.Combine(directory, "console");
+        Directory.CreateDirectory(consoleDir);
+        File.WriteAllText(Path.Combine(consoleDir, "commands.txt"), first.Console);
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
     }
 
@@ -187,10 +198,11 @@ static class FileOracle
         string gravity = GravityText();
         string collision = CollisionOracle.Capture();
         string mesh = MeshOracle.Capture();
+        string console = ConsoleOracle.Capture();
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh);
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, console);
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -675,7 +687,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Console);
 
     static string AnalyticText(string directory)
     {

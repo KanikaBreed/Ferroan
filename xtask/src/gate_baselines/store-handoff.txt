@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs:534-610
+scenario: store-handoff
+observe: full update of the handed-off prim
+member: store-handoff
+fixture: fixtures/store-handoff/part-1.bin
+sha256: 9a6ed096dbac951361f3a6025eb2328ecfef1a7045b0e91e130e85b6a7e03115
+literal: scale 1.25 1.5 0.875

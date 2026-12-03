@@ -1,0 +1,4 @@
+pin9: Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs:1045-1068
+scenario: child-seed
+observe: seed reuse on an established child and the negotiated path
+member: child-seed

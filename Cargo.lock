@@ -553,6 +553,7 @@ dependencies = [
  "hyper",
  "reqwest",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror",
  "tokio",
@@ -598,6 +599,13 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "ferroan-script-link"
+version = "0.1.0"
+dependencies = [
+ "ferroan-scripting",
 ]
 
 [[package]]
@@ -2853,6 +2861,7 @@ dependencies = [
  "ferroan-region",
  "ferroan-scene",
  "ferroan-services",
+ "ferroan-types",
  "flate2",
  "reqwest",
  "serde",

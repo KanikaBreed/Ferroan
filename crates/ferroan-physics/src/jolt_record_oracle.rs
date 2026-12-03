@@ -206,6 +206,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(flags.contains("source_persist JoltPhysicsBackend.cs 1628-1635\n"));
     assert!(flags.contains("leaving_z "));
     assert!(flags.contains("state held beat 9 "));
+    assert!(manifest.lines().any(|line| line == "terrain-refusal"));
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");

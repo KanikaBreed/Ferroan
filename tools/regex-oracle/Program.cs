@@ -23,6 +23,16 @@ if (args.Length > 0 && args[0] == "--enumerate")
     return WriteEnumeration(args);
 }
 
+if (args.Length > 0 && args[0] == "--matches")
+{
+    return WriteMatches(args);
+}
+
+if (args.Length > 0 && args[0] == "--replace")
+{
+    return WriteReplace(args);
+}
+
 if (args.Length < 3)
 {
     Console.Error.WriteLine("usage: RegexOracle patterns.json digest.json literals.json [full.json]");
@@ -615,6 +625,223 @@ static string Hex(string text)
     return builder.ToString();
 }
 
+static int WriteMatches(string[] args)
+{
+    if (args.Length != 4)
+    {
+        Console.Error.WriteLine("usage: RegexOracle --matches cases.json digest.json literals.json");
+        return 1;
+    }
+
+    var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+    if (!description.Contains("10.0.14", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine("runtime " + description);
+        return 1;
+    }
+
+    if (CultureInfo.CurrentCulture.Name != "en-US")
+    {
+        Console.Error.WriteLine("culture " + CultureInfo.CurrentCulture.Name);
+        return 1;
+    }
+
+    var cases = JsonSerializer.Deserialize<MatchCase[]>(File.ReadAllText(args[1]));
+    if (cases == null || cases.Length == 0)
+    {
+        Console.Error.WriteLine("no cases");
+        return 1;
+    }
+
+    var canonical = new StringBuilder();
+    var literals = new List<object>();
+    foreach (var row in cases)
+    {
+        var text = MatchRecord(row);
+        canonical.Append(text);
+        literals.Add(new
+        {
+            pattern = row.pattern,
+            subject = row.subject,
+            start = row.start,
+            text,
+        });
+    }
+
+    var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
+    var options = new JsonSerializerOptions { WriteIndented = true };
+    File.WriteAllText(args[2], JsonSerializer.Serialize(new
+    {
+        runtime = "10.0.14",
+        pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+        culture = "en-US",
+        digest,
+    }, options) + "\n");
+    File.WriteAllText(args[3], JsonSerializer.Serialize(new { cases = literals }, options) + "\n");
+    Console.WriteLine(cases.Length + " matches " + digest);
+    return 0;
+}
+
+static string MatchRecord(MatchCase row)
+{
+    var text = new StringBuilder();
+    text.Append(EscapeLine(row.pattern)).Append('\n');
+    text.Append(EscapeLine(row.subject)).Append('\n');
+    text.Append(row.start).Append('\n');
+    try
+    {
+        var regex = new Regex(row.pattern);
+        var match = regex.Match(row.subject, row.start);
+        while (match.Success)
+        {
+            foreach (Group group in match.Groups)
+            {
+                if (!group.Success)
+                {
+                    continue;
+                }
+                text.Append(group.Index).Append('\t').Append(UnitList(group.Value)).Append('\n');
+            }
+            match = match.NextMatch();
+        }
+        text.Append("END\n");
+    }
+    catch (ArgumentOutOfRangeException ex)
+    {
+        text.Append("ERR\n").Append(ex.Message).Append('\n');
+    }
+    catch (Exception ex)
+    {
+        throw new InvalidOperationException(row.pattern + " " + ex.GetType().FullName + " " + ex.Message, ex);
+    }
+    return text.ToString();
+}
+
+static string EscapeLine(string value)
+{
+    var text = new StringBuilder();
+    foreach (var ch in value)
+    {
+        switch (ch)
+        {
+            case '\\':
+                text.Append("\\\\");
+                break;
+            case '\n':
+                text.Append("\\n");
+                break;
+            case '\r':
+                text.Append("\\r");
+                break;
+            case '\t':
+                text.Append("\\t");
+                break;
+            default:
+                text.Append(ch);
+                break;
+        }
+    }
+    return text.ToString();
+}
+
+static string UnitList(string value)
+{
+    var text = new StringBuilder();
+    foreach (var ch in value)
+    {
+        text.Append((ushort)ch).Append(',');
+    }
+    return text.ToString();
+}
+
+static int WriteReplace(string[] args)
+{
+    if (args.Length != 4)
+    {
+        Console.Error.WriteLine("usage: RegexOracle --replace cases.json digest.json literals.json");
+        return 1;
+    }
+
+    var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
+    if (!description.Contains("10.0.14", StringComparison.Ordinal))
+    {
+        Console.Error.WriteLine("runtime " + description);
+        return 1;
+    }
+
+    if (CultureInfo.CurrentCulture.Name != "en-US")
+    {
+        Console.Error.WriteLine("culture " + CultureInfo.CurrentCulture.Name);
+        return 1;
+    }
+
+    var cases = JsonSerializer.Deserialize<ReplaceCase[]>(File.ReadAllText(args[1]));
+    if (cases == null || cases.Length == 0)
+    {
+        Console.Error.WriteLine("no cases");
+        return 1;
+    }
+
+    var canonical = new StringBuilder();
+    var literals = new List<object>();
+    foreach (var row in cases)
+    {
+        var text = ReplaceRecord(row);
+        canonical.Append(text);
+        literals.Add(new
+        {
+            pattern = row.pattern,
+            subject = row.subject,
+            replacement = row.replacement,
+            count = row.count,
+            start = row.start,
+            text,
+        });
+    }
+
+    var digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical.ToString()))).ToLowerInvariant();
+    var options = new JsonSerializerOptions { WriteIndented = true };
+    File.WriteAllText(args[2], JsonSerializer.Serialize(new
+    {
+        runtime = "10.0.14",
+        pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+        culture = "en-US",
+        digest,
+    }, options) + "\n");
+    File.WriteAllText(args[3], JsonSerializer.Serialize(new { cases = literals }, options) + "\n");
+    Console.WriteLine(cases.Length + " replacements " + digest);
+    return 0;
+}
+
+static string ReplaceRecord(ReplaceCase row)
+{
+    var text = new StringBuilder();
+    text.Append(EscapeLine(row.pattern)).Append('\n');
+    text.Append(EscapeLine(row.subject)).Append('\n');
+    text.Append(EscapeLine(row.replacement)).Append('\n');
+    text.Append(row.count).Append('\n');
+    text.Append(row.start).Append('\n');
+    try
+    {
+        var regex = new Regex(row.pattern);
+        var replaced = regex.Replace(row.subject, row.replacement, row.count, row.start);
+        text.Append("OK\t").Append(UnitList(replaced)).Append('\n');
+    }
+    catch (ArgumentOutOfRangeException ex)
+    {
+        text.Append("ERR\n").Append(ex.Message).Append('\n');
+    }
+    catch (RegexParseException ex)
+    {
+        text.Append("ERR\n").Append(ex.Message).Append('\n');
+    }
+    catch (Exception ex)
+    {
+        throw new InvalidOperationException(row.pattern + " " + ex.GetType().FullName + " " + ex.Message, ex);
+    }
+    return text.ToString();
+}
+
 sealed class AtomFrame
 {
     public bool Rtl;
@@ -627,4 +854,20 @@ sealed class EnumCase
 {
     public string pattern { get; set; }
     public string subject { get; set; }
+}
+
+sealed class MatchCase
+{
+    public string pattern { get; set; }
+    public string subject { get; set; }
+    public int start { get; set; }
+}
+
+sealed class ReplaceCase
+{
+    public string pattern { get; set; }
+    public string subject { get; set; }
+    public string replacement { get; set; }
+    public int count { get; set; }
+    public int start { get; set; }
 }

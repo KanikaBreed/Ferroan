@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6757-6757
+scenario: parcel-multi
+observe: West and East
+member: parcel-multi
+fixture: fixtures/parcel-overlay/parcel-multi-owner.bin
+sha256: 644cca414281d657c05f2d3d79f701fb5dc0088af2d794649bed081b8b5a3540
+literal: West and East

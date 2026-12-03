@@ -1,0 +1,12 @@
+pin9: Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs:2978-2988
+pin9: Source/OpenSim.Services.Connectors/Simulation/SimulationServiceConnector.cs:487-487
+pin9: Source/OpenSim.Server.Handlers/Simulation/ObjectHandlers.cs:102-102
+pin9: Source/OpenSim.Region.Framework/Scenes/Scene.cs:3083-3124
+scenario: object-cross
+observe: eastbound create, the reverse create, and the source kept when create is refused
+member: eastbound
+member: reverse
+member: refusal
+fixture: fixtures/object-cross/eastbound.request.http
+sha256: 96f6e9a183b244f3e098f1ee3e1936d52f3d5c89ea0e92ae9fefa479539a0919
+literal: riderless CreateObject
