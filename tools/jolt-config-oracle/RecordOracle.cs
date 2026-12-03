@@ -6,7 +6,8 @@
 // Samples keep the harness floats. ToCsv is not the trace.
 // The same run writes analytic-envelope.txt: mass, one ray, and the dynamic
 // free-flight position and velocity after each of the first two heartbeats.
-// The pinned checkout is not modified.
+// It also writes terrain-refusal.txt: SetTerrain when the body table is full,
+// and the same call when the table still has room. The pinned checkout is not modified.
 
 using System.Globalization;
 using System.Reflection;
@@ -131,6 +132,7 @@ static partial class RecordOracle
         manifest.Append('\n');
         manifest.Append(ScenarioName).Append('\n');
         manifest.Append("analytic-envelope").Append('\n');
+        manifest.Append("terrain-refusal").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -139,6 +141,86 @@ static partial class RecordOracle
         string envelope = EnvelopeText();
         RejectMachinePaths(envelope, reference);
         File.WriteAllText(Path.Combine(directory, "analytic-envelope.txt"), envelope);
+        string refusal = TerrainRefusalText();
+        RejectMachinePaths(refusal, reference);
+        File.WriteAllText(Path.Combine(directory, "terrain-refusal.txt"), refusal);
+    }
+
+    // SetTerrain's invalid-id branch (JoltPhysicsBackend.cs 4573-4582).
+    // A full table refuses the first terrain body and a later swap.
+    // An open table stores the body and clears the missing flag.
+    // Two reads must match. The drop files are already written.
+    static string TerrainRefusalText()
+    {
+        string first = CaptureTerrainRefusal();
+        string second = CaptureTerrainRefusal();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("terrain refusal differed between two reads");
+        return first;
+    }
+
+    static string CaptureTerrainRefusal()
+    {
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("source JoltPhysicsBackend.cs 4573-4582\n");
+        text.Append("source_scene JoltScene.cs 3585-3590\n");
+        AppendTerrainCase(text, "filled", 16, 16);
+        AppendTerrainCase(text, "open", 32, 0);
+        return text.ToString();
+    }
+
+    static void AppendTerrainCase(StringBuilder text, string name, int maxBodies, int fill)
+    {
+        PhysicsBackendSettings settings = PhysicsBackendSettings.Default;
+        settings.CollisionSteps = 6;
+        settings.MaxBodies = maxBodies;
+        settings.MaxBodyPairs = 65536;
+        settings.MaxContactConstraints = 16384;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            ShapeId box = backend.CreateBoxShape(new System.Numerics.Vector3(0.5f));
+            for (int i = 0; i < fill; i++)
+            {
+                BodyDesc desc = BodyDesc.Default;
+                desc.Shape = box;
+                desc.Position = new System.Numerics.Vector3(10f + i * 2f, 10f, 10f);
+                if (!backend.CreateBody(desc).IsValid)
+                    throw new InvalidOperationException(name + " fill was refused");
+            }
+            PhysicsCapacityStats before = backend.GetCapacityStats();
+            if (before.BodyCreateFailures != 0 || before.TerrainBodyMissing)
+                throw new InvalidOperationException(name + " started missing terrain");
+            float[] heights = new float[17 * 17];
+            ShapeId field = backend.CreateHeightFieldShape(heights, 17, 17, System.Numerics.Vector3.One);
+            backend.SetTerrain(field, System.Numerics.Vector3.Zero);
+            PhysicsCapacityStats first = backend.GetCapacityStats();
+            backend.SetTerrain(field, System.Numerics.Vector3.Zero);
+            PhysicsCapacityStats swap = backend.GetCapacityStats();
+            text.Append("case ").Append(name).Append('\n');
+            LineCount(text, "max_bodies", maxBodies);
+            LineCount(text, "filled", fill);
+            LineCount(text, "failures_before", before.BodyCreateFailures);
+            text.Append("missing_before ").Append(before.TerrainBodyMissing ? "true" : "false").Append('\n');
+            LineCount(text, "live_before", before.LiveBodyCount);
+            LineCount(text, "failures_first", first.BodyCreateFailures);
+            text.Append("missing_first ").Append(first.TerrainBodyMissing ? "true" : "false").Append('\n');
+            LineCount(text, "live_first", first.LiveBodyCount);
+            LineCount(text, "failures_swap", swap.BodyCreateFailures);
+            text.Append("missing_swap ").Append(swap.TerrainBodyMissing ? "true" : "false").Append('\n');
+            LineCount(text, "live_swap", swap.LiveBodyCount);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    static void LineCount(StringBuilder text, string key, long value)
+    {
+        text.Append(key).Append(' ').Append(value.ToString(CultureInfo.InvariantCulture)).Append('\n');
     }
 
     // Mass and one horizontal ray for each analytic shape, on the stock rate-0 harness.

@@ -64,6 +64,7 @@
 #![cfg_attr(not(target_os = "linux"), allow(dead_code, unused_imports))]
 
 use std::fs;
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -96,6 +97,8 @@ mod object_properties;
 #[cfg(target_os = "linux")]
 #[path = "parcel_capture.rs"]
 mod parcel_capture;
+#[path = "parcel_hide_capture.rs"]
+mod parcel_hide_capture;
 #[path = "parcel_properties.rs"]
 mod parcel_properties;
 #[path = "parcel_timing.rs"]
@@ -312,6 +315,26 @@ struct ServiceUris<'a> {
     auth: Option<&'a str>,
     /// `URI=file:` connection for Robust's groups service. Absent leaves groups off.
     groups: Option<&'a str>,
+    /// Remote grid-user service. Absent keeps the in-process connector.
+    griduser: Option<&'a str>,
+    /// Remote agent-preferences service. Absent keeps the in-process connector.
+    agentprefs: Option<&'a str>,
+    /// Remote presence reads. Login stays on the in-process service.
+    presence: Option<&'a str>,
+}
+
+impl<'a> ServiceUris<'a> {
+    fn local() -> Self {
+        Self {
+            asset: None,
+            account: None,
+            auth: None,
+            groups: None,
+            griduser: None,
+            agentprefs: None,
+            presence: None,
+        }
+    }
 }
 
 fn robust_ini(
@@ -400,8 +423,9 @@ fn robust_ini(
     };
     // LoginService.UserAccountService and the ServiceList connector are the
     // harness Robust loads of UserAccountService. The connector reads
-    // UserAccountServerURI from [UserAccountService]. GridUserService stays
-    // in process: it is a different class in the same DLL.
+    // UserAccountServerURI from [UserAccountService]. The account service's
+    // GridUserService stays in process: it is a different class in the same
+    // DLL. Login's GridUserService moves only when a grid-user URI is set.
     let (account_connector, account_section, login_account, allow_set_password) = if let Some(uri) =
         services.account
     {
@@ -455,6 +479,78 @@ fn robust_ini(
              ConnectionString = \"{auth_store}\"{allow_set_password}\n\n"
         )
     };
+    let (griduser_connector, griduser_section, login_griduser) = if let Some(uri) =
+        services.griduser
+    {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!("[GridUserService]\n    GridUserServerURI = \"{uri}\"\n\n"),
+            "OpenSim.Services.Connectors.dll:GridUserServicesConnector",
+        )
+    } else {
+        (
+            format!(
+                "    GridUserServiceConnector = \"{private_port}/OpenSim.Server.Handlers.dll:GridUserServiceConnector\"\n"
+            ),
+            "\
+[GridUserService]
+    LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:GridUserService\"
+
+"
+            .to_string(),
+            "OpenSim.Services.UserAccountService.dll:GridUserService",
+        )
+    };
+    let (prefs_connector, prefs_section) = if let Some(uri) = services.agentprefs {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!("[AgentPreferencesService]\n    AgentPreferencesServerURI = \"{uri}\"\n\n"),
+        )
+    } else {
+        (
+            format!(
+                "    AgentPreferencesServiceConnector = \"{private_port}/OpenSim.Server.Handlers.dll:AgentPreferencesServiceConnector\"\n"
+            ),
+            "\
+[AgentPreferencesService]
+    LocalServiceModule = \"OpenSim.Services.UserAccountService.dll:AgentPreferencesService\"
+
+"
+            .to_string(),
+        )
+    };
+    // Login writes presence itself until Q36. A URI drops the HTTP connector
+    // and is what a region reads. The in-process module stays.
+    let login_presence = "OpenSim.Services.PresenceService.dll:PresenceService";
+    let (presence_connector, presence_section) = if let Some(uri) = services.presence {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!(
+                "[PresenceService]\n    \
+                 LocalServiceModule = \"{login_presence}\"\n    \
+                 ;; SQLite has no IPresenceData. Null keeps sessions in this process.\n    \
+                 StorageProvider = \"OpenSim.Data.Null.dll\"\n    \
+                 PresenceServerURI = \"{uri}\"\n\n"
+            ),
+        )
+    } else {
+        (
+            format!(
+                "    PresenceServiceConnector = \"{private_port}/OpenSim.Server.Handlers.dll:PresenceServiceConnector\"\n"
+            ),
+            "\
+[PresenceService]
+    LocalServiceModule = \"OpenSim.Services.PresenceService.dll:PresenceService\"
+    ;; SQLite has no IPresenceData. Null keeps sessions in this process.
+    StorageProvider = \"OpenSim.Data.Null.dll\"
+
+"
+            .to_string(),
+        )
+    };
     Ok(format!(
         r#"[Const]
     BaseHostname = "{bind}"
@@ -479,10 +575,7 @@ fn robust_ini(
     GridInfoServerInConnector = "{public_port}/OpenSim.Server.Handlers.dll:GridInfoServerInConnector"
 {auth_connector}    AvatarServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:AvatarServiceConnector"
     LLLoginServiceInConnector = "{public_port}/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector"
-    PresenceServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:PresenceServiceConnector"
-{account_connector}    GridUserServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:GridUserServiceConnector"
-    AgentPreferencesServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:AgentPreferencesServiceConnector"
-    FriendsServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:FriendsServiceConnector"
+{presence_connector}{account_connector}{griduser_connector}{prefs_connector}    FriendsServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:FriendsServiceConnector"
     MapAddServiceConnector = "{private_port}/OpenSim.Server.Handlers.dll:MapAddServiceConnector"
     MapGetServiceConnector = "{public_port}/OpenSim.Server.Handlers.dll:MapGetServiceConnector"
     MuteListConnector = "{private_port}/OpenSim.Server.Handlers.dll:MuteListServiceConnector"
@@ -501,18 +594,7 @@ fn robust_ini(
     StorageProvider = "OpenSim.Data.Null.dll"
     Region_Ferroan_Test = "DefaultRegion"
 
-{auth_section}{account_section}[GridUserService]
-    LocalServiceModule = "OpenSim.Services.UserAccountService.dll:GridUserService"
-
-[AgentPreferencesService]
-    LocalServiceModule = "OpenSim.Services.UserAccountService.dll:AgentPreferencesService"
-
-[PresenceService]
-    LocalServiceModule = "OpenSim.Services.PresenceService.dll:PresenceService"
-    ;; SQLite has no IPresenceData. Null keeps sessions in this process.
-    StorageProvider = "OpenSim.Data.Null.dll"
-
-[AvatarService]
+{auth_section}{account_section}{griduser_section}{prefs_section}{presence_section}[AvatarService]
     LocalServiceModule = "OpenSim.Services.AvatarService.dll:AvatarService"
 
 [FriendsService]
@@ -528,11 +610,11 @@ fn robust_ini(
 [LoginService]
     LocalServiceModule = "OpenSim.Services.LLLoginService.dll:LLLoginService"
     UserAccountService = "{login_account}"
-    GridUserService = "OpenSim.Services.UserAccountService.dll:GridUserService"
+    GridUserService = "{login_griduser}"
     AuthenticationService = "{login_auth}"
     InventoryService = "OpenSim.Services.InventoryService.dll:XInventoryService"
     AvatarService = "OpenSim.Services.AvatarService.dll:AvatarService"
-    PresenceService = "OpenSim.Services.PresenceService.dll:PresenceService"
+    PresenceService = "{login_presence}"
     GridService = "OpenSim.Services.GridService.dll:GridService"
     SimulationService = "OpenSim.Services.Connectors.dll:SimulationServiceConnector"
     LibraryService = "OpenSim.Services.InventoryService.dll:LibraryService"
@@ -779,6 +861,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let rust_assets = spec.rust_assets();
     let rust_accounts = spec.rust_accounts();
     let rust_auth = spec.rust_auth();
+    let rust_griduser = spec.rust_griduser();
+    let rust_agentprefs = spec.rust_agentprefs();
+    let rust_presence = spec.rust_presence();
+    if rust_presence && spec.db != crate::live_args::Database::Sqlite {
+        return Err(
+            "the grid harness starts on sqlite; live compare presence --db mysql or pgsql shares the table"
+                .to_string(),
+        );
+    }
     let Some(row) = ferroan_bot::register::get(scenario) else {
         if ferroan {
             return Err(ferroan_bot::register::ferroan_denied());
@@ -811,10 +902,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         None
     };
     let needs_region_metrics = ferroan || row.metrics_always;
+    let rust_services =
+        rust_assets || rust_accounts || rust_auth || rust_griduser || rust_agentprefs;
     let port_count = 6
-        + usize::from(rust_assets || rust_accounts || rust_auth)
+        + usize::from(rust_services)
         + usize::from(needs_region_metrics)
-        + usize::from(rust_assets || rust_accounts || rust_auth);
+        + usize::from(rust_services);
     let ports = crate::ports::alloc_grid(port_count)?;
     let robust_public = ports[0];
     let robust_private = ports[1];
@@ -822,7 +915,6 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     let private_proxy = ports[3];
     let home_port = ports[4];
     let neighbour_port = ports[5];
-    let rust_services = rust_assets || rust_accounts || rust_auth;
     let rust_port = rust_services.then(|| ports[6]);
     let region_metrics = needs_region_metrics.then(|| ports[6 + usize::from(rust_services)]);
     let robust_metrics = rust_services
@@ -889,75 +981,104 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
     } else {
         None
     };
-    let (asset_uri, account_uri, auth_uri) = if let Some(port) = rust_port {
-        let uri = format!("http://127.0.0.1:{port}");
-        let asset_database = if rust_assets {
-            let seed = seeded.as_ref().ok_or("the asset seed was not prepared")?;
-            let database = root.join("assets.db");
-            fs::copy(seed, &database)
-                .map_err(|error| format!("could not copy the asset database: {error}"))?;
-            Some(database)
-        } else {
-            None
-        };
-        let account_database = if rust_accounts {
-            let fixture = crate::repo_root().join("fixtures/db/sqlite/UserAccount.db");
-            if !fixture.is_file() {
-                return Err(format!("missing {}", fixture.display()));
+    let (asset_uri, account_uri, auth_uri, griduser_uri, agentprefs_uri) =
+        if let Some(port) = rust_port {
+            let uri = format!("http://127.0.0.1:{port}");
+            let asset_database = if rust_assets {
+                let seed = seeded.as_ref().ok_or("the asset seed was not prepared")?;
+                let database = root.join("assets.db");
+                fs::copy(seed, &database)
+                    .map_err(|error| format!("could not copy the asset database: {error}"))?;
+                Some(database)
+            } else {
+                None
+            };
+            let account_database = if rust_accounts {
+                let fixture = crate::repo_root().join("fixtures/db/sqlite/UserAccount.db");
+                if !fixture.is_file() {
+                    return Err(format!("missing {}", fixture.display()));
+                }
+                let database = root.join("accounts.db");
+                fs::copy(&fixture, &database)
+                    .map_err(|error| format!("could not copy the account database: {error}"))?;
+                Some(database)
+            } else {
+                None
+            };
+            let auth_database = if rust_auth {
+                let fixture = crate::repo_root().join("fixtures/db/sqlite/AuthStore.db");
+                if !fixture.is_file() {
+                    return Err(format!("missing {}", fixture.display()));
+                }
+                let database = root.join("auth.db");
+                fs::copy(&fixture, &database)
+                    .map_err(|error| format!("could not copy the auth database: {error}"))?;
+                Some(database)
+            } else {
+                None
+            };
+            let griduser_database = if rust_griduser {
+                let database = root.join("griduser.db");
+                copy_sqlite_fixture("GridUserStore.db", &database)?;
+                Some(database)
+            } else {
+                None
+            };
+            let agentprefs_database = if rust_agentprefs {
+                let database = root.join("agentprefs.db");
+                copy_sqlite_fixture("AgentPrefs.db", &database)?;
+                Some(database)
+            } else {
+                None
+            };
+            let (log_name, ini_name) =
+                if rust_accounts || rust_auth || rust_griduser || rust_agentprefs {
+                    ("rust-services.log", "rust-services.ini")
+                } else {
+                    ("assets-ferroan.log", "assets-ferroan.ini")
+                };
+            grid.rust_assets = Some(crate::assets::start_grid_services(
+                crate::assets::GridServiceDatabases {
+                    asset: asset_database.as_deref(),
+                    account: account_database.as_deref(),
+                    auth: auth_database.as_deref(),
+                    griduser: griduser_database.as_deref(),
+                    agentprefs: agentprefs_database.as_deref(),
+                },
+                port,
+                robust_metrics,
+                &root.join(log_name),
+                &root.join(ini_name),
+                docker,
+            )?);
+            if rust_assets {
+                println!("live: rust assets on {uri}");
             }
-            let database = root.join("accounts.db");
-            fs::copy(&fixture, &database)
-                .map_err(|error| format!("could not copy the account database: {error}"))?;
-            Some(database)
-        } else {
-            None
-        };
-        let auth_database = if rust_auth {
-            let fixture = crate::repo_root().join("fixtures/db/sqlite/AuthStore.db");
-            if !fixture.is_file() {
-                return Err(format!("missing {}", fixture.display()));
+            if rust_accounts {
+                println!("live: rust accounts on {uri}");
             }
-            let database = root.join("auth.db");
-            fs::copy(&fixture, &database)
-                .map_err(|error| format!("could not copy the auth database: {error}"))?;
-            Some(database)
+            if rust_auth {
+                println!("live: rust auth on {uri}");
+            }
+            if rust_griduser {
+                println!("live: rust griduser on {uri}");
+            }
+            if rust_agentprefs {
+                println!("live: rust agentprefs on {uri}");
+            }
+            (
+                rust_assets.then(|| uri.clone()),
+                rust_accounts.then(|| uri.clone()),
+                rust_auth.then(|| uri.clone()),
+                rust_griduser.then(|| uri.clone()),
+                rust_agentprefs.then_some(uri),
+            )
         } else {
-            None
+            (None, None, None, None, None)
         };
-        let (log_name, ini_name) = if rust_accounts || rust_auth {
-            ("rust-services.log", "rust-services.ini")
-        } else {
-            ("assets-ferroan.log", "assets-ferroan.ini")
-        };
-        grid.rust_assets = Some(crate::assets::start_grid_services(
-            crate::assets::GridServiceDatabases {
-                asset: asset_database.as_deref(),
-                account: account_database.as_deref(),
-                auth: auth_database.as_deref(),
-            },
-            port,
-            robust_metrics,
-            &root.join(log_name),
-            &root.join(ini_name),
-            docker,
-        )?);
-        if rust_assets {
-            println!("live: rust assets on {uri}");
-        }
-        if rust_accounts {
-            println!("live: rust accounts on {uri}");
-        }
-        if rust_auth {
-            println!("live: rust auth on {uri}");
-        }
-        (
-            rust_assets.then(|| uri.clone()),
-            rust_accounts.then(|| uri.clone()),
-            rust_auth.then_some(uri),
-        )
-    } else {
-        (None, None, None)
-    };
+    if rust_presence {
+        println!("live: presence stays in the C# process (sqlite Null)");
+    }
     // Parcel timing, and any Ferroan parcel seed, reads memberships from Robust.
     // Other C# parcel scenarios keep the local connector and their region groups.db.
     let remote_groups = ferroan_bot::register::remote_groups(row, ferroan);
@@ -982,16 +1103,31 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             account: account_uri.as_deref(),
             auth: auth_uri.as_deref(),
             groups: groups_connection.as_deref(),
+            griduser: griduser_uri.as_deref(),
+            agentprefs: agentprefs_uri.as_deref(),
+            presence: None,
         },
         docker,
     )?);
-    if rust_accounts {
+    if rust_accounts || rust_griduser || rust_agentprefs {
         let log = require_started(&grid.robust, "Robust")?.log.clone();
         let text = fs::read_to_string(&log)
             .map_err(|error| format!("could not read {}: {error}", log.display()))?;
-        if in_process_user_account(&text) {
+        if rust_accounts && in_process_user_account(&text) {
             return Err(
                 "C# Robust loaded UserAccountService in process; --rust accounts requires the remote connector"
+                    .to_string(),
+            );
+        }
+        if rust_griduser && in_process_connector(&text, "GridUserServiceConnector") {
+            return Err(
+                "C# Robust loaded GridUserServiceConnector in process; --rust griduser requires the remote connector"
+                    .to_string(),
+            );
+        }
+        if rust_agentprefs && in_process_connector(&text, "AgentPreferencesServiceConnector") {
+            return Err(
+                "C# Robust loaded AgentPreferencesServiceConnector in process; --rust agentprefs requires the remote connector"
                     .to_string(),
             );
         }
@@ -1057,6 +1193,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         asset_uri: asset_uri.clone(),
         account_uri: account_uri.clone(),
         auth_uri: auth_uri.clone(),
+        griduser_uri: griduser_uri.clone(),
+        agentprefs_uri: agentprefs_uri.clone(),
+        presence_uri: None,
         metrics_port: region_metrics,
         parcel_seed: ParcelSeed::scenario(scenario),
         store: region_store(row.home_store),
@@ -1113,6 +1252,9 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             asset_uri: asset_uri.clone(),
             account_uri: account_uri.clone(),
             auth_uri: auth_uri.clone(),
+            griduser_uri: griduser_uri.clone(),
+            agentprefs_uri: agentprefs_uri.clone(),
+            presence_uri: None,
             metrics_port: None,
             store: region_store(row.neighbour_store),
             patch_materials: false,
@@ -1131,9 +1273,12 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         ferroan_bot::set_log_redaction_check(true, extra);
     }
     let report = if let Some(executable) = ferrobot_binary {
+        let private_uri = format!("http://{ADVERTISED}:{private_proxy}");
+        let griduser_probe = griduser_uri.as_deref().unwrap_or(private_uri.as_str());
         let harness = live::harness(
             &format!("http://{ADVERTISED}:{public_proxy}/"),
-            &format!("http://{ADVERTISED}:{private_proxy}"),
+            &private_uri,
+            griduser_probe,
             &estate,
             &chat,
             &home_log,
@@ -1193,21 +1338,23 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 format!("http://127.0.0.1:{port}"),
             )
         });
+        let private_uri = format!("http://{ADVERTISED}:{private_proxy}");
+        let griduser_probe = griduser_uri.clone().unwrap_or_else(|| private_uri.clone());
         run_bot(
         scenario,
+        spec.basic_physics,
         &format!("http://{ROBUST_BIND}:{robust_public}/"),
         &estate,
         &chat,
         &home_log,
         ferroan,
-        (&format!("http://{ADVERTISED}:{private_proxy}"), &root, ferroan),
+        (&private_uri, &griduser_probe, &root, ferroan),
         status.as_ref().map(|(region, metrics)| (region.as_str(), metrics.as_str())),
         Some(meter.after_login()),
     ).and_then(|mut report| {
         if row.login_probe {
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()
                 .map_err(|error| format!("could not start login probe runtime: {error}"))?;
-            let private_uri = format!("http://{ADVERTISED}:{private_proxy}");
             // run_bot has already awaited service cleanup after each logout.
             if ferroan {
                 if let Some((_, metrics)) = status.as_ref() {
@@ -1219,7 +1366,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                     }
                     report.lines.push_str("\nmetrics: root agents 0 after logout");
                 }
-                let second = run_bot(scenario, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &root, true), None, Some(meter.after_login()))?;
+                let second = run_bot(scenario, spec.basic_physics, &format!("http://{ROBUST_BIND}:{robust_public}/"), &estate, &chat, &home_log, true, (&private_uri, &griduser_probe, &root, true), None, Some(meter.after_login()))?;
                 report.http.extend(second.http);
                 report.lines.push_str("\nlogout state: GridUser offline, Presence empty; second login and logout pass");
             }
@@ -1297,6 +1444,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 Ok(lines)
             })
     };
+    let griduser_note = griduser_snapshot(scenario, rust_griduser, &root);
     let cleanup = grid.stop();
     let report = match (
         report,
@@ -1306,8 +1454,18 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
         smoke_logs,
         redaction,
         memory,
+        griduser_note,
     ) {
-        (Ok(mut report), Ok(()), Ok(()), Ok(lines), Ok(smoke), Ok(()), Ok(memory)) => {
+        (
+            Ok(mut report),
+            Ok(()),
+            Ok(()),
+            Ok(lines),
+            Ok(smoke),
+            Ok(()),
+            Ok(memory),
+            Ok(griduser_note),
+        ) => {
             for line in memory {
                 report.lines.push('\n');
                 report.lines.push_str(&line);
@@ -1320,9 +1478,13 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 report.lines.push('\n');
                 report.lines.push_str(&smoke);
             }
+            if let Some(line) = griduser_note {
+                report.lines.push('\n');
+                report.lines.push_str(&line);
+            }
             report
         }
-        (report, relay, cleanup, scrape, smoke, redaction, memory) => {
+        (report, relay, cleanup, scrape, smoke, redaction, memory, griduser_note) => {
             let mut parts = [
                 report.err(),
                 relay.err(),
@@ -1331,6 +1493,7 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
                 smoke.err(),
                 redaction.err(),
                 memory.err(),
+                griduser_note.err(),
             ]
             .into_iter()
             .flatten()
@@ -1439,6 +1602,17 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             "{}\n{comparison}\n{capture}\n{proxy_report}",
             report.lines
         ))
+    } else if ferroan && compare == ferroan_bot::register::Compare::ParcelHide {
+        let comparison = parcel_hide_capture::compare(&root)?;
+        let capture = live::finish_capture(
+            &root.join("capture-udp.cap"),
+            &report.http,
+            &[&estate, &chat],
+        )?;
+        Ok(format!(
+            "{}\n{comparison}\n{capture}\n{proxy_report}",
+            report.lines
+        ))
     } else if ferroan && compare == ferroan_bot::register::Compare::Chat {
         let comparison = login_capture::compare_local_chat(&root)?;
         let capture = live::finish_capture(
@@ -1473,6 +1647,15 @@ fn run_linux(spec: &crate::live_args::RunSpec, docker: bool) -> Result<String, S
             "{}\n{comparison}\n{capture}\n{proxy_report}",
             report.lines
         ))
+    } else if crate::gate::ferroan_finish_without_observation(
+        compare,
+        ferroan,
+        report.child.is_some(),
+    ) {
+        Err(
+            "this Ferroan finish has no recorded observation; cargo xtask live gate checks the manifest"
+                .to_string(),
+        )
     } else if ferroan {
         let comparison = login_capture::compare(&root)?;
         let arrival = if compare == ferroan_bot::register::Compare::Login {
@@ -1774,24 +1957,42 @@ fn scrape_one(name: &str, port: u16, marker: &str) -> Result<String, String> {
 #[allow(clippy::too_many_arguments)]
 fn run_bot(
     scenario: &str,
+    basic_physics: bool,
     login_uri: &str,
     estate: &str,
     chat: &str,
     region_log: &Path,
     strict_logout: bool,
-    online: (&str, &Path, bool),
+    online: (&str, &str, &Path, bool),
     status: Option<(&str, &str)>,
     after_login: Option<ferroan_bot::scenario::AfterLogin>,
 ) -> Result<BotReport, String> {
+    let (private_uri, griduser_uri, directory, ferroan) = online;
     let neighbour_id = uuid::Uuid::parse_str(NEIGHBOUR_UUID)
         .map_err(|_| "the neighbour uuid is not a uuid".to_string())?;
-    let mut harness = live::harness(login_uri, online.0, estate, chat, region_log)?;
+    let mut harness = live::harness(
+        login_uri,
+        private_uri,
+        griduser_uri,
+        estate,
+        chat,
+        region_log,
+    )?;
     harness.require_logout_reply = strict_logout;
     harness.after_login = after_login;
     if ferroan_bot::register::get(scenario).is_some_and(|row| row.pass_metrics) {
         harness.metrics = status.map(|(_, metrics)| metrics.to_string());
     }
+    // Pin9 BasicPhysicsScene.Simulate adds the avatar box height to the
+    // 25 m PinHeadIsland peak. Under ubODE, five Pin9 hop pairs stored
+    // resting centres of 26.032139–26.032417 m at the same destination.
+    let hop_landing_z = if basic_physics {
+        25.0 + login_capture::NEIGHBOUR_AVATAR_HEIGHT + login_capture::NEIGHBOUR_PHYSICS_BOX_ADJUST
+    } else {
+        26.032
+    };
     harness.neighbour = Some(ferroan_bot::scenario::Neighbour {
+        hop_landing_z,
         region_id: neighbour_id,
         x: NEIGHBOUR_X,
         y: NEIGHBOUR_Y,
@@ -1802,15 +2003,14 @@ fn run_bot(
         .enable_all()
         .build()
         .map_err(|error| format!("could not start tokio: {error}"))?;
-    let (private_uri, directory, ferroan) = online;
     if ferroan_bot::register::get(scenario)
         .is_some_and(|row| row.bot == ferroan_bot::register::Bot::ChildView)
     {
         let evidence = runtime.block_on(async {
             let observed =
                 ferroan_bot::scenario::child_view::run(&harness, HOME_NAME, NEIGHBOUR_NAME).await?;
-            login_probe::offline(private_uri).await?;
-            login_probe::offline_user(private_uri, live::CHAT_USER).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::ESTATE_OWNER).await?;
+            login_probe::settle_services(private_uri, griduser_uri, live::CHAT_USER).await?;
             Ok::<_, String>(observed)
         })?;
         return Ok(BotReport {
@@ -1827,6 +2027,7 @@ fn run_bot(
     let lines = runtime.block_on(login_probe::run_scenarios(
         scenario,
         private_uri,
+        griduser_uri,
         |selected| async move {
             let selected_row = ferroan_bot::register::get(selected);
             if selected_row.is_some_and(|row| row.bot == ferroan_bot::register::Bot::ParcelTiming) {
@@ -1841,6 +2042,12 @@ fn run_bot(
                     .http_trace
                     .scope(ferroan_bot::scenario::parcel_properties(harness_ref, true))
                     .await
+            } else if selected_row
+                .is_some_and(|row| row.bot == ferroan_bot::register::Bot::ParcelHide)
+            {
+                // The hide seed is installed at region start. The overlay
+                // branch below would run for any other parcel seed.
+                ferroan_bot::scenario::run(selected, harness_ref).await
             } else if let Some(seed) = ParcelSeed::scenario(selected) {
                 let captures = harness_ref
                     .http_trace
@@ -1860,7 +2067,8 @@ fn run_bot(
             } else if ferroan_bot::register::get(scenario).is_some_and(|row| row.observe_login) {
                 ferroan_bot::scenario::run_login_observed(harness_ref, |arrival| async move {
                     let mut line =
-                        login_probe::online(private_uri, directory, ferroan, arrival).await?;
+                        login_probe::online(private_uri, griduser_uri, directory, ferroan, arrival)
+                            .await?;
                     if let Some((region, metrics)) = status {
                         line.push('\n');
                         line.push_str(&status_while_online(region, metrics).await?);
@@ -2229,6 +2437,333 @@ fn in_process_user_account(log: &str) -> bool {
         || log.contains("[USER ACCOUNT SERVICE]")
 }
 
+/// The server connector class is not a substring of the client class name.
+fn in_process_connector(log: &str, connector: &str) -> bool {
+    log.contains(&format!("{connector} loaded successfully"))
+}
+
+#[cfg(target_os = "linux")]
+fn copy_sqlite_fixture(name: &str, dest: &Path) -> Result<(), String> {
+    let fixture = crate::repo_root().join(format!("fixtures/db/sqlite/{name}"));
+    if !fixture.is_file() {
+        return Err(format!("missing {}", fixture.display()));
+    }
+    fs::copy(&fixture, dest).map(|_| ()).map_err(|error| {
+        format!(
+            "could not copy {} to {}: {error}",
+            fixture.display(),
+            dest.display()
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn griduser_snapshot(
+    scenario: &str,
+    rust_griduser: bool,
+    root: &Path,
+) -> Result<Option<String>, String> {
+    if !matches!(scenario, "login" | "hop" | "teleport") {
+        return Ok(None);
+    }
+    let path = if rust_griduser {
+        root.join("griduser.db")
+    } else {
+        root.join("robust.db")
+    };
+    let rows = folded_griduser_rows(&path)?;
+    let user = live::ESTATE_OWNER;
+    if !observation_has_principal(&rows, user) {
+        return Err(format!("griduser snapshot is missing {user}: {rows}"));
+    }
+    if scenario == "hop" {
+        let saved = live::live_root().join("griduser-hop-csharp.txt");
+        if rust_griduser {
+            let csharp = read_capped_text(&saved, ferroan_http::MAX_QUERY_BYTES)?;
+            compare_griduser_observations(csharp.trim(), &rows, user)?;
+        } else if let Err(error) = fs::write(&saved, &rows) {
+            return Err(format!(
+                "could not record the C# hop griduser row {}: {error}",
+                saved.display()
+            ));
+        }
+    }
+    let line = format!("griduser rows: {rows}");
+    println!("{line}");
+    Ok(Some(line))
+}
+
+/// `LastPosition` is the sixth selected column.
+#[cfg(any(target_os = "linux", test))]
+const LAST_POSITION_FIELD: usize = 5;
+/// Pin9 `ScenePresence.POSITION_SMALLTOLERANCE` (`ScenePresence.cs` 4060 at
+/// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`). `Vector3.ApproxZero` uses `<=`.
+/// Once velocity is low, a move this small is not sent (4122–4126), and
+/// `ActivityDetector` still stores `AbsolutePosition` on MakeRoot (72–91) and
+/// at logout (100–119). The hop wait cannot see that remainder.
+#[cfg(any(target_os = "linux", test))]
+const HOP_LAST_Z_TOLERANCE: f32 = 0.05;
+
+/// Both hop observations, after clock folding. The estate owner has to be the
+/// `UserID` column of a row. Every column is exact, except the owner’s `LastPosition` Z,
+/// which may differ by at most [`HOP_LAST_Z_TOLERANCE`]. A different region,
+/// user, X, Y or a larger Z gap fails the run.
+#[cfg(any(target_os = "linux", test))]
+fn compare_griduser_observations(csharp: &str, ferroan: &str, user: &str) -> Result<(), String> {
+    if !observation_has_principal(csharp, user) {
+        return Err(format!("C# hop griduser row is missing {user}"));
+    }
+    if !observation_has_principal(ferroan, user) {
+        return Err(format!("Ferroan hop griduser row is missing {user}"));
+    }
+    if !griduser_observations_match(csharp, ferroan, user) {
+        return Err(format!(
+            "hop griduser rows differ\ncsharp:\n{csharp}\nferroan:\n{ferroan}"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn griduser_observations_match(csharp: &str, ferroan: &str, user: &str) -> bool {
+    let csharp_rows: Vec<&str> = csharp.split(" ;; ").collect();
+    let ferroan_rows: Vec<&str> = ferroan.split(" ;; ").collect();
+    if csharp_rows.len() != ferroan_rows.len() {
+        return false;
+    }
+    csharp_rows
+        .iter()
+        .zip(ferroan_rows.iter())
+        .all(|(csharp, ferroan)| griduser_row_matches(csharp, ferroan, user))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn griduser_row_matches(csharp: &str, ferroan: &str, user: &str) -> bool {
+    if csharp == ferroan {
+        return true;
+    }
+    if csharp.split('|').next() != Some(user) {
+        return false;
+    }
+    let csharp_fields: Vec<&str> = csharp.split('|').collect();
+    let ferroan_fields: Vec<&str> = ferroan.split('|').collect();
+    if csharp_fields.len() != ferroan_fields.len() || csharp_fields.len() <= LAST_POSITION_FIELD {
+        return false;
+    }
+    csharp_fields
+        .iter()
+        .zip(ferroan_fields.iter())
+        .enumerate()
+        .all(|(index, (csharp, ferroan))| {
+            if index == LAST_POSITION_FIELD {
+                last_position_z_within(csharp, ferroan)
+            } else {
+                csharp == ferroan
+            }
+        })
+}
+
+/// The characters around Z stay exact. Only the Z token is numeric, and only
+/// within [`HOP_LAST_Z_TOLERANCE`]. An unparsable position does not match a
+/// different string.
+#[cfg(any(target_os = "linux", test))]
+fn last_position_z_within(csharp: &str, ferroan: &str) -> bool {
+    if csharp == ferroan {
+        return true;
+    }
+    let Some((csharp_prefix, csharp_z, csharp_suffix)) = position_z_parts(csharp) else {
+        return false;
+    };
+    let Some((ferroan_prefix, ferroan_z, ferroan_suffix)) = position_z_parts(ferroan) else {
+        return false;
+    };
+    if csharp_prefix != ferroan_prefix || csharp_suffix != ferroan_suffix {
+        return false;
+    }
+    let Ok(csharp_z) = csharp_z.parse::<f32>() else {
+        return false;
+    };
+    let Ok(ferroan_z) = ferroan_z.parse::<f32>() else {
+        return false;
+    };
+    csharp_z.is_finite()
+        && ferroan_z.is_finite()
+        && (csharp_z - ferroan_z).abs() <= HOP_LAST_Z_TOLERANCE
+}
+
+/// `<x, y, z>` split so X, Y, the spacing and the closing `>` stay in the
+/// prefix and suffix. The middle is the Z token with its own surrounding
+/// spaces removed.
+#[cfg(any(target_os = "linux", test))]
+fn position_z_parts(text: &str) -> Option<(&str, &str, &str)> {
+    if !text.starts_with('<') || !text.ends_with('>') {
+        return None;
+    }
+    let inner = &text[1..text.len() - 1];
+    let comma = inner.rfind(',')?;
+    let after = &inner[comma + 1..];
+    let z = after.trim();
+    if z.is_empty() {
+        return None;
+    }
+    let z_at = after.find(z)?;
+    let z_start = 1 + comma + 1 + z_at;
+    Some((&text[..z_start], z, &text[z_start + z.len()..]))
+}
+
+/// The stored principal is the first column. A prefix, or the same id in a
+/// region column, is a different user.
+#[cfg(any(target_os = "linux", test))]
+fn observation_has_principal(text: &str, user: &str) -> bool {
+    text.split(" ;; ")
+        .any(|row| row.split('|').next() == Some(user))
+}
+
+/// Stop at `cap` bytes. A longer file is refused before the extra bytes are kept.
+#[cfg(any(target_os = "linux", test))]
+fn read_capped_text(path: &Path, cap: usize) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|error| {
+        format!(
+            "missing C# hop griduser observation {}: {error}",
+            path.display()
+        )
+    })?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => {
+                return Err(format!(
+                    "could not read C# hop griduser observation {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+        if out.len().saturating_add(read) > cap {
+            return Err(format!(
+                "C# hop griduser observation exceeds http.query-bytes ({cap} bytes)"
+            ));
+        }
+        out.extend_from_slice(&buf[..read]);
+    }
+    String::from_utf8(out).map_err(|_| "C# hop griduser observation is not utf-8".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn folded_griduser_rows(path: &Path) -> Result<String, String> {
+    if !path.is_file() {
+        return Err(format!("missing {}", path.display()));
+    }
+    let mut command = Command::new("sqlite3");
+    command.arg(path).arg("-separator").arg("|").arg(
+        "SELECT UserID, IFNULL(HomeRegionID,''), IFNULL(HomePosition,''), IFNULL(HomeLookAt,''), \
+             IFNULL(LastRegionID,''), IFNULL(LastPosition,''), IFNULL(LastLookAt,''), \
+             IFNULL(Online,''), IFNULL(Login,'0'), IFNULL(Logout,'0') \
+             FROM GridUser ORDER BY UserID;",
+    );
+    let (stdout, stderr, status) = capped_output(&mut command)?;
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr);
+        return Err(stderr.chars().take(300).collect());
+    }
+    let text = String::from_utf8_lossy(&stdout);
+    let rows: Vec<String> = text.lines().map(fold_griduser_row).collect();
+    if rows.is_empty() {
+        Ok("(none)".to_string())
+    } else {
+        Ok(rows.join(" ;; "))
+    }
+}
+
+/// Read both pipes until `http.query-bytes`. Past that, drain and refuse.
+#[cfg(target_os = "linux")]
+fn capped_output(
+    command: &mut Command,
+) -> Result<(Vec<u8>, Vec<u8>, std::process::ExitStatus), String> {
+    let cap = ferroan_http::MAX_QUERY_BYTES;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("could not run command: {error}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "command has no stdout".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "command has no stderr".to_string())?;
+    let out_thread = thread::spawn(move || read_capped(stdout, cap));
+    let err_thread = thread::spawn(move || read_capped(stderr, cap));
+    let status = child
+        .wait()
+        .map_err(|error| format!("could not wait for command: {error}"))?;
+    let stdout = out_thread
+        .join()
+        .map_err(|_| "stdout reader stopped".to_string())?;
+    let stderr = err_thread
+        .join()
+        .map_err(|_| "stderr reader stopped".to_string())?;
+    Ok((stdout?, stderr?, status))
+}
+
+#[cfg(target_os = "linux")]
+fn read_capped(mut reader: impl Read, cap: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = match reader.read(&mut buf) {
+            Ok(0) => return Ok(out),
+            Ok(count) => count,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("could not read command output: {error}")),
+        };
+        if out.len().saturating_add(read) > cap {
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+            return Err(format!("command output exceeds http.query-bytes ({cap})"));
+        }
+        out.extend_from_slice(&buf[..read]);
+    }
+}
+
+fn fold_griduser_row(line: &str) -> String {
+    let fields: Vec<&str> = line.split('|').collect();
+    if fields.len() < 10 {
+        return line.to_string();
+    }
+    let mut out = String::new();
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            out.push('|');
+        }
+        if index == 8 || index == 9 {
+            out.push_str(&fold_stored_clock(field));
+        } else {
+            out.push_str(field);
+        }
+    }
+    out
+}
+
+fn fold_stored_clock(value: &str) -> String {
+    match value.parse::<u64>() {
+        Ok(0) => "0".to_string(),
+        Ok(n) if n >= 1_000_000_000 => "clock".to_string(),
+        _ => value.to_string(),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn region_store(store: ferroan_bot::register::Store) -> RegionStore {
     match store {
@@ -2270,6 +2805,9 @@ struct RegionStart {
     asset_uri: Option<String>,
     account_uri: Option<String>,
     auth_uri: Option<String>,
+    griduser_uri: Option<String>,
+    agentprefs_uri: Option<String>,
+    presence_uri: Option<String>,
     metrics_port: Option<u16>,
     basic_physics: bool,
     store: RegionStore,
@@ -2409,6 +2947,15 @@ fn start_region_with(
     }
     if let Some(uri) = &spec.auth_uri {
         rewrites.push(("AuthenticationServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.griduser_uri {
+        rewrites.push(("GridUserServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.agentprefs_uri {
+        rewrites.push(("AgentPreferencesServerURI", uri.as_str()));
+    }
+    if let Some(uri) = &spec.presence_uri {
+        rewrites.push(("PresenceServerURI", uri.as_str()));
     }
     if !rewrites.is_empty() {
         install_grid_common(cwd, &rewrites)?;
@@ -3076,6 +3623,66 @@ fn request_count(path: &Path, passwords: &[String]) -> Result<usize, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn hop_griduser_comparison_rejects_a_moved_position() {
+        let user = "4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55";
+        let row = format!(
+            "{user}|00000000-0000-0000-0000-000000000000|<0,0,0>|<0,0,0>|c3e1a9b4-6d27-4f80-91ab-5e8c0d2f7a33|<128, 128, 26.031271>|<1, 0, 0>|False|clock|clock"
+        );
+        assert!(compare_griduser_observations(&row, &row, user).is_ok());
+        let moved = row.replace("<128, 128, 26.031271>", "<128, 128, 30>");
+        let error = compare_griduser_observations(&row, &moved, user).expect_err("moved");
+        assert!(error.contains("differ"), "{error}");
+        assert!(compare_griduser_observations("missing table", &row, user).is_err());
+        assert!(compare_griduser_observations("(none)", "(none)", user).is_err());
+        let prefixed = format!("{user}-extra|00000000-0000-0000-0000-000000000000|<0,0,0>");
+        assert!(compare_griduser_observations(&prefixed, &prefixed, user).is_err());
+        let other_column = format!(
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa|{user}|<0,0,0>|<0,0,0>|{user}|<128, 128, 26>|<1, 0, 0>|False|clock|clock"
+        );
+        assert!(compare_griduser_observations(&other_column, &other_column, user).is_err());
+        let settled = row.replace("<128, 128, 26.031271>", "<128, 128, 26.032368>");
+        assert!(
+            compare_griduser_observations(&row, &settled, user).is_ok(),
+            "a 1 mm landing gap stays inside POSITION_SMALLTOLERANCE"
+        );
+        let within = row.replace("<128, 128, 26.031271>", "<128, 128, 26.07>");
+        assert!(
+            compare_griduser_observations(&row, &within, user).is_ok(),
+            "a gap under POSITION_SMALLTOLERANCE still matches"
+        );
+        let other_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let two_users = format!("{row} ;; {}", row.replace(user, other_id));
+        let other_moved = format!("{row} ;; {}", within.replace(user, other_id));
+        assert!(compare_griduser_observations(&two_users, &other_moved, user).is_err());
+        let owner_moved = format!("{within} ;; {}", row.replace(user, other_id));
+        assert!(compare_griduser_observations(&two_users, &owner_moved, user).is_ok());
+        let over = row.replace("<128, 128, 26.031271>", "<128, 128, 26.09>");
+        let error = compare_griduser_observations(&row, &over, user).expect_err("over");
+        assert!(error.contains("differ"), "{error}");
+        let shifted = row.replace("<128, 128, 26.031271>", "<129, 128, 26.032368>");
+        assert!(compare_griduser_observations(&row, &shifted, user).is_err());
+        let spaced = row.replace("<128, 128, 26.031271>", "<128,128, 26.032368>");
+        assert!(compare_griduser_observations(&row, &spaced, user).is_err());
+        let home = row.replace("|<0,0,0>|", "|<0, 0, 0.01>|");
+        assert!(compare_griduser_observations(&row, &home, user).is_err());
+        let look = row.replace("|<1, 0, 0>|", "|<1, 0, 0.01>|");
+        assert!(compare_griduser_observations(&row, &look, user).is_err());
+        let offline = row.replace("|False|", "|True|");
+        assert!(compare_griduser_observations(&row, &offline, user).is_err());
+        let extra = format!("{row} ;; {row}");
+        assert!(compare_griduser_observations(&row, &extra, user).is_err());
+        assert_eq!(HOP_LAST_Z_TOLERANCE.to_bits(), 0.05f32.to_bits());
+        let dir = std::env::temp_dir().join(format!("ferroan-q26f-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("observation.txt");
+        std::fs::write(&path, "abcde").unwrap();
+        let error = read_capped_text(&path, 4).unwrap_err();
+        assert!(error.contains("http.query-bytes"), "{error}");
+        assert_eq!(read_capped_text(&path, 5).unwrap(), "abcde");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A stand-in server whose stop finds its upstream gone, as the C#
     /// neighbour's late CloseAgent does. On drop it calls `upstream_was_gone`,
     /// which shares `note_upstream_gone` with `forward`. The stand-in does not
@@ -3376,12 +3983,7 @@ mod tests {
             "/tmp/ferroan-robust.db",
             "/tmp/Libraries.xml",
             "/tmp/AssetSets.xml",
-            ServiceUris {
-                asset: None,
-                account: None,
-                auth: None,
-                groups: None,
-            },
+            ServiceUris::local(),
         )
         .unwrap();
         let rendered = format!("{ini}\n{regions}\n{robust}");
@@ -3406,12 +4008,7 @@ mod tests {
             "/tmp/ferroan-robust.db",
             "/tmp/Libraries.xml",
             "/tmp/AssetSets.xml",
-            ServiceUris {
-                asset: None,
-                account: None,
-                auth: None,
-                groups: None,
-            },
+            ServiceUris::local(),
         )
         .unwrap();
         assert!(ini.contains("bind_ip_address = \"127.0.0.4\""));
@@ -3447,9 +4044,7 @@ mod tests {
             "/tmp/AssetSets.xml",
             ServiceUris {
                 asset: Some("http://127.0.0.1:9"),
-                account: None,
-                auth: None,
-                groups: None,
+                ..ServiceUris::local()
             },
         )
         .unwrap();
@@ -3469,9 +4064,7 @@ mod tests {
                 "/tmp/AssetSets.xml",
                 ServiceUris {
                     asset: Some("http://bad uri"),
-                    account: None,
-                    auth: None,
-                    groups: None,
+                    ..ServiceUris::local()
                 },
             )
             .is_err()
@@ -3507,10 +4100,8 @@ mod tests {
             "/tmp/Libraries.xml",
             "/tmp/AssetSets.xml",
             ServiceUris {
-                asset: None,
                 account: Some("http://127.0.0.1:9"),
-                auth: None,
-                groups: None,
+                ..ServiceUris::local()
             },
         )
         .unwrap();
@@ -3550,8 +4141,7 @@ mod tests {
             ServiceUris {
                 asset: Some("http://127.0.0.1:9"),
                 account: Some("http://127.0.0.1:9"),
-                auth: None,
-                groups: None,
+                ..ServiceUris::local()
             },
         )
         .unwrap();
@@ -3571,10 +4161,8 @@ mod tests {
             "/tmp/Libraries.xml",
             "/tmp/AssetSets.xml",
             ServiceUris {
-                asset: None,
-                account: None,
                 auth: Some("http://127.0.0.1:9"),
-                groups: None,
+                ..ServiceUris::local()
             },
         )
         .unwrap();
@@ -3606,10 +4194,9 @@ mod tests {
             "/tmp/Libraries.xml",
             "/tmp/AssetSets.xml",
             ServiceUris {
-                asset: None,
                 account: Some("http://127.0.0.1:9"),
                 auth: Some("http://127.0.0.1:9"),
-                groups: None,
+                ..ServiceUris::local()
             },
         )
         .unwrap();
@@ -3621,6 +4208,92 @@ mod tests {
         assert!(both.contains("Data Source=/tmp/auth.db;Version=3;BusyTimeout=15000;"));
         assert!(!both.contains("AllowSetPassword"));
         assert!(!both.contains("AuthenticationServicesConnector"));
+    }
+
+    #[test]
+    fn rust_griduser_and_agentprefs_point_login_at_the_connectors() {
+        let ini = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "/tmp/ferroan-robust.db",
+            "/tmp/Libraries.xml",
+            "/tmp/AssetSets.xml",
+            ServiceUris {
+                griduser: Some("http://127.0.0.1:9"),
+                agentprefs: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(ini.contains("GridUserServerURI = \"http://127.0.0.1:9\""));
+        assert!(ini.contains(
+            "GridUserService = \"OpenSim.Services.Connectors.dll:GridUserServicesConnector\""
+        ));
+        assert!(!ini.contains("GridUserServiceConnector"));
+        assert!(ini.contains(
+            "GridUserService = \"OpenSim.Services.UserAccountService.dll:GridUserService\""
+        ));
+        assert!(ini.contains("AgentPreferencesServerURI = \"http://127.0.0.1:9\""));
+        assert!(!ini.contains("AgentPreferencesServiceConnector"));
+        assert!(ini.contains("PresenceServiceConnector"));
+        assert!(ini.contains(
+            "PresenceService = \"OpenSim.Services.PresenceService.dll:PresenceService\""
+        ));
+        assert!(!in_process_connector(
+            "GridUserServicesConnector loaded successfully",
+            "GridUserServiceConnector"
+        ));
+        assert!(in_process_connector(
+            "GridUserServiceConnector loaded successfully",
+            "GridUserServiceConnector"
+        ));
+        assert_eq!(
+            fold_griduser_row(
+                "user|home|<0, 0, 0>|<0, 1, 0>|last|<1, 2, 3>|<0, 0, 1>|true|1795324483|0"
+            ),
+            "user|home|<0, 0, 0>|<0, 1, 0>|last|<1, 2, 3>|<0, 0, 1>|true|clock|0"
+        );
+    }
+
+    #[test]
+    fn a_presence_uri_keeps_login_in_process_and_sqlite_omits_it() {
+        let remote = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "/tmp/ferroan-robust.db",
+            "/tmp/Libraries.xml",
+            "/tmp/AssetSets.xml",
+            ServiceUris {
+                presence: Some("http://127.0.0.1:9"),
+                ..ServiceUris::local()
+            },
+        )
+        .unwrap();
+        assert!(remote.contains("PresenceServerURI = \"http://127.0.0.1:9\""));
+        assert!(!remote.contains("PresenceServiceConnector"));
+        assert!(remote.contains(
+            "LocalServiceModule = \"OpenSim.Services.PresenceService.dll:PresenceService\""
+        ));
+        assert!(remote.contains(
+            "PresenceService = \"OpenSim.Services.PresenceService.dll:PresenceService\""
+        ));
+        assert!(remote.contains("GridUserServiceConnector"));
+        let local = robust_ini(
+            ROBUST_BIND,
+            8002,
+            8003,
+            "/tmp/ferroan-robust.db",
+            "/tmp/Libraries.xml",
+            "/tmp/AssetSets.xml",
+            ServiceUris::local(),
+        )
+        .unwrap();
+        assert!(local.contains("PresenceServiceConnector"));
+        assert!(!local.contains("PresenceServerURI"));
+        assert!(local.contains("GridUserServiceConnector"));
+        assert!(local.contains("AgentPreferencesServiceConnector"));
     }
 
     #[test]
@@ -3644,12 +4317,7 @@ mod tests {
                 "/tmp/grid.db",
                 "/tmp/library.xml",
                 "/tmp/assets.xml",
-                ServiceUris {
-                    asset: None,
-                    account: None,
-                    auth: None,
-                    groups: None,
-                },
+                ServiceUris::local(),
             )
             .unwrap();
             assert!(robust.contains(&format!("bind_ip_address = \"{bind}\"")));

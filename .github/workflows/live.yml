@@ -94,6 +94,8 @@ jobs:
           cargo xtask creator-name verify
           cargo xtask oar-parcels verify
           cargo xtask raw32 verify
+          cargo xtask load-oar-options verify
+          cargo xtask terrain-member verify
       - name: Run the live harness
         run: |
           set -euo pipefail
@@ -227,6 +229,10 @@ jobs:
         run: cargo xtask live run animations grid --physics basicphysics
       - name: See the other avatar walk, stop and start an animation on the Ferroan region
         run: cargo xtask live run animations grid --region ferroan
+      - name: Hide an avatar on a SeeAVs parcel from a viewer outside it on the C# region
+        run: cargo xtask live run parcel-hide grid --physics basicphysics
+      - name: Hide an avatar on a SeeAVs parcel from a viewer outside it on the Ferroan region
+        run: cargo xtask live run parcel-hide grid --region ferroan
       - name: Teleport inside the Ferroan region
         run: cargo xtask live run teleport grid --region ferroan
       - name: Teleport from the Ferroan region onto the C# neighbour
@@ -281,6 +287,48 @@ jobs:
         run: cargo xtask live compare accounts
       - name: Compare C# and Ferroan authentication services
         run: cargo xtask live compare auth
+      - name: Compare C# and Ferroan grid-user services
+        run: cargo xtask live compare griduser
+      - name: Start the presence compare databases
+        run: |
+          set -euo pipefail
+          docker rm -f ferroan-q20-mysql ferroan-q20-postgres >/dev/null 2>&1 || true
+          docker run -d --name ferroan-q20-mysql \
+            -e MYSQL_ROOT_PASSWORD=ferroan \
+            -e MYSQL_USER=ferroan \
+            -e MYSQL_PASSWORD=ferroan \
+            -p 127.0.0.1:13306:3306 \
+            mysql:8.4
+          docker run -d --name ferroan-q20-postgres \
+            -e POSTGRES_USER=ferroan \
+            -e POSTGRES_PASSWORD=ferroan \
+            -p 127.0.0.1:15432:5432 \
+            postgres:16
+          ready() {
+            docker exec -e MYSQL_PWD=ferroan ferroan-q20-mysql \
+              mysqladmin ping -h 127.0.0.1 -uroot --silent \
+              && docker exec ferroan-q20-postgres pg_isready -q -U ferroan
+          }
+          for _ in $(seq 1 90); do
+            if ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "presence databases did not become ready" >&2
+          exit 1
+      - name: Compare C# and Ferroan presence services
+        run: cargo xtask live compare presence
+      - name: Compare C# and Ferroan agent-preference services
+        run: cargo xtask live compare agentprefs
+      - name: Record the C# hop grid-user row
+        run: cargo xtask live run hop grid
+      - name: Check a region change with the Rust grid-user service
+        run: cargo xtask live run hop grid --rust griduser
+      - name: Check login with the Rust agent-preference service
+        run: cargo xtask live run login grid --rust agentprefs
+      - name: Check login while presence stays in the C# process
+        run: cargo xtask live run login grid --rust presence
       - name: Check persistent mixed-grid login, relogin and cleanup
         run: cargo xtask live persistent-grid-check
       - name: Check the persistent Ferroan asset setup
@@ -291,6 +339,9 @@ jobs:
       - name: Stop the persistent region and asset service
         if: always()
         run: cargo xtask live down
+      - name: Stop the presence compare databases
+        if: always()
+        run: docker rm -f ferroan-q20-mysql ferroan-q20-postgres >/dev/null 2>&1 || true
       - name: Upload live logs and diagnostic dumps
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
