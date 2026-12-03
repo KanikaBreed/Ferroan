@@ -1,0 +1,206 @@
+[
+  {
+    "id": "cidr-mask",
+    "line": "cidr-mask | 10.0.0.0/8 10.9.9.9 yes,10.0.0.0/8 11.0.0.1 no,127.0.0.0/8 127.0.0.1 yes,invalid nope/8,invalid 10.0.0.0/33"
+  },
+  {
+    "id": "parse-list",
+    "line": "parse-list | nets=10.0.0.0/8,192.168.0.0/16 eps=10.2.2.2:7 hosts=example.test:9 | nets= eps=9.9.9.9:9 hosts="
+  },
+  {
+    "id": "allow-samples",
+    "line": "allow-samples | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=yes | allow=no | allow=no | allow=no | allow=no | allow=yes | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=yes | allow=yes"
+  },
+  {
+    "id": "except-net",
+    "line": "except-net | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=yes | allow=no"
+  },
+  {
+    "id": "except-port",
+    "line": "except-port | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | allow=yes"
+  },
+  {
+    "id": "except-host",
+    "line": "except-host | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | allow=yes | allow=yes"
+  },
+  {
+    "id": "refresh-change",
+    "line": "refresh-change | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=yes | dns | allow=no"
+  },
+  {
+    "id": "refresh-fail",
+    "line": "refresh-fail | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=yes | dns | allow=yes"
+  },
+  {
+    "id": "refresh-zero",
+    "line": "refresh-zero | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | dns | allow=yes"
+  },
+  {
+    "id": "dns-error",
+    "line": "dns-error | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=yes"
+  },
+  {
+    "id": "ipv6-only",
+    "line": "ipv6-only | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no"
+  },
+  {
+    "id": "mixed",
+    "line": "mixed | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no"
+  },
+  {
+    "id": "mapped",
+    "line": "mapped | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | dns | allow=yes"
+  },
+  {
+    "id": "mapped-exception",
+    "line": "mapped-exception | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no"
+  },
+  {
+    "id": "blacklist-endpoint",
+    "line": "blacklist-endpoint | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | allow=yes | allow=yes"
+  },
+  {
+    "id": "connect-skip",
+    "line": "connect-skip | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | connect=8.8.8.8"
+  },
+  {
+    "id": "connect-refused",
+    "line": "connect-refused | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | connect=refused:Request to example.test disallowed by filter"
+  },
+  {
+    "id": "connect-proxy",
+    "line": "connect-proxy | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | connect=proxy | connect=8.8.8.8"
+  },
+  {
+    "id": "client-clamp",
+    "line": "client-clamp | timeout=200 pool=10 body=100 buffer=200 redirect=no expect=no close=yes | timeout=60000 pool=0 body=16384 buffer=32768 redirect=no expect=no close=yes | timeout=200 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes"
+  },
+  {
+    "id": "throttle-burst",
+    "line": "throttle-burst | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | ret=yes prim=40000000 owner=40000000 | ret=yes prim=3f800000 owner=3f800000 | ret=yes prim=00000000 owner=00000000 | ret=no prim=00000000 owner=00000000 | ret=yes prim=40000000 owner=40800000"
+  },
+  {
+    "id": "throttle-owner",
+    "line": "throttle-owner | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | ret=yes prim=40000000 owner=40000000 | ret=yes prim=3f800000 owner=00000000 | ret=no prim=00000000 owner=00000000"
+  },
+  {
+    "id": "throttle-prim-over",
+    "line": "throttle-prim-over | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | ret=yes prim=00000000 owner=00000000 | ret=no prim=00000000 owner=00000000"
+  },
+  {
+    "id": "throttle-prim-fail",
+    "line": "throttle-prim-fail | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | ret=yes prim=00000000 owner=00000000 | ret=no prim=00000000 owner=00000000"
+  },
+  {
+    "id": "mime",
+    "line": "mime | mime=yes | mime=yes | mime=yes | mime=yes | mime=no | mime=no | mime=no | mime=no | mime=no | mime=no | mime=no"
+  },
+  {
+    "id": "start-basic",
+    "line": "start-basic | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=PUT mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no"
+  },
+  {
+    "id": "start-flags",
+    "line": "start-flags | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=POST mime=text/plain;charset=utf-8 maxlen=64 verify=no pragma=yes"
+  },
+  {
+    "id": "start-clamp",
+    "line": "start-clamp | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=16384 verify=yes pragma=no | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=100 verify=yes pragma=no | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no"
+  },
+  {
+    "id": "start-custom",
+    "line": "start-custom | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=mime"
+  },
+  {
+    "id": "start-mime",
+    "line": "start-mime | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=mime | start=queued method=GET mime=text/plain maxlen=2048 verify=yes pragma=no"
+  },
+  {
+    "id": "start-throw",
+    "line": "start-throw | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=throw | start=throw | start=throw"
+  },
+  {
+    "id": "send-get",
+    "line": "send-get | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | send=req=Connection:close content="
+  },
+  {
+    "id": "send-post",
+    "line": "send-post | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=POST mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=yes | send=req=X-A:b,Pragma:no-cache,Connection:close content=Content-Language:en,Content-Type:text/plain; charset=utf-8,Content-Length:5"
+  },
+  {
+    "id": "send-empty-type",
+    "line": "send-empty-type | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | send=req=Connection:close content=Content-Type:text/plain"
+  },
+  {
+    "id": "redirect-ok",
+    "line": "redirect-ok | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | redirect=http://1.1.1.1/x n=1 | status=200 body=ok completes=1 | next=200 body=ok"
+  },
+  {
+    "id": "redirect-block",
+    "line": "redirect-block | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://127.0.0.1/x completes=1"
+  },
+  {
+    "id": "allow-shaped",
+    "line": "allow-shaped | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | allow=no | allow=no | allow=no"
+  },
+  {
+    "id": "redirect-query",
+    "line": "redirect-query | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://127.0.0.1/?x completes=1"
+  },
+  {
+    "id": "redirect-embedded",
+    "line": "redirect-embedded | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | redirect=http://example.test//login?next=http://example.com/ n=1"
+  },
+  {
+    "id": "redirect-relative",
+    "line": "redirect-relative | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | redirect=http://example.test/next n=1 | redirect=http://example.test//bar n=2"
+  },
+  {
+    "id": "redirect-max",
+    "line": "redirect-max | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | redirect=http://example.test/h n=1 | redirect=http://example.test/h n=2 | redirect=http://example.test/h n=3 | redirect=http://example.test/h n=4 | redirect=http://example.test/h n=5 | redirect=http://example.test/h n=6 | redirect=http://example.test/h n=7 | redirect=http://example.test/h n=8 | redirect=http://example.test/h n=9 | redirect=http://example.test/h n=10 | status=499 body=Number of redirects exceeded max redirects completes=1"
+  },
+  {
+    "id": "redirect-none",
+    "line": "redirect-none | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=HTTP redirect code but no location header completes=1"
+  },
+  {
+    "id": "body-cr",
+    "line": "body-cr | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=200 body=a\\nb completes=1 | next=200 body=a\\nb"
+  },
+  {
+    "id": "body-len",
+    "line": "body-len | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=200 body=hell completes=1"
+  },
+  {
+    "id": "body-cap",
+    "line": "body-cap | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=64 verify=yes pragma=no | status=200 body=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa completes=1"
+  },
+  {
+    "id": "status-zero",
+    "line": "status-zero | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body= completes=1"
+  },
+  {
+    "id": "make",
+    "line": "make | make=00000000-0000-0000-0000-000000000000"
+  },
+  {
+    "id": "stop-throttle",
+    "line": "stop-throttle | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | ret=yes prim=40000000 owner=40000000 | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | stop=removed=no pending=0 | stop=removed=yes pending=0"
+  },
+  {
+    "id": "uri-v4",
+    "line": "uri-v4 | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=no | allow=yes | connect=refused:Request to 10.0.0.1 disallowed by filter | connect=8.0.0.1"
+  },
+  {
+    "id": "uri-shape",
+    "line": "uri-shape | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=invalid | allow=yes | allow=no | allow=no | allow=no | allow=yes | allow=yes"
+  },
+  {
+    "id": "redirect-v4",
+    "line": "redirect-v4 | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://127.0.0.1/ completes=1"
+  },
+  {
+    "id": "redirect-v6",
+    "line": "redirect-v6 | timeout=30000 pool=8 body=16384 buffer=32768 redirect=no expect=no close=yes | start=queued method=GET mime=text/plain;charset=utf-8 maxlen=2048 verify=yes pragma=no | status=499 body=URL from HTTP redirect blocked: http://[::1]/ completes=1"
+  }
+]

@@ -167,6 +167,24 @@ impl TerrainOwner {
     }
 }
 
+/// Refusals counted for `id` so far, from the process-wide metrics text.
+#[cfg(test)]
+pub(crate) fn test_refusals(id: &str) -> u64 {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// One lock for every test in this crate that counts a refusal it shares
+/// with another module, so the terrain and create-time counts do not race.
+#[cfg(test)]
+pub(crate) fn test_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
@@ -565,16 +583,11 @@ mod tests {
     }
 
     fn limit_hits(id: &str) -> u64 {
-        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
-        ferroan_diag::metrics()
-            .lines()
-            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
-            .unwrap_or(0)
+        super::test_refusals(id)
     }
 
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        super::test_refusal_lock()
     }
 
     #[test]
