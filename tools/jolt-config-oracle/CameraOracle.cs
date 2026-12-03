@@ -4,7 +4,8 @@
 // Calls pinned RaycastWorld (JoltScene.cs 2681-2690), DrainCameraRays
 // (2693-2705), AnswerCameraRay (2707-2724) and Dispose (3721-3724). The base
 // miss is PhysicsScene.cs 327-329. The filter is AllPrims. The viewer
-// constraint case records SendCameraConstraint from the real presence callback.
+// constraint case records SendCameraConstraint from the real presence callback,
+// and the check case drives checkCameraCollision (ScenePresence.cs 2640-2685).
 
 using System.Globalization;
 using System.Reflection;
@@ -48,6 +49,7 @@ static class CameraOracle
         text.Append("avatar excluded\n");
         text.Append("native not_called\n");
         Constraint(text);
+        Check(text);
         Sort(text);
 
         Closest(text);
@@ -91,6 +93,110 @@ static class CameraOracle
             packet.CameraCollidePlane.Plane = plane;
             text.Append($"constraint_body {Convert.ToHexString(packet.ToBytes().AsSpan(7))}\n");
             text.Append($"constraint_plane {Bits(plane.X)} {Bits(plane.Y)} {Bits(plane.Z)} {Bits(plane.W)}\n");
+        }
+    }
+
+    // One step of checkCameraCollision (ScenePresence.cs 2640-2685): the
+    // avatar's position, the camera, the mouselook flag and ParentID, then
+    // optionally the physics callback (2697-2742) for the ray it cast.
+    readonly record struct CheckStep(string Name, Vector3 Position, Vector3 Camera, bool MouseLook, uint Parent,
+                                     bool Reply, bool Hit, uint Id, Vector3 Point, Vector3 Normal);
+
+    static CheckStep Step(string name, Vector3 camera, bool mouseLook = false, uint parent = 0)
+        => new(name, new Vector3(128f, 128f, 25f), camera, mouseLook, parent, false, false, 0, Vector3.Zero, Vector3.Zero);
+
+    static CheckStep Answer(CheckStep step, bool hit, uint id, Vector3 point, Vector3 normal)
+        => step with { Reply = true, Hit = hit, Id = id, Point = point, Normal = normal };
+
+    // Calls private checkCameraCollision on a presence whose scene's physics
+    // supports camera rays and records each RaycastWorld it makes, then calls
+    // RayCastCameraCallback with a scripted answer. Part 42 is solid, part 43
+    // is volume detect, the presence is local 7.
+    static void Check(StringBuilder text)
+    {
+        var scene = PhysicsEnabledOracle.OpenScene("CameraCheck", true);
+        var physics = new CameraCheckPhysics();
+        scene.PhysicsScene = physics;
+        var parts = (Dictionary<uint, SceneObjectPart>)typeof(SceneGraph)
+            .GetField("m_scenePartsByLocalID", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(scene.SceneGraph);
+        var solid = new SceneObjectPart(UUID.Zero, PrimitiveBaseShape.CreateBox(), new Vector3(1f), Quaternion.Identity, Vector3.Zero);
+        _ = new SceneObjectGroup(solid);
+        parts.Add(42, solid);
+        var volume = new SceneObjectPart(UUID.Zero, PrimitiveBaseShape.CreateBox(), new Vector3(1f), Quaternion.Identity, Vector3.Zero);
+        _ = new SceneObjectGroup(volume);
+        volume.VolumeDetectActive = true;
+        parts.Add(43, volume);
+        var presence = (ScenePresence)RuntimeHelpers.GetUninitializedObject(typeof(ScenePresence));
+        GC.SuppressFinalize(presence);
+        typeof(EntityBase).GetField("m_scene", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(presence, scene);
+        typeof(EntityBase).GetField("m_localId", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(presence, 7u);
+        FieldInfo pos = typeof(EntityBase).GetField("m_pos", BindingFlags.Instance | BindingFlags.NonPublic);
+        FieldInfo mouseLook = typeof(ScenePresence).GetField("m_mouseLook", BindingFlags.Instance | BindingFlags.NonPublic);
+        MethodInfo check = typeof(ScenePresence).GetMethod("checkCameraCollision", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("checkCameraCollision was not found");
+        var client = DispatchProxy.Create<IClientAPI, CameraPlaneClient>();
+        presence.ControllingClient = client;
+        var planes = ((CameraPlaneClient)client).Planes;
+
+        var behind = new Vector3(124f, 128f, 26f);
+        var face = new Vector3(126.5f, 128f, 26f);
+        var east = new Vector3(1f, 0f, 0f);
+        CheckStep[] steps =
+        {
+            Answer(Step("behind", behind), true, 42, face, east),
+            Step("still", behind),
+            Step("near", new Vector3(124.15f, 128.1f, 26.19f)),
+            Answer(Step("clear", new Vector3(128f, 124f, 26f)), false, 0, Vector3.Zero, Vector3.Zero),
+            Step("busy", new Vector3(130.3f, 131.7f, 27.9f)),
+            Answer(Step("busy-again", new Vector3(120f, 120f, 20f)), true, 42, new Vector3(129.04f, 129.96f, 26.73f), new Vector3(0.6f, 0.8f, 0f)),
+            Step("mouselook", behind, mouseLook: true),
+            Step("mouselook-again", behind, mouseLook: true),
+            Step("far", new Vector3(128f, 150f, 26f)),
+            Answer(Step("behind-again", behind), true, 42, face, east),
+            Step("far-active", new Vector3(128f, 150f, 26f)),
+            Step("zero", new Vector3(128f, 128f, 26f)),
+            Answer(Step("self", behind), true, 7, face, east),
+            Answer(Step("volume", new Vector3(128f, 132f, 26f)), true, 43, face, east),
+            Answer(Step("terrain", behind), true, 0, new Vector3(125.04f, 128f, 25.5f), new Vector3(0.3f, 0f, 0.95f)),
+            Step("seated", behind, parent: 5),
+            Answer(Step("oblique", new Vector3(103.9f, 55.1f, 33.3f)) with { Position = new Vector3(100.3f, 57.7f, 30.2f) },
+                   false, 0, Vector3.Zero, Vector3.Zero),
+        };
+        foreach (var step in steps)
+        {
+            pos.SetValue(presence, step.Position);
+            presence.CameraPosition = step.Camera;
+            mouseLook.SetValue(presence, step.MouseLook);
+            presence.ParentID = step.Parent;
+            int rays = physics.Rays.Count;
+            int sent = planes.Count;
+            check.Invoke(presence, null);
+            text.Append($"check {step.Name} mouselook {(step.MouseLook ? 1 : 0)} parent {step.Parent} pos");
+            Append(text, step.Position);
+            text.Append(" cam");
+            Append(text, step.Camera);
+            text.Append('\n');
+            for (int i = rays; i < physics.Rays.Count; i++)
+            {
+                text.Append("check_cast origin");
+                Append(text, physics.Rays[i].Position);
+                text.Append(" dir");
+                Append(text, physics.Rays[i].Direction);
+                text.Append($" len {Bits(physics.Rays[i].Length)}\n");
+            }
+            if (step.Reply)
+            {
+                RaycastCallback callback = physics.Pending ?? throw new InvalidOperationException(step.Name + " has no ray to answer");
+                physics.Pending = null;
+                callback(step.Hit, step.Point, step.Id, 3f, step.Normal);
+                text.Append($"check_reply hit {(step.Hit ? 1 : 0)} id {step.Id} pos");
+                Append(text, step.Point);
+                text.Append(" normal");
+                Append(text, step.Normal);
+                text.Append('\n');
+            }
+            for (int i = sent; i < planes.Count; i++)
+                text.Append($"check_plane {Bits(planes[i].X)} {Bits(planes[i].Y)} {Bits(planes[i].Z)} {Bits(planes[i].W)}\n");
         }
     }
 
@@ -349,6 +455,32 @@ static class CameraOracle
         => BitConverter.SingleToInt32Bits(value).ToString("X8", CultureInfo.InvariantCulture);
 }
 
+
+// A physics scene that supports camera rays and records each one.
+public sealed class CameraCheckPhysics : PhysicsScene
+{
+    public List<(Vector3 Position, Vector3 Direction, float Length)> Rays { get; } = new();
+    public RaycastCallback Pending { get; set; }
+    public override bool SupportsRayCast() => true;
+    public override void RaycastWorld(Vector3 position, Vector3 direction, float length, RaycastCallback retMethod)
+    {
+        Rays.Add((position, direction, length));
+        Pending = retMethod;
+    }
+    public override PhysicsActor AddAvatar(string avName, Vector3 position, Vector3 velocity, Vector3 size, bool isFlying)
+        => throw new NotSupportedException();
+    public override void RemoveAvatar(PhysicsActor actor) => throw new NotSupportedException();
+    public override void RemovePrim(PhysicsActor prim) => throw new NotSupportedException();
+    public override PhysicsActor AddPrimShape(string primName, PrimitiveBaseShape pbs, Vector3 position,
+                                              Vector3 size, Quaternion rotation, bool isPhysical, uint localid)
+        => throw new NotSupportedException();
+    public override float Simulate(float timeStep) => throw new NotSupportedException();
+    public override void SetTerrain(float[] heightMap) => throw new NotSupportedException();
+    public override void SetWaterLevel(float baseheight) => throw new NotSupportedException();
+    public override void DeleteTerrain() => throw new NotSupportedException();
+    public override void Dispose() { }
+    public override Dictionary<uint, float> GetTopColliders() => throw new NotSupportedException();
+}
 
 public class CameraPlaneClient : DispatchProxy
 {

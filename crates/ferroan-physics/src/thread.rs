@@ -577,6 +577,12 @@ impl Physics {
         self.share.camera_ray(ray)
     }
 
+    /// `SupportsRayCast`: `[Jolt] CameraRayBudgetMs > 0` (`JoltScene.cs` 2679).
+    #[must_use]
+    pub fn supports_camera_ray(&self) -> bool {
+        crate::camera_ray::supports_ray(self.share.camera_budget_ms)
+    }
+
     /// Read the post-step pose.
     ///
     /// A sample posted while a step is running waits until that step finishes,

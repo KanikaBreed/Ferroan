@@ -33,7 +33,8 @@
 //     (SendEntityFullUpdateImmediate, CreateAvatarUpdateBlock's live values,
 //      SendKillObject)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
-// Camera constraints also follow ScenePresence.cs 2688–2738 at Pin9
+// Camera constraints also follow ScenePresence.cs 2640–2742 (checkCameraCollision,
+// UpdateCameraCollisionPlane, RayCastCameraCallback) at Pin9
 // 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -159,10 +160,16 @@ pub enum AvatarPacket {
  * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
  * POSSIBILITY OF SUCH DAMAGE.
  */
-/// Per-viewer state of ScenePresence.RayCastCameraCallback.
+/// Per-viewer state of `ScenePresence.checkCameraCollision` and
+/// `RayCastCameraCallback` (`ScenePresence.cs` 2640–2742):
+/// `m_doingCamRayCast`, `m_lastCameraRayCastPos`, `m_lastCameraRayCastCam`,
+/// `CameraConstraintActive` and `m_lastCameraCollisionPlane`.
 pub(crate) struct CameraConstraint {
     active: bool,
     last: [f32; 4],
+    casting: bool,
+    last_pos: [f32; 3],
+    last_cam: [f32; 3],
 }
 
 impl Default for CameraConstraint {
@@ -170,18 +177,103 @@ impl Default for CameraConstraint {
         Self {
             active: false,
             last: [0.0, 0.0, 0.0, 1.0],
+            casting: false,
+            last_pos: [0.0; 3],
+            last_cam: [0.0; 3],
         }
     }
 }
 
+/// What one `checkCameraCollision` did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum CameraCheck {
+    /// Nothing to send and no ray.
+    Idle,
+    /// `UpdateCameraCollisionPlane` sent this plane.
+    Plane([f32; 4]),
+    /// `RaycastWorld` with this ray. The reply goes to [`CameraConstraint::callback`].
+    Cast(ferroan_physics::CameraRay),
+}
+
+/// The far reset `checkCameraCollision` sends (`ScenePresence.cs` 2649 and 2682).
+const FAR_RESET: [f32; 4] = [0.9, 0.0, 0.361, -10000.0];
+/// The reset `RayCastCameraCallback` sends on a miss (2736).
+const MISS_RESET: [f32; 4] = [0.9, 0.0, 0.361, -9000.0];
+
 impl CameraConstraint {
+    /// `checkCameraCollision`. `supported` is `SupportsRayCast()`. `seated`
+    /// is `ParentID != 0`. `position` is `AbsolutePosition` and `camera` is
+    /// `CameraPosition`.
+    pub(crate) fn check(
+        &mut self,
+        supported: bool,
+        mouse_look: bool,
+        seated: bool,
+        position: [f32; 3],
+        camera: [f32; 3],
+    ) -> CameraCheck {
+        if self.casting || !supported {
+            return CameraCheck::Idle;
+        }
+        if mouse_look || seated {
+            return self.release(FAR_RESET);
+        }
+        let mut origin = position;
+        origin[2] += 1.0;
+        if approx_equals(origin, self.last_pos, 0.2) && approx_equals(camera, self.last_cam, 0.2) {
+            return CameraCheck::Idle;
+        }
+        self.last_cam = camera;
+        self.last_pos = origin;
+        let mut to_cam = [
+            camera[0] - origin[0],
+            camera[1] - origin[1],
+            camera[2] - origin[2],
+        ];
+        let squared = to_cam[0] * to_cam[0] + to_cam[1] * to_cam[1] + to_cam[2] * to_cam[2];
+        if squared > 0.01 && squared < 400.0 {
+            // `(float)Math.Sqrt` of a float is the float square root.
+            let length = squared.sqrt();
+            let scale = 1.0 / length;
+            to_cam = to_cam.map(|x| x * scale);
+            self.casting = true;
+            return CameraCheck::Cast(ferroan_physics::CameraRay {
+                origin,
+                direction: to_cam,
+                length: length + 1.0,
+            });
+        }
+        self.release(FAR_RESET)
+    }
+
+    /// The reset branch: send `plane` and clear the constraint, if one is active.
+    fn release(&mut self, plane: [f32; 4]) -> CameraCheck {
+        if !self.active {
+            return CameraCheck::Idle;
+        }
+        let sent = self.update(plane);
+        self.active = false;
+        sent.map_or(CameraCheck::Idle, CameraCheck::Plane)
+    }
+
+    /// `UpdateCameraCollisionPlane`: send only a changed plane.
+    fn update(&mut self, plane: [f32; 4]) -> Option<[f32; 4]> {
+        if plane == self.last {
+            return None;
+        }
+        self.last = plane;
+        Some(plane)
+    }
+
+    /// `RayCastCameraCallback`. Always clears the cast in flight.
     pub(crate) fn callback(
         &mut self,
         ray: ferroan_physics::CameraReply,
         viewer: u32,
         solid: bool,
     ) -> Option<[f32; 4]> {
-        let plane = if ray.hit && ray.id != viewer {
+        self.casting = false;
+        if ray.hit && ray.id != viewer {
             if ray.id != 0 && !solid {
                 return None;
             }
@@ -197,24 +289,28 @@ impl CameraConstraint {
             let squared = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
             let n = camera_normal(normal, squared);
             self.active = true;
-            [
+            self.update([
                 n[0],
                 n[1],
                 n[2],
                 point[0] * n[0] + point[1] * n[1] + point[2] * n[2],
-            ]
+            ])
         } else if self.active {
             self.active = false;
-            [0.9, 0.0, 0.361, -9000.0]
+            self.update(MISS_RESET)
         } else {
-            return None;
-        };
-        if plane == self.last {
-            return None;
+            None
         }
-        self.last = plane;
-        Some(plane)
     }
+}
+
+/// OpenMetaverse `Vector3.ApproxEquals(vec, tolerance)`: each axis within
+/// `tolerance`, or within `float.Epsilon` relative to the larger magnitude.
+fn approx_equals(a: [f32; 3], b: [f32; 3], tolerance: f32) -> bool {
+    a.into_iter().zip(b).all(|(a, b)| {
+        let dif = (a - b).abs();
+        dif <= tolerance || dif <= a.abs().max(b.abs()) * f32::from_bits(1)
+    })
 }
 
 fn camera_normal(normal: [f32; 3], squared: f32) -> [f32; 3] {
@@ -334,5 +430,94 @@ mod tests {
             packets.take(usize::MAX),
             [coarse(1), AvatarPacket::Kill(vec![7]), coarse(2)]
         );
+    }
+
+    /// Pin9 `checkCameraCollision` and `RayCastCameraCallback` driven step by
+    /// step by the file oracle. Each step's ray and planes match bit for bit.
+    /// Part 42 is solid, part 43 is volume detect, the presence is local 7.
+    #[test]
+    fn camera_checks_match_the_pinned_presence() {
+        let text = include_str!("../../../fixtures/jolt-file/camera/rays.txt");
+        let hex = |t: &str| u32::from_str_radix(t, 16).unwrap();
+        let vec3 = |t: &[&str]| [hex(t[0]), hex(t[1]), hex(t[2])];
+        struct Step<'a> {
+            input: Vec<&'a str>,
+            rays: Vec<[u32; 7]>,
+            reply: Option<Vec<&'a str>>,
+            planes: Vec<[u32; 4]>,
+        }
+        let mut steps: Vec<Step> = Vec::new();
+        for line in text.lines() {
+            let t: Vec<&str> = line.split(' ').collect();
+            match t[0] {
+                "check" => steps.push(Step {
+                    input: t,
+                    rays: Vec::new(),
+                    reply: None,
+                    planes: Vec::new(),
+                }),
+                "check_cast" => {
+                    let step = steps.last_mut().unwrap();
+                    let o = vec3(&t[2..5]);
+                    let d = vec3(&t[6..9]);
+                    step.rays
+                        .push([o[0], o[1], o[2], d[0], d[1], d[2], hex(t[10])]);
+                }
+                "check_reply" => steps.last_mut().unwrap().reply = Some(t),
+                "check_plane" => {
+                    let step = steps.last_mut().unwrap();
+                    step.planes
+                        .push([hex(t[1]), hex(t[2]), hex(t[3]), hex(t[4])]);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(steps.len(), 17);
+        let mut camera = CameraConstraint::default();
+        let mut casts = 0;
+        let mut sent = 0;
+        for Step {
+            input,
+            rays,
+            reply,
+            planes,
+        } in steps
+        {
+            let name = input[1];
+            let f = |t: &[&str]| vec3(t).map(f32::from_bits);
+            let mouse_look = input[3] == "1";
+            let seated = input[5] != "0";
+            let position = f(&input[7..10]);
+            let at = f(&input[11..14]);
+            let mut got_rays = Vec::new();
+            let mut got_planes = Vec::new();
+            match camera.check(true, mouse_look, seated, position, at) {
+                CameraCheck::Idle => {}
+                CameraCheck::Plane(plane) => got_planes.push(plane.map(f32::to_bits)),
+                CameraCheck::Cast(ray) => {
+                    let o = ray.origin.map(f32::to_bits);
+                    let d = ray.direction.map(f32::to_bits);
+                    got_rays.push([o[0], o[1], o[2], d[0], d[1], d[2], ray.length.to_bits()]);
+                }
+            }
+            if let Some(t) = reply {
+                let id: u32 = t[4].parse().unwrap();
+                let answer = ferroan_physics::CameraReply {
+                    hit: t[2] == "1",
+                    position_bits: vec3(&t[6..9]),
+                    id,
+                    depth_bits: 3.0f32.to_bits(),
+                    normal_bits: vec3(&t[10..13]),
+                };
+                if let Some(plane) = camera.callback(answer, 7, id == 42) {
+                    got_planes.push(plane.map(f32::to_bits));
+                }
+            }
+            casts += rays.len();
+            sent += planes.len();
+            assert_eq!(got_rays, rays, "{name} ray");
+            assert_eq!(got_planes, planes, "{name} planes");
+        }
+        assert!(casts >= 8 && sent >= 8, "{casts} casts, {sent} planes");
     }
 }
