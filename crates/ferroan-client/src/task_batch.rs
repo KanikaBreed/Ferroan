@@ -38,7 +38,10 @@
 use crate::AVATAR_TERSE_LEN;
 use ferroan_protocol::{
     Msg, Writer,
-    msgs::{ObjectProperties, ObjectUpdate, object_update::ObjectData},
+    msgs::{
+        ObjectProperties, ObjectUpdate, ObjectUpdateCompressed, object_update::ObjectData,
+        object_update_compressed::ObjectData as CompressedObjectData,
+    },
     packet::{HEADER_SIZE, MAX_DATAGRAM},
 };
 
@@ -48,6 +51,7 @@ const MAX_PAYLOAD: usize = 1200;
 /// One callback's Task sends: full packets, terse blocks, material bodies, then kills.
 pub struct TaskPackets {
     pub full: Vec<Vec<u8>>,
+    pub compressed: Vec<Vec<u8>>,
     pub terse: Vec<[u8; AVATAR_TERSE_LEN]>,
     pub materials: Vec<Vec<u8>>,
     /// Local ids recorded from `PrimUpdateFlags.Kill` during this drain.
@@ -60,6 +64,7 @@ pub struct TaskBatch {
     slots: usize,
     region_handle: u64,
     full: Option<FullPackets>,
+    compressed: Option<FullPackets>,
     terse: Vec<[u8; AVATAR_TERSE_LEN]>,
     materials: Vec<Vec<u8>>,
     kills: Vec<u32>,
@@ -84,6 +89,7 @@ impl TaskBatch {
             slots,
             region_handle: handle,
             full: None,
+            compressed: None,
             terse: Vec::new(),
             materials: Vec::new(),
             kills: Vec::new(),
@@ -127,6 +133,28 @@ impl TaskBatch {
             .push(&writer.buf);
     }
 
+    /// One compressed part. Trees cost 64 and other prims 120. The first
+    /// compressed packet of the callback costs 18, separate from the full list.
+    /// The split is `MAXPAYLOAD - 200` (position 1000), not the full update's 900.
+    pub fn push_compressed(&mut self, update_flags: u32, data: &[u8], pcode: u8) {
+        self.slots -= 1;
+        let cost = if matches!(pcode, 95 | 111 | 255) {
+            64
+        } else {
+            120
+        };
+        self.budget -= cost + if self.compressed.is_none() { 18 } else { 0 };
+        let mut writer = Writer::new();
+        CompressedObjectData {
+            update_flags,
+            data: data.to_vec(),
+        }
+        .encode(&mut writer);
+        self.compressed
+            .get_or_insert_with(|| FullPackets::compressed(self.region_handle))
+            .push(&writer.buf);
+    }
+
     /// A material body is already encoded. It does not take a slot or estimated bytes.
     pub fn push_material(&mut self, body: Vec<u8>) {
         self.materials.push(body);
@@ -135,6 +163,7 @@ impl TaskBatch {
     fn finish(self) -> TaskPackets {
         TaskPackets {
             full: self.full.map(FullPackets::finish).unwrap_or_default(),
+            compressed: self.compressed.map(FullPackets::finish).unwrap_or_default(),
             terse: self.terse,
             materials: self.materials,
             kills: self.kills,
@@ -183,12 +212,23 @@ struct FullPackets {
     current: CodedBody,
     count: u8,
     packets: Vec<Vec<u8>>,
+    /// C# `zc.Position` at which the block just written starts a new packet.
+    limit: usize,
 }
 
 impl FullPackets {
     fn new(handle: u64) -> Self {
+        Self::assemble(ObjectUpdate::ID, handle, 900)
+    }
+
+    /// `CompressedObjectHeader` plus the `MAXPAYLOAD - 200` split.
+    fn compressed(handle: u64) -> Self {
+        Self::assemble(ObjectUpdateCompressed::ID, handle, 1000)
+    }
+
+    fn assemble(id: ferroan_protocol::MsgId, handle: u64, limit: usize) -> Self {
         let mut prefix = Vec::new();
-        ObjectUpdate::ID.encode(&mut prefix);
+        id.encode(&mut prefix);
         prefix.extend_from_slice(&handle.to_le_bytes());
         prefix.extend_from_slice(&u16::MAX.to_le_bytes());
         prefix.push(1); // nonzero placeholder closes the header's pending run
@@ -199,6 +239,7 @@ impl FullPackets {
             header,
             count: 0,
             packets: Vec::new(),
+            limit,
         }
     }
 
@@ -207,7 +248,7 @@ impl FullPackets {
         let pending = self.current.zeros;
         self.current.append(block);
         if self.count != 0
-            && (HEADER_SIZE + self.current.bytes.len() >= 900 || self.count == u8::MAX)
+            && (HEADER_SIZE + self.current.bytes.len() >= self.limit || self.count == u8::MAX)
         {
             self.current.bytes.truncate(last);
             self.current.zeros = pending;
@@ -362,6 +403,21 @@ mod tests {
     #[test]
     fn a_large_first_part_that_fits_is_sent_alone_without_an_empty_packet() {
         let mut full = FullPackets::new(7);
+        let at = full.header.bytes.len();
+        let part = vec![1; 1000];
+        full.push(&part);
+        let packets = full.finish();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0][at - 1], 1);
+        assert_eq!(&packets[0][at..], part);
+    }
+
+    /// The compressed split is position 1000. A first block that crosses it is
+    /// one packet: `push` refuses to split while the count is still zero, and
+    /// `emit` returns without a datagram when that count is zero.
+    #[test]
+    fn a_large_first_compressed_part_that_fits_is_sent_alone_without_an_empty_packet() {
+        let mut full = FullPackets::compressed(7);
         let at = full.header.bytes.len();
         let part = vec![1; 1000];
         full.push(&part);
@@ -561,6 +617,116 @@ mod tests {
     }
 
     #[test]
+    fn a_compressed_part_is_message_13_between_the_full_and_terse_budgets() {
+        let mut batch = TaskBatch::new(u64::MAX, 500, 4);
+        batch.push_full(&ObjectData::default(), None);
+        batch.push_compressed(0x11, &[7, 8, 9], 255);
+        batch.push_compressed(0x12, &[4, 5], 9);
+        assert_eq!(batch.budget(), 500 - 18 - 150 - 18 - 64 - 120);
+        batch.push_terse([0; AVATAR_TERSE_LEN]);
+        let TaskPackets {
+            full,
+            compressed,
+            terse,
+            ..
+        } = batch.finish();
+        assert_eq!(full.len(), 1);
+        assert_eq!(compressed.len(), 1);
+        assert_eq!(terse.len(), 1);
+        let mut wire = vec![0xc0, 0, 0, 0, 1, 0];
+        wire.extend(&compressed[0]);
+        let packet = parse_packet(&wire).unwrap();
+        assert_eq!(packet.id, ObjectUpdateCompressed::ID);
+        assert_ne!(packet.flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
+        let update = packet.decode::<ObjectUpdateCompressed>().unwrap();
+        assert_eq!(update.region_data.region_handle, u64::MAX);
+        assert_eq!(update.region_data.time_dilation, u16::MAX);
+        assert_eq!(
+            update
+                .object_data
+                .iter()
+                .map(|block| (block.update_flags, block.data.clone()))
+                .collect::<Vec<_>>(),
+            vec![(0x11, vec![7, 8, 9]), (0x12, vec![4, 5])]
+        );
+    }
+
+    #[test]
+    fn full_blocks_still_split_at_position_900() {
+        let first = vec![1u8; 850];
+        let across_900 = vec![1u8; 40];
+        let mut full = FullPackets::new(u64::MAX);
+        full.push(&first);
+        full.push(&across_900);
+        let packets = full.finish();
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0].last().copied(), Some(1));
+        assert!(packets[1].windows(40).any(|window| window == [1u8; 40]));
+    }
+
+    /// Pin9 `ProcessEntityUpdates` (`LLClientView.cs` 5467–5513) on stored
+    /// boxes. Fourteen fit. The fifteenth crosses position 1000 while four
+    /// zeros are still pending, so that run stays on the first packet and the
+    /// fifteenth block is encoded again on the second.
+    #[test]
+    fn pin9_compressed_threshold_keeps_both_packets_and_the_pending_zeros() {
+        let split = include_str!("../../../fixtures/compressed-split/split.txt");
+        let blocks = length_prefixed(include_bytes!(
+            "../../../fixtures/compressed-split/blocks.bin"
+        ));
+        let packet0 = include_bytes!("../../../fixtures/compressed-split/packet-0.bin");
+        let packet1 = include_bytes!("../../../fixtures/compressed-split/packet-1.bin");
+        let handle = split_u64(split, "region_handle");
+        let dilation = split_u64(split, "time_dilation");
+        let counts = split_pair(split, "packet_counts");
+        let zeros = split_pair(split, "carried_zeros");
+        assert_eq!(dilation, u64::from(u16::MAX));
+        assert_eq!(blocks.len(), counts[0] + counts[1]);
+        for block in &blocks {
+            assert!(block.len() >= 26);
+            let declared = u16::from_le_bytes([block[4], block[5]]) as usize;
+            assert_eq!(declared, block.len() - 6);
+        }
+        assert_eq!(
+            packet0[0],
+            ferroan_protocol::PacketFlags::RELIABLE | ferroan_protocol::PacketFlags::ZEROCODED
+        );
+        assert_eq!(&packet0[1..HEADER_SIZE], &[0, 0, 0, 0, 0]);
+        assert_eq!(packet0[HEADER_SIZE], 13);
+        assert_eq!(packet1[0], packet0[0]);
+        assert_eq!(&packet1[1..HEADER_SIZE], &[0, 0, 0, 0, 0]);
+        let mut compressed = FullPackets::compressed(handle);
+        for block in &blocks {
+            compressed.push(block);
+        }
+        let bodies = compressed.finish();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], &packet0[HEADER_SIZE..]);
+        assert_eq!(bodies[1], &packet1[HEADER_SIZE..]);
+        assert!(bodies[0].ends_with(&[0, u8::try_from(zeros[0]).unwrap()]));
+        assert!(bodies[1].ends_with(&[0, u8::try_from(zeros[1]).unwrap()]));
+        let first = decoded_blocks(&bodies[0]);
+        let second = decoded_blocks(&bodies[1]);
+        assert_eq!(first.len(), counts[0]);
+        assert_eq!(second.len(), counts[1]);
+        assert!(
+            first
+                .iter()
+                .map(Vec::as_slice)
+                .eq(blocks[..counts[0]].iter().copied())
+        );
+        assert!(
+            second
+                .iter()
+                .map(Vec::as_slice)
+                .eq(blocks[counts[0]..].iter().copied())
+        );
+        let threshold = &blocks[counts[0]];
+        assert_eq!(&threshold[6..22], &second[0][6..22]);
+        assert!(first.iter().all(|block| block[6..22] != threshold[6..22]));
+    }
+
+    #[test]
     fn property_packets_split_when_the_coded_position_reaches_maxpayload() {
         let block = vec![0x11; 400];
         let packets = object_property_packets(&[block.clone(), block.clone(), block]);
@@ -596,5 +762,71 @@ mod tests {
         batch.note_kill(10);
         assert!(!batch.has_room());
         assert_eq!(batch.finish().kills, vec![9, 10]);
+    }
+
+    fn length_prefixed(bytes: &[u8]) -> Vec<&[u8]> {
+        let mut blocks = Vec::new();
+        let mut pos = 0;
+        while pos < bytes.len() {
+            assert!(pos + 4 <= bytes.len());
+            let len = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+            pos += 4;
+            assert!(len <= bytes.len() - pos);
+            blocks.push(&bytes[pos..pos + len]);
+            pos += len;
+        }
+        blocks
+    }
+
+    fn split_u64(text: &str, key: &str) -> u64 {
+        split_fields(text, key)[0]
+    }
+
+    fn split_pair(text: &str, key: &str) -> [usize; 2] {
+        let fields = split_fields(text, key);
+        [fields[0] as usize, fields[1] as usize]
+    }
+
+    fn split_fields(text: &str, key: &str) -> Vec<u64> {
+        let line = text
+            .lines()
+            .find(|line| line.starts_with(key))
+            .unwrap_or_else(|| panic!("missing {key}"));
+        line.split_whitespace()
+            .skip(1)
+            .map(|field| field.parse().unwrap_or_else(|_| panic!("bad {key}")))
+            .collect()
+    }
+
+    fn decoded_blocks(body: &[u8]) -> Vec<Vec<u8>> {
+        let decoded = zero_decode(body);
+        assert_eq!(decoded[0], 13);
+        let mut blocks = Vec::new();
+        let mut pos = 12;
+        while pos < decoded.len() {
+            assert!(pos + 6 <= decoded.len());
+            let declared = u16::from_le_bytes([decoded[pos + 4], decoded[pos + 5]]) as usize;
+            let size = 6 + declared;
+            assert!(size <= decoded.len() - pos);
+            blocks.push(decoded[pos..pos + size].to_vec());
+            pos += size;
+        }
+        blocks
+    }
+
+    fn zero_decode(coded: &[u8]) -> Vec<u8> {
+        let mut decoded = Vec::new();
+        let mut index = 0;
+        while index < coded.len() {
+            if coded[index] != 0 {
+                decoded.push(coded[index]);
+                index += 1;
+                continue;
+            }
+            assert!(index + 1 < coded.len() && coded[index + 1] != 0);
+            decoded.extend(std::iter::repeat_n(0, coded[index + 1] as usize));
+            index += 2;
+        }
+        decoded
     }
 }

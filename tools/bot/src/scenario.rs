@@ -33,7 +33,9 @@ use std::time::{Duration, Instant};
 
 use ferroan_llsd::{Llsd, from_xml, to_xml};
 use ferroan_protocol::Msg;
-use ferroan_protocol::msgs::{AvatarAppearance, ObjectUpdate, UUIDNameRequest, uuid_name_request};
+use ferroan_protocol::msgs::{
+    AvatarAppearance, ObjectUpdate, ObjectUpdateCompressed, UUIDNameRequest, uuid_name_request,
+};
 use glam::Vec3;
 use uuid::Uuid;
 
@@ -49,6 +51,9 @@ const UPLOAD_NAME: &str = "Ferroan Harness Texture";
 
 /// Number of parts in the persisted Pin8 prim-update capture scene.
 pub const PRIM_CAPTURE_COUNT: usize = 8;
+/// The compressed capture adds a spinning child, an 86-byte legacy particle
+/// root and an 87-byte new-particle root on a disposable copy of that scene.
+pub const COMPRESSED_STORE_PARTS: usize = PRIM_CAPTURE_COUNT + 3;
 pub const PRIM_LOAD_COUNT: usize = 500;
 pub const HANDOFF_TASK_BPS: f32 = 512_000.0;
 
@@ -206,7 +211,12 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
                     true,
                 ),
                 crate::register::Stored::Capture => {
-                    (PRIM_CAPTURE_COUNT, ArrivalThrottle::Default, false)
+                    let count = if crate::register::get(name).is_some_and(|row| row.viewer_cache) {
+                        COMPRESSED_STORE_PARTS
+                    } else {
+                        PRIM_CAPTURE_COUNT
+                    };
+                    (count, ArrivalThrottle::Default, false)
                 }
             };
             let (mut session, _) =
@@ -228,8 +238,13 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
                 std::fs::write(harness.region_log.with_extension("viewer.cap"), bytes)
                     .map_err(|e| e.to_string())?;
             }
+            let received = if crate::register::get(name).is_some_and(|row| row.viewer_cache) {
+                "stored prim updates"
+            } else {
+                "distinct full prim updates"
+            };
             Ok(format!(
-                "{name}: viewer received {count} distinct full prim updates\nlive: run passed"
+                "{name}: viewer received {count} {received}\nlive: run passed"
             ))
         }
         Some(Bot::Avatars) => {
@@ -428,6 +443,22 @@ async fn wait_for_stored_prims(session: &mut Session, count: usize) -> Result<()
                         if ids.len() > count {
                             return Err("unexpected extra stored prim".into());
                         }
+                    }
+                }
+            }
+            if packet.id == ObjectUpdateCompressed::ID {
+                let update = packet
+                    .decode::<ObjectUpdateCompressed>()
+                    .map_err(|error| error.to_string())?;
+                for block in update.object_data {
+                    let bytes = block
+                        .data
+                        .get(..16)
+                        .ok_or("compressed prim update is shorter than a UUID")?;
+                    let id = Uuid::from_slice(bytes).map_err(|error| error.to_string())?;
+                    ids.insert(id);
+                    if ids.len() > count {
+                        return Err("unexpected extra stored prim".into());
                     }
                 }
             }
