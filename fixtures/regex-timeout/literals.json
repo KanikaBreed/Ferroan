@@ -1,0 +1,22 @@
+{
+  "cases": [
+    {
+      "pattern": "a",
+      "subject": "ab",
+      "start": 0,
+      "text": "a\nab\n0\n0\t97,\nEND\n"
+    },
+    {
+      "pattern": "(a\u002B)\u002Bb",
+      "subject": "aaaaaaaaaaaaaaaaaaaaaaaa",
+      "start": 0,
+      "text": "(a\u002B)\u002Bb\naaaaaaaaaaaaaaaaaaaaaaaa\n0\nERR\nThe Regex engine has timed out while trying to match a pattern to an input string. This can occur for many reasons, including very large inputs or excessive backtracking caused by nested quantifiers, back-references and other factors.\n"
+    },
+    {
+      "pattern": "x|(a\u002B)\u002Bb",
+      "subject": "xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "start": 0,
+      "text": "x|(a\u002B)\u002Bb\nxaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n0\nERR\nThe Regex engine has timed out while trying to match a pattern to an input string. This can occur for many reasons, including very large inputs or excessive backtracking caused by nested quantifiers, back-references and other factors.\n"
+    }
+  ]
+}
