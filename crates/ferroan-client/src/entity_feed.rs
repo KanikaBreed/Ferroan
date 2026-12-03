@@ -247,26 +247,32 @@ impl std::fmt::Debug for EntityFeed {
 /// past `MAXPAYLOAD` starts the next packet. C# keeps the last such block in
 /// the packet without counting it, so the viewer never reads it (TB85); here
 /// it starts a packet like the others (D69).
-pub(crate) fn terse_packets(
+pub(crate) fn terse_packets<T: AsRef<[u8]>>(
     region_handle: u64,
-    blocks: &[[u8; AVATAR_TERSE_LEN]],
+    blocks: &[T],
     time_dilation: f32,
 ) -> Vec<ImprovedTerseObjectUpdate> {
     let mut packets = Vec::new();
     let mut current: Vec<ObjectData> = Vec::new();
     let mut end = FIRST_BLOCK_AT;
     for block in blocks {
-        end += AVATAR_BLOCK_BYTES;
+        let bytes = block.as_ref();
+        let block_bytes = if bytes.len() == AVATAR_TERSE_LEN {
+            AVATAR_BLOCK_BYTES
+        } else {
+            1 + bytes.len() + 2
+        };
+        end += block_bytes;
         if end >= MAX_PAYLOAD && !current.is_empty() {
             packets.push(packet(
                 region_handle,
                 std::mem::take(&mut current),
                 time_dilation,
             ));
-            end = FIRST_BLOCK_AT + AVATAR_BLOCK_BYTES;
+            end = FIRST_BLOCK_AT + block_bytes;
         }
         current.push(ObjectData {
-            data: block.to_vec(),
+            data: bytes.to_vec(),
             texture_entry: Vec::new(),
         });
     }
@@ -480,7 +486,7 @@ mod tests {
             .map(|object| u32::from_le_bytes(object.data[0..4].try_into().unwrap()))
             .collect();
         assert_eq!(ids, (0..40).collect::<Vec<_>>());
-        assert!(terse_packets(7, &[], 1.0).is_empty());
+        assert!(terse_packets::<[u8; AVATAR_TERSE_LEN]>(7, &[], 1.0).is_empty());
     }
 
     /// Each stored ratio's region word is `FloatZeroOneToushort` of that ratio.
