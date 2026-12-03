@@ -50,7 +50,7 @@
 //!
 //! The physical flag is stored and changes viewer-cache eligibility. Adding or
 //! removing a physics actor and the complexity alert stay on the physics row
-//! (D152). The live cache toggle is Q387. A permission edit that the part
+//! (D147). The live cache toggle is Q387. A permission edit that the part
 //! refuses still runs the group's child-mask adjust, and the root full update
 //! is still scheduled. Production passes god as the installed administrator
 //! rule, which is false unless that rule says otherwise.

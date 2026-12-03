@@ -194,6 +194,9 @@ pub struct ObjectPart {
     pub pay_price: [i32; 5],
     pub sound: Uuid,
     pub sound_gain: f64,
+    /// `SoundRadius`. SQLite, MySQL and PostgreSQL do not store it, so a
+    /// restored part is 0. XML2 keeps the element.
+    pub sound_radius: f64,
     pub sound_flags: u8,
     pub texture_animation: Vec<u8>,
     pub particles: Vec<u8>,
@@ -882,6 +885,7 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         ],
         sound,
         sound_gain: f64::from(required_f32(row, "LoopedSoundGain")?),
+        sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
         texture_animation: base64_cell(row, "TextureAnimation")?,
         particles: base64_cell(row, "ParticleSystem")?,
@@ -1732,6 +1736,7 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         ],
         sound,
         sound_gain: f64::from(mysql_f32(row, "LoopedSoundGain", 0.0)?),
+        sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
         texture_animation: mysql_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: mysql_blob(row, "ParticleSystem")?.unwrap_or_default(),
@@ -2451,6 +2456,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         ],
         sound,
         sound_gain: f64::from(pg_f32_req(row, "LoopedSoundGain")?),
+        sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
         texture_animation: pg_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: pg_blob(row, "ParticleSystem")?.unwrap_or_default(),

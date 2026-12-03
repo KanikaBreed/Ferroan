@@ -55,6 +55,25 @@ fn enter_owner() {
     OWNER.with(|flag| flag.set(true));
 }
 
+/// Sets the physics-thread flag for a test and clears it on drop.
+#[cfg(test)]
+pub(crate) struct OwnerGuard;
+
+#[cfg(test)]
+impl OwnerGuard {
+    pub(crate) fn enter() -> Self {
+        enter_owner();
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for OwnerGuard {
+    fn drop(&mut self) {
+        OWNER.with(|flag| flag.set(false));
+    }
+}
+
 /// The physics thread did not start.
 #[derive(Debug)]
 pub struct SpawnError;
@@ -74,6 +93,8 @@ pub enum Refusal {
     Full,
     /// The thread is gone. The caller did not stay blocked.
     Stopped,
+    /// The body's table is at `physics.max-bodies`. Nothing was stored.
+    Capacity,
 }
 
 impl fmt::Display for Refusal {
@@ -81,6 +102,7 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Self::Full => "physics request queue is full",
             Self::Stopped => "physics thread has stopped",
+            Self::Capacity => "physics body table is full",
         })
     }
 }
@@ -125,8 +147,8 @@ pub struct RayReply {
 
 /// A body create or remove answered on the physics thread.
 ///
-/// No backend exists on this row, so nothing is created or removed. P3.5 owns
-/// the body.
+/// A create with no descriptor changes nothing. A placed body is stored on
+/// the step owner and `changed` is true.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyReply {
     pub changed: bool,
@@ -148,7 +170,11 @@ enum Job {
         reply: Sender<Result<RayReply, Refusal>>,
     },
     CreateBody {
+        placed: Option<crate::body_flags::PlacedBody>,
         reply: Sender<Result<BodyReply, Refusal>>,
+    },
+    ReadPlaced {
+        reply: Sender<Result<Vec<crate::body_flags::StepView>, Refusal>>,
     },
     RemoveBody {
         reply: Sender<Result<BodyReply, Refusal>>,
@@ -216,6 +242,7 @@ struct Engine {
     effective_rate: f32,
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
+    owner: crate::body_flags::StepOwner,
 }
 
 /// One region's physics thread.
@@ -307,12 +334,25 @@ impl Physics {
         self.share.ray(false)
     }
 
-    /// Body create. Nothing is created on this row.
+    /// Body create with no descriptor. Nothing is stored.
     pub fn create_body(&self) -> Result<BodyReply, Refusal> {
         self.share.body(true)
     }
 
-    /// Body remove. Nothing is removed on this row.
+    /// Store one placed body on the step owner. The next heartbeat steps it.
+    pub fn create_placed(
+        &self,
+        placed: crate::body_flags::PlacedBody,
+    ) -> Result<BodyReply, Refusal> {
+        self.share.create_placed(placed)
+    }
+
+    /// Views of the bodies [`Self::create_placed`] stored, in insert order.
+    pub fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
+        self.share.placed_views()
+    }
+
+    /// Drop the most recently stored body and free its slot.
     pub fn remove_body(&self) -> Result<BodyReply, Refusal> {
         self.share.body(false)
     }
@@ -342,6 +382,13 @@ impl Engine {
             effective_rate: loaded.effective_step_rate,
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
+            owner: crate::body_flags::StepOwner::new(
+                [0.0, 0.0, loaded.config.gravity],
+                loaded.config.prim_linear_damping,
+                loaded.heartbeat_seconds,
+                u32::try_from(loaded.config.collision_steps).unwrap_or(0),
+                body_budget(loaded.config.max_bodies),
+            ),
         }
     }
 
@@ -369,6 +416,23 @@ impl Engine {
             effective_rate: self.effective_rate,
             heartbeat_seconds: self.heartbeat_seconds,
         }
+    }
+
+    /// The duration of one backend step. A rate of zero uses the heartbeat.
+    fn step_seconds(&self) -> f32 {
+        match self.accumulator.as_ref() {
+            Some(accumulator) => accumulator.step_seconds(),
+            None => self.heartbeat_seconds,
+        }
+    }
+}
+
+/// `MaxBodies`, with zero meaning the Pin9 default of 65536.
+fn body_budget(max_bodies: i32) -> u32 {
+    if max_bodies <= 0 {
+        65_536
+    } else {
+        u32::try_from(max_bodies).unwrap_or(u32::MAX)
     }
 }
 
@@ -416,10 +480,24 @@ impl Share {
 
     fn body(&self, create: bool) -> Result<BodyReply, Refusal> {
         if create {
-            self.call(|reply| Job::CreateBody { reply })
+            self.call(|reply| Job::CreateBody {
+                placed: None,
+                reply,
+            })
         } else {
             self.call(|reply| Job::RemoveBody { reply })
         }
+    }
+
+    fn create_placed(&self, placed: crate::body_flags::PlacedBody) -> Result<BodyReply, Refusal> {
+        self.call(|reply| Job::CreateBody {
+            placed: Some(placed),
+            reply,
+        })
+    }
+
+    fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
+        self.call(|reply| Job::ReadPlaced { reply })
     }
 
     fn create_and_drop_system(&self) -> Result<(), NativeError> {
@@ -517,6 +595,8 @@ fn dispatch(engine: &mut Engine, job: Job) {
                 pause(&hold, &engine.stopping);
             }
             let step = engine.take_steps(frame_seconds);
+            let dt = engine.step_seconds();
+            engine.owner.simulate(step.count, dt);
             let _ = reply.send(Ok(step));
         }
         Job::Sample { reply } => {
@@ -528,9 +608,38 @@ fn dispatch(engine: &mut Engine, job: Job) {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(RayReply { hit: false }));
         }
-        Job::CreateBody { reply } | Job::RemoveBody { reply } => {
+        Job::CreateBody { placed, reply } => {
             debug_assert!(on_physics_thread());
-            let _ = reply.send(Ok(BodyReply { changed: false }));
+            let result = if let Some(placed) = placed {
+                match engine.owner.insert(placed) {
+                    Ok(_) => Ok(BodyReply { changed: true }),
+                    Err(crate::body_flags::InsertError::Full(full)) => {
+                        refuse(
+                            ferroan_diag::PHYSICS_MAX_BODIES,
+                            Kind::Hard,
+                            full.configured,
+                            full.observed,
+                            "physics.bodies",
+                        );
+                        Err(Refusal::Capacity)
+                    }
+                    Err(crate::body_flags::InsertError::Backend) => {
+                        Ok(BodyReply { changed: false })
+                    }
+                }
+            } else {
+                Ok(BodyReply { changed: false })
+            };
+            let _ = reply.send(result);
+        }
+        Job::RemoveBody { reply } => {
+            debug_assert!(on_physics_thread());
+            let changed = engine.owner.remove_last();
+            let _ = reply.send(Ok(BodyReply { changed }));
+        }
+        Job::ReadPlaced { reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.views()));
         }
         Job::Native { reply } => {
             let result = PhysicsSystem::new().map(drop);
@@ -849,5 +958,245 @@ mod tests {
         assert_eq!(physics.arrival_ray(), Ok(RayReply { hit: false }));
         assert_eq!(physics.create_body(), Ok(BodyReply { changed: false }));
         assert_eq!(physics.remove_body(), Ok(BodyReply { changed: false }));
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert_eq!(
+            physics.create_placed(placed),
+            Ok(BodyReply { changed: true })
+        );
+        physics.heartbeat(f64::from(0.0909f32)).expect("step");
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert!(views[0].awake);
+        assert!(!views[0].pending);
+        assert!(views[0].position[2] < 30.5);
+        assert_eq!(views[0].events, 0);
+        assert!(!views[0].subscribed);
+    }
+
+    #[test]
+    fn zero_elapsed_steps_do_not_move_the_body() {
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(ini).expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        assert_eq!(physics.effective_rate().to_bits(), 45.0f32.to_bits());
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        physics.create_placed(placed).expect("placed");
+        let born = physics.placed_views().expect("born");
+        let first = physics.heartbeat(0.0).expect("zero");
+        let second = physics.heartbeat(0.0).expect("zero again");
+        let held = physics.placed_views().expect("held");
+        assert_eq!(first.count, 0);
+        assert_eq!(first.total_steps, 0);
+        assert_eq!(second.count, 0);
+        assert_eq!(second.total_steps, 0);
+        assert_eq!(held[0].position[2].to_bits(), born[0].position[2].to_bits());
+        assert_eq!(held[0].position[0].to_bits(), 80.0f32.to_bits());
+        let one = physics.heartbeat(1.0 / 45.0).expect("one");
+        let two = physics.heartbeat(1.0 / 45.0).expect("two");
+        let moved = physics.placed_views().expect("moved");
+        assert_eq!(one.count, 1);
+        assert_eq!(two.count, 1);
+        assert_eq!(two.total_steps, 2);
+        assert!(moved[0].position[2] < held[0].position[2]);
+    }
+
+    /// One heartbeat that owes several fixed steps matches the same steps
+    /// delivered one at a time. N steps of `dt` is not one step of `N * dt`.
+    #[test]
+    fn several_steps_in_one_heartbeat_match_single_steps() {
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(ini).expect("ini");
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        let burst = Physics::start(&config, 0.0909).expect("burst");
+        burst.create_placed(placed).expect("placed");
+        let owed = burst.heartbeat(f64::from(0.0909f32)).expect("several");
+        assert!(owed.count > 1, "heartbeat owed {}", owed.count);
+        let burst_views = burst.placed_views().expect("burst views");
+        let paced = Physics::start(&config, 0.0909).expect("paced");
+        paced.create_placed(placed).expect("placed");
+        let rate = paced.effective_rate();
+        let step_seconds = f64::from((1.0 / f64::from(rate)) as f32);
+        for _ in 0..owed.count {
+            let one = paced.heartbeat(step_seconds).expect("one");
+            assert_eq!(one.count, 1);
+        }
+        let paced_views = paced.placed_views().expect("paced views");
+        assert_eq!(burst_views.len(), paced_views.len());
+        for (left, right) in burst_views.iter().zip(paced_views.iter()) {
+            for axis in 0..3 {
+                assert_eq!(
+                    left.position[axis].to_bits(),
+                    right.position[axis].to_bits(),
+                    "position {axis}"
+                );
+                assert_eq!(
+                    left.velocity[axis].to_bits(),
+                    right.velocity[axis].to_bits(),
+                    "velocity {axis}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_configured_body_table_refuses_and_releases() {
+        let _guard = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES);
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nMaxBodies = 2\n";
+        let config = Config::parse(ini).expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [4.0, 5.0, 6.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("first").changed);
+        assert!(physics.create_placed(placed).expect("second").changed);
+        assert_eq!(
+            physics.create_placed(placed).expect_err("third"),
+            Refusal::Capacity
+        );
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES),
+            before + 1
+        );
+        assert!(physics.remove_body().expect("remove").changed);
+        assert!(physics.create_placed(placed).expect("after").changed);
+        assert_eq!(physics.placed_views().expect("views").len(), 2);
+    }
+
+    fn fixture_line<'a>(body: &'a str, key: &str) -> &'a str {
+        body.lines()
+            .find_map(|row| row.strip_prefix(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    /// Pin9 `CreateAndAddBody` on a table already at `MaxBodies` returns an
+    /// invalid id and counts the failure (`JoltPhysicsBackend.cs` 4573-4582).
+    /// The create-time owner meets the same full table: it refuses through
+    /// `physics.max-bodies`, stores nothing and refuses again on the next call.
+    /// On an open table the body is stored, and removing it before the next
+    /// create keeps the live count at one, as the terrain swap does.
+    #[test]
+    fn the_create_time_table_replays_the_terrain_refusal() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/terrain-refusal.txt");
+        let text = std::fs::read_to_string(path).expect("terrain refusal");
+        assert!(
+            text.lines()
+                .any(|row| row == "source JoltPhysicsBackend.cs 4573-4582")
+        );
+        let _guard = crate::terrain::test_refusal_lock();
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [10.0, 10.0, 10.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        let mut cases = 0u32;
+        for chunk in text.split("\ncase ").skip(1) {
+            let (name, body) = chunk.split_once('\n').expect("case");
+            let max_bodies: u32 = fixture_line(body, "max_bodies ").parse().expect("max");
+            let filled: usize = fixture_line(body, "filled ").parse().expect("filled");
+            let live_before: usize = fixture_line(body, "live_before ").parse().expect("live");
+            assert_eq!(filled, live_before, "{name}");
+            let ini = format!("[Startup]\nphysics = Jolt\n[Jolt]\nMaxBodies = {max_bodies}\n");
+            let config = Config::parse(&ini).expect("ini");
+            let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+            for _ in 0..filled {
+                assert!(
+                    physics.create_placed(placed).expect("fill").changed,
+                    "{name}"
+                );
+            }
+            let base = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES);
+            let first = physics.create_placed(placed);
+            assert_eq!(
+                first.is_err(),
+                fixture_line(body, "missing_first ") == "true",
+                "{name}"
+            );
+            if let Err(refusal) = &first {
+                assert_eq!(*refusal, Refusal::Capacity, "{name}");
+            }
+            let failures_first: u64 = fixture_line(body, "failures_first ")
+                .parse()
+                .expect("first");
+            assert_eq!(
+                crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES) - base,
+                failures_first,
+                "{name}"
+            );
+            let live_first: usize = fixture_line(body, "live_first ").parse().expect("live");
+            assert_eq!(
+                physics.placed_views().expect("views").len(),
+                live_first,
+                "{name}"
+            );
+            if first.is_ok() {
+                assert!(physics.remove_body().expect("swap").changed, "{name}");
+            }
+            let swap = physics.create_placed(placed);
+            assert_eq!(
+                swap.is_err(),
+                fixture_line(body, "missing_swap ") == "true",
+                "{name}"
+            );
+            let failures_swap: u64 = fixture_line(body, "failures_swap ").parse().expect("swap");
+            assert_eq!(
+                crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES) - base,
+                failures_swap,
+                "{name}"
+            );
+            let live_swap: usize = fixture_line(body, "live_swap ").parse().expect("live");
+            assert_eq!(
+                physics.placed_views().expect("views").len(),
+                live_swap,
+                "{name}"
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 2);
     }
 }

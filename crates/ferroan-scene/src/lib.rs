@@ -69,6 +69,7 @@
 //! An OAR load reads the control file and the region a path belongs to ([`oar`]).
 //! Estate settings and access lists are [`write_estate`]. Linking one region
 //! is [`link_region`].
+//! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
 //! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
@@ -84,6 +85,7 @@ mod bits;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
+mod compressed_update;
 mod culling;
 pub mod entity_queue;
 mod environment;
