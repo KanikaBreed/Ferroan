@@ -4740,15 +4740,19 @@ mod tests {
                 .await
                 .unwrap();
             frame.handshake_reply(viewer, 0x4 | 0x1).unwrap();
+            // The frame after `SendInitialData` queues the avatar's own terse
+            // update, and the frame thread keeps running. That update would
+            // take the one reliable slot before the parts, so wait for it and
+            // take it: the parts are queued by then.
             let wake = feed.wake();
             tokio::time::timeout(Duration::from_secs(5), async {
-                while !feed.has_updates() {
+                while !feed.has_avatar_terse() {
                     wake.notified().await;
                 }
             })
             .await
             .unwrap();
-            frame.frames().unwrap().wait().await.unwrap();
+            assert!(!feed.take_terse(0).is_empty());
             let scene_feed = SceneFeed {
                 feed: Arc::clone(&feed),
                 viewer,
