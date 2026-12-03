@@ -34,7 +34,8 @@
 //! ProcessEntityUpdates at Pin9, LLClientView.cs 4996–5431, 5685–5727 and
 //! LLUDPZeroEncoder.cs. Dequeue estimates and the encoded packet split are
 //! independent. An object-animation body follows the terse list and does not
-//! spend another budget: the full update already reserved `24 + 20 * count`.
+//! spend another budget: the full or compressed update already reserved
+//! `24 + 20 * count`.
 //! Material bodies ride along after that and do not spend the budget.
 
 use crate::AVATAR_TERSE_LEN;
@@ -135,12 +136,7 @@ impl TaskBatch {
             150
         };
         self.budget -= cost + if self.full.is_none() { 18 } else { 0 };
-        if let Some(count) = animation_count {
-            let bytes = 24usize.saturating_add(20usize.saturating_mul(count));
-            self.budget = self
-                .budget
-                .saturating_sub(i32::try_from(bytes).unwrap_or(i32::MAX));
-        }
+        self.charge_animations(animation_count);
         let mut writer = Writer::new();
         block.encode(&mut writer);
         self.full
@@ -151,7 +147,15 @@ impl TaskBatch {
     /// One compressed part. Trees cost 64 and other prims 120. The first
     /// compressed packet of the callback costs 18, separate from the full list.
     /// The split is `MAXPAYLOAD - 200` (position 1000), not the full update's 900.
-    pub fn push_compressed(&mut self, update_flags: u32, data: &[u8], pcode: u8) {
+    /// A queued animation is charged here too: Pin9 reserves it at dequeue,
+    /// before it chooses compressed or full output (`LLClientView.cs` 5196–5207).
+    pub fn push_compressed(
+        &mut self,
+        update_flags: u32,
+        data: &[u8],
+        pcode: u8,
+        animation_count: Option<usize>,
+    ) {
         self.slots -= 1;
         let cost = if matches!(pcode, 95 | 111 | 255) {
             64
@@ -159,6 +163,7 @@ impl TaskBatch {
             120
         };
         self.budget -= cost + if self.compressed.is_none() { 18 } else { 0 };
+        self.charge_animations(animation_count);
         let mut writer = Writer::new();
         CompressedObjectData {
             update_flags,
@@ -170,12 +175,23 @@ impl TaskBatch {
             .push(&writer.buf);
     }
 
+    /// `24 + 20 * count` for a dequeued animation collection, even when the
+    /// `ObjectAnimation` packet is later skipped.
+    fn charge_animations(&mut self, animation_count: Option<usize>) {
+        if let Some(count) = animation_count {
+            let bytes = 24usize.saturating_add(20usize.saturating_mul(count));
+            self.budget = self
+                .budget
+                .saturating_sub(i32::try_from(bytes).unwrap_or(i32::MAX));
+        }
+    }
+
     /// A material body is already encoded. It does not take a slot or estimated bytes.
     pub fn push_material(&mut self, body: Vec<u8>) {
         self.materials.push(body);
     }
 
-    /// One `ObjectAnimation` body. The full update already reserved its bytes.
+    /// One `ObjectAnimation` body. The full or compressed update already reserved its bytes.
     pub fn push_animation(&mut self, body: Vec<u8>) {
         self.animations.push(body);
     }
@@ -560,6 +576,22 @@ mod tests {
     }
 
     #[test]
+    fn a_compressed_part_charges_its_animations_before_the_next_part() {
+        // Pin9: 18 for the first compressed packet, 120 for the part and
+        // 24 + 20 for one animation. 182 exhausts a 169-byte budget.
+        let mut batch = TaskBatch::new(7, 169, 4);
+        assert!(batch.has_room());
+        batch.push_compressed(0x11, &[1], 9, Some(1));
+        assert_eq!(batch.budget(), 169 - 18 - 120 - 44);
+        assert!(!batch.has_room());
+        for (count, cost) in [(None, 0), (Some(0), 24), (Some(3), 84)] {
+            let mut batch = TaskBatch::new(7, 500, 1);
+            batch.push_compressed(0x11, &[1], 255, count);
+            assert_eq!(batch.budget(), 500 - 18 - 64 - cost);
+        }
+    }
+
+    #[test]
     fn eight_control_blocks_in_one_callback_reproduce_both_pin8_datagrams() {
         let capture = include_bytes!("../../../fixtures/prim-arrival/control.cap");
         let mut expected = Vec::new();
@@ -702,8 +734,8 @@ mod tests {
     fn a_compressed_part_is_message_13_between_the_full_and_terse_budgets() {
         let mut batch = TaskBatch::new(u64::MAX, 500, 4);
         batch.push_full(&ObjectData::default(), None);
-        batch.push_compressed(0x11, &[7, 8, 9], 255);
-        batch.push_compressed(0x12, &[4, 5], 9);
+        batch.push_compressed(0x11, &[7, 8, 9], 255, None);
+        batch.push_compressed(0x12, &[4, 5], 9, None);
         assert_eq!(batch.budget(), 500 - 18 - 150 - 18 - 64 - 120);
         batch.push_terse(&[0; AVATAR_TERSE_LEN]);
         let TaskPackets {

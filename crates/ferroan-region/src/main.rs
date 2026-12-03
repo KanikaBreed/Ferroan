@@ -1688,10 +1688,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         && cachable
                         && let Some((flags, data)) = update.compressed_for(viewer)
                     {
-                        batch.push_compressed(flags, data, part.shape.pcode);
+                        // Pin9 subtracts 24 + 20 * count at dequeue, before it
+                        // chooses compressed or full output, then may skip the
+                        // packet. The count stays when the packet does not.
+                        batch.push_compressed(flags, data, part.shape.pcode, animation_count);
                     } else if update.sends_full() {
-                        // Pin9 subtracts 24 + 20 * count at dequeue, then may skip
-                        // the packet. The count stays when the packet does not.
                         batch.push_full(&update.block_for(viewer), animation_count);
                     } else {
                         return;
