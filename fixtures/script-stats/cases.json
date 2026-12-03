@@ -92,6 +92,7 @@
     "root_agents": 1,
     "child_agents": 2,
     "agent_updates": 3,
+    "physical_prims": 4,
     "active": 2,
     "frames": [
       { "ticks": 2000000, "frequency": 1000000000 },

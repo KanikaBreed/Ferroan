@@ -129,6 +129,10 @@ foreach (var item in document.RootElement.EnumerateArray())
     // reporter is not wired to RecalculateStats, so the counts stay as set.
     int rootAgents = TryInt(item, "root_agents", out var roots) ? roots : 0;
     int childAgents = TryInt(item, "child_agents", out var children) ? children : 0;
+    // GetActiveObjectsCount returns m_physicalPrim (SceneGraph.cs 893-896),
+    // which AddPhysicalPrim and RemovePhysicalPrim keep; the report reads it
+    // apart from the part count.
+    int physicalPrims = TryInt(item, "physical_prims", out var physical) ? physical : 0;
     uint regionX = TryInt(item, "region_x", out var x) ? (uint)x : defaultRegionX;
     uint regionY = TryInt(item, "region_y", out var y) ? (uint)y : defaultRegionY;
     int capacity = TryInt(item, "object_capacity", out var cap) ? cap : defaultCapacity;
@@ -163,6 +167,7 @@ foreach (var item in document.RootElement.EnumerateArray())
         SetField(scene.SceneGraph, "m_activeScripts", active);
         SetField(scene.SceneGraph, "m_numRootAgents", rootAgents);
         SetField(scene.SceneGraph, "m_numChildAgents", childAgents);
+        SetField(scene.SceneGraph, "m_physicalPrim", physicalPrims);
         scene.RegionInfo.RegionLocX = regionX;
         scene.RegionInfo.RegionLocY = regionY;
         SetField(reporter, "m_objectCapacity", capacity);

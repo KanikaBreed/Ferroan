@@ -38,7 +38,10 @@
 //! (`SimStatsReporter.cs` 185–193), not on a frame. [`StatsShared`] is that
 //! lock. The frame adds one frame to it per tick (`AddFrameStats`) and
 //! refreshes the scene part: the root and child agent counts, the part
-//! count, the region words and the root viewers. [`Reporter`] is the timer.
+//! count, the physical part count, the region words and the root viewers.
+//! Each avatar update send adds its recipients (`AddAgentUpdates`), and the
+//! report scales that interval count by `updateTimeFactor` and resets it
+//! (`SimStatsReporter.cs` 371, 448). [`Reporter`] is the timer.
 //! It runs on its own thread, so a stalled frame still gets its report,
 //! with no frames and FPS zero, as Pin9's does (`SimStatsReporter.cs`
 //! 307–325). Frame time and report time are kept apart: `invFrameElapsed`
@@ -47,8 +50,12 @@
 //!
 //! The report reads the scene part the last frame left. Pin9 reads the
 //! scene graph's counters at report time, and those also change only when
-//! the scene changes them. `AgentUpdates` and `ActivePrim` stay 0: Ferroan
-//! does not count avatar update sends or physical parts yet.
+//! the scene changes them.
+//!
+//! The reporter alone sets the FPS `llGetRegionFPS` reads (`lastReportedSimFPS`,
+//! `SimStatsReporter.cs` 340–341). The frame hands the script thread only
+//! its dilation, so a frame that ran before a report cannot restore an
+//! older FPS after it.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -82,6 +89,8 @@ pub(crate) struct LiveScene {
     pub child_agents: i32,
     /// `GetTotalObjectsCount`: every part in the scene.
     pub total_prims: i32,
+    /// `GetActiveObjectsCount`: the parts with a physical actor.
+    pub active_prims: i32,
     /// `ForEachRootClient` in `Scene.SendSimStatsPackets`: the open root
     /// viewers' feeds.
     pub feeds: Vec<Arc<ViewerFeed>>,
@@ -94,6 +103,8 @@ pub(crate) struct StatsInterval {
     pub per_frame_factor: f32,
     /// `updateTimeFactor`: one over the seconds since the previous report.
     pub update_time_factor: f32,
+    /// `m_agentUpdates`: avatar update recipients since the previous report.
+    pub agent_updates: i32,
     pub live: LiveScene,
 }
 
@@ -109,11 +120,12 @@ impl StatsInterval {
             sim_fps: self.report.sim_fps,
             physics_fps: self.report.physics_fps,
             physics_step_ms: self.report.physics_step_ms,
-            agent_updates: 0,
+            agent_updates: self.agent_updates,
             update_time_factor: self.update_time_factor,
             root_agents: self.live.root_agents,
             child_agents: self.live.child_agents,
             total_prims: self.live.total_prims,
+            active_prims: self.live.active_prims,
         })
     }
 }
@@ -134,8 +146,8 @@ pub(crate) struct StatsShared {
     prev_frame_stamp: Instant,
     /// `m_lastUpdateTS`: the previous report.
     last_update: Instant,
-    /// `lastReportedSimFPS`.
-    last_fps: f32,
+    /// `m_agentUpdates`.
+    agent_updates: i32,
     live: LiveScene,
 }
 
@@ -150,7 +162,7 @@ impl StatsShared {
             frame_stamp: now,
             prev_frame_stamp: now,
             last_update: now,
-            last_fps: 0.0,
+            agent_updates: 0,
             live: LiveScene::default(),
         }
     }
@@ -173,13 +185,14 @@ impl StatsShared {
         self.live = live;
     }
 
-    /// `lastReportedSimFPS`, for `llGetRegionFPS` between reports.
-    pub fn last_fps(&self) -> f32 {
-        self.last_fps
+    /// `AddAgentUpdates`: an `int +=`, which wraps.
+    pub fn add_agent_updates(&mut self, count: i32) {
+        self.agent_updates = self.agent_updates.wrapping_add(count);
     }
 
     /// `statsHeartBeat` at `now`: take and reset the frame sums
-    /// (`ResetFrameStats`), then the FPS transform.
+    /// (`ResetFrameStats`), then the FPS transform. The agent update count
+    /// is read and reset too (`ResetValues`).
     pub fn close(&mut self, now: Instant) -> StatsInterval {
         // `(float)((m_lastUpdateTS - timeTmp) / 1000.0)` and
         // `(float)((m_FrameStatsTS - m_prevFrameStatsTS) / 1000.0)`.
@@ -207,11 +220,11 @@ impl StatsShared {
         // `SimStatsReporter.cs` 319–333: no frames leave the factor at 1.
         let scaled = frames as f32 * self.factor;
         let per_frame_factor = if scaled > 0.0 { 1.0 / scaled } else { 1.0 };
-        self.last_fps = report.last_reported_sim_fps;
         StatsInterval {
             report,
             per_frame_factor,
             update_time_factor: 1.0 / update_elapsed,
+            agent_updates: std::mem::take(&mut self.agent_updates),
             live: self.live.clone(),
         }
     }
@@ -322,7 +335,6 @@ mod tests {
             first.report.last_reported_sim_fps,
             4.0_f32 * (1.0 / 2.8_f32)
         );
-        assert_eq!(shared.last_fps(), first.report.last_reported_sim_fps);
         assert_eq!(first.per_frame_factor, 0.25);
         assert_eq!(first.update_time_factor, 1.0 / 3.0_f32);
         assert_eq!(first.report.time_dilation, 0.75);
@@ -352,7 +364,6 @@ mod tests {
         assert_eq!(stalled.report.physics_fps, 0.0);
         assert_eq!(stalled.report.time_dilation, 0.0);
         assert_eq!(stalled.per_frame_factor, 1.0);
-        assert_eq!(shared.last_fps(), 0.0);
     }
 
     /// The timer publishes with no frame at all: a viewer's feed receives a
@@ -371,8 +382,10 @@ mod tests {
             root_agents: 1,
             child_agents: 2,
             total_prims: 3,
+            active_prims: 2,
             feeds: vec![Arc::clone(&feed)],
         });
+        lock(&shared).add_agent_updates(5);
         let reporter = Reporter::start(
             Arc::clone(&shared),
             Arc::clone(&script),
@@ -404,6 +417,9 @@ mod tests {
         assert_eq!(stat(13), 1.0, "root agents");
         assert_eq!(stat(14), 2.0, "child agents");
         assert_eq!(stat(11), 3.0, "total prims");
+        assert_eq!(stat(12), 2.0, "active prims");
+        // Five updates over the first interval, scaled by its own length.
+        assert!(stat(3) > 0.0, "agent updates {}", stat(3));
         assert_eq!(stat(1), 0.0, "sim fps");
         assert_eq!(script.region_fps().unwrap(), 0.0);
     }

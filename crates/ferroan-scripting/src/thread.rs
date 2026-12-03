@@ -63,7 +63,11 @@
 //! `FINISHED` (`XMREngine.cs` 1839), and its elapsed time is measured here
 //! around the native call. [`ScriptThread::end_frame`] folds that time as
 //! `GetAndResetScriptExecutionTime` does once per frame (`Scene.cs`
-//! 1999–2002) and stores the frame's sim FPS and dilation. `ActiveScripts` is
+//! 1999–2002) and stores the frame's sim FPS and dilation. A region with a
+//! stats reporter uses [`ScriptThread::end_scene_frame`] instead, which
+//! stores only the dilation: `llGetRegionFPS` reads the reporter's
+//! `LastReportedSimFPS` (`LSL_Api.cs` 7869–7871), so only
+//! [`ScriptThread::report_interval`] moves it. `ActiveScripts` is
 //! the number of scripts this thread holds when the report is taken: rezzed
 //! default scripts plus kept quanta sessions, as `SceneGraph.AddActiveScripts`
 //! counts a script from rez to removal.
@@ -255,10 +259,12 @@ enum Command {
         id: u64,
         reply: Sender<(bool, ThreadId)>,
     },
-    /// One region frame: fold the measured time and store the frame's clock.
-    /// The frame does not wait for it.
+    /// One region frame: fold the measured time and store the frame's
+    /// dilation, and its sim FPS when it carries one. The frame does not
+    /// wait for it.
     EndFrame {
-        clock: RegionClock,
+        sim_fps: Option<f32>,
+        time_dilation: f32,
     },
     /// The three script stats. Time and events go back to zero. `publish`
     /// runs on this thread with the report.
@@ -1007,7 +1013,21 @@ impl ScriptThread {
     /// the script accessors read. This returns once the command is queued.
     /// Commands run in order, so a later read sees this frame.
     pub fn end_frame(&self, clock: RegionClock) -> Result<(), StatsError> {
-        self.submit_stats(Command::EndFrame { clock })
+        self.submit_stats(Command::EndFrame {
+            sim_fps: Some(clock.sim_fps),
+            time_dilation: clock.time_dilation,
+        })
+    }
+
+    /// One frame of a region whose reporter owns the sim FPS: fold the
+    /// measured time and store `time_dilation` (`Scene.TimeDilation`). The
+    /// FPS `llGetRegionFPS` reads stays the last [`Self::report_interval`]'s,
+    /// so a frame that read an older report cannot put it back.
+    pub fn end_scene_frame(&self, time_dilation: f32) -> Result<(), StatsError> {
+        self.submit_stats(Command::EndFrame {
+            sim_fps: None,
+            time_dilation,
+        })
     }
 
     /// `ActiveScripts`, `ScriptMS` and `ScriptEps`, read on this thread.
@@ -1064,7 +1084,8 @@ impl ScriptThread {
         })
     }
 
-    /// `llGetRegionFPS`: the sim FPS of the last [`Self::end_frame`].
+    /// `llGetRegionFPS`: the sim FPS of the last [`Self::end_frame`] or
+    /// [`Self::report_interval`], whichever ran later.
     pub fn region_fps(&self) -> Result<f32, StatsError> {
         self.region_clock().map(|clock| clock.sim_fps)
     }
@@ -1318,10 +1339,14 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 note(&ran);
                 let _ = reply.send((rezzed.remove(&id), std::thread::current().id()));
             }
-            Command::EndFrame { clock } => {
+            Command::EndFrame {
+                sim_fps,
+                time_dilation,
+            } => {
                 note(&ran);
                 account.end_frame(TICK_FREQUENCY);
-                account.set_region_clock(clock.sim_fps, clock.time_dilation);
+                let sim_fps = sim_fps.unwrap_or_else(|| account.region_fps());
+                account.set_region_clock(sim_fps, time_dilation);
             }
             Command::Report {
                 per_frame_factor,

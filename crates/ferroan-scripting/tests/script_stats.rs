@@ -90,6 +90,7 @@ fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f3
             .try_into()
             .unwrap(),
         update_time_factor: update,
+        active_prims: field("physical_prims").unwrap_or(0).try_into().unwrap(),
         ..RegionInputs::default()
     });
 
@@ -369,4 +370,28 @@ fn a_script_says_the_region_clock_it_reads() {
     assert_eq!(said.message, b"11.25 0.5");
     let (said, _) = thread.run_script(fps, true).unwrap();
     assert_eq!(said.message, b"11.250000");
+}
+
+/// The reporter owns the FPS a script reads (`SimStatsReporter.cs` 340–341,
+/// `LSL_Api.cs` 7869–7871). A region frame that read 55 before a zero-FPS
+/// report closed, and reaches the script thread after it, stores only its
+/// dilation, so the script still reads the report's zero.
+#[test]
+fn a_late_frame_does_not_restore_an_older_fps() {
+    let thread = ScriptThread::start().unwrap();
+    thread.report_interval(1.0, 1.0, 54.99997, |_| {}).unwrap();
+    thread.report_interval(1.0, 1.0 / 3.0, 0.0, |_| {}).unwrap();
+    thread.end_scene_frame(0.75).unwrap();
+    let fps = b"default { state_entry() { llSay(0, (string)llGetRegionFPS()); } }";
+    let (said, _) = thread.run_script(fps, true).unwrap();
+    assert_eq!(said.message, b"0.000000");
+    assert_eq!(thread.region_fps().unwrap(), 0.0);
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.75);
+
+    thread
+        .report_interval(1.0, 1.0 / 3.0, 11.25, |_| {})
+        .unwrap();
+    let (said, _) = thread.run_script(fps, true).unwrap();
+    assert_eq!(said.message, b"11.250000");
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.75);
 }

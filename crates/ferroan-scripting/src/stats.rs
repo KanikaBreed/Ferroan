@@ -92,6 +92,9 @@ pub const VIEWER_SLOT_CHILD_AGENTS: usize = 5;
 /// `StatsIndex.TotalPrim`, `SceneGraph.GetTotalObjectsCount`.
 pub const VIEWER_SLOT_TOTAL_PRIM: usize = 6;
 
+/// `StatsIndex.ActivePrim`, `SceneGraph.GetActiveObjectsCount`.
+pub const VIEWER_SLOT_ACTIVE_PRIM: usize = 7;
+
 /// `RegionInfo.ObjectCapacity` on `new RegionInfo()`. `RegionInfo.cs` line 83.
 pub const REGION_OBJECT_CAPACITY: u32 = 15_000;
 
@@ -254,6 +257,8 @@ pub struct RegionInputs {
     pub child_agents: i32,
     /// `GetTotalObjectsCount`: every part in the scene.
     pub total_prims: i32,
+    /// `GetActiveObjectsCount`: `m_physicalPrim`, the parts with a physical actor.
+    pub active_prims: i32,
 }
 
 impl RegionReport {
@@ -270,6 +275,7 @@ impl RegionReport {
         viewer_stats[VIEWER_SLOT_AGENTS] = inputs.root_agents as f32;
         viewer_stats[VIEWER_SLOT_CHILD_AGENTS] = inputs.child_agents as f32;
         viewer_stats[VIEWER_SLOT_TOTAL_PRIM] = inputs.total_prims as f32;
+        viewer_stats[VIEWER_SLOT_ACTIVE_PRIM] = inputs.active_prims as f32;
         viewer_stats[VIEWER_SLOT_PHYSICS_STEP_MS] = inputs.physics_step_ms;
         Self {
             region_x: inputs.region_x,

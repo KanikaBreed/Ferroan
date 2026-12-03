@@ -3615,25 +3615,22 @@ fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Se
 
 /// End one script frame: `AddFrameStats` on the reporter's shared sums, and
 /// the scene part its next report reads. The stored physics dilation
-/// (`Scene.TimeDilation`) and the last reported FPS go to the script thread
-/// without waiting for it. The reporter's own timer publishes the report.
+/// (`Scene.TimeDilation`) goes to the script thread without waiting for it.
+/// The reporter's own timer publishes the report and alone sets the FPS
+/// `llGetRegionFPS` reads (`LSL_Api.cs` 7869–7871), so a frame that queues
+/// after a newer report cannot restore an older FPS.
 fn note_script_frame(scene: &mut Scene) {
     let dilation = f32::from_bits(scene.time_dilation.load(Ordering::Acquire));
     let live = scene.live_stats();
-    let sim_fps = {
+    {
         let mut stats = crate::sim_stats::lock(&scene.script_clock.stats);
         stats.add_frame(Instant::now(), dilation);
         stats.set_live(live);
-        stats.last_fps()
-    };
+    }
     let Some(thread) = scene.script_clock.thread.as_ref() else {
         return;
     };
-    let clock = RegionClock {
-        sim_fps,
-        time_dilation: dilation,
-    };
-    if let Err(error) = thread.end_frame(clock) {
+    if let Err(error) = thread.end_scene_frame(dilation) {
         log::error!("ferroan-scene: script frame: {error}");
     }
 }
@@ -3750,12 +3747,15 @@ fn update_presences(scene: &mut Scene) {
     for agent in initial {
         scene.send_initial_data(agent);
     }
+    let mut recipients = 0_usize;
     for (avatar_agent, local_id) in due {
         for (viewer_agent, viewer) in &scene.viewers {
-            // `SendTerseUpdateToAgent` returns when the avatar is hidden.
+            // `SendTerseUpdateToAgent` returns when the avatar is hidden,
+            // and otherwise counts one agent update.
             if scene.hides_from(avatar_agent, *viewer_agent) {
                 continue;
             }
+            recipients = recipients.saturating_add(1);
             let looker = PriorityViewer {
                 agent_id: *viewer_agent,
                 position: scene
@@ -3769,6 +3769,7 @@ fn update_presences(scene: &mut Scene) {
             viewer.link.feed.offer_terse(priority, local_id);
         }
     }
+    scene.count_agent_updates(recipients);
     consider_culling(scene);
 }
 
@@ -3837,8 +3838,8 @@ impl Scene {
     }
 
     /// The scene part of the next stats report: `RecalculateStats`' root and
-    /// child counts, every part, the region words, and the open root
-    /// viewers `ForEachRootClient` reaches.
+    /// child counts, every part, the physical parts, the region words, and
+    /// the open root viewers `ForEachRootClient` reaches.
     fn live_stats(&self) -> LiveScene {
         let (mut root_agents, mut child_agents) = (0_i32, 0_i32);
         for avatar in self.presences.values() {
@@ -3865,8 +3866,19 @@ impl Scene {
             root_agents,
             child_agents,
             total_prims: i32::try_from(self.objects.live_prim_count()).unwrap_or(i32::MAX),
+            active_prims: i32::try_from(self.objects.physical_part_count()).unwrap_or(i32::MAX),
             feeds,
         }
+    }
+
+    /// `StatsReporter.AddAgentUpdates`: avatar update recipients, which the
+    /// next report scales by its interval.
+    fn count_agent_updates(&self, recipients: usize) {
+        if recipients == 0 {
+            return;
+        }
+        crate::sim_stats::lock(&self.script_clock.stats)
+            .add_agent_updates(i32::try_from(recipients).unwrap_or(i32::MAX));
     }
 
     fn is_root(&self, agent: &Uuid) -> bool {
@@ -4246,6 +4258,10 @@ impl Scene {
                 self.kill_hidden(agent, *other);
             }
         }
+        // `SendInitialAvatarDataToAllAgents` counts every presence it sends
+        // the full update to, a hidden one and this avatar's own included
+        // (`ScenePresence.cs` 4465–4491). The circuit sends the own one.
+        self.count_agent_updates(others.len().saturating_add(1));
         for other in &others {
             if self.hides_from(agent, *other) {
                 continue;
@@ -4332,6 +4348,7 @@ impl Scene {
         if again && let Some(viewer) = self.viewers.get(&agent) {
             viewer.link.feed.request_land_pass();
         }
+        let mut shown = 0_usize;
         for (other, _) in self.viewer_order() {
             if other == agent || !self.is_root(&other) {
                 continue;
@@ -4345,6 +4362,8 @@ impl Scene {
                 self.kill_hidden(other, agent);
                 continue;
             }
+            // `count++` after the hide test (`ScenePresence.cs` 4417–4438).
+            shown = shown.saturating_add(1);
             self.send(&agent, AvatarPacket::Appearance { agent: other, look });
             if let Some(animations) = self.animations_of(other) {
                 self.send(
@@ -4356,6 +4375,7 @@ impl Scene {
                 );
             }
         }
+        self.count_agent_updates(shown);
         // Culling on: `CheckGroupsInView` and stamp now (`ScenePresence.cs`
         // 4349–4357). Culling off offers every part and stores now + 15 s
         // (4387–4391). The tick subtract wraps that future stamp, so the
@@ -8072,6 +8092,45 @@ mod tests {
 
     fn cell(scene: &Scene, agent: Uuid) -> [u8; 3] {
         crate::coarse::location(scene.presences[&agent].pose.position)
+    }
+
+    /// The avatar updates the next stats report scales (`m_agentUpdates`).
+    fn agent_updates(scene: &Scene) -> i32 {
+        crate::sim_stats::lock(&scene.script_clock.stats)
+            .close(std::time::Instant::now())
+            .agent_updates
+    }
+
+    /// `AddAgentUpdates` at each avatar update send: an arrival counts every
+    /// open viewer it reaches and its own (`SendInitialAvatarDataToAllAgents`),
+    /// `SendInitialData` counts each other root it shows
+    /// (`SendOtherAgentsAvatarFullToMe`), and a due terse update counts each
+    /// viewer it is offered to (`SendTerseUpdateToAgent`). A report takes the
+    /// count and starts again from zero.
+    #[test]
+    fn avatar_update_sends_count_their_recipients() {
+        let mut scene = bare_scene();
+        let first = Uuid::from_u128(70);
+        let second = Uuid::from_u128(71);
+        let _ = open_viewer(&mut scene, first, true);
+        let _ = open_viewer(&mut scene, second, true);
+        assert_eq!(agent_updates(&scene), 0);
+        arrive_in(&mut scene, first, [128.0, 128.0, 25.0]);
+        assert_eq!(agent_updates(&scene), 2, "the other viewer and its own");
+        assert_eq!(agent_updates(&scene), 0, "the report reset it");
+        arrive_in(&mut scene, second, [120.0, 128.0, 25.0]);
+        assert_eq!(agent_updates(&scene), 2);
+        arm_initial(&mut scene, second);
+        assert_eq!(agent_updates(&scene), 1, "the other root, shown");
+        // The newcomer's first tested frame owes a terse update: both
+        // viewers, its own included. A still avatar then owes none.
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 2);
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 0);
+        scene.presences.get_mut(&second).unwrap().pose.position = [100.0, 128.0, 25.0];
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 2);
     }
 
     /// C# has no presence for a viewer before its `UseCircuitCode`: an

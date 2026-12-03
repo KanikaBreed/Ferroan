@@ -218,6 +218,30 @@ fn actor_clamps_scale(
     (!phantom || physical || volume) && !attachment && part.shape.path_curve != FLEXIBLE
 }
 
+/// Held across a rez, a removal or an edit, which may change the physical
+/// part count. Dropping it on any return clears the cached count, after the
+/// change, so a count taken meanwhile is not kept.
+struct PhysicalRecount<'a>(&'a Mutex<Option<u64>>);
+
+impl Drop for PhysicalRecount<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
+    }
+}
+
+/// `ApplyPhysics` with the root's flags, then `AddToPhysics` counting a
+/// physical actor: `actor_clamps_scale` is the actor test.
+fn gets_physical_actor(
+    part: &ObjectPart,
+    is_root: bool,
+    root: &ObjectPart,
+    collidable: bool,
+) -> bool {
+    let attachment = root.shape.pcode == 9 && root.shape.state != 0;
+    root.flags & PHYSICS != 0
+        && actor_clamps_scale(part, is_root, root.flags, attachment, collidable)
+}
+
 struct PreparedPart {
     group: usize,
     part: usize,
@@ -414,6 +438,9 @@ pub(crate) struct StoredScene {
     /// Scene persistence window, in ticks. Zero is the refill inside `isTimeToPersist`.
     backup_min: AtomicI64,
     backup_max: AtomicI64,
+    /// `m_physicalPrim` as of the last count. A rez, a removal or an edit
+    /// clears it, and the next read counts again.
+    physical_parts: Mutex<Option<u64>>,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -645,6 +672,7 @@ impl StoredScene {
             empty_region: AtomicBool::new(false),
             backup_min: AtomicI64::new(0),
             backup_max: AtomicI64::new(0),
+            physical_parts: Mutex::new(None),
         }
     }
 
@@ -995,6 +1023,7 @@ impl StoredScene {
         flags: u32,
         selected: bool,
     ) {
+        let _recount = PhysicalRecount(&self.physical_parts);
         let local_id = part.local_id;
         let temporary = part.flags & TEMPORARY_ON_REZ != 0;
         let window = self.persist_sample();
@@ -1051,6 +1080,66 @@ impl StoredScene {
             return false;
         }
         true
+    }
+
+    /// `SceneGraph.GetActiveObjectsCount`: the live parts with a physical
+    /// actor. Pin9 keeps `m_physicalPrim` as actors become physical or stop
+    /// being so (`AddPhysicalPrim`, `RemovePhysicalPrim`). Ferroan does not
+    /// make those actors yet, so this counts the parts `ApplyPhysics` would
+    /// give one with the root's physical flag (`SceneObjectPart.cs`
+    /// 2335–2368, 5115–5119): collidable prims, a root or a part whose shape
+    /// type is not none, not an attachment and not flexible.
+    pub(crate) fn physical_part_count(&self) -> u64 {
+        let mut cached = self
+            .physical_parts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(count) = *cached {
+            return count;
+        }
+        let count = self.count_physical_parts();
+        *cached = Some(count);
+        count
+    }
+
+    fn count_physical_parts(&self) -> u64 {
+        if !self.collidable_prims {
+            return 0;
+        }
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let runtime = self.runtime();
+        let current = |entry: &PreparedPart| -> Arc<ObjectPart> {
+            runtime.posed.get(&entry.snapshot.local_id).map_or_else(
+                || Arc::clone(&entry.snapshot),
+                |posed| Arc::clone(&posed.part),
+            )
+        };
+        let mut count = 0_u64;
+        for entry in &self.parts {
+            let id = entry.snapshot.local_id;
+            if hidden.contains(&id) {
+                continue;
+            }
+            let root_id = self.groups[entry.group].parts[0].local_id;
+            let Some(&root_index) = self.by_local_id.get(&root_id) else {
+                continue;
+            };
+            let root = current(&self.parts[root_index]);
+            let part = current(entry);
+            if gets_physical_actor(&part, entry.part == 0, &root, self.collidable_prims) {
+                count = count.saturating_add(1);
+            }
+        }
+        for prim in runtime.parts.values() {
+            if gets_physical_actor(&prim.part, true, &prim.part, self.collidable_prims) {
+                count = count.saturating_add(1);
+            }
+        }
+        count
     }
 
     pub(crate) fn live_prim_count(&self) -> u64 {
@@ -1266,6 +1355,7 @@ impl StoredScene {
         change: Change,
         decision: EditDecision,
     ) -> Applied {
+        let _recount = PhysicalRecount(&self.physical_parts);
         if self.hidden(local_id) {
             return untouched();
         }
@@ -1381,6 +1471,7 @@ impl StoredScene {
         local_id: u32,
         edit: &crate::prim_appearance::AppearanceEdit,
     ) -> crate::prim_appearance::AppearanceEffect {
+        let _recount = PhysicalRecount(&self.physical_parts);
         let none = crate::prim_appearance::AppearanceEffect {
             stored: false,
             full: false,
@@ -1443,6 +1534,7 @@ impl StoredScene {
         &self,
         edit: &crate::prim_flags::PrimFlagEdit,
     ) -> crate::prim_flags::FlagEffect {
+        let _recount = PhysicalRecount(&self.physical_parts);
         let local_id = edit.local_id();
         if local_id == 0 || self.hidden(local_id) {
             return crate::prim_flags::FlagEffect::none();
@@ -1571,6 +1663,7 @@ impl StoredScene {
     /// A child id, an unknown id, and a second call return false.
     /// A rezzed prim leaves the runtime set instead.
     pub(crate) fn remove_group(&self, root_local_id: u32) -> bool {
+        let _recount = PhysicalRecount(&self.physical_parts);
         let Some(&index) = self.by_local_id.get(&root_local_id) else {
             let mut runtime = self.runtime();
             runtime.changed.remove(&root_local_id);
@@ -2353,6 +2446,45 @@ mod flag_tests {
         });
         assert!(scene.viewer_cachable(root_id, later));
         assert_ne!(scene.view(root_id).expect("root").part.flags & 0x400, 0);
+    }
+
+    /// `GetActiveObjectsCount` counts each part a physical root gives an
+    /// actor, apart from the part count, and follows a flag edit and a
+    /// removal. A child whose shape type is none gets no actor.
+    #[test]
+    fn the_physical_part_count_follows_the_root_flag() {
+        let (scene, root_id, child_id) = owned_linkset();
+        let physics = |use_physics| PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        };
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&physics(true));
+        assert_eq!(scene.physical_part_count(), 2);
+        assert_eq!(scene.live_prim_count(), 2);
+        scene.apply_flag_edit(&PrimFlagEdit::Flags {
+            local_id: child_id,
+            use_physics: true,
+            temporary: false,
+            phantom: false,
+            extra: Some(crate::prim_flags::ExtraPhysics {
+                shape_type: super::PHYS_SHAPE_NONE,
+                density: 1000.0,
+                friction: 0.6,
+                restitution: 0.5,
+                gravity_multiplier: 1.0,
+            }),
+        });
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&physics(false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&physics(true));
+        assert_eq!(scene.physical_part_count(), 1);
+        assert!(scene.remove_group(root_id));
+        assert_eq!(scene.physical_part_count(), 0);
     }
 
     #[test]
