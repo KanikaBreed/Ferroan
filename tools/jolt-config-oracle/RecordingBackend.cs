@@ -6,7 +6,10 @@
 // recorded only when RecordAnalytic is set. SetTerrain's heightfield cook is
 // recorded only when RecordTerrain is set. Gravity-factor writes, and the
 // vehicle body's friction, damping, sleep, CCD and step-provider calls that
-// surround them, are recorded only when RecordGravity is set. IsBodyAwake
+// surround them, are recorded only when RecordGravity is set. CrossingFailure's
+// Unpark restore, and LeaveOutOfBounds removing a body, are accepted only when
+// RecordCrossing is set. CreateBody then counts a rebuild and returns an
+// invalid id instead of cooking. IsBodyAwake
 // answers the collision capture. Every other backend method is unexpected:
 // this process must not reach JoltPhysicsBackend, and it must not load
 // joltc. RecordHeartbeat lets Simulate return without a native step. It
@@ -63,6 +66,11 @@ sealed class RecordingBackend : IPhysicsBackend
     // SetBodyGravityFactor. The vehicle path's other body calls are ignored
     // only while this is set, so a character compile still fails closed.
     internal bool RecordGravity;
+    // Off unless the crossing capture is restoring a parked body or removing one.
+    // Those calls are accepted and not stored as gravity writes.
+    internal bool RecordCrossing;
+    internal int RebuildRequests;
+    internal readonly List<uint> RemovedBodies = new();
     internal int Activates;
     internal readonly List<GravityWrite> GravityWrites = new();
 
@@ -193,10 +201,20 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public BodyId CreateBody(in BodyDesc desc)
     {
+        if (RecordCrossing)
+        {
+            RebuildRequests++;
+            return default;
+        }
         return Unexpected<BodyId>();
     }
     public void RemoveBody(BodyId body)
     {
+        if (RecordCrossing)
+        {
+            RemovedBodies.Add(body.Value);
+            return;
+        }
         Unexpected();
     }
     public bool IsBodyValid(BodyId body)
@@ -215,18 +233,26 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyMotionType(BodyId body, BodyMotionType motionType, bool activate)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public void SetBodyLayer(BodyId body, PhysicsLayer layer)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public void SetBodySensor(BodyId body, bool isSensor)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public void SetBodyTransform(BodyId body, Vector3 position, Quaternion orientation, bool activate)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public void MoveKinematicBody(BodyId body, Vector3 position, Quaternion orientation, float seconds)
@@ -239,10 +265,14 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyLinearVelocity(BodyId body, Vector3 velocity)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public void SetBodyAngularVelocity(BodyId body, Vector3 velocity)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public void SetBodyMass(BodyId body, float mass)
@@ -271,16 +301,18 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyDensity(BodyId body, float physicalDensity)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public void SetBodyFriction(BodyId body, float friction)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
     }
     public void SetBodyRestitution(BodyId body, float restitution)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
     }
     public void SetBodyPartMaterial(BodyId body, uint partUserData, float friction, float restitution)
@@ -310,14 +342,15 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyDamping(BodyId body, float linear, float angular)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
     }
     public void SetBodyGravityFactor(BodyId body, float factor)
     {
-        if (!RecordGravity)
+        if (!RecordGravity && !RecordCrossing)
             Unexpected();
-        GravityWrites.Add(new GravityWrite(body.Value, factor));
+        if (RecordGravity)
+            GravityWrites.Add(new GravityWrite(body.Value, factor));
     }
     public void SetBodyRotationLocks(BodyId body, bool lockX, bool lockY, bool lockZ)
     {
@@ -369,6 +402,8 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public void SetBodyWantsContactEvents(BodyId body, bool wants)
     {
+        if (RecordCrossing)
+            return;
         Unexpected();
     }
     public bool BodyHadContact(BodyId body)
@@ -392,6 +427,8 @@ sealed class RecordingBackend : IPhysicsBackend
     public bool TryGetBodyState(BodyId body, out BodyState state)
     {
         state = default;
+        if (RecordCrossing)
+            return false;
         return Unexpected<bool>();
     }
     public void RemoveCharacter(CharacterId character)
