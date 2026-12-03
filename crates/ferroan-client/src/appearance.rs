@@ -81,15 +81,13 @@ use ferroan_protocol::msgs::avatar_appearance::{
 use ferroan_protocol::msgs::object_update::{ObjectData, RegionData};
 use ferroan_protocol::msgs::{AvatarAppearance, ObjectUpdate};
 use ferroan_protocol::str_field;
-use ferroan_types::DEFAULT_VISUAL_PARAMS;
+use ferroan_types::{DEFAULT_VISUAL_PARAMS, float_zero_one_to_u16};
 use uuid::Uuid;
 
 /// `PCode.Avatar` in `EnumsPrimitive.cs`.
 const PCODE_AVATAR: u8 = 47;
 /// `Material.Flesh`.
 const MATERIAL_FLESH: u8 = 4;
-/// `PhysicsScene.TimeDilation` is 1, and `FloatZeroOneToUshort` maps that to this.
-const TIME_DILATION_FULL: u16 = 0xffff;
 /// Standing size from `AvatarAppearance`'s constructor. Height is the Z component.
 const DEFAULT_HEIGHT: f32 = 1.9;
 const SCALE_X: f32 = 0.45;
@@ -167,6 +165,7 @@ impl AvatarWire {
         region_handle: u64,
         position: [f32; 3],
         look_at: [f32; 3],
+        time_dilation: f32,
     ) -> ObjectUpdate {
         let object = ObjectData {
             id: self.local_id,
@@ -181,7 +180,7 @@ impl AvatarWire {
         ObjectUpdate {
             region_data: RegionData {
                 region_handle,
-                time_dilation: TIME_DILATION_FULL,
+                time_dilation: float_zero_one_to_u16(time_dilation),
             },
             object_data: vec![object],
             omitted_trailing_blocks: 0,
@@ -191,8 +190,13 @@ impl AvatarWire {
     /// `CreateAvatarUpdateBlock` from the live presence values, as another
     /// viewer gets it (`SendEntityFullUpdateImmediate`). `rotation` already
     /// has X and Y zeroed for an avatar that neither flies nor sits.
-    pub fn live_update(&self, region_handle: u64, live: &LiveAvatar) -> ObjectUpdate {
-        let mut update = self.object_update(region_handle, live.position, [0.0; 3]);
+    pub fn live_update(
+        &self,
+        region_handle: u64,
+        live: &LiveAvatar,
+        time_dilation: f32,
+    ) -> ObjectUpdate {
+        let mut update = self.object_update(region_handle, live.position, [0.0; 3], time_dilation);
         let mut blob = vec![0u8; 76];
         for (index, component) in live.collision_plane.into_iter().enumerate() {
             let start = index * 4;
@@ -320,6 +324,7 @@ fn packed_look(look: [f32; 3]) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use ferroan_protocol::Msg;
+    use ferroan_types::float_zero_one_to_u16;
 
     use super::*;
 
@@ -329,7 +334,7 @@ mod tests {
     fn a_live_update_writes_the_presence_values() {
         let wire = AvatarWire::standing(Uuid::from_u128(7), 7, "Test", "User");
         let look = [0.99, 0.042, 0.0];
-        let arrival = wire.object_update(99, [128.0, 128.0, 25.96], look);
+        let arrival = wire.object_update(99, [128.0, 128.0, 25.96], look, 1.0);
         let half = (0.99f32 / (0.99f32 * 0.99 + 0.042 * 0.042).sqrt()).acos() * 0.5;
         let still = LiveAvatar {
             collision_plane: [0.0, 0.0, 0.0, 1.0],
@@ -337,14 +342,14 @@ mod tests {
             velocity: [0.0; 3],
             rotation: [0.0, 0.0, half.sin(), half.cos()],
         };
-        assert_eq!(wire.live_update(99, &still), arrival);
+        assert_eq!(wire.live_update(99, &still, 1.0), arrival);
         let moving = LiveAvatar {
             collision_plane: [0.0, 0.0, 1.0, 21.5],
             position: [130.0, 128.0, 22.0],
             velocity: [2.0, 0.5, 0.0],
             rotation: [0.0, 0.0, -0.6, -0.8],
         };
-        let update = wire.live_update(99, &moving);
+        let update = wire.live_update(99, &moving, 1.0);
         let blob = &update.object_data[0].object_data;
         assert_eq!(&blob[8..12], &1.0f32.to_le_bytes());
         assert_eq!(&blob[12..16], &21.5f32.to_le_bytes());
@@ -374,8 +379,8 @@ mod tests {
         let wire = AvatarWire::standing(Uuid::from_u128(7), 7, "Test", "User");
         assert_eq!(wire.visual_params, DEFAULT_VISUAL_PARAMS);
         assert!(wire.visual_params.len() <= 255);
-        let update = wire.object_update(99, [128.0, 128.0, 25.0], [0.99, 0.042, 0.0]);
-        assert_eq!(update.region_data.time_dilation, TIME_DILATION_FULL);
+        let update = wire.object_update(99, [128.0, 128.0, 25.0], [0.99, 0.042, 0.0], 1.0);
+        assert_eq!(update.region_data.time_dilation, float_zero_one_to_u16(1.0));
         assert_eq!(update.object_data.len(), 1);
         let object = &update.object_data[0];
         assert_eq!(object.p_code, PCODE_AVATAR);
@@ -413,7 +418,7 @@ mod tests {
 
         // Home is map tile 1000,1000. Packed Z is folded to 0; X and Y stay.
         let handle = (1_000u64 * 256) << 32 | (1_000 * 256);
-        let mut update = wire.object_update(handle, [128.0, 128.0, 0.0], [0.99, 0.042, 0.0]);
+        let mut update = wire.object_update(handle, [128.0, 128.0, 0.0], [0.99, 0.042, 0.0], 1.0);
         let object = &mut update.object_data[0];
         object.crc = 0;
         object.name_value = b"Redacted".to_vec();

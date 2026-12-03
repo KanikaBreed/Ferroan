@@ -353,7 +353,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q115 | P3.3: Physics thread and the request queue | DONE (this PR) |
 | Q184 | P3.64: Stock stepped frame reads the box pose | READY after Q115 and Q183 |
 | Q116 | P3.3b: Dilation window and stats transform | DONE (this PR) |
-| Q194 | P3.74: Wired terse dilation field | READY after Q116 and Q115 |
+| Q194 | P3.74: Wired terse dilation field | DONE (this PR) |
 | Q117 | P3.4: Analytic box, sphere and cylinder | DONE (this PR) |
 | Q118 | P3.5: Create-time body flags | DONE (this PR) |
 | Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
@@ -430,7 +430,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
 | Q175 | P3.27: `jolt` console commands | DONE (this PR) |
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
-| Q178 | P3.58: `PhysicsEnabled` off | READY after Q115 |
+| Q178 | P3.58: `PhysicsEnabled` off | DONE (this PR) |
 | Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |
 | Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 and Q392 |
 | Q181 | P3.61: Compound hull-count threshold | READY after Q142 |

@@ -81,6 +81,11 @@ fn masked_full(update: &ObjectUpdate) -> Result<Vec<u8>, String> {
         return Err("an avatar ObjectUpdate does not carry one block".into());
     }
     let mut update = update.clone();
+    // `Scene.TimeDilation` is the physics scene's. The C# capture ran
+    // BasicPhysics, which stays at 1. The Ferroan region writes the Jolt
+    // window (`JoltScene.NoteDilationSample`), whose ratio drops below 1
+    // whenever a heartbeat runs late. It is a timing value, so fold it.
+    update.region_data.time_dilation = u16::MAX;
     let block = &mut update.object_data[0];
     if block.object_data.len() != 76 {
         return Err(format!(
@@ -281,7 +286,8 @@ fn avatar(
 
 /// Every packet on both sides equals the first C# body. A capture does not
 /// record which viewer it went to, and these packets are the same bytes to
-/// either viewer once the local id, Z and the collision plane are masked.
+/// either viewer once the local id, Z, the collision plane and the time
+/// dilation are masked.
 fn same_bodies(label: &str, live: &[Seen], reference: &[Seen]) -> Result<(), String> {
     if live.len() != reference.len() || reference.is_empty() {
         return Err(format!(
@@ -480,7 +486,7 @@ pub(super) fn compare(directory: &Path) -> Result<String, String> {
         ));
     }
     Ok(format!(
-        "parcel-hide bytes: {FULLS} full ObjectUpdate for each avatar, {WEST_APPEARANCES} AvatarAppearance and {WEST_ANIMATIONS} AvatarAnimation (STAND 1) for the west avatar, {EAST_APPEARANCES} and {EAST_ANIMATIONS} for the east avatar, and {FERROAN_KILLS} KillObject for the east avatar match the C# capture with local ids, Z and the collision plane masked; known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture)",
+        "parcel-hide bytes: {FULLS} full ObjectUpdate for each avatar, {WEST_APPEARANCES} AvatarAppearance and {WEST_ANIMATIONS} AvatarAnimation (STAND 1) for the west avatar, {EAST_APPEARANCES} and {EAST_ANIMATIONS} for the east avatar, and {FERROAN_KILLS} KillObject for the east avatar match the C# capture with local ids, Z, the collision plane and the region's time dilation masked (the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer (TB87, {} kill(s) in the C# capture)",
         csharp.east_kills.len()
     ))
 }
@@ -534,5 +540,30 @@ mod tests {
         let stand = [(Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f), 1)];
         assert!(found.west.lists.iter().all(|list| list.as_slice() == stand));
         assert!(found.east.lists.iter().all(|list| list.as_slice() == stand));
+    }
+
+    /// A late heartbeat moves the Jolt ratio off 1. The masked body is the
+    /// same, and a change past the masked fields still shows.
+    #[test]
+    fn the_time_dilation_word_is_folded() {
+        use ferroan_protocol::msgs::object_update::{ObjectData, RegionData};
+        let update = |time_dilation: u16, crc: u32| ObjectUpdate {
+            region_data: RegionData {
+                region_handle: 7,
+                time_dilation,
+            },
+            object_data: vec![ObjectData {
+                id: 9,
+                crc,
+                p_code: PCODE_AVATAR,
+                object_data: vec![1; 76],
+                ..ObjectData::default()
+            }],
+            ..ObjectUpdate::default()
+        };
+        let full = masked_full(&update(u16::MAX, 1)).unwrap();
+        assert_eq!(masked_full(&update(0xfff0, 1)).unwrap(), full);
+        assert_eq!(masked_full(&update(0, 1)).unwrap(), full);
+        assert_ne!(masked_full(&update(0xfff0, 2)).unwrap(), full);
     }
 }

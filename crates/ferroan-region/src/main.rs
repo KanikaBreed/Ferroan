@@ -1968,6 +1968,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         self.feed.take_land_pass()
     }
 
+    fn time_dilation(&self) -> f32 {
+        self.feed.time_dilation()
+    }
+
     fn take_properties(&self, budget: i32) -> ferroan_client::PropertySend {
         let drained = self.feed.drain_properties(budget);
         if !drained.physics.is_empty()
@@ -1995,9 +1999,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         velocity: full.velocity,
                         rotation: full.rotation,
                     };
-                    out.push(ferroan_client::AvatarPacket::Full(
-                        wire.live_update(self.region_handle, &live),
-                    ));
+                    out.push(ferroan_client::AvatarPacket::Full(wire.live_update(
+                        self.region_handle,
+                        &live,
+                        self.feed.time_dilation(),
+                    )));
                 }
                 ferroan_scene::AvatarPacket::Appearance { agent, look } => {
                     out.push(ferroan_client::AvatarPacket::Appearance(

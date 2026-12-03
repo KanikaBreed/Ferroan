@@ -19,11 +19,16 @@ It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 parameter mutation and writes `fixtures/jolt-file/vehicle`.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
+It constructs a `Scene`, calls the estate debug handler and the console physics
+key, and runs one `Update` with physics off and one `Update` on a separate scene.
+It writes `fixtures/jolt-file/physics-enabled`.
 A later row
 can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
-Neither command copies those sources, loads joltc, or starts a region. The
+Neither command copies those sources or loads joltc. The physics-enabled capture
+constructs a `Scene` and runs `Update` in process. It does not call
+`JoltScene.Initialise` and it does not start the region server. The
 project references the Jolt project and the Meshing project so each call
 is that module's own method.
 Build output goes under `.scratch/jolt-config-oracle/`. The pin is
@@ -87,7 +92,7 @@ platform-defined. Only `fixtures/jolt-file/character/result.txt` has NaN
 results (capsule rows 21-24, size row 50, buoyancy row 57). The heightfield
 fixture stores a NaN payload as hex bits.
 `fixtures/jolt-file/gravity/matrix.txt` records a passed NaN payload by
-bits. The note-dilation, config and drop replays stay bit-exact.
+bits. The note-dilation, config and drop replays stay bit-exact. `note-dilation/wire.txt` records `Utils.FloatZeroOneToushort` of each stored ratio.
 The default mass bits match `DefaultAvatarMass`. Walk and run leave Z
 unscaled. Flight ignores always-run, for both signs of Z. The latch clears
 when vertical velocity is above 0.5 or the avatar is not supported.

@@ -503,13 +503,17 @@ pub(crate) fn complete_end(bytes: &[u8]) -> Result<usize, String> {
     Ok(index)
 }
 
-/// A redacted update with the local id and Z masked. Z differs for two
-/// reasons: the Ferroan home store has no terrain row, and C#'s landing ray
-/// cast stacks the second avatar on the first, which the stand-in does not. Ferroan's block must
-/// carry the unit-W plane; C#'s plane is masked with it, because physics
-/// sets one once the avatar lands.
+/// A redacted update with the local id, Z and the time dilation masked. Z
+/// differs for two reasons: the Ferroan home store has no terrain row, and
+/// C#'s landing ray cast stacks the second avatar on the first, which the
+/// stand-in does not. Ferroan's block must carry the unit-W plane; C#'s plane
+/// is masked with it, because physics sets one once the avatar lands. The
+/// region word is `Scene.TimeDilation`, the physics scene's: the Ferroan
+/// region writes the Jolt window (`JoltScene.NoteDilationSample`), which drops
+/// below 1 whenever a heartbeat runs late, so it is a timing value.
 fn masked_full(update: &ObjectUpdate) -> ObjectUpdate {
     let mut update = update.clone();
+    update.region_data.time_dilation = u16::MAX;
     let block = &mut update.object_data[0];
     block.id = 0;
     if block.object_data.len() == 76 {
@@ -656,7 +660,7 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
             }
             if body(&masked_full(&redacted.message)) != reference_body {
                 return Err(
-                    "an avatar ObjectUpdate differs from the C# capture past the local id and Z"
+                    "an avatar ObjectUpdate differs from the C# capture past the local id, Z and the time dilation"
                         .into(),
                 );
             }
@@ -748,7 +752,7 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
         chat,
     )?;
     Ok(format!(
-        "{minimap}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; Z and the collision plane are folded (absolute Z: the home store has no terrain row; relative Z: C#'s landing ray cast stacks the newcomer on the other avatar and the stand-in has none; plane: the stand-in sets none); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture); AvatarAnimation is compared by the animations scenario",
+        "{minimap}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; Z, the collision plane and the region's time dilation are folded (absolute Z: the home store has no terrain row; relative Z: C#'s landing ray cast stacks the newcomer on the other avatar and the stand-in has none; plane: the stand-in sets none; time dilation: the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture); AvatarAnimation is compared by the animations scenario",
         ferroan.fulls.len(),
         ferroan.appearances.len(),
         kills.len(),

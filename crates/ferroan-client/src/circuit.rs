@@ -1207,7 +1207,8 @@ impl State {
                 reliable: true,
             });
         }
-        for packet in terse_packets(region_handle, &blocks) {
+        let time_dilation = feed.updates.time_dilation();
+        for packet in terse_packets(region_handle, &blocks, time_dilation) {
             // `terseUpdateHeader` zero-codes a message the template leaves plain.
             let mut payload = encode_payload(&packet)?;
             payload.coding = Coding::Zero;
@@ -1997,7 +1998,12 @@ impl State {
         // the task category (`SendEntityFullUpdateImmediate`, `SendAppearance`).
         // Land stays queued until its bucket and the reliable window have room.
         if let Some(avatar) = avatar {
-            let update = avatar.object_update(region_handle, position, look_at);
+            let time_dilation = self
+                .feed
+                .as_ref()
+                .map(|feed| feed.updates.time_dilation())
+                .unwrap_or(1.0);
+            let update = avatar.object_update(region_handle, position, look_at, time_dilation);
             self.enqueue_task(&update)?;
             let appearance = avatar.appearance();
             self.enqueue_task(&appearance)?;

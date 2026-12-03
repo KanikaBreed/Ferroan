@@ -19,8 +19,11 @@
 //! so one caller's calls apply in the order it made them. The serve's end
 //! removes the presence, so a later login starts fresh.
 //!
-//! Each tick posts one physics heartbeat and reads the pose only after that
-//! reply. The pose is not written onto avatars. The stand-in still steps them.
+//! Each tick posts one physics heartbeat while physics is enabled and reads
+//! the pose only after that reply. A disabled interval skips the heartbeat.
+//! Objects, presences and the frame count still run, and a pending ray stays.
+//! A sample still reaches the worker. Draining those rays is P3.59. The pose
+//! is not written onto avatars. The stand-in still steps them.
 //! A cached position read must not call `Physics::sample`: that call waits
 //! for the step, as `TryGetBodyState` does.
 //!
@@ -60,7 +63,9 @@ use ferroan_diag::{
     Action, Hit, Kind, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND, SCRIPT_CHAT_BYTES,
     SCRIPT_CHAT_NAME, hit, refuse,
 };
-use ferroan_physics::{Physics, Pose};
+#[cfg(test)]
+use ferroan_physics::Refusal;
+use ferroan_physics::{Physics, Pose, console_physics};
 use ferroan_protocol::msgs::ChatFromSimulator;
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -627,6 +632,32 @@ enum Request {
     PhysicsPose {
         reply: oneshot::Sender<Pose>,
     },
+    /// The console `physics` key. `bool.TryParse` on `token` sets the flag.
+    SetPhysics {
+        token: String,
+        reply: oneshot::Sender<bool>,
+    },
+    /// The flag without changing it. The estate path reads this when the
+    /// commands module is absent.
+    PhysicsFlag {
+        reply: oneshot::Sender<bool>,
+    },
+    /// Count one ray that simulate has not taken. Tests only.
+    #[cfg(test)]
+    NotePendingRay {
+        reply: oneshot::Sender<u32>,
+    },
+    /// The rays still waiting. Tests only.
+    #[cfg(test)]
+    PendingRays {
+        reply: oneshot::Sender<u32>,
+    },
+    /// `Physics::sample` on the worker. Tests only. Skipping the heartbeat
+    /// must not stop this reply.
+    #[cfg(test)]
+    SamplePhysics {
+        reply: oneshot::Sender<Result<Pose, Refusal>>,
+    },
     /// The serve ended. `owner` removes only that generation's presence.
     /// `None` removes whatever is seated.
     Remove {
@@ -954,6 +985,15 @@ struct Scene {
     /// While set, only an explicit schedule sends the follow-up.
     #[cfg(test)]
     rez_follow_hold: bool,
+    /// `Scene.PhysicsEnabled`. The constructor default is true. The estate
+    /// and console keys change it through [`console_physics`].
+    physics_enabled: bool,
+    /// Rays waiting for simulate. A disabled frame leaves them. The simulate
+    /// that drains them is P3.59. The counter is the frame test's pending work.
+    #[cfg(test)]
+    pending_rays: u32,
+    /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
+    time_dilation: Arc<AtomicU32>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     backup: crate::persist::BackupPolicy,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -980,6 +1020,8 @@ pub struct TerrainFrame {
     local_ids: Arc<LocalIds>,
     board: AvatarBoard,
     watch: Arc<ChildWatch>,
+    /// Same atomic the frame thread stores after each heartbeat.
+    time_dilation: Arc<AtomicU32>,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
 }
@@ -1078,6 +1120,7 @@ impl TerrainFrame {
             crate::culling::DEFAULT_REPRIORITIZATION_INTERVAL_MS,
             crate::culling::MIN_REPRIORITIZATION_DISTANCE,
         );
+        let time_dilation = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let (backup_tx, backup_rx) = backup_channel();
         let scene = Scene {
             presences: HashMap::new(),
@@ -1097,6 +1140,10 @@ impl TerrainFrame {
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
+            physics_enabled: true,
+            #[cfg(test)]
+            pending_rays: 0,
+            time_dilation: Arc::clone(&time_dilation),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -1125,6 +1172,7 @@ impl TerrainFrame {
             local_ids,
             board,
             watch,
+            time_dilation,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
         })
@@ -1307,9 +1355,10 @@ impl TerrainFrame {
 
     /// A feed for one viewer, reading this frame's board.
     pub fn new_feed(&self) -> Arc<ViewerFeed> {
-        Arc::new(ViewerFeed::with_objects(
+        Arc::new(ViewerFeed::sharing(
             self.board.clone(),
             Arc::clone(&self.objects),
+            Arc::clone(&self.time_dilation),
         ))
     }
 
@@ -1752,6 +1801,65 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The console `physics` key. A token `bool.TryParse` accepts sets the
+    /// flag. Any other token leaves it. Returns the flag after the key.
+    pub fn set_physics(&self, token: &str) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetPhysics {
+            token: token.to_owned(),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// The estate debug request (`EstateManagementModule.cs` 1633–1657).
+    ///
+    /// The stored disable flag is the caller's. `PhysicsEnabled` changes only
+    /// when the commands module is present, through the physics key
+    /// `(!disablePhysics).ToString()` (`SceneCommandsModule.cs` 195–199).
+    /// Without that module the worker's flag stays. The viewer packet that
+    /// delivers this request is not decoded here.
+    pub fn estate_debug(
+        &self,
+        commands_present: bool,
+        disable_physics: bool,
+    ) -> Result<Pending<bool>, TerrainError> {
+        if commands_present {
+            let token = if disable_physics { "False" } else { "True" };
+            self.set_physics(token)
+        } else {
+            let (reply, answer) = pending();
+            self.request(Request::PhysicsFlag { reply })?;
+            Ok(answer)
+        }
+    }
+
+    /// Note one ray that the next simulate would drain. The disabled frame
+    /// leaves it. Draining it is P3.59.
+    #[cfg(test)]
+    pub(crate) fn note_pending_ray(&self) -> Result<Pending<u32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::NotePendingRay { reply })?;
+        Ok(answer)
+    }
+
+    /// Rays still waiting for simulate.
+    #[cfg(test)]
+    pub(crate) fn pending_rays(&self) -> Result<Pending<u32>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PendingRays { reply })?;
+        Ok(answer)
+    }
+
+    /// Ask the physics worker for its pose. This waits on the worker, so a
+    /// disabled interval must still answer it.
+    #[cfg(test)]
+    pub(crate) fn sample_physics(&self) -> Result<Pending<Result<Pose, Refusal>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SamplePhysics { reply })?;
+        Ok(answer)
+    }
+
     fn request(&self, request: Request) -> Result<(), TerrainError> {
         self.tx.send(request).map_err(|_| TerrainError::Stopped)
     }
@@ -1918,6 +2026,28 @@ fn answer(
         #[cfg(test)]
         Request::PhysicsPose { reply } => {
             let _ = reply.send(physics_pose);
+        }
+        Request::SetPhysics { token, reply } => {
+            scene.physics_enabled = console_physics(scene.physics_enabled, &token);
+            let _ = reply.send(scene.physics_enabled);
+        }
+        Request::PhysicsFlag { reply } => {
+            let _ = reply.send(scene.physics_enabled);
+        }
+        #[cfg(test)]
+        Request::NotePendingRay { reply } => {
+            scene.pending_rays = scene.pending_rays.saturating_add(1);
+            let _ = reply.send(scene.pending_rays);
+        }
+        #[cfg(test)]
+        Request::PendingRays { reply } => {
+            let _ = reply.send(scene.pending_rays);
+        }
+        #[cfg(test)]
+        Request::SamplePhysics { reply } => {
+            // The frame loop answers this with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(Refusal::Stopped));
         }
         Request::Remove {
             agent,
@@ -2888,6 +3018,7 @@ fn run(
         ready: false,
         last_count: 0,
         total_steps: 0,
+        time_dilation_bits: 1.0f32.to_bits(),
     };
     let mut next = Instant::now() + frame_wait();
     loop {
@@ -2897,10 +3028,20 @@ fn run(
         if wait.is_zero() {
             // Pose after the reply, then the stand-in. P3.64 reads a box pose.
             // P3.76 is what removes the stand-in. A refused heartbeat is logged.
-            // The time is not dropped without a trace.
-            match physics.frame_tick(f64::from(FRAME_TIME)) {
-                Ok(pose) => physics_pose = pose,
-                Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
+            // The time is not dropped without a trace. Physics off skips the
+            // worker and keeps the last dilation word. Objects and presences
+            // still run. Draining pending rays on the next enabled simulate
+            // is P3.59.
+            if scene.physics_enabled {
+                match physics.frame_tick(f64::from(FRAME_TIME)) {
+                    Ok(pose) => {
+                        scene
+                            .time_dilation
+                            .store(pose.time_dilation_bits, Ordering::Release);
+                        physics_pose = pose;
+                    }
+                    Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
+                }
             }
             frames = tick(&mut scene, map.as_ref(), frames);
             next = next_tick(next, now);
@@ -2913,6 +3054,15 @@ fn run(
         };
         // A call sees every post its caller made before it.
         drain_inbound(&inbound, &wake, &mut scene);
+        // A sample goes to the worker even when the heartbeat is skipped.
+        #[cfg(test)]
+        let request = match request {
+            Request::SamplePhysics { reply } => {
+                let _ = reply.send(physics.sample());
+                continue;
+            }
+            other => other,
+        };
         if !answer(
             request,
             &mut scene,
@@ -4727,6 +4877,9 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            physics_enabled: true,
+            pending_rays: 0,
+            time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -5414,6 +5567,7 @@ mod tests {
             ready: false,
             last_count: 0,
             total_steps: 0,
+            time_dilation_bits: 1.0f32.to_bits(),
         }
     }
 
@@ -6103,6 +6257,9 @@ mod tests {
             water_height: rez::DEFAULT_WATER_HEIGHT,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
+            physics_enabled: true,
+            pending_rays: 0,
+            time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -7692,6 +7849,124 @@ mod tests {
         assert_eq!(snapped.position, [4.0, 5.0, AVATAR_SIZE_Z]);
         assert_eq!(snapped.velocity, [0.0, 0.0, 0.0]);
         assert_eq!(snapped.rotation, pose.rotation);
+    }
+
+    /// Physics off skips the worker. The frame still counts, the pending ray
+    /// stays, and a sample still returns.
+    #[test]
+    fn a_disabled_interval_skips_the_worker_and_keeps_the_frame() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let started = wait_for_physics_steps(&frame, 4);
+        assert!(started.total_steps >= 4);
+        // `\0false\0` is false from a true start, as `bool.TryParse` reads it.
+        assert!(
+            !frame
+                .set_physics("\0false\0")
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        let frames_at_disable = frames(&frame);
+        assert_eq!(
+            frame.note_pending_ray().unwrap().blocking_wait().unwrap(),
+            1
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        let frames_after = frames(&frame);
+        let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert!(
+            frames_after > frames_at_disable,
+            "frames {frames_at_disable} -> {frames_after}"
+        );
+        assert_eq!(pose.total_steps, frozen.total_steps);
+        assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let pending = frame.sample_physics().unwrap();
+        std::thread::spawn(move || {
+            let _ = tx.send(pending.blocking_wait());
+        });
+        let sampled = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("sample did not return")
+            .unwrap()
+            .expect("sample");
+        assert_eq!(sampled.total_steps, frozen.total_steps);
+        assert!(!frame.set_physics("nope").unwrap().blocking_wait().unwrap());
+    }
+
+    /// A disabled frame does not publish a new dilation sample. The viewer
+    /// feed keeps the last non-unit word (`Scene.TimeDilation`).
+    #[test]
+    fn a_disabled_frame_keeps_the_last_dilation() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let _started = wait_for_physics_steps(&frame, 1);
+        let feed = frame.new_feed();
+        assert!(!frame.set_physics("false").unwrap().blocking_wait().unwrap());
+        let kept = 0.75f32.to_bits();
+        frame.time_dilation.store(kept, Ordering::Release);
+        assert_eq!(feed.time_dilation().to_bits(), kept);
+        let frames_at_disable = frames(&frame);
+        std::thread::sleep(Duration::from_millis(400));
+        let frames_after = frames(&frame);
+        assert!(
+            frames_after > frames_at_disable,
+            "frames {frames_at_disable} -> {frames_after}"
+        );
+        assert_eq!(
+            feed.time_dilation().to_bits(),
+            kept,
+            "a disabled frame published a new dilation"
+        );
+    }
+
+    /// The estate request reaches the worker only when the commands module
+    /// is present. Absent, the flag and the step count stay.
+    #[test]
+    fn estate_debug_reaches_the_worker_only_with_the_commands_module() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let started = wait_for_physics_steps(&frame, 4);
+        assert!(started.total_steps >= 4);
+        assert!(
+            frame
+                .estate_debug(false, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        let still = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert!(still.total_steps > started.total_steps);
+        assert!(
+            !frame
+                .estate_debug(true, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let frozen = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(pose.total_steps, frozen.total_steps);
+        assert!(
+            !frame
+                .estate_debug(false, false)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+        let still_off = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        assert_eq!(still_off.total_steps, frozen.total_steps);
+        assert!(
+            frame
+                .estate_debug(true, false)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
+        let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 2);
+        assert!(resumed.total_steps >= frozen.total_steps + 2);
     }
 
     #[test]

@@ -44,6 +44,12 @@
 //! text from fixed counts. Process RSS and the process thread count are
 //! masked. `charframe` keeps a step window. Body queries are later rows. No
 //! command is added to the Ferroan console.
+//! P3.58 records an interval with physics disabled. The constructor reads the
+//! stored flag, then `RegionLoaded` sets `PhysicsEnabled` true. The estate
+//! debug request and the console physics key change it later. `UpdatePhysics`
+//! does not run. Scheduled object updates and presence updates still run.
+//! Pending rays and the pose stay as they were. That frame is not one physics
+//! step. Turning physics back on is P3.59.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -63,6 +69,7 @@ mod jolt_config;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
+mod physics_enabled;
 mod prim_rings;
 mod substep;
 mod terrain;
@@ -113,6 +120,10 @@ pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
     JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
     SceneBodyState,
+};
+pub use physics_enabled::{
+    Interval, console_physics, estate_physics, estate_scripts, interval_frame,
+    physics_enabled_text, startup_override,
 };
 pub use prim_rings::{CutBox, PrimRings, cut_box_rings};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
