@@ -84,6 +84,10 @@ use crate::xml::format_f32;
 pub(crate) const FAMILY: u8 = 1;
 /// `ObjectPropertyUpdateFlags.Object`.
 pub(crate) const OBJECT: u8 = 2;
+/// Physics properties only. `SendPartPhysicsProprieties` does not send
+/// `ObjectProperties`. The drain cost is one so the pass still moves.
+pub(crate) const PHYSICS: u8 = 4;
+pub(crate) const PHYSICS_COST: i32 = 1;
 /// Family flag cost in `ProcessEntityPropertyRequests`.
 pub(crate) const FAMILY_COST: i32 = 100;
 /// Object flag cost in `ProcessEntityPropertyRequests`.
@@ -120,6 +124,10 @@ impl PropertyQueue {
 
     pub(crate) fn enqueue_object(&mut self, local_id: u32) {
         self.enqueue(local_id, OBJECT, 0);
+    }
+
+    pub(crate) fn enqueue_physics(&mut self, local_id: u32) {
+        self.enqueue(local_id, PHYSICS, 0);
     }
 
     fn enqueue(&mut self, local_id: u32, flag: u8, request_flags: u32) {

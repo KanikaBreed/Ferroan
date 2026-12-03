@@ -479,6 +479,12 @@ impl TextureEntry {
         self.default.as_ref().map(|face| face.view(face))
     }
 
+    /// `FaceTextures[index] != null`. A missing face still inherits the default
+    /// on the wire; this is the face object itself.
+    pub fn has_face(&self, index: usize) -> bool {
+        self.faces.get(index).is_some_and(|face| face.is_some())
+    }
+
     /// `None` when `FaceTextures[index]` is null. A missing face still inherits
     /// the default on the wire; this is the face object itself.
     pub fn face_view(&self, index: usize) -> Option<TextureFaceView> {
