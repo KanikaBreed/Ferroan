@@ -5,8 +5,9 @@
 //!
 //! One value owns one environment. [`Executor::eval`] runs one Luau chunk and
 //! returns the integer that chunk returns. A second chunk is refused. The
-//! script thread opens that value and is the only thread that calls it.
-//! Park and wake, and the default LSL script, are later rows.
+//! script thread opens that value and is the only thread that calls `eval`.
+//! [`run_script`] runs one default script on that thread and records `ll.Say`.
+//! Park and wake are a later row.
 
 use std::error::Error;
 use std::ffi::CStr;
@@ -24,6 +25,74 @@ use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, refuse};
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
 
+/// One `ll.Say` from a default script.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HostSay {
+    /// The channel the script passed.
+    pub channel: i32,
+    /// The message bytes, with no terminator added.
+    pub message: Vec<u8>,
+}
+
+/// Run one LSL or Luau source through the shim.
+///
+/// `lsl` selects the LSL compiler. The shim reads the asset with the library
+/// header codec, runs `state_entry` or the top-level chunk, and returns the
+/// say it recorded. The script thread is the caller. This call does not keep
+/// the environment.
+pub(crate) fn run_script(source: &[u8], lsl: bool) -> Result<HostSay, ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    let mut channel = 0i32;
+    let mut message = vec![0u8; 4096];
+    let mut message_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment and frees it before
+    // returning. It does not take the one-chunk `Executor`. `source` is
+    // borrowed for the call. `message` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `message`, `channel`,
+    // `message_len` or `err`.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A second call does not share it. The say callback runs
+    // on this same thread, and the shim rejects a callback from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `message.len()` and `err.len()` are
+    // the capacities the shim writes.
+    let code = unsafe {
+        ferroan_executor_run_script(
+            source.as_ptr(),
+            source.len(),
+            c_int::from(lsl),
+            &mut channel,
+            message.as_mut_ptr(),
+            message.len(),
+            &mut message_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if message_len > message.len() {
+        return Err(ExecError::Engine(
+            "say record exceeds the buffer".to_owned(),
+        ));
+    }
+    message.truncate(message_len);
+    Ok(HostSay { channel, message })
+}
+
 /// The engine did not open, or the chunk did not return an integer.
 #[derive(Debug)]
 pub enum ExecError {
@@ -35,6 +104,8 @@ pub enum ExecError {
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
     Engine(String),
+    /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
+    Backlog,
 }
 
 impl fmt::Display for ExecError {
@@ -44,6 +115,11 @@ impl fmt::Display for ExecError {
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
+            Self::Backlog => write!(
+                formatter,
+                "script command queue is at {}",
+                crate::thread::COMMAND_QUEUE
+            ),
         }
     }
 }
@@ -153,7 +229,7 @@ struct FerroanExecutor {
     _private: [u8; 0],
 }
 
-// SAFETY: these three functions are the C API in `ferroan_executor.h`.
+// SAFETY: these functions are the C API in `ferroan_executor.h`.
 // Ownership, lifetime, threading and bounds are stated at each call.
 unsafe extern "C" {
     fn ferroan_executor_open() -> *mut FerroanExecutor;
@@ -163,6 +239,17 @@ unsafe extern "C" {
         chunk: *const u8,
         len: usize,
         result: *mut i32,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_run_script(
+        source: *const u8,
+        len: usize,
+        is_lsl: c_int,
+        channel: *mut i32,
+        message: *mut u8,
+        message_cap: usize,
+        message_len: *mut usize,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -220,5 +307,43 @@ mod tests {
         let chunk = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = worker.eval(&chunk).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
+    }
+
+    #[test]
+    fn default_scripts_say_script_running_on_channel_zero() {
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let lua = include_bytes!("../../../fixtures/script-default/lua.txt");
+        assert_eq!(
+            sha256(lsl),
+            include_str!("../../../fixtures/script-default/lsl.sha256").trim()
+        );
+        assert_eq!(
+            sha256(lua),
+            include_str!("../../../fixtures/script-default/lua.sha256").trim()
+        );
+        let worker = ScriptThread::start().unwrap();
+        let (said, ran_on) = worker.run_script(lsl, true).unwrap();
+        assert_eq!(ran_on, worker.id());
+        assert_ne!(ran_on, thread::current().id());
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
+        let (said, ran_on) = worker.run_script(lua, false).unwrap();
+        assert_eq!(ran_on, worker.id());
+        assert_ne!(ran_on, thread::current().id());
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
+    }
+
+    #[test]
+    fn a_source_past_the_cap_is_refused() {
+        let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
+        let error = run_script(&source, true).unwrap_err();
+        assert!(matches!(error, ExecError::Chunk));
+    }
+
+    fn sha256(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bytes);
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }
