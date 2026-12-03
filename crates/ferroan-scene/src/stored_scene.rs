@@ -273,8 +273,10 @@ impl ActorOverrides {
         self.phantom.remove(&id);
     }
 
-    /// The actor before an edit, from the flags and what this tracked.
-    fn actor(&self, id: u32, has_actor: bool, root_flags: u32) -> Actor {
+    /// The actor before an edit of `part`, from the flags and what this
+    /// tracked.
+    fn actor(&self, part: &ObjectPart, has_actor: bool, root_flags: u32) -> Actor {
+        let id = part.local_id;
         if !has_actor || self.removed.contains(&id) {
             Actor::None
         } else if root_flags & PHYSICS == 0 || self.held.contains(&id) {
@@ -284,14 +286,15 @@ impl ActorOverrides {
                 .phantom
                 .get(&id)
                 .copied()
-                .unwrap_or(root_flags & PHANTOM != 0);
+                .unwrap_or_else(|| actor_phantom(part, root_flags));
             Actor::Physical { phantom }
         }
     }
 
-    /// Keeps where `actor` differs from what flags `root_flags` give a part
-    /// that has an actor.
-    fn record(&mut self, id: u32, actor: Actor, root_flags: u32) {
+    /// Keeps where `actor` differs from what flags `root_flags` give `part`
+    /// when it has an actor.
+    fn record(&mut self, part: &ObjectPart, actor: Actor, root_flags: u32) {
+        let id = part.local_id;
         self.forget(id);
         let physical = root_flags & PHYSICS != 0;
         match actor {
@@ -301,7 +304,7 @@ impl ActorOverrides {
             Actor::Nonphysical if physical => {
                 self.held.insert(id);
             }
-            Actor::Physical { phantom } if phantom != (root_flags & PHANTOM != 0) => {
+            Actor::Physical { phantom } if phantom != actor_phantom(part, root_flags) => {
                 self.phantom.insert(id, phantom);
             }
             _ => {}
@@ -325,6 +328,14 @@ fn flag_edit_changes(before: &ObjectPart, after: &ObjectPart) -> bool {
 /// `VolumeDetectActive`: the column, or the JointLP2P bit after a load.
 fn prim_volume(part: &ObjectPart) -> bool {
     part.volume_detect || part.flags & VOLUME_DETECT != 0
+}
+
+/// The phantom state the flags give `part`'s actor. `ApplyPhysics` makes a
+/// volume detector's actor phantom even when the stored Phantom flag is clear
+/// (`SceneObjectPart.cs` 2350–2360); an edit that sets volume detection also
+/// sets the flag (4943–4959), so the flag alone is short only after a load.
+fn actor_phantom(part: &ObjectPart, root_flags: u32) -> bool {
+    root_flags & PHANTOM != 0 || prim_volume(part)
 }
 
 struct PreparedPart {
@@ -800,6 +811,9 @@ impl StoredScene {
     /// - Clearing physics on a physical actor whose own phantom state is set
     ///   removes the actor unless it detects volume (2513–2523), whatever the
     ///   flags now say. The next edit that keeps an actor makes a new one.
+    ///   A restored volume detector's actor is phantom even with the Phantom
+    ///   flag clear (2350–2360), so clearing physics and volume detection
+    ///   together removes it too.
     fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) {
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
             return;
@@ -836,7 +850,7 @@ impl StoredScene {
                 before_attachment,
                 collidable,
             );
-            let actor = overrides.actor(id, had_actor, before_root.flags);
+            let actor = overrides.actor(previous, had_actor, before_root.flags);
             let next = match actor {
                 Actor::None if use_physics => Actor::Physical {
                     phantom: set_phantom,
@@ -855,7 +869,7 @@ impl StoredScene {
                 },
                 _ => Actor::Nonphysical,
             };
-            overrides.record(id, next, after_root.flags);
+            overrides.record(part, next, after_root.flags);
         }
     }
 
@@ -2817,6 +2831,25 @@ mod flag_tests {
         assert_eq!(scene.physical_part_count(), 0);
         scene.apply_flag_edit(&flags_edit(id, true, false));
         assert_eq!(scene.physical_part_count(), 0);
+    }
+
+    /// `physical_prim = false`, a restored physical volume detector whose
+    /// Phantom flag is clear. `ApplyPhysics` made its actor phantom
+    /// (`SceneObjectPart.cs` 2350–2360), so clearing physics and volume
+    /// detection removes it (2513–2523) and asking for physics alone makes a
+    /// physical one (4988–4998, 5115–5119): 1 → 0 → 1, as the reviewed Pin9
+    /// run did.
+    #[test]
+    fn a_removed_volume_detector_actor_comes_back_physical_with_physical_prims_off() {
+        let (scene, id) = restored_box(super::PHYSICS | super::VOLUME_DETECT);
+        scene.set_physical_prims(false);
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&flags_edit(id, true, false));
+        assert_eq!(scene.physical_part_count(), 1);
+        assert!(scene.remove_group(id));
+        assert_eq!(scene.actor_overrides().uncounted().count(), 0);
     }
 
     /// `physical_prim` on: a removed phantom actor comes back the same way,
