@@ -249,23 +249,42 @@ impl StoredPrimUpdate {
         block
     }
 
+    /// The cache revision on the wire. `ScheduleFullUpdate` increments it.
+    #[cfg(test)]
+    pub(crate) fn wire_crc(&self) -> u32 {
+        self.block.crc
+    }
+
     /// Rebuild the block after a move, rotation or scale. The owner still
     /// consumes `CreateSelected` once. Each schedule increments the CRC.
-    ///
-    /// A part admitted with the region cache on keeps a compressed payload,
-    /// rebuilt with the revised pose and CRC. The edit window holds the group
-    /// back (`IsViewerCachable`, `SceneObjectGroup.cs` 199–209), and once it
-    /// ends the part leaves as `ObjectUpdateCompressed` again
-    /// (`LLClientView.cs` 5206–5207, 5295–5307). A full block the wire cannot
-    /// carry then stays unsent rather than failing the part.
     pub fn revise(
         &self,
         part: &ObjectPart,
         linkset: &LinksetUpdateFlags,
         root_local_id: u32,
     ) -> Result<Self, PrimUpdateError> {
+        self.revise_steps(part, linkset, root_local_id, 1)
+    }
+
+    /// Rebuild the block and add `steps` to the wire CRC. Zero keeps the
+    /// current CRC, which is a shape-type change: the part is stored and
+    /// `ScheduleFullUpdate` does not run.
+    ///
+    /// A part admitted with the region cache on keeps a compressed payload,
+    /// rebuilt with the revised CRC, including an unchanged one. The edit
+    /// window holds the group back (`IsViewerCachable`, `SceneObjectGroup.cs`
+    /// 199–209), and once it ends the part leaves as `ObjectUpdateCompressed`
+    /// again (`LLClientView.cs` 5206–5207, 5295–5307). A full block the wire
+    /// cannot carry then stays unsent rather than failing the part.
+    pub fn revise_steps(
+        &self,
+        part: &ObjectPart,
+        linkset: &LinksetUpdateFlags,
+        root_local_id: u32,
+        steps: u32,
+    ) -> Result<Self, PrimUpdateError> {
         let selected = self.create_selected.load(Ordering::Acquire);
-        let crc = self.block.crc.wrapping_add(1);
+        let crc = self.block.crc.wrapping_add(steps);
         let compress = self.compressed.is_some();
         let mut next = Self::from_store(part, linkset, part.local_id, root_local_id, compress)?;
         next.block.crc = crc;

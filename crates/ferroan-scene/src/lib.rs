@@ -107,6 +107,7 @@ mod objects;
 pub mod parcels;
 mod payloads;
 mod prim_appearance;
+mod prim_flags;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -165,6 +166,7 @@ pub use payloads::{
     ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle,
 };
 pub use prim_appearance::{AppearanceEdit, ShapeFields};
+pub use prim_flags::{ExtraPhysics, PrimFlagEdit};
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
 pub use rez::RezRequest;
