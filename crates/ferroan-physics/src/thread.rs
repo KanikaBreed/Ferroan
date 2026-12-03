@@ -200,6 +200,57 @@ pub enum HeldWork {
     },
 }
 
+/// What a heartbeat answers: the step, or the refusal and any held work the
+/// thread never took.
+type HeartbeatReply = Result<Step, (Refusal, Vec<HeldWork>)>;
+
+/// A heartbeat's held work and its reply, kept together.
+///
+/// A heartbeat can be posted into the one-deep slot after the thread's last
+/// drain and before its receiver is dropped. The receiver then drops the job
+/// unanswered. Dropping this guard unanswered hands the held work back as
+/// [`Refusal::Stopped`], so the caller gets it back as when the post itself
+/// misses the thread.
+struct HeldReply {
+    held: Vec<HeldWork>,
+    reply: Option<Sender<HeartbeatReply>>,
+}
+
+impl HeldReply {
+    fn new(held: Vec<HeldWork>, reply: Sender<HeartbeatReply>) -> Self {
+        Self {
+            held,
+            reply: Some(reply),
+        }
+    }
+
+    /// The held work, for the thread to answer. A later drop returns nothing.
+    fn take_held(&mut self) -> Vec<HeldWork> {
+        std::mem::take(&mut self.held)
+    }
+
+    /// Answers the heartbeat. Held work was taken by the thread.
+    fn answer(mut self, result: Result<Step, Refusal>) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(result.map_err(|refusal| (refusal, Vec::new())));
+        }
+    }
+
+    /// The held work of a job the caller got back unsent. Nothing is answered.
+    fn reclaim(mut self) -> Vec<HeldWork> {
+        self.reply = None;
+        self.take_held()
+    }
+}
+
+impl Drop for HeldReply {
+    fn drop(&mut self) {
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Err((Refusal::Stopped, self.take_held())));
+        }
+    }
+}
+
 /// A body create or remove answered on the physics thread.
 ///
 /// A create with no descriptor changes nothing. A placed body is stored on
@@ -213,9 +264,9 @@ enum Job {
     Heartbeat {
         frame_seconds: f64,
         hold: Option<Hold>,
-        /// Drained before the step. Empty for a heartbeat with nothing held.
-        held: Vec<HeldWork>,
-        reply: Sender<Result<Step, Refusal>>,
+        /// The held list, drained before the step, and the reply. Empty for
+        /// a heartbeat with nothing held.
+        reply: HeldReply,
     },
     Sample {
         reply: Sender<Result<Pose, Refusal>>,
@@ -935,21 +986,19 @@ impl Share {
         let job = Job::Heartbeat {
             frame_seconds,
             hold,
-            held,
-            reply: tx,
+            reply: HeldReply::new(held, tx),
         };
         if let Err((refusal, job)) = self.post_heartbeat(job) {
             let held = match job {
-                Job::Heartbeat { held, .. } => held,
+                Job::Heartbeat { reply, .. } => reply.reclaim(),
                 _ => Vec::new(),
             };
             return Err((refusal, held));
         }
-        match rx.recv() {
-            Ok(Ok(step)) => Ok(step),
-            Ok(Err(refusal)) => Err((refusal, Vec::new())),
-            Err(_) => Err((Refusal::Stopped, Vec::new())),
-        }
+        // A job the thread dropped unanswered answers through `HeldReply`'s
+        // drop with its held work.
+        rx.recv()
+            .unwrap_or_else(|_| Err((Refusal::Stopped, Vec::new())))
     }
 
     /// The one-deep heartbeat path. A second heartbeat waits until the thread
@@ -1103,9 +1152,9 @@ fn dispatch(engine: &mut Engine, job: Job) {
         Job::Heartbeat {
             frame_seconds,
             hold,
-            held,
-            reply,
+            mut reply,
         } => {
+            let held = reply.take_held();
             if let Some(hold) = hold {
                 pause(&hold, &engine.stopping);
             }
@@ -1144,7 +1193,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
             engine.remember_stock_box();
             step.stock_box = engine.stock_cache;
             reply_held_bodies(engine, bodies);
-            let _ = reply.send(result.map(|()| step));
+            reply.answer(result.map(|()| step));
         }
         Job::Sample { reply } => {
             // The step that was running has already finished: this thread
@@ -1966,6 +2015,26 @@ mod tests {
                 "worker still taking heartbeats"
             );
         }
+    }
+
+    #[test]
+    fn a_heartbeat_left_in_the_slot_at_shutdown_returns_the_held_work() {
+        // The post lands after the thread's last drain; the receiver then
+        // drops the job unanswered.
+        let (slot_tx, slot_rx) = mpsc::sync_channel(1);
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (ray_tx, ray_rx) = mpsc::channel();
+        let job = Job::Heartbeat {
+            frame_seconds: 0.0,
+            hold: None,
+            reply: HeldReply::new(vec![HeldWork::Ray(ray_tx)], reply_tx),
+        };
+        assert!(slot_tx.send(job).is_ok());
+        drop(slot_rx);
+        let (refusal, returned) = reply_rx.recv().expect("answered").expect_err("stopped");
+        assert_eq!(refusal, Refusal::Stopped);
+        assert_eq!(returned.len(), 1);
+        assert_eq!(ray_rx.try_recv(), Err(TryRecvError::Empty));
     }
 
     #[test]
