@@ -804,6 +804,7 @@ impl TerrainFrame {
             None,
             PhysicsScaleLimits::default(),
             true,
+            true,
             default_jolt_config()?,
         )
     }
@@ -821,13 +822,18 @@ impl TerrainFrame {
             limits,
             PhysicsScaleLimits::default(),
             true,
+            true,
             default_jolt_config()?,
         )
     }
 
-    /// Use the region's configured scale limits, CollidablePrims setting and
-    /// ini. `config` is passed to `Physics::start`, so `[Jolt]` keys and the
-    /// warning for a `[Startup] physics` other than `Jolt` apply here.
+    /// Use the region's configured scale limits, CollidablePrims setting,
+    /// viewer-object cache and ini. `config` is passed to `Physics::start`,
+    /// so `[Jolt]` keys and the warning for a `[Startup] physics` other than
+    /// `Jolt` apply here. `viewer_objects_cache` is the region's already
+    /// parsed `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent
+    /// means on.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_object_settings(
         map: Option<Heightmap>,
         mut parcels: Option<crate::parcels::ParcelMap>,
@@ -835,6 +841,7 @@ impl TerrainFrame {
         limits: Option<PrimScaleLimits>,
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
+        viewer_objects_cache: bool,
         config: Config,
     ) -> Result<Self, TerrainError> {
         // `ForceUpdateLandInfo` stores the bounding box before the first encode.
@@ -855,6 +862,7 @@ impl TerrainFrame {
             limits,
             physics,
             collidable_prims,
+            viewer_objects_cache,
             || local_ids.allocate(),
         ));
         let watch = Arc::new(ChildWatch::new());
@@ -4141,6 +4149,7 @@ mod tests {
             None,
             crate::stored_scene::PhysicsScaleLimits::default(),
             true,
+            interest.viewer_cache,
             || {
                 let id = next;
                 next += 1;
@@ -4619,6 +4628,7 @@ mod tests {
             std::sync::Arc::default(),
             None,
             crate::PhysicsScaleLimits::default(),
+            true,
             true,
             config,
         )
@@ -5612,6 +5622,7 @@ mod tests {
             Arc::default(),
             None,
             crate::PhysicsScaleLimits::default(),
+            true,
             true,
             default_jolt_config().unwrap(),
         )
@@ -8057,6 +8068,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8221,6 +8233,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8257,6 +8270,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8286,6 +8300,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8345,6 +8360,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8390,6 +8406,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8422,6 +8439,7 @@ mod tests {
             }),
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8454,6 +8472,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8522,6 +8541,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8589,6 +8609,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8647,6 +8668,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8737,6 +8759,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8846,6 +8869,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8895,6 +8919,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -8934,6 +8959,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();
@@ -9014,6 +9040,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             || {
                 let id = next;
                 next += 1;
@@ -9096,6 +9123,7 @@ mod tests {
             None,
             PhysicsScaleLimits::default(),
             true,
+            false,
             default_jolt_config().unwrap(),
         )
         .unwrap();

@@ -112,6 +112,9 @@ pub enum ViewerUpdate {
         /// (`LLClientView.cs` 5196–5203, then 5698–5700).
         animation_count: Option<usize>,
         update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
+        /// `IsViewerCachable` for this part's group. The region cache flag
+        /// decides whether the sender uses it.
+        cachable: bool,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
     /// `CreatePartImprovedTerseBlock` without the size byte and texture length.
@@ -1082,6 +1085,10 @@ impl ViewerFeed {
                     animations,
                     animation_count,
                     update: view.update,
+                    cachable: pass.viewer_cache
+                        && self
+                            .objects
+                            .viewer_cachable(queued.local_id, crate::viewer_cache::utc_ticks()),
                 });
             }
             // `ProcessEntityUpdates`: a queued update for a deleted group's root
@@ -1297,6 +1304,7 @@ mod tests {
             None,
             crate::PhysicsScaleLimits::default(),
             true,
+            false,
             || {
                 let id = next;
                 next += 1;
@@ -1704,6 +1712,7 @@ mod tests {
             Arc::new(vec![group]),
             None,
             PhysicsScaleLimits::default(),
+            false,
             false,
             || next.fetch_add(1, Ordering::Relaxed),
         ));

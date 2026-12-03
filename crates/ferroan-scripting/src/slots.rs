@@ -49,6 +49,94 @@
 use crate::object::Global;
 use crate::tokenize::Token;
 
+/// One of the eleven global arrays, in `SendArrays` order.
+///
+/// `assign_global_slots` records the same type name on an ordinary global.
+/// `key` and `string` are both `iarStrings`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalArray {
+    Arrays = 0,
+    Chars = 1,
+    Floats = 2,
+    Integers = 3,
+    Lists = 4,
+    Objects = 5,
+    Rotations = 6,
+    Strings = 7,
+    Vectors = 8,
+    SdtObjects = 9,
+    SdtInterfaces = 10,
+}
+
+impl GlobalArray {
+    pub const ALL: [Self; 11] = [
+        Self::Arrays,
+        Self::Chars,
+        Self::Floats,
+        Self::Integers,
+        Self::Lists,
+        Self::Objects,
+        Self::Rotations,
+        Self::Strings,
+        Self::Vectors,
+        Self::SdtObjects,
+        Self::SdtInterfaces,
+    ];
+
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Arrays => 0,
+            Self::Chars => 1,
+            Self::Floats => 2,
+            Self::Integers => 3,
+            Self::Lists => 4,
+            Self::Objects => 5,
+            Self::Rotations => 6,
+            Self::Strings => 7,
+            Self::Vectors => 8,
+            Self::SdtObjects => 9,
+            Self::SdtInterfaces => 10,
+        }
+    }
+
+    /// The `globalVarNames` type string for this array.
+    #[must_use]
+    pub const fn type_name(self) -> &'static str {
+        match self {
+            Self::Arrays => "iarArrays",
+            Self::Chars => "iarChars",
+            Self::Floats => "iarFloats",
+            Self::Integers => "iarIntegers",
+            Self::Lists => "iarLists",
+            Self::Objects => "iarObjects",
+            Self::Rotations => "iarRotations",
+            Self::Strings => "iarStrings",
+            Self::Vectors => "iarVectors",
+            Self::SdtObjects => "iarSDTClObjs",
+            Self::SdtInterfaces => "iarSDTIntfObjs",
+        }
+    }
+
+    #[must_use]
+    pub fn from_type_name(name: &str) -> Option<Self> {
+        match name {
+            "iarArrays" => Some(Self::Arrays),
+            "iarChars" => Some(Self::Chars),
+            "iarFloats" => Some(Self::Floats),
+            "iarIntegers" => Some(Self::Integers),
+            "iarLists" => Some(Self::Lists),
+            "iarObjects" => Some(Self::Objects),
+            "iarRotations" => Some(Self::Rotations),
+            "iarStrings" => Some(Self::Strings),
+            "iarVectors" => Some(Self::Vectors),
+            "iarSDTClObjs" => Some(Self::SdtObjects),
+            "iarSDTIntfObjs" => Some(Self::SdtInterfaces),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Counters {
     integers: i32,

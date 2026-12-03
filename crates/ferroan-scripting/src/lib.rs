@@ -30,26 +30,49 @@
 //   Source/OpenSim.Region.ScriptEngine.YEngine/MMRScriptCompValu.cs
 //   Source/OpenSim.Region.ScriptEngine.YEngine/MMRScriptReduce.cs
 //   Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstAbstract.cs
+//     SendArrays, RecvArrays, SendObjValue, RecvObjValue and String2SysType
+//   Source/OpenSim.Region.ScriptEngine.Shared/LSL_Types.cs
+//     list.Size
+//   Source/OpenSim.Region.ScriptEngine.YEngine/XMRHeapTracker.cs
+//     HeapTrackerObject.Size
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! YEngine token stream, source hash, object-file header and global slots.
+//! YEngine token stream, source hash, object-file header, global slots and
+//! the MigrateOut value codec.
 //!
 //! [`assign_global_slots`] gives an ordinary global the slot `globalVarNames`
-//! records. [`ScriptThread`] starts one script thread and joins it. Linden's
-//! SLua engine is not linked, and this crate has no unsafe code.
+//! records. [`read_migrate_arrays`] reads the eleven arrays `SendArrays`
+//! writes, and [`MigrateArrays::get`] returns the value at one of those slots.
+//! [`MigrateReader`] keeps one reference table across an earlier value and the
+//! arrays. [`ScriptThread`] starts one script thread and joins it. That
+//! thread opens [`Executor`] and runs its one chunk. A full mailbox refuses
+//! that chunk before it is copied. [`ScriptThread::run_script`]
+//! runs the default script on that thread. A command is refused once 64 are
+//! already waiting, and the source is copied only after the queue accepts it.
+//! Park and wake are a later row.
+//! Unsafe is allowed only in the executor module.
 
+#![deny(unsafe_code)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+mod codec;
 mod error;
+#[allow(unsafe_code)]
+mod executor;
 mod number;
 mod object;
 mod slots;
 mod thread;
 mod tokenize;
 
+pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
+pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
+
 pub use error::Failure;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
-pub use slots::assign_global_slots;
+pub use slots::{GlobalArray, assign_global_slots};
 pub use thread::{ScriptThread, THREAD_NAME, ThreadError};
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

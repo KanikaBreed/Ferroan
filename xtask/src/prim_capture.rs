@@ -75,7 +75,7 @@ pub(super) fn read_blocks(
     Ok(parts)
 }
 
-async fn stored_roots(db: &Path) -> Result<BTreeMap<Uuid, Uuid>, String> {
+pub(super) async fn stored_roots(db: &Path) -> Result<BTreeMap<Uuid, Uuid>, String> {
     let region = crate::live::REGION_UUID
         .parse()
         .map_err(|_| "invalid harness region")?;

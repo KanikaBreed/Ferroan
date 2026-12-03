@@ -1,0 +1,72 @@
+{
+  "runtime": "10.0.14",
+  "pin": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "cases": [
+    {
+      "name": "shared",
+      "lead": 0,
+      "bytes": "000902636802000000144114c3a90902646f060000000a00000000000000000a00000000000000800a000000000000f83f0a000000000000f8ff0a000000000000f07f0a000000000000f0ff0902696e030000000c000000800c000000000c2a00000009026c69020000000509026f62040000000509026f6203000000030700000002000000000000f83f0d06736861726564040d036b657908000000000000f03f0000000000000040000000000000084006000000000000000000000000000000000000000000000000000000000000f03f0f0400000009026f62060000000f080000000f040000000b0000c03f0c2a000000030700000002000000000000f83f0902726f0100000006000000000000000000000000000000000000000000000000000000000000f03f09027374030000000d05706c61696e000f08000000090276650100000008000000000000f03f000000000000004000000000000008400000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[] (char 41) (char E9))\nfloats (arr 2 do[] (f64 0000000000000000) (f64 8000000000000000) (f64 3FF8000000000000) (f64 FFF8000000000000) (f64 7FF0000000000000) (f64 FFF0000000000000))\nintegers (arr 3 in[] (i32 -2147483648) (i32 0) (i32 42))\nlists (arr 4 li[] (list 5 (list 6 (lslint 7) (lslfloat 3FF8000000000000) (str 7 \u0022shared\u0022)) (lslstr (str 8 \u0022key\u0022)) (vec 3FF0000000000000 4000000000000000 4008000000000000) (rot 0000000000000000 0000000000000000 0000000000000000 3FF0000000000000)) (ref 5))\nobjects (arr 9 ob[] (ref 7) (ref 5) (f32 3FC00000) (i32 42) (lslint 7) (lslfloat 3FF8000000000000))\nrotations (arr 10 ro[] (rot 0000000000000000 0000000000000000 0000000000000000 3FF0000000000000))\nstrings (arr 11 st[] (str 12 \u0022plain\u0022) null (ref 7))\nvectors (arr 13 ve[] (vec 3FF0000000000000 4000000000000000 4008000000000000))\nsdt-objects (arr 14 sc[])\nsdt-interfaces (arr 15 de[][])\n"
+    },
+    {
+      "name": "empty-int-array",
+      "lead": 0,
+      "bytes": "0000000902696e0000000000000009027374010000000d0178000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[] (str 8 \u0022x\u0022))\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
+      "name": "escapes",
+      "lead": 0,
+      "bytes": "0000000000000009027374010000000d066122625c630a000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[] (str 8 \u0022a\\\u0022b\\\\c\\u000A\u0022))\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
+      "name": "bad-utf8",
+      "lead": 0,
+      "bytes": "0000000000000009027374010000000d0661ff6280c3a9000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[] (str 8 \u0022a\uFFFDb\uFFFD\u00E9\u0022))\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
+      "name": "after-empty",
+      "lead": 1,
+      "bytes": "09026f62000000000000000009026c69010000000509026f620200000003010000000d017309026f62020000000f020000000f040000000000000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[] (list 5 (lslint 1) (str 6 \u0022s\u0022)))\nobjects (arr 7 ob[] (ref 5) (ref 6))\nrotations (arr 8 ro[])\nstrings (arr 9 st[])\nvectors (arr 10 ve[])\nsdt-objects (arr 11 sc[])\nsdt-interfaces (arr 12 de[][])\n"
+    },
+    {
+      "name": "self-list",
+      "lead": 0,
+      "bytes": "0000000009026c69010000000509026f62010000000f01000000000000000000",
+      "text": "refused Exception\n"
+    },
+    {
+      "name": "null-in-list",
+      "lead": 0,
+      "bytes": "0000000009026c69010000000509026f620100000000000000000000",
+      "text": "refused Exception\n"
+    },
+    {
+      "name": "bool-in-objects",
+      "lead": 0,
+      "bytes": "000000000009026f620100000010010000000000",
+      "text": "refused Exception\n"
+    },
+    {
+      "name": "wrong-slot",
+      "lead": 0,
+      "bytes": "0000000902636801000000144100000000000000",
+      "text": "refused InvalidCastException\n"
+    },
+    {
+      "name": "lslkey-int",
+      "lead": 0,
+      "bytes": "000000000009026f6201000000040c000000000000000000",
+      "text": "refused InvalidCastException\n"
+    },
+    {
+      "name": "unknown-code",
+      "lead": 0,
+      "bytes": "09027a7a0000000000000000000000000000",
+      "text": "refused Exception\n"
+    }
+  ]
+}
