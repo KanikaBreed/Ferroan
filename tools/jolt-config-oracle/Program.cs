@@ -27,7 +27,7 @@ static class Program
             || (args[0] != "generate" && args[0] != "verify"
                 && args[0] != "file-generate" && args[0] != "file-verify"))
         {
-            Console.Error.WriteLine("usage: JoltConfigOracle generate|verify|file-generate|file-verify <directory> --revision <40 hex> --reference <path>");
+            Console.Error.WriteLine("usage: JoltConfigOracle generate|verify|file-generate|file-verify <directory> --revision <40 hex> --reference <tranquillity checkout>");
             return 2;
         }
         string directory = Path.GetFullPath(args[1]);
@@ -139,7 +139,7 @@ static class Program
 
     static IConfigSource LoadShipped(string reference)
     {
-        string appdata = Path.Combine(reference, "OpenSim-Tranquillity", "Source", "OpenSim.Server.RegionServer", "AppData");
+        string appdata = Path.Combine(reference, "Source", "OpenSim.Server.RegionServer", "AppData");
         string defaults = Path.Combine(appdata, "RegionServerDefaults.ini");
         if (!File.Exists(defaults))
             throw new InvalidOperationException("missing " + defaults);

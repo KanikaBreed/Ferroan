@@ -17,11 +17,14 @@
   <PropertyGroup>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+    <!-- The Tranquillity tree this oracle builds. cargo xtask jolt passes the
+         OpenSim-Tranquillity-jolt clone (D157); the default is the main row's. -->
+    <FerroanTranquillity Condition="'$(FerroanTranquillity)' == ''">$(FerroanRef)/OpenSim-Tranquillity</FerroanTranquillity>
   </PropertyGroup>
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
-    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs')"
-           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing JoltConfig.cs." />
+    <Error Condition="!Exists('$(FerroanTranquillity)/Source/OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs')"
+           Text="Set FerroanTranquillity to the OpenSim-Tranquillity-jolt clone from oracle_reference::prepare_jolt. Missing JoltConfig.cs." />
   </Target>
 
   <ItemGroup>
@@ -32,11 +35,11 @@
     <Compile Remove="ResizeOracle.cs" />
     <Compile Remove="PoseOracle.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/TelehubManager.cs" Link="pin/TelehubManager.cs" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateTerrainXferHandler.cs" Link="pin/EstateTerrainXferHandler.cs" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs" Link="pin/SceneCommandsModule.cs" />
+    <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
+    <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />
+    <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/TelehubManager.cs" Link="pin/TelehubManager.cs" />
+    <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.CoreModules/World/Estate/EstateTerrainXferHandler.cs" Link="pin/EstateTerrainXferHandler.cs" />
+    <Compile Include="$(FerroanTranquillity)/Source/OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs" Link="pin/SceneCommandsModule.cs" />
   </ItemGroup>
 
   <ItemGroup>
@@ -45,15 +48,15 @@
     <PackageReference Include="SkiaSharp" Version="4.153.1" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.153.1" />
     <!-- Calls the pinned module. FromConfig does not load joltc. Do not copy JoltConfig.cs. -->
-    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt/OpenSim.Region.PhysicsModules.Jolt.csproj">
+    <ProjectReference Include="$(FerroanTranquillity)/Source/OpenSim.Region.PhysicsModules.Jolt/OpenSim.Region.PhysicsModules.Jolt.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>
-    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Meshing/OpenSim.Region.PhysicsModules.Meshing.csproj">
+    <ProjectReference Include="$(FerroanTranquillity)/Source/OpenSim.Region.PhysicsModules.Meshing/OpenSim.Region.PhysicsModules.Meshing.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>
-    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt.Vehicles/OpenSim.Region.PhysicsModules.Jolt.Vehicles.csproj">
+    <ProjectReference Include="$(FerroanTranquillity)/Source/OpenSim.Region.PhysicsModules.Jolt.Vehicles/OpenSim.Region.PhysicsModules.Jolt.Vehicles.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>

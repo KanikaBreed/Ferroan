@@ -51,9 +51,13 @@ constructs a `Scene` and runs `Update` in process. It does not call
 `JoltScene.Initialise` and it does not start the region server. The
 project references the Jolt project and the Meshing project so each call
 is that module's own method.
-Build output goes under `.scratch/jolt-config-oracle/`. The pin is
-`FERROAN_REF` or `~/Git/reference`, and that checkout stays read-only. The
-project sets `UseSharedCompilation` to false. Temporary ini files for the
+Build output goes under `.scratch/jolt-config-oracle/`. The pin is the
+`OpenSim-Tranquillity-jolt` row of `docs/REFERENCES.md` (Pin9, D157), not the
+main Tranquillity row. `cargo xtask jolt` checks it out from
+`FERROAN_REF/OpenSim-Tranquillity` (or `~/Git/reference`) into
+`.scratch/oracle-sources/OpenSim-Tranquillity-jolt` and passes that clone as
+the MSBuild property `FerroanTranquillity` and as `--reference`. The shared
+checkout stays read-only. The project sets `UseSharedCompilation` to false. Temporary ini files for the
 synthetic config cases go under `.scratch/tmp`.
 
 Synthetic config cases are ini text. The shipped case loads

@@ -5,6 +5,11 @@
 //!
 //! The shared checkout is an object source. Its HEAD is not what gets built.
 //! A pin that cannot be checked out stops the command and names both revisions.
+//!
+//! Tranquillity has two rows since Pin10 (D157). `OpenSim-Tranquillity` is the
+//! reference for everything but the Jolt oracles. `OpenSim-Tranquillity-jolt`
+//! is the older revision the five `cargo xtask jolt` tasks build; it is read
+//! from the same shared checkout into its own clone, [`JOLT_CLONE`].
 
 use std::{
     fs,
@@ -12,8 +17,14 @@ use std::{
     process::Command,
 };
 
+/// The REFERENCES.md row, and the task clone under `.scratch/oracle-sources`,
+/// that the Jolt oracles use. The shared checkout is still `OpenSim-Tranquillity`.
+pub const JOLT_CLONE: &str = "OpenSim-Tranquillity-jolt";
+
 pub struct Pins {
     pub tranquillity: String,
+    /// The Tranquillity revision the Jolt oracles build (D157).
+    pub tranquillity_jolt: String,
     pub libopenmetaverse: String,
 }
 
@@ -40,6 +51,28 @@ fn prepare_into(reference: &Path, destination: &Path, pins: &Pins) -> Result<Pat
     Ok(destination.to_path_buf())
 }
 
+/// Check the Jolt pin out in `.scratch/oracle-sources/OpenSim-Tranquillity-jolt`
+/// from the shared `OpenSim-Tranquillity` checkout and return that clone.
+pub fn prepare_jolt(reference: PathBuf) -> Result<PathBuf, String> {
+    let destination = crate::repo_root().join(".scratch/oracle-sources");
+    let pins = read_pins()?;
+    prepare_jolt_into(&reference, &destination, &pins)
+}
+
+fn prepare_jolt_into(reference: &Path, destination: &Path, pins: &Pins) -> Result<PathBuf, String> {
+    let source = reference.join("OpenSim-Tranquillity");
+    if !source.exists() {
+        return Err(format!(
+            "missing {} (FERROAN_REF={})",
+            source.display(),
+            reference.display()
+        ));
+    }
+    let target = destination.join(JOLT_CLONE);
+    checkout_pin(&source, &target, JOLT_CLONE, &pins.tranquillity_jolt, false)?;
+    Ok(target)
+}
+
 pub fn read_pins() -> Result<Pins, String> {
     let path = crate::repo_root().join("docs/REFERENCES.md");
     let text = fs::read_to_string(&path)
@@ -50,6 +83,7 @@ pub fn read_pins() -> Result<Pins, String> {
 pub fn pins_from(markdown: &str) -> Result<Pins, String> {
     Ok(Pins {
         tranquillity: row_revision(markdown, "OpenSim-Tranquillity")?,
+        tranquillity_jolt: row_revision(markdown, JOLT_CLONE)?,
         libopenmetaverse: row_revision(markdown, "libopenmetaverse")?,
     })
 }
@@ -478,6 +512,7 @@ mod tests {
         let destination = root.join("oracle-sources");
         let pins = Pins {
             tranquillity: tranq_pin.clone(),
+            tranquillity_jolt: tranq_head.clone(),
             libopenmetaverse: omv_pin.clone(),
         };
         prepare_into(&reference, &destination, &pins).unwrap();
@@ -505,6 +540,61 @@ mod tests {
         assert_eq!(
             git_ok(&reference.join("libopenmetaverse"), &["rev-parse", "HEAD"]),
             omv_head
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    const PIN9: &str = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+    const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    #[test]
+    fn the_jolt_tasks_get_pin9_and_the_rest_get_pin10() {
+        let text = include_str!("../../docs/REFERENCES.md");
+        let pins = pins_from(text).unwrap();
+        assert_eq!(pins.tranquillity, PIN10);
+        assert_eq!(pins.tranquillity_jolt, PIN9);
+        assert_eq!(crate::jolt::tranquillity_pin(&pins), PIN9);
+        // The other parsers look for the main row by its prefix and must not
+        // pick the Jolt row.
+        assert_eq!(crate::http_oracle::pinned_revision(text).unwrap(), PIN10);
+        assert_eq!(crate::schema::pinned_revision(text).unwrap(), PIN10);
+        assert_eq!(crate::live::pinned_tranquillity(text).unwrap(), PIN10);
+        assert_eq!(crate::docker::pinned_tranquillity(text).unwrap(), PIN10);
+        assert_eq!(crate::config_oracle::pinned_revision(text).unwrap(), PIN10);
+        assert_eq!(crate::asset_oracle::pinned_revision(text).unwrap(), PIN10);
+        assert_eq!(
+            crate::oracle::pinned_named(text, "OpenSim-Tranquillity").unwrap(),
+            PIN10
+        );
+        let main_rows = text
+            .lines()
+            .filter(|line| line.trim().starts_with("| `OpenSim-Tranquillity`"))
+            .count();
+        assert_eq!(main_rows, 1);
+    }
+
+    #[test]
+    fn the_jolt_pin_is_checked_out_beside_the_main_clone() {
+        let root = work("jolt");
+        let reference = root.join("reference");
+        let (tranq_pin, tranq_head) = init_pair(&reference.join("OpenSim-Tranquillity"));
+        let (omv_pin, _) = init_pair(&reference.join("libopenmetaverse"));
+        let destination = root.join("oracle-sources");
+        let pins = Pins {
+            tranquillity: tranq_head.clone(),
+            tranquillity_jolt: tranq_pin.clone(),
+            libopenmetaverse: omv_pin,
+        };
+        prepare_into(&reference, &destination, &pins).unwrap();
+        let jolt = prepare_jolt_into(&reference, &destination, &pins).unwrap();
+        assert_eq!(jolt, destination.join(JOLT_CLONE));
+        assert_eq!(git_ok(&jolt, &["rev-parse", "HEAD"]), tranq_pin);
+        assert_eq!(
+            git_ok(
+                &destination.join("OpenSim-Tranquillity"),
+                &["rev-parse", "HEAD"]
+            ),
+            tranq_head
         );
         let _ = fs::remove_dir_all(&root);
     }

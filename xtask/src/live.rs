@@ -422,7 +422,7 @@ fn redacted_tail(text: &str, passwords: &[&str]) -> String {
     text[start..].to_owned()
 }
 
-fn pinned_tranquillity(markdown: &str) -> Result<String, String> {
+pub(crate) fn pinned_tranquillity(markdown: &str) -> Result<String, String> {
     let marker = "| `OpenSim-Tranquillity`";
     for line in markdown.lines() {
         let trimmed = line.trim();

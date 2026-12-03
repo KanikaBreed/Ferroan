@@ -134,5 +134,10 @@ mod tests {
         assert!(setup.contains("version\\.json"));
         assert!(setup.contains("cat-file --batch"));
         assert!(!setup.contains("git clone \"$url\""));
+        // D157: the Jolt oracles' revision is on the fork, so CI fetches it
+        // into the Tranquillity checkout as well.
+        assert!(setup.contains("jolt=\"$(pin OpenSim-Tranquillity-jolt)\""));
+        assert!(setup.contains("\"$(repository OpenSim-Tranquillity-jolt)\""));
+        assert!(setup.contains("remote.jolt.promisor true"));
     }
 }

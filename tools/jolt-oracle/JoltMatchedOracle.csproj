@@ -18,11 +18,14 @@
   <PropertyGroup>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+    <!-- The Tranquillity tree this oracle builds. cargo xtask jolt passes the
+         OpenSim-Tranquillity-jolt clone (D157); the default is the main row's. -->
+    <FerroanTranquillity Condition="'$(FerroanTranquillity)' == ''">$(FerroanRef)/OpenSim-Tranquillity</FerroanTranquillity>
   </PropertyGroup>
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
-    <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Tests/JoltPhysicsHarness/Harness.cs')"
-           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing Harness.cs." />
+    <Error Condition="!Exists('$(FerroanTranquillity)/Tests/JoltPhysicsHarness/Harness.cs')"
+           Text="Set FerroanTranquillity to the OpenSim-Tranquillity-jolt clone from oracle_reference::prepare_jolt. Missing Harness.cs." />
   </Target>
 
   <ItemGroup>
@@ -37,13 +40,13 @@
 
   <ItemGroup>
     <PackageReference Include="nini-core" Version="0.9.2.16" />
-    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/JoltPhysicsHarness/JoltPhysicsHarness.csproj">
+    <ProjectReference Include="$(FerroanTranquillity)/Tests/JoltPhysicsHarness/JoltPhysicsHarness.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false;UseSharedCompilation=false</AdditionalProperties>
     </ProjectReference>
-    <Content Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini" Link="RegionServerDefaults.ini" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="$(FerroanTranquillity)/Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini" Link="RegionServerDefaults.ini" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The pinned harness and region server import this: it puts the deterministic linux-x64 joltc over the package file. -->
-  <Import Project="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltNative.targets" />
+  <Import Project="$(FerroanTranquillity)/Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltNative.targets" />
 </Project>

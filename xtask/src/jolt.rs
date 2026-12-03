@@ -8,20 +8,36 @@
 //! Ordinary `cargo xtask check` does not run them.
 //! `jolt file` calls one pinned method and does not start native code.
 //! `jolt record` runs the pinned harness in-process and does not start a region.
+//!
+//! These tasks build the `OpenSim-Tranquillity-jolt` row of
+//! `docs/REFERENCES.md`, not the main `OpenSim-Tranquillity` row (D157). The
+//! revision is checked out from the shared checkout into
+//! `.scratch/oracle-sources/OpenSim-Tranquillity-jolt`, and the projects get
+//! that clone as `FerroanTranquillity`.
 
 use std::fs;
-use std::path::Path;
-use std::process::ExitCode;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use crate::oracle_reference::{JOLT_CLONE, Pins};
+
+/// The Tranquillity revision the Jolt oracles build (D157).
+pub(crate) fn tranquillity_pin(pins: &Pins) -> &str {
+    &pins.tranquillity_jolt
+}
 
 pub(crate) fn substeps(writing: bool) -> ExitCode {
-    let root = crate::repo_root();
-    let fixture = root.join("fixtures/jolt/substeps.json");
-    let action = if writing {
-        "substeps-generate"
-    } else {
-        "substeps-verify"
-    };
-    crate::fixture_oracle::run("jolt", "JoltOracle.csproj", &fixture, action)
+    run(Job {
+        writing,
+        fixture_rel: "fixtures/jolt/substeps.json",
+        write_action: "substeps-generate",
+        check_action: "substeps-verify",
+        label: "jolt",
+        project_rel: "tools/jolt-oracle/JoltOracle.csproj",
+        artifacts_rel: ".scratch/jolt-oracle/artifacts",
+        clear_physics_rate: false,
+        pass_reference: false,
+    })
 }
 
 pub(crate) fn config(writing: bool) -> ExitCode {
@@ -34,6 +50,7 @@ pub(crate) fn config(writing: bool) -> ExitCode {
         project_rel: "tools/jolt-config-oracle/JoltConfigOracle.csproj",
         artifacts_rel: ".scratch/jolt-config-oracle/artifacts",
         clear_physics_rate: false,
+        pass_reference: true,
     })
 }
 
@@ -47,6 +64,7 @@ pub(crate) fn file(writing: bool) -> ExitCode {
         project_rel: "tools/jolt-config-oracle/JoltConfigOracle.csproj",
         artifacts_rel: ".scratch/jolt-config-oracle/artifacts",
         clear_physics_rate: false,
+        pass_reference: true,
     })
 }
 
@@ -60,6 +78,7 @@ pub(crate) fn record(writing: bool) -> ExitCode {
         project_rel: "tools/jolt-config-oracle/JoltRecordOracle.csproj",
         artifacts_rel: ".scratch/jolt-record-oracle/artifacts",
         clear_physics_rate: true,
+        pass_reference: true,
     })
 }
 
@@ -74,6 +93,7 @@ pub(crate) fn generate(writing: bool) -> ExitCode {
         project_rel: "tools/jolt-oracle/JoltMatchedOracle.csproj",
         artifacts_rel: ".scratch/jolt-matched-oracle/artifacts",
         clear_physics_rate: true,
+        pass_reference: true,
     })
 }
 
@@ -86,19 +106,66 @@ struct Job {
     project_rel: &'static str,
     artifacts_rel: &'static str,
     clear_physics_rate: bool,
+    /// Pass `--reference <clone>` to the program (all but `substeps`).
+    pass_reference: bool,
+}
+
+/// `git rev-parse HEAD` of the Jolt clone, which must be the Jolt pin, clean,
+/// and hold the Jolt module.
+fn pinned_and_checked(checkout: &Path) -> Result<String, String> {
+    let pins = crate::oracle_reference::read_pins()?;
+    let pin = tranquillity_pin(&pins);
+    let module = checkout.join("Source/OpenSim.Region.PhysicsModules.Jolt");
+    if !module.is_dir() {
+        return Err(format!("missing {}", module.display()));
+    }
+    let actual = crate::oracle_reference::require_head(checkout, JOLT_CLONE, pin)?;
+    let status = git(checkout, &["status", "--porcelain"])?;
+    if !status.is_empty() {
+        return Err(format!(
+            "{}: {JOLT_CLONE} clone is not clean; the oracle only reads it:\n{status}",
+            checkout.display()
+        ));
+    }
+    Ok(actual)
+}
+
+fn git(directory: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(directory)
+        .args(args)
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} failed: {}",
+            args.first().copied().unwrap_or("git"),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 fn run(job: Job) -> ExitCode {
     let root = crate::repo_root();
-    let reference =
-        match crate::http_oracle::reference_root().and_then(crate::oracle_reference::prepare) {
-            Ok(path) => path,
-            Err(error) => {
-                eprintln!("{}: {error}", job.label);
-                return ExitCode::FAILURE;
-            }
-        };
-    let revision = match crate::http_oracle::pinned_and_checked(&root, &reference) {
+    let checkout = match crate::http_oracle::reference_root()
+        .and_then(crate::oracle_reference::prepare_jolt)
+    {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("{}: {error}", job.label);
+            return ExitCode::FAILURE;
+        }
+    };
+    let reference: PathBuf = match checkout.parent() {
+        Some(parent) => parent.to_path_buf(),
+        None => {
+            eprintln!("{}: {} has no parent", job.label, checkout.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let revision = match pinned_and_checked(&checkout) {
         Ok(revision) => revision,
         Err(error) => {
             eprintln!("{}: {error}", job.label);
@@ -125,30 +192,33 @@ fn run(job: Job) -> ExitCode {
     let dotnet = Dotnet {
         root: &root,
         reference: &reference,
+        checkout: &checkout,
         artifacts: &artifacts,
         project: &project,
         label: job.label,
         clear_physics_rate: job.clear_physics_rate,
     };
     if !dotnet.run("build", false, &[]) {
-        return fail_if_dirty(&root, &reference, job.label);
+        return fail_if_dirty(&checkout, job.label);
     }
-    if let Err(error) = crate::http_oracle::pinned_and_checked(&root, &reference) {
+    if let Err(error) = pinned_and_checked(&checkout) {
         eprintln!("{}: {error}", job.label);
         return ExitCode::FAILURE;
     }
-    let args = vec![
+    let mut args = vec![
         action.to_string(),
         fixture.display().to_string(),
         "--revision".to_string(),
         revision.clone(),
-        "--reference".to_string(),
-        reference.display().to_string(),
     ];
-    if !dotnet.run("run", true, &args) {
-        return fail_if_dirty(&root, &reference, job.label);
+    if job.pass_reference {
+        args.push("--reference".to_string());
+        args.push(checkout.display().to_string());
     }
-    if let Err(error) = crate::http_oracle::pinned_and_checked(&root, &reference) {
+    if !dotnet.run("run", true, &args) {
+        return fail_if_dirty(&checkout, job.label);
+    }
+    if let Err(error) = pinned_and_checked(&checkout) {
         eprintln!("{}: {error}", job.label);
         return ExitCode::FAILURE;
     }
@@ -156,8 +226,8 @@ fn run(job: Job) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn fail_if_dirty(root: &Path, reference: &Path, label: &str) -> ExitCode {
-    if let Err(error) = crate::http_oracle::pinned_and_checked(root, reference) {
+fn fail_if_dirty(checkout: &Path, label: &str) -> ExitCode {
+    if let Err(error) = pinned_and_checked(checkout) {
         eprintln!("{label}: {error}");
     }
     ExitCode::FAILURE
@@ -166,6 +236,7 @@ fn fail_if_dirty(root: &Path, reference: &Path, label: &str) -> ExitCode {
 struct Dotnet<'a> {
     root: &'a Path,
     reference: &'a Path,
+    checkout: &'a Path,
     artifacts: &'a Path,
     project: &'a Path,
     label: &'a str,
@@ -196,6 +267,7 @@ impl Dotnet<'_> {
             .arg("--verbosity")
             .arg("minimal")
             .arg(format!("-p:FerroanRef={}", self.reference.display()))
+            .arg(format!("-p:FerroanTranquillity={}", self.checkout.display()))
             .arg("-p:UseArtifactsOutput=true")
             .arg(format!("-p:ArtifactsPath={}", self.artifacts.display()))
             .arg("-p:GeneratePackageOnBuild=false")

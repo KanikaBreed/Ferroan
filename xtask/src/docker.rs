@@ -1716,7 +1716,7 @@ fn read_pin() -> Result<String, String> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn pinned_tranquillity(markdown: &str) -> Result<String, String> {
+pub(crate) fn pinned_tranquillity(markdown: &str) -> Result<String, String> {
     let marker = "| `OpenSim-Tranquillity`";
     for line in markdown.lines() {
         let trimmed = line.trim();
