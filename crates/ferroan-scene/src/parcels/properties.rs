@@ -245,6 +245,7 @@ pub(crate) fn prim_counts(
     groups: &[ObjectGroup],
     selected: &HashSet<u32>,
     live: &[LivePrim],
+    posed: &HashMap<u32, [f32; 3]>,
 ) -> HashMap<Uuid, PrimCounts> {
     let mut counts: HashMap<Uuid, PrimCounts> = HashMap::new();
     let mut simwide: HashMap<Uuid, i32> = HashMap::new();
@@ -268,7 +269,10 @@ pub(crate) fn prim_counts(
             &mut counts,
             &mut simwide,
             Counted {
-                position: root.group_position,
+                position: posed
+                    .get(&root.local_id)
+                    .copied()
+                    .unwrap_or(root.group_position),
                 owner: root.owner_id,
                 group: root.group_id,
                 parts: i32::try_from(group.parts.len()).unwrap_or(i32::MAX),
@@ -1207,7 +1211,7 @@ mod tests {
             placed(alice, Uuid::nil(), [1.0, 1.0, 0.0], 0, 0, 0),
             placed(alice, Uuid::nil(), [-1.0, 1.0, 0.0], 5, 0, 0),
         ];
-        let counts = prim_counts(&map, &groups, &HashSet::new(), &[]);
+        let counts = prim_counts(&map, &groups, &HashSet::new(), &[], &HashMap::new());
         let west_id = map.at_metres(1.0, 1.0).unwrap().id;
         let east_id = map.at_metres(5.0, 1.0).unwrap().id;
         assert_eq!(
@@ -1270,7 +1274,7 @@ mod tests {
                 selected: true,
             },
         ];
-        let counts = prim_counts(&map, &groups, &selected, &live);
+        let counts = prim_counts(&map, &groups, &selected, &live, &HashMap::new());
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
             counts[&id],

@@ -61,7 +61,7 @@ pub struct TaskPackets {
     /// `ObjectUpdateCached` bodies, reliable and not zero-coded. Each holds at
     /// most [`PROBES_PER_PACKET`] records.
     pub probes: Vec<Vec<u8>>,
-    pub terse: Vec<[u8; AVATAR_TERSE_LEN]>,
+    pub terse: Vec<Vec<u8>>,
     pub materials: Vec<Vec<u8>>,
     /// Local ids recorded from `PrimUpdateFlags.Kill` during this drain.
     pub kills: Vec<u32>,
@@ -81,7 +81,7 @@ pub struct TaskBatch {
     full: Option<FullPackets>,
     compressed: Option<FullPackets>,
     probes: Vec<ProbeRecord>,
-    terse: Vec<[u8; AVATAR_TERSE_LEN]>,
+    terse: Vec<Vec<u8>>,
     materials: Vec<Vec<u8>>,
     kills: Vec<u32>,
 }
@@ -134,10 +134,16 @@ impl TaskBatch {
         count > 0 && !count.is_multiple_of(PROBES_PER_PACKET)
     }
 
-    pub fn push_terse(&mut self, block: [u8; AVATAR_TERSE_LEN]) {
+    /// An avatar block costs 63 bytes. A prim block without a texture entry costs 47.
+    pub fn push_terse(&mut self, block: &[u8]) {
         self.slots -= 1;
-        self.budget -= 63 + if self.terse.is_empty() { 18 } else { 0 };
-        self.terse.push(block);
+        let body = if block.len() == AVATAR_TERSE_LEN {
+            63
+        } else {
+            47
+        };
+        self.budget -= body + if self.terse.is_empty() { 18 } else { 0 };
+        self.terse.push(block.to_vec());
     }
 
     pub fn push_full(&mut self, block: &ObjectData, animation_count: Option<usize>) {
@@ -529,12 +535,12 @@ mod tests {
             );
         }
         assert_eq!(batch.budget(), 469 - 18 - 3 * 70 - 150);
-        batch.push_terse([0; AVATAR_TERSE_LEN]);
+        batch.push_terse(&[0; AVATAR_TERSE_LEN]);
         assert_eq!(batch.budget(), 10);
-        batch.push_terse([0; AVATAR_TERSE_LEN]);
+        batch.push_terse(&[0; AVATAR_TERSE_LEN]);
         assert!(!batch.has_room());
         let mut flush = TaskBatch::new(7, 0, 1);
-        flush.push_terse([0; AVATAR_TERSE_LEN]);
+        flush.push_terse(&[0; AVATAR_TERSE_LEN]);
         assert!(!flush.has_room());
     }
 
@@ -603,7 +609,7 @@ mod tests {
                 None,
             );
         }
-        batch.push_terse([9; AVATAR_TERSE_LEN]);
+        batch.push_terse(&[9; AVATAR_TERSE_LEN]);
         let TaskPackets { full, terse, .. } = batch.finish();
         let mut received = Vec::new();
         for body in full {
@@ -622,7 +628,7 @@ mod tests {
             );
         }
         assert_eq!(received, [(1, compressible), (3, vec![7])]);
-        assert_eq!(terse, [[9; AVATAR_TERSE_LEN]]);
+        assert_eq!(terse, vec![vec![9; AVATAR_TERSE_LEN]]);
     }
 
     #[test]
@@ -693,7 +699,7 @@ mod tests {
         batch.push_compressed(0x11, &[7, 8, 9], 255);
         batch.push_compressed(0x12, &[4, 5], 9);
         assert_eq!(batch.budget(), 500 - 18 - 150 - 18 - 64 - 120);
-        batch.push_terse([0; AVATAR_TERSE_LEN]);
+        batch.push_terse(&[0; AVATAR_TERSE_LEN]);
         let TaskPackets {
             full,
             compressed,

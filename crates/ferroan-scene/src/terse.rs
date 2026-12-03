@@ -83,8 +83,8 @@ use uuid::Uuid;
 use crate::avatars::{AvatarPacket, AvatarPackets};
 use crate::culling::{self, CullSettings};
 use crate::entity_queue::{
-    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, KILL, QUEUE_COUNT, QueuedUpdate, TERSE_UPDATE,
-    UPDATE_PROBE,
+    CANCEL_KILL, EntityUpdateQueue, FULL_UPDATE, FieldPacket, KILL, QUEUE_COUNT, QueuedUpdate,
+    TERSE_UPDATE, UPDATE_PROBE, classify,
 };
 use crate::object_properties::{
     FAMILY, FAMILY_COST, OBJECT, OBJECT_COST, PropertyDrain, PropertyQueue, family_payload,
@@ -117,6 +117,8 @@ pub enum ViewerUpdate {
         flags: u32,
     },
     Terse([u8; AVATAR_TERSE_LEN]),
+    /// `CreatePartImprovedTerseBlock` without the size byte and texture length.
+    PrimTerse([u8; PRIM_TERSE_LEN]),
     /// `PrimUpdateFlags.Kill`. The id is the queued one. The part is not looked up.
     Kill {
         local_id: u32,
@@ -141,6 +143,9 @@ pub const UNIT_W: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 /// The avatar `ObjectData.Data` length.
 pub const AVATAR_TERSE_LEN: usize = 60;
+
+/// A prim `ObjectData.Data` length. The size byte and the empty texture entry sit outside it.
+pub const PRIM_TERSE_LEN: usize = 44;
 
 /// `ProcessEntityUpdates`: the terse list costs 18 bytes, and each avatar
 /// block 63 (it carries no texture entry).
@@ -388,6 +393,45 @@ pub fn avatar_block(avatar: &AvatarTerse) -> [u8; AVATAR_TERSE_LEN] {
         }
     }
     clamped_shorts(avatar.angular_velocity, 64.0, &mut out[54..60]);
+    out
+}
+
+/// `CreatePartImprovedTerseBlock` (`LLClientView.cs` 7170), without the size
+/// byte and the empty texture entry. The root writes `AbsolutePosition`. A
+/// child writes `OffsetPosition`. `attachment_point` is
+/// `ParentGroup.AttachmentPoint`, the root's shape state, written for every
+/// part of the linkset. The position follows `IsAttachment`
+/// (`m_isAttachment`, `SceneObjectGroup.cs` 319–331;
+/// `SceneObjectPart.RelativePosition`, 973–989). A rezzed or restored group
+/// never sets that flag, so every root writes its group position until a
+/// live attachment exists. `IsAttachmentCheckFull` is the physics test and
+/// does not choose this position. A tree keeps its species in `Shape.State`
+/// and still writes `AbsolutePosition`.
+pub fn prim_block(part: &crate::ObjectPart, attachment_point: u8) -> [u8; PRIM_TERSE_LEN] {
+    let mut out = [0u8; PRIM_TERSE_LEN];
+    out[0..4].copy_from_slice(&part.local_id.to_le_bytes());
+    if attachment_point != 0 {
+        out[4] = attachment_point.rotate_right(4);
+    }
+    // Byte 4 is the root state, including a tree's species. It is not the
+    // position selector: `IsAttachment` is false for every group this scene
+    // builds, so a root writes `AbsolutePosition`.
+    let position = if part.parent_id != 0 {
+        part.offset
+    } else {
+        part.group_position
+    };
+    for (index, component) in position.into_iter().enumerate() {
+        let at = 6 + index * 4;
+        out[at..at + 4].copy_from_slice(&component.to_le_bytes());
+    }
+    clamped_shorts(part.velocity, 128.0, &mut out[18..24]);
+    clamped_shorts(part.acceleration, 64.0, &mut out[24..30]);
+    for (index, component) in part.rotation.into_iter().enumerate() {
+        let at = 30 + index * 2;
+        out[at..at + 2].copy_from_slice(&float_to_unit_u16(component).to_le_bytes());
+    }
+    clamped_shorts(part.angular_velocity, 64.0, &mut out[38..44]);
     out
 }
 
@@ -1051,6 +1095,12 @@ impl ViewerFeed {
                         flags: update.viewer_update_flags(pass.agent_id),
                     });
                 }
+                let classified = classify(queued.flags, true);
+                // An animation rides on the full update. A terse-only word does not.
+                if classified.field == Some(FieldPacket::Terse) && !classified.animations {
+                    let point = self.objects.attachment_point(queued.local_id);
+                    return Some(ViewerUpdate::PrimTerse(prim_block(&view.part, point)));
+                }
                 let animations = if supports_object_animations
                     && queued.flags & crate::entity_queue::ANIMATIONS != 0
                 {
@@ -1204,6 +1254,122 @@ fn cull_dequeued(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_still_root_packs_the_improved_terse_block() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 7;
+        part.parent_id = 0;
+        part.shape.pcode = 9;
+        part.shape.state = 0;
+        part.group_position = [128.0, 130.0, 22.25];
+        part.rotation = [0.0, 0.0, 0.0, 1.0];
+        let block = prim_block(&part, 0);
+        assert_eq!(u32::from_le_bytes(block[0..4].try_into().unwrap()), 7);
+        assert_eq!(block[4], 0);
+        assert_eq!(block[5], 0);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [128.0, 130.0, 22.25]
+        );
+        assert_eq!(&block[18..24], &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f]);
+        assert_eq!(
+            &block[30..38],
+            &[0xff, 0x7f, 0xff, 0x7f, 0xff, 0x7f, 0xff, 0xff]
+        );
+    }
+
+    /// A tree keeps its species in `Shape.State` (`VegetationModule.cs` 83).
+    /// Byte 4 is that species, nibble-swapped. The position stays the group
+    /// position: the tree is not an attachment (`PCode.Tree` is 255).
+    #[test]
+    fn a_tree_writes_its_species_and_its_group_position() {
+        let mut part = crate::xml::blank_part();
+        part.local_id = 11;
+        part.shape.pcode = 255;
+        part.shape.state = 3;
+        part.group_position = [10.0, 20.0, 30.0];
+        part.attached_pos = [0.0, 0.0, 0.0];
+        let block = prim_block(&part, part.shape.state);
+        assert_eq!(block[4], 0x30);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [10.0, 20.0, 30.0]
+        );
+    }
+
+    /// `ParentGroup.AttachmentPoint` is the root's shape state on every part.
+    /// The root position is the group position: this group is not attached.
+    #[test]
+    fn a_child_of_an_attachment_writes_the_root_attachment_byte() {
+        use uuid::Uuid;
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.shape.pcode = 9;
+        root.shape.state = 0x12;
+        root.attached_pos = [1.0, 2.0, 3.0];
+        root.group_position = [7.0, 8.0, 9.0];
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        child.shape.pcode = 9;
+        child.offset = [4.0, 5.0, 6.0];
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let feed = ViewerFeed::with_objects(AvatarBoard::default(), Arc::new(scene));
+        let point = 0x12u8.rotate_right(4);
+        feed.offer_terse(1, child_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("child terse missing");
+        };
+        assert_eq!(block[4], point);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [4.0, 5.0, 6.0]
+        );
+        feed.offer_terse(1, root_id);
+        let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+            panic!("root terse missing");
+        };
+        assert_eq!(block[4], point);
+        assert_eq!(
+            [
+                f32::from_le_bytes(block[6..10].try_into().unwrap()),
+                f32::from_le_bytes(block[10..14].try_into().unwrap()),
+                f32::from_le_bytes(block[14..18].try_into().unwrap()),
+            ],
+            [7.0, 8.0, 9.0]
+        );
+    }
 
     #[tokio::test]
     async fn animation_dequeue_requires_the_flag_viewer_support_and_a_collection() {
