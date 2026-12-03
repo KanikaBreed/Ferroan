@@ -41,21 +41,27 @@
 //! `load_oar` is `FindAndLoadControlFile` plus the `GetRegionFromPath` test
 //! `DearchiveRegion` applies to every later member. The walk decides from the
 //! path and the declared size, then reads or skips. `load_oar` keeps no member
-//! body after the control file. Objects, parcels, settings and assets stay
-//! with their own rows. A `terrains/` `.r32` or `.f32` member the walk will
-//! read is refused above 75,759,615 bytes before the body is read
-//! (`oar.terrain-member`). A member Pin9 skips is skipped first, and the load
-//! completes. [`load_oar_terrain`] merges a member that passes that cap.
-//! [`load_oar_terrain_baked`] stores each resolved scene’s baked row before
-//! the next header and leaves its live row for the deferred tick. A throw reports
-//! an empty scene list. The regions parsed before a throw that happens after
-//! the control file stay on the report.
+//! body after the control file. Objects, parcels and settings stay with
+//! their own rows. [`load_oar_assets`] uploads `assets/` members. A
+//! `terrains/` `.r32` or `.f32` member the walk will read is refused above
+//! 75,759,615 bytes before the body is read (`oar.terrain-member`). A member
+//! Pin9 skips is skipped first, and the load completes. [`load_oar_terrain`]
+//! merges a member that passes that cap. [`load_oar_terrain_baked`] stores
+//! each resolved scene’s baked row before the next header and leaves its live
+//! row for the deferred tick. A throw reports an empty scene list. The regions
+//! parsed before a throw that happens after the control file stay on the
+//! report.
 
+mod assets;
 mod console;
 mod control;
 mod tar;
 mod xml_text;
 
+pub use assets::{
+    AssetExistence, AssetLoad, AssetMember, AssetOptions, StoredAsset, load_asset_files,
+    load_oar_assets,
+};
 pub use console::{LoadOarOptions, LoadOarParse, LoadOarRegion, parse_load_oar};
 
 use std::collections::HashMap;
@@ -441,6 +447,9 @@ impl<R: Read> Archive<R> {
             };
             if read {
                 tar::terrain_member_limit(&entry.relative, member.size)?;
+                if entry.relative.starts_with("assets/") {
+                    tar::asset_bytes(member.size)?;
+                }
                 tar::kept_limit(&entry.relative, member.size)?;
                 let body = self.session.read_body()?;
                 if let TerrainAction::Merge = action {
