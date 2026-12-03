@@ -1013,13 +1013,19 @@ mod tests {
     fn a_real_dump_is_the_same_on_every_host() {
         let value = f64::from(0.6_f32);
         // `%!.15g` does not read back, so x86 Linux and macOS `quote()` differ.
-        assert_eq!(real_text("0.600000023841858", value), "6.000000238418579e-01");
+        assert_eq!(
+            real_text("0.600000023841858", value),
+            "6.000000238418579e-01"
+        );
         assert_eq!(real_text("128.0", 128.0), "128.0");
         assert_eq!(real_text("0.25", 0.25), "0.25");
         assert_eq!(real_text("4.9e-324", 5e-324), "4.9e-324");
         assert_eq!(real_text("0.0", 5e-324), "5.0e-324");
         assert_eq!(real_text("1.0e+300", 1.5e300), "1.5e+300");
-        assert_eq!(real_text("-0.600000023841858", -value), "-6.000000238418579e-01");
+        assert_eq!(
+            real_text("-0.600000023841858", -value),
+            "-6.000000238418579e-01"
+        );
     }
 
     #[test]
