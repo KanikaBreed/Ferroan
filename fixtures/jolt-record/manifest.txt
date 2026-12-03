@@ -7,4 +7,7 @@ drop
 analytic-envelope
 falling
 terrain-refusal
+rest
+slope
 body-flags
+scene-settings

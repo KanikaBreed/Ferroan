@@ -1,56 +1,91 @@
-// Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Legion Builds
 //
-// `FlagWorld` is ported from
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
-//   (ShouldCollide and the layer tables in Initialize,
-//    contact added 1425-1439, the continuing-contact gate 1628-1635,
-//    one Update2 of the collision slices 5150-5174)
-//   and
+//   (Initialize, ShouldCollide and the layer tables, the contact-procs table
+//    1284-1330, contact added 1425-1439, the continuing-contact gate
+//    1628-1635, CreateHeightFieldShape, SetTerrain, CreateBoxShape,
+//    CreateBody, one Update2 of the collision slices 5150-5174)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
-// That portion remains available under MPL-2.0 (Copyright (c) 2026 Legion Builds).
-// The C# source is not copied.
+// This port remains available under MPL-2.0 and forms part of Ferroan's
+// GPL-3.0-or-later work.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: MPL-2.0
 
-//! The Jolt bind: one physics system, created and destroyed.
+//! The Jolt bind: one physics system, and the region scene the drop steps.
 //!
-//! Pin8's backend calls `Foundation.Init(false)` and then builds a
+//! Pin9's backend calls `Foundation.Init(false)` and then builds a
 //! `PhysicsSystem` from three layer tables (`JoltPhysicsBackend.cs`). Precision
 //! here is the same single-precision native: the `double-precision` feature is
-//! not enabled. The one-layer system is the bind's smoke test. [`FlagWorld`]
-//! is the region's ten-layer matrix, used by the create-time body step.
+//! not enabled. [`PhysicsSystem`] is the smallest system joltc can create.
+//! [`RegionScene`] is the harness drop: the region layer matrix, one padded
+//! heightfield, one dynamic box, and `Update2` in the `Simulate` /
+//! `SimulateSubsteps` order. [`FlagWorld`] is the same ten-layer matrix, used
+//! by the create-time body step.
+//!
+//! joltc keeps one contact-procs table for the whole process. This module
+//! installs it once, in [`new_contact_listener`], which is the only place a
+//! contact listener is created. Every listener's user data is a
+//! [`ContactSink`], and the callbacks match on its variant before they use it.
 
+// The region helpers are `unsafe fn` because every statement in them is a
+// native call. Each call site that enters them is one `unsafe` block whose
+// `SAFETY` comment covers that whole call.
+#![allow(unsafe_op_in_unsafe_fn)]
 use std::error::Error;
-use std::ffi::c_void;
 use std::fmt;
+use std::os::raw::c_void;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
 
 use oxijolt_sys::{
-    JPH_Activation_DontActivate, JPH_Body, JPH_Body_GetID, JPH_BodyCreationSettings_Create3,
-    JPH_BodyCreationSettings_Destroy, JPH_BodyCreationSettings_SetIsSensor,
-    JPH_BodyCreationSettings_SetLinearDamping, JPH_BodyInterface, JPH_BodyInterface_ActivateBody,
-    JPH_BodyInterface_CreateAndAddBody, JPH_BodyInterface_GetLinearVelocity,
-    JPH_BodyInterface_GetPosition, JPH_BodyInterface_IsActive,
-    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BoxShape_Create,
-    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
-    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CollideShapeResult,
-    JPH_ContactListener, JPH_ContactListener_Create, JPH_ContactListener_Destroy,
-    JPH_ContactListener_Procs, JPH_ContactListener_SetProcs, JPH_ContactManifold,
-    JPH_ContactSettings, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
-    JPH_JobSystemThreadPool_Create, JPH_MotionType_Dynamic, JPH_MotionType_Kinematic,
-    JPH_MotionType_Static, JPH_ObjectLayerPairFilter_Destroy,
-    JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
-    JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
-    JPH_PhysicsSystem, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
-    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_SetContactListener,
-    JPH_PhysicsSystem_SetGravity, JPH_PhysicsSystem_Update2, JPH_PhysicsSystemSettings,
-    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RVec3, JPH_Shape, JPH_Shape_Destroy,
-    JPH_SubShapeIDPair, JPH_SubShapeIDPair_GetBody1ID, JPH_SubShapeIDPair_GetBody2ID,
-    JPH_TempAllocator, JPH_TempAllocator_Create, JPH_TempAllocator_Destroy, JPH_ValidateResult,
-    JPH_ValidateResult_AcceptAllContactsForThisBodyPair, JPH_Vec3, JobSystemThreadPoolConfig,
+    JPH_Activation_DontActivate, JPH_Body, JPH_Body_GetFriction, JPH_Body_GetID,
+    JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity, JPH_Body_GetRestitution,
+    JPH_Body_IsDynamic, JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
+    JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
+    JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetFriction,
+    JPH_BodyCreationSettings_SetGravityFactor, JPH_BodyCreationSettings_SetIsSensor,
+    JPH_BodyCreationSettings_SetLinearDamping, JPH_BodyCreationSettings_SetMassPropertiesOverride,
+    JPH_BodyCreationSettings_SetMaxAngularVelocity, JPH_BodyCreationSettings_SetMaxLinearVelocity,
+    JPH_BodyCreationSettings_SetOverrideMassProperties, JPH_BodyCreationSettings_SetRestitution,
+    JPH_BodyID, JPH_BodyInterface, JPH_BodyInterface_ActivateBody,
+    JPH_BodyInterface_CreateAndAddBody, JPH_BodyInterface_GetAngularVelocity,
+    JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetPosition,
+    JPH_BodyInterface_GetRotation, JPH_BodyInterface_IsActive,
+    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetMotionQuality,
+    JPH_BoxShape_Create, JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
+    JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_ContactListener,
+    JPH_ContactListener_Create, JPH_ContactListener_Destroy, JPH_ContactListener_Procs,
+    JPH_ContactListener_SetProcs, JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
+    JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
+    JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
+    JPH_ContactSettings, JPH_HeightFieldShapeSettings_Create,
+    JPH_HeightFieldShapeSettings_CreateShape, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
+    JPH_JobSystemThreadPool_Create, JPH_MassProperties, JPH_Mat4,
+    JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic,
+    JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_ObjectLayer,
+    JPH_ObjectLayerPairFilter_Destroy, JPH_ObjectLayerPairFilterTable_Create,
+    JPH_ObjectLayerPairFilterTable_EnableCollision, JPH_ObjectVsBroadPhaseLayerFilter_Destroy,
+    JPH_ObjectVsBroadPhaseLayerFilterTable_Create, JPH_OverrideMassProperties_CalculateInertia,
+    JPH_PhysicsSettings, JPH_PhysicsSystem, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
+    JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_GetPhysicsSettings,
+    JPH_PhysicsSystem_SetContactListener, JPH_PhysicsSystem_SetGravity,
+    JPH_PhysicsSystem_SetPhysicsSettings, JPH_PhysicsSystem_Update2, JPH_PhysicsSystemSettings,
+    JPH_PhysicsUpdateError_None, JPH_Quat, JPH_RotatedTranslatedShapeSettings_Create2,
+    JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
+    JPH_Shape_GetVolume, JPH_ShapeSettings_Destroy, JPH_SubShapeIDPair,
+    JPH_SubShapeIDPair_GetBody1ID, JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator,
+    JPH_TempAllocator_Create, JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4,
+    JobSystemThreadPoolConfig,
 };
 
 /// Jolt Physics release linked through `oxijolt-sys` 1.6.0.
@@ -106,6 +141,12 @@ pub enum NativeError {
     OffThread,
     /// The physics thread did not run the create. The refusal says why.
     Refused(crate::thread::Refusal),
+    /// A shape cook returned no native shape.
+    Cook,
+    /// `CreateAndAddBody` returned the invalid body id.
+    Body,
+    /// The heightfield or the box was refused before a native call.
+    Bounds,
 }
 
 impl fmt::Display for NativeError {
@@ -116,6 +157,9 @@ impl fmt::Display for NativeError {
             Self::System => f.write_str("Jolt physics system creation failed"),
             Self::OffThread => f.write_str("Jolt was called off the physics thread"),
             Self::Refused(refusal) => write!(f, "physics system create was refused: {refusal}"),
+            Self::Cook => f.write_str("Jolt shape cook returned no shape"),
+            Self::Body => f.write_str("Jolt returned no body"),
+            Self::Bounds => f.write_str("heightfield or box was outside the region bounds"),
         }
     }
 }
@@ -266,20 +310,166 @@ fn create_system() -> Result<*mut JPH_PhysicsSystem, NativeError> {
 /// A body id joltc did not assign.
 pub(crate) const INVALID_BODY: u32 = u32::MAX;
 
-/// Ten object layers, the same count as `PhysicsLayer`.
+/// Object layers in `PhysicsLayer` order (`IPhysicsBackend.cs`). Ten members at Pin9.
 const REGION_LAYERS: u32 = 10;
+/// `BroadPhase.Count`.
 const REGION_BROAD: u32 = 3;
 const LAYER_TERRAIN: u32 = 0;
 const LAYER_STATIC: u32 = 1;
 const LAYER_DYNAMIC: u32 = 2;
+const LAYER_AVATAR: u32 = 3;
 const LAYER_SENSOR: u32 = 4;
+const LAYER_DEBRIS: u32 = 5;
+/// `PhysicsLayer.AvatarQuery`.
+const LAYER_QUERY: u32 = 6;
 const LAYER_PHANTOM: u32 = 7;
 const LAYER_MOVING_STATIC: u32 = 8;
-const LAYER_QUERY: u32 = 6;
 const LAYER_PARKED: u32 = 9;
 const BROAD_NON_MOVING: u8 = 0;
 const BROAD_MOVING: u8 = 1;
 const BROAD_SENSOR: u8 = 2;
+
+/// `ToBackendSettings` for a 256 m region when `[Jolt] MaxBodies` is 0.
+const REGION_MAX_BODIES: u32 = 65_536;
+const REGION_MAX_BODY_PAIRS: u32 = 65_536;
+const REGION_MAX_CONTACT_CONSTRAINTS: u32 = 16_384;
+/// `PhysicsScratchBytes`.
+const SCRATCH_BYTES: u32 = 8 * 1024 * 1024;
+/// `JoltMaxJobs` and `JoltMaxBarriers`.
+const JOB_MAX: u32 = 2048;
+const JOB_BARRIERS: u32 = 8;
+
+/// Shipped `[Jolt]` values the drop's config records. The region's gravity
+/// comes from [`SceneSettings`]; this one is the tests' shipped value.
+#[cfg(test)]
+const GRAVITY_Z: f32 = -9.80665;
+const VELOCITY_STEPS: u32 = 20;
+const POSITION_STEPS: u32 = 2;
+const SPECULATIVE_CONTACT_M: f32 = 0.02;
+const SLEEP_VELOCITY: f32 = 0.03;
+const TERRAIN_FRICTION: f32 = 0.4;
+const TERRAIN_RESTITUTION: f32 = 0.05;
+const BOX_FRICTION: f32 = 0.6;
+const BOX_RESTITUTION: f32 = 0.5;
+const LINEAR_DAMPING: f32 = 0.02;
+const ANGULAR_DAMPING: f32 = 0.05;
+const MAX_LINEAR_SPEED: f32 = 500.0;
+const DENSITY_SCALE: f32 = 0.01;
+const SIM_DENSITY: f32 = 1000.0;
+const MIN_DYNAMIC_MASS: f32 = 1.0e-3;
+const DEFAULT_CONVEX_RADIUS: f32 = 0.05;
+const MIN_VELOCITY_FOR_RESTITUTION: f32 = 1.0;
+#[cfg(test)]
+const HEARTBEAT_HZ: f64 = 11.0;
+pub(crate) const REGION_METRES: usize = 256;
+
+/// The region settings the stepped scene is created with.
+///
+/// Pin9 `JoltConfig.ToBackendSettings` (`JoltConfig.cs` 419, 424): gravity is
+/// `[Jolt] Gravity` along Z, and the body table is `[Jolt] MaxBodies`, or the
+/// 256 m area default when that is 0. The backend sets the gravity on the
+/// system and reads the same value in its contact law (`JoltPhysicsBackend.cs`
+/// 1007, 1499).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SceneSettings {
+    pub(crate) gravity_z: f32,
+    /// At least 1: the terrain's slot.
+    pub(crate) max_bodies: u32,
+}
+
+impl SceneSettings {
+    /// The shipped `[Jolt]` defaults for a 256 m region.
+    #[cfg(test)]
+    pub(crate) const SHIPPED: Self = Self {
+        gravity_z: GRAVITY_Z,
+        max_bodies: REGION_MAX_BODIES,
+    };
+
+    /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
+    /// as `ToBackendSettings` reads it.
+    pub(crate) fn new(gravity_z: f32, max_bodies: i32) -> Result<Self, NativeError> {
+        if !gravity_z.is_finite() {
+            return Err(NativeError::Bounds);
+        }
+        let max_bodies = if max_bodies <= 0 {
+            REGION_MAX_BODIES
+        } else {
+            u32::try_from(max_bodies).map_err(|_| NativeError::Bounds)?
+        };
+        Ok(Self {
+            gravity_z,
+            max_bodies,
+        })
+    }
+
+    /// Box slots: the table less the one the terrain holds.
+    fn box_slots(&self) -> u32 {
+        self.max_bodies.saturating_sub(1)
+    }
+}
+
+/// A box kept beside the drop's single body.
+struct HeldBody {
+    id: JPH_BodyID,
+    dynamic: bool,
+    activated: bool,
+}
+
+/// One pose the body interface returns after a heartbeat.
+#[derive(Clone, Copy, Debug)]
+pub struct SceneBodyState {
+    pub active: bool,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub angular: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+/// Frozen contact-law numbers the step listener reads.
+///
+/// Each field is stored before the listener is published, except the step
+/// length, which the physics thread stores before `Update2` and the job
+/// threads load during that update.
+struct ContactLaw {
+    bodies_no_lock: AtomicPtr<JPH_BodyInterface>,
+    gravity_z: AtomicU32,
+    penetration_slop: AtomicU32,
+    position_share: AtomicU32,
+    step_seconds: AtomicU32,
+}
+
+impl ContactLaw {
+    fn new(bodies_no_lock: *mut JPH_BodyInterface, gravity_z: f32, slop: f32, share: f32) -> Self {
+        Self {
+            bodies_no_lock: AtomicPtr::new(bodies_no_lock),
+            gravity_z: AtomicU32::new(gravity_z.to_bits()),
+            penetration_slop: AtomicU32::new(slop.to_bits()),
+            position_share: AtomicU32::new(share.to_bits()),
+            step_seconds: AtomicU32::new(0),
+        }
+    }
+
+    fn set_step_seconds(&self, seconds: f32) {
+        self.step_seconds
+            .store(seconds.to_bits(), Ordering::Release);
+    }
+
+    fn gravity_z(&self) -> f32 {
+        f32::from_bits(self.gravity_z.load(Ordering::Acquire))
+    }
+
+    fn slop(&self) -> f32 {
+        f32::from_bits(self.penetration_slop.load(Ordering::Acquire))
+    }
+
+    fn share(&self) -> f32 {
+        f32::from_bits(self.position_share.load(Ordering::Acquire))
+    }
+
+    fn step_seconds(&self) -> f32 {
+        f32::from_bits(self.step_seconds.load(Ordering::Acquire))
+    }
+}
 
 /// One box the create-time step asks the backend to add.
 pub(crate) struct BoxBody {
@@ -425,6 +615,999 @@ impl ContactLog {
     }
 }
 
+/// What a contact listener's user data points at.
+///
+/// joltc has one contact-procs table for the process (`ManagedContactListener::s_Procs`),
+/// so every listener in this crate calls the same four procs. Each listener
+/// carries its own sink, and the procs match on the variant before using it.
+/// [`new_contact_listener`] is the only constructor of a listener, so the user
+/// data is always a live `ContactSink`.
+enum ContactSink {
+    /// The drop scene's `CombineMaterials` and `BounceFromTheSurface`.
+    Law(ContactLaw),
+    /// The body-flags world's contact reports.
+    Log(ContactLog),
+}
+
+impl ContactSink {
+    fn law(&self) -> Option<&ContactLaw> {
+        match self {
+            Self::Law(law) => Some(law),
+            Self::Log(_) => None,
+        }
+    }
+
+    fn log(&self) -> Option<&ContactLog> {
+        match self {
+            Self::Log(log) => Some(log),
+            Self::Law(_) => None,
+        }
+    }
+}
+
+/// The region scene the harness drop steps.
+///
+/// Create, cook, body and step run on the physics thread. The value is not
+/// `Send`: it holds the native pointers.
+pub(crate) struct RegionScene {
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    temp: *mut JPH_TempAllocator,
+    jobs: *mut JPH_JobSystem,
+    listener: *mut JPH_ContactListener,
+    /// Heap address the listener holds. Always [`ContactSink::Law`].
+    sink: Box<ContactSink>,
+    terrain_shape: *mut JPH_Shape,
+    terrain_inner: *mut JPH_Shape,
+    terrain_body: JPH_BodyID,
+    /// Boxes added beside the drop's single box. The drop leaves this empty.
+    more_shapes: Vec<*mut JPH_Shape>,
+    more_bodies: Vec<HeldBody>,
+    settings: SceneSettings,
+    deterministic: bool,
+    calls: Vec<String>,
+}
+
+impl RegionScene {
+    /// `Initialize` for the shipped drop: layers, broad phase, solver, damping
+    /// inputs, gravity, the scratch allocator and one job pool. `settings`
+    /// carries the region's `[Jolt] Gravity` and `MaxBodies`.
+    pub(crate) fn new(settings: SceneSettings) -> Result<Self, NativeError> {
+        if !settings.gravity_z.is_finite() || settings.max_bodies == 0 {
+            return Err(NativeError::Bounds);
+        }
+        if !crate::thread::on_physics_thread() {
+            return Err(NativeError::OffThread);
+        }
+        ensure_foundation()?;
+        let _guard = system_lock();
+        let threads = job_threads();
+        // SAFETY: see `create_region`. The lock is held and Jolt is initialised.
+        // The returned pointers are the ones this value owns.
+        let created = unsafe { create_region(threads, settings)? };
+        let mut scene = Self {
+            system: created.system,
+            bodies: created.bodies,
+            temp: created.temp,
+            jobs: created.jobs,
+            listener: created.listener,
+            sink: created.sink,
+            terrain_shape: std::ptr::null_mut(),
+            terrain_inner: std::ptr::null_mut(),
+            terrain_body: INVALID_BODY,
+            more_shapes: Vec::new(),
+            more_bodies: Vec::new(),
+            settings,
+            deterministic: created.deterministic,
+            calls: Vec::new(),
+        };
+        let deterministic = scene.deterministic;
+        scene.note(format!(
+            "Initialize layers={REGION_LAYERS} broad={REGION_BROAD} \
+             bodies={} pairs={REGION_MAX_BODY_PAIRS} \
+             contacts={REGION_MAX_CONTACT_CONSTRAINTS} gravity={:08X} \
+             velocity_steps={VELOCITY_STEPS} position_steps={POSITION_STEPS} \
+             speculative={:08X} sleep={:08X} job_threads={threads} \
+             deterministic={deterministic}",
+            settings.max_bodies,
+            settings.gravity_z.to_bits(),
+            SPECULATIVE_CONTACT_M.to_bits(),
+            SLEEP_VELOCITY.to_bits()
+        ));
+        Ok(scene)
+    }
+
+    fn note(&mut self, line: impl Into<String>) {
+        if self.calls.len() < 256 {
+            self.calls.push(line.into());
+        }
+    }
+
+    /// `SetTerrain` for a 256 m map. The pad is the one `pad_heightfield` stores.
+    pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
+        if self.terrain_body != INVALID_BODY {
+            return Err(NativeError::Bounds);
+        }
+        let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
+            .ok_or(NativeError::Bounds)?;
+        let n = REGION_METRES + 1;
+        if field.len() != n * n {
+            return Err(NativeError::Bounds);
+        }
+        let _guard = system_lock();
+        // SAFETY: `field` is the padded square `SetTerrain` cooks. `n` is 257,
+        // which is >= 3 and matches the buffer length. The copies below stay
+        // inside that buffer. The physics thread holds `system_lock`. The
+        // cooked pointers are stored on this scene and destroyed in `Drop`.
+        unsafe {
+            let (wrapper, inner) = cook_heightfield(&field, n)?;
+            self.terrain_shape = wrapper;
+            self.terrain_inner = inner;
+            self.terrain_body = add_static_body(
+                self.bodies,
+                wrapper,
+                JPH_Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                TERRAIN_FRICTION,
+                TERRAIN_RESTITUTION,
+                LAYER_TERRAIN,
+            )?;
+        }
+        let turn = quarter_turn_x();
+        self.note(format!(
+            "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
+             quat={:08X},{:08X},{:08X},{:08X}",
+            TERRAIN_FRICTION.to_bits(),
+            TERRAIN_RESTITUTION.to_bits(),
+            self.terrain_body,
+            turn.x.to_bits(),
+            turn.y.to_bits(),
+            turn.z.to_bits(),
+            turn.w.to_bits()
+        ));
+        Ok(())
+    }
+
+    pub(crate) fn advance(
+        &mut self,
+        steps: i32,
+        dt: f32,
+        collision_steps: i32,
+    ) -> Result<(), NativeError> {
+        self.activate_more();
+        for _ in 0..steps {
+            self.update(dt, collision_steps)?;
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, delta_time: f32, collision_steps: i32) -> Result<(), NativeError> {
+        if let Some(law) = self.sink.law() {
+            law.set_step_seconds(delta_time / collision_steps.max(1) as f32);
+        }
+        let _guard = system_lock();
+        // SAFETY: `system`, `temp` and `jobs` are the pointers `new` stored.
+        // `collision_steps` is 6 or the `CollisionStepsAt` result, at least 1.
+        // The physics thread holds the lock, so create and destroy do not run.
+        // The contact procs read this scene's `ContactSink::Law` through the
+        // listener user data and do not re-enter this lock.
+        let error = unsafe {
+            JPH_PhysicsSystem_Update2(
+                self.system,
+                delta_time,
+                collision_steps,
+                self.temp,
+                self.jobs,
+            )
+        };
+        self.note(format!(
+            "Update2 dt={:08X} collision_steps={collision_steps} error={error}",
+            delta_time.to_bits()
+        ));
+        if error == 0 {
+            Ok(())
+        } else {
+            Err(NativeError::System)
+        }
+    }
+
+    /// A wood box. `dynamic` is false for the platform. The gravity factor is
+    /// the script factor; a static box ignores it.
+    pub(crate) fn add_wood_box(
+        &mut self,
+        half: [f32; 3],
+        position: [f32; 3],
+        dynamic: bool,
+        gravity_factor: f32,
+    ) -> Result<usize, NativeError> {
+        // Pin9 counts terrain as a body and `CreateAndAddBody` refuses past
+        // `MaxBodies` (`JoltPhysicsBackend.cs` 2131-2138). The terrain slot is
+        // held whether or not `SetTerrain` has run yet.
+        let slots = self.settings.box_slots();
+        if self.more_bodies.len() >= slots as usize {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_BODIES,
+                ferroan_diag::Kind::Hard,
+                u64::from(slots),
+                self.more_bodies.len() as u64 + 1,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        if !half.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !position.iter().all(|v| v.is_finite())
+            || !gravity_factor.is_finite()
+        {
+            return Err(NativeError::Bounds);
+        }
+        let half_v = JPH_Vec3 {
+            x: half[0],
+            y: half[1],
+            z: half[2],
+        };
+        let convex = convex_radius(half);
+        let _guard = system_lock();
+        // SAFETY: half extents are the caller's finite box, and the convex
+        // radius is the clamped `CreateBoxShape` value. At most the configured
+        // `MaxBodies` less the terrain slot are stored, the same table size
+        // the system was created with. The physics thread holds the lock.
+        // `Drop` removes the body and destroys the shape.
+        let id = unsafe {
+            let shape = JPH_BoxShape_Create(&half_v, convex);
+            if shape.is_null() {
+                return Err(NativeError::Cook);
+            }
+            let shape = shape.cast();
+            let result = if dynamic {
+                let volume = JPH_Shape_GetVolume(shape);
+                let mass = (volume * SIM_DENSITY * DENSITY_SCALE).max(MIN_DYNAMIC_MASS);
+                add_dynamic_box(
+                    self.bodies,
+                    shape,
+                    JPH_Vec3 {
+                        x: position[0],
+                        y: position[1],
+                        z: position[2],
+                    },
+                    mass,
+                    gravity_factor,
+                )
+            } else {
+                add_static_body(
+                    self.bodies,
+                    shape,
+                    JPH_Vec3 {
+                        x: position[0],
+                        y: position[1],
+                        z: position[2],
+                    },
+                    BOX_FRICTION,
+                    BOX_RESTITUTION,
+                    LAYER_STATIC,
+                )
+            };
+            self.more_shapes.push(shape);
+            result?
+        };
+        self.more_bodies.push(HeldBody {
+            id,
+            dynamic,
+            activated: false,
+        });
+        Ok(self.more_bodies.len() - 1)
+    }
+
+    fn activate_more(&mut self) {
+        let _guard = system_lock();
+        for held in &mut self.more_bodies {
+            if !held.dynamic || held.activated {
+                continue;
+            }
+            // SAFETY: `held.id` is an id `CreateAndAddBody` returned for a
+            // shape still stored in `more_shapes`. The physics thread holds
+            // the lock. The call wakes that one body.
+            unsafe {
+                JPH_BodyInterface_ActivateBody(self.bodies, held.id);
+            }
+            held.activated = true;
+        }
+    }
+
+    pub(crate) fn read_more(&self) -> Result<Vec<(SceneBodyState, bool)>, NativeError> {
+        let _guard = system_lock();
+        let mut out = Vec::with_capacity(self.more_bodies.len());
+        for held in &self.more_bodies {
+            if !held.dynamic {
+                continue;
+            }
+            // SAFETY: `held.id` is live until `Drop`. The out-params are
+            // locals. The physics thread holds the lock. `IsActive` reads
+            // that one body.
+            let (sample, active) = unsafe {
+                let mut position = zero_vec();
+                let mut rotation = identity_quat();
+                let mut velocity = zero_vec();
+                let mut angular = zero_vec();
+                JPH_BodyInterface_GetPosition(self.bodies, held.id, &mut position);
+                JPH_BodyInterface_GetRotation(self.bodies, held.id, &mut rotation);
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut velocity);
+                JPH_BodyInterface_GetAngularVelocity(self.bodies, held.id, &mut angular);
+                let active = JPH_BodyInterface_IsActive(self.bodies, held.id);
+                (
+                    SceneBodyState {
+                        active,
+                        position: [position.x, position.y, position.z],
+                        velocity: [velocity.x, velocity.y, velocity.z],
+                        angular: [angular.x, angular.y, angular.z],
+                        rotation: [rotation.x, rotation.y, rotation.z, rotation.w],
+                    },
+                    active,
+                )
+            };
+            out.push((sample, active));
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for RegionScene {
+    fn drop(&mut self) {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: each pointer was created for this value, and this is the
+        // one destroy. Bodies are removed before shapes. The listener is
+        // cleared before it is destroyed. The system destroy deletes the three
+        // layer tables. Null pointers are skipped.
+        // Lifetime: nothing reads the pointers after this call. The listener
+        // is gone before the `sink` field drops, so no proc reads a freed sink.
+        // Threading: `system_lock` is held. The drop runs on the physics thread
+        // when the scene was created there; the lock still excludes another
+        // create.
+        // Bounds: the calls take those pointers, the drop body, the terrain
+        // body and each extra body id. They do not index a layer.
+        unsafe {
+            if !self.bodies.is_null() {
+                for held in &self.more_bodies {
+                    JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
+                }
+                if self.terrain_body != INVALID_BODY {
+                    JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, self.terrain_body);
+                }
+            }
+            if !self.system.is_null() {
+                JPH_PhysicsSystem_SetContactListener(self.system, std::ptr::null_mut());
+            }
+            if !self.listener.is_null() {
+                JPH_ContactListener_Destroy(self.listener);
+            }
+            for shape in &self.more_shapes {
+                if !shape.is_null() {
+                    JPH_Shape_Destroy(*shape);
+                }
+            }
+            if !self.terrain_shape.is_null() {
+                JPH_Shape_Destroy(self.terrain_shape);
+            }
+            if !self.terrain_inner.is_null() {
+                JPH_Shape_Destroy(self.terrain_inner);
+            }
+            if !self.temp.is_null() {
+                JPH_TempAllocator_Destroy(self.temp);
+            }
+            if !self.jobs.is_null() {
+                JPH_JobSystem_Destroy(self.jobs);
+            }
+            if !self.system.is_null() {
+                JPH_PhysicsSystem_Destroy(self.system);
+            }
+        }
+    }
+}
+
+struct CreatedRegion {
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    temp: *mut JPH_TempAllocator,
+    jobs: *mut JPH_JobSystem,
+    listener: *mut JPH_ContactListener,
+    sink: Box<ContactSink>,
+    deterministic: bool,
+}
+
+/// Builds the region system. The caller holds [`system_lock`] and has initialised Jolt.
+unsafe fn create_region(
+    job_threads: i32,
+    scene: SceneSettings,
+) -> Result<CreatedRegion, NativeError> {
+    // SAFETY:
+    // Ownership: the job system, three layer tables, physics system, scratch
+    // allocator and contact listener are allocated here. On a null return the
+    // objects still owned are destroyed before the error. The system takes the
+    // three filter pointers. The listener's user data is the boxed
+    // `ContactSink::Law`, which the caller stores in the scene.
+    // Lifetime: `settings` and `physics` are locals. Create and the settings
+    // setter copy out of them before they return. The sink box outlives the
+    // listener: `Drop` clears and destroys the listener before the field drops.
+    // Threading: the caller holds `system_lock` and has called `JPH_Init`.
+    // `new_contact_listener` installs the one procs table once. The callbacks
+    // run later, on a job thread inside `Update2`, and on this listener only
+    // read the law's atomics.
+    // Bounds: ten object layers and three broad-phase layers. Every map and
+    // enable call uses a layer in `0..10` and a broad-phase layer in `0..3`.
+    // Capacities are the non-zero region constants. `job_threads` is in 1..=4.
+    let jobs = JPH_JobSystemThreadPool_Create(&JobSystemThreadPoolConfig {
+        maxJobs: JOB_MAX,
+        maxBarriers: JOB_BARRIERS,
+        numThreads: job_threads,
+    });
+    if jobs.is_null() {
+        return Err(NativeError::System);
+    }
+    let pair = JPH_ObjectLayerPairFilterTable_Create(REGION_LAYERS);
+    if pair.is_null() {
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::Layers);
+    }
+    for a in 0..REGION_LAYERS {
+        for b in a..REGION_LAYERS {
+            if should_collide(a, b) {
+                JPH_ObjectLayerPairFilterTable_EnableCollision(pair, a, b);
+            }
+        }
+    }
+    let broad = JPH_BroadPhaseLayerInterfaceTable_Create(REGION_LAYERS, REGION_BROAD);
+    if broad.is_null() {
+        JPH_ObjectLayerPairFilter_Destroy(pair);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::Layers);
+    }
+    for layer in 0..REGION_LAYERS {
+        JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer(
+            broad,
+            layer,
+            broad_phase(layer),
+        );
+    }
+    let versus =
+        JPH_ObjectVsBroadPhaseLayerFilterTable_Create(broad, REGION_BROAD, pair, REGION_LAYERS);
+    if versus.is_null() {
+        JPH_BroadPhaseLayerInterface_Destroy(broad);
+        JPH_ObjectLayerPairFilter_Destroy(pair);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::Layers);
+    }
+    let settings = JPH_PhysicsSystemSettings {
+        maxBodies: scene.max_bodies,
+        numBodyMutexes: 0,
+        maxBodyPairs: REGION_MAX_BODY_PAIRS,
+        maxContactConstraints: REGION_MAX_CONTACT_CONSTRAINTS,
+        _padding: 0,
+        broadPhaseLayerInterface: broad,
+        objectLayerPairFilter: pair,
+        objectVsBroadPhaseLayerFilter: versus,
+    };
+    let system = JPH_PhysicsSystem_Create(&settings);
+    if system.is_null() {
+        JPH_ObjectVsBroadPhaseLayerFilter_Destroy(versus);
+        JPH_BroadPhaseLayerInterface_Destroy(broad);
+        JPH_ObjectLayerPairFilter_Destroy(pair);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    let temp = JPH_TempAllocator_Create(SCRATCH_BYTES);
+    if temp.is_null() {
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    let gravity = JPH_Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: scene.gravity_z,
+    };
+    JPH_PhysicsSystem_SetGravity(system, &gravity);
+    let mut physics = zero_physics_settings();
+    JPH_PhysicsSystem_GetPhysicsSettings(system, &mut physics);
+    if VELOCITY_STEPS > 0 {
+        physics.numVelocitySteps = VELOCITY_STEPS;
+    }
+    if POSITION_STEPS > 0 {
+        physics.numPositionSteps = POSITION_STEPS;
+    }
+    physics.speculativeContactDistance = SPECULATIVE_CONTACT_M;
+    physics.pointVelocitySleepThreshold = SLEEP_VELOCITY;
+    JPH_PhysicsSystem_SetPhysicsSettings(system, &mut physics);
+    let deterministic = physics.deterministicSimulation;
+    let slop = physics.penetrationSlop;
+    let steps = physics.numPositionSteps.max(1);
+    let mut kept = 1.0_f32;
+    let base = 1.0 - physics.baumgarte;
+    for _ in 0..steps {
+        kept *= base;
+    }
+    let share = 1.0 - kept;
+    let no_lock = oxijolt_sys::JPH_PhysicsSystem_GetBodyInterfaceNoLock(system);
+    if no_lock.is_null() {
+        JPH_TempAllocator_Destroy(temp);
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    let sink = Box::new(ContactSink::Law(ContactLaw::new(
+        no_lock,
+        scene.gravity_z,
+        slop,
+        share,
+    )));
+    let listener = new_contact_listener(&sink);
+    if listener.is_null() {
+        JPH_TempAllocator_Destroy(temp);
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    JPH_PhysicsSystem_SetContactListener(system, listener);
+    let bodies = JPH_PhysicsSystem_GetBodyInterface(system);
+    if bodies.is_null() {
+        JPH_PhysicsSystem_SetContactListener(system, std::ptr::null_mut());
+        JPH_ContactListener_Destroy(listener);
+        JPH_TempAllocator_Destroy(temp);
+        JPH_PhysicsSystem_Destroy(system);
+        JPH_JobSystem_Destroy(jobs);
+        return Err(NativeError::System);
+    }
+    Ok(CreatedRegion {
+        system,
+        bodies,
+        temp,
+        jobs,
+        listener,
+        sink,
+        deterministic,
+    })
+}
+
+/// `CreateHeightFieldShape`: row-reverse into a Y-up field, then the Z-up wrapper.
+///
+/// The caller holds [`system_lock`]. Both returned shapes have one owner ref.
+unsafe fn cook_heightfield(
+    field: &[f32],
+    n: usize,
+) -> Result<(*mut JPH_Shape, *mut JPH_Shape), NativeError> {
+    if n < 3 || field.len() < n * n || n > 4097 {
+        return Err(NativeError::Bounds);
+    }
+    let mut samples = vec![0.0_f32; n * n];
+    for jy in 0..n {
+        let src = (n - 1 - jy) * n;
+        let dst = jy * n;
+        samples[dst..dst + n].copy_from_slice(&field[src..src + n]);
+    }
+    let offset = zero_vec();
+    let scale = JPH_Vec3 {
+        x: 1.0,
+        y: 1.0,
+        z: 1.0,
+    };
+    let settings = JPH_HeightFieldShapeSettings_Create(
+        samples.as_ptr(),
+        &offset,
+        &scale,
+        n as u32,
+        std::ptr::null(),
+    );
+    if settings.is_null() {
+        return Err(NativeError::Cook);
+    }
+    let inner = JPH_HeightFieldShapeSettings_CreateShape(settings);
+    JPH_ShapeSettings_Destroy(settings.cast());
+    if inner.is_null() {
+        return Err(NativeError::Cook);
+    }
+    let position = JPH_Vec3 {
+        x: 0.0,
+        y: (n - 1) as f32,
+        z: 0.0,
+    };
+    let rotation = quarter_turn_x();
+    let wrap_settings =
+        JPH_RotatedTranslatedShapeSettings_Create2(&position, &rotation, inner.cast());
+    if wrap_settings.is_null() {
+        JPH_Shape_Destroy(inner.cast());
+        return Err(NativeError::Cook);
+    }
+    let wrapper = JPH_RotatedTranslatedShapeSettings_CreateShape(wrap_settings);
+    JPH_ShapeSettings_Destroy(wrap_settings.cast());
+    if wrapper.is_null() {
+        JPH_Shape_Destroy(inner.cast());
+        return Err(NativeError::Cook);
+    }
+    Ok((wrapper.cast(), inner.cast()))
+}
+
+unsafe fn add_static_body(
+    bodies: *mut JPH_BodyInterface,
+    shape: *mut JPH_Shape,
+    position: JPH_Vec3,
+    friction: f32,
+    restitution: f32,
+    layer: JPH_ObjectLayer,
+) -> Result<JPH_BodyID, NativeError> {
+    let rotation = identity_quat();
+    let settings =
+        JPH_BodyCreationSettings_Create3(shape, &position, &rotation, JPH_MotionType_Static, layer);
+    if settings.is_null() {
+        return Err(NativeError::Body);
+    }
+    JPH_BodyCreationSettings_SetFriction(settings, friction);
+    JPH_BodyCreationSettings_SetRestitution(settings, restitution);
+    let id = JPH_BodyInterface_CreateAndAddBody(bodies, settings, JPH_Activation_DontActivate);
+    JPH_BodyCreationSettings_Destroy(settings);
+    if id == INVALID_BODY {
+        Err(NativeError::Body)
+    } else {
+        Ok(id)
+    }
+}
+
+unsafe fn add_dynamic_box(
+    bodies: *mut JPH_BodyInterface,
+    shape: *mut JPH_Shape,
+    position: JPH_Vec3,
+    mass: f32,
+    gravity_factor: f32,
+) -> Result<JPH_BodyID, NativeError> {
+    let rotation = identity_quat();
+    let settings = JPH_BodyCreationSettings_Create3(
+        shape,
+        &position,
+        &rotation,
+        JPH_MotionType_Dynamic,
+        LAYER_DYNAMIC,
+    );
+    if settings.is_null() {
+        return Err(NativeError::Body);
+    }
+    JPH_BodyCreationSettings_SetFriction(settings, BOX_FRICTION);
+    JPH_BodyCreationSettings_SetRestitution(settings, BOX_RESTITUTION);
+    JPH_BodyCreationSettings_SetLinearDamping(settings, LINEAR_DAMPING);
+    JPH_BodyCreationSettings_SetAngularDamping(settings, ANGULAR_DAMPING);
+    JPH_BodyCreationSettings_SetGravityFactor(settings, gravity_factor);
+    JPH_BodyCreationSettings_SetMaxLinearVelocity(settings, MAX_LINEAR_SPEED);
+    JPH_BodyCreationSettings_SetMaxAngularVelocity(settings, max_angular_speed());
+    JPH_BodyCreationSettings_SetAllowDynamicOrKinematic(settings, true);
+    let mass_properties = mass_properties(mass);
+    JPH_BodyCreationSettings_SetOverrideMassProperties(
+        settings,
+        JPH_OverrideMassProperties_CalculateInertia,
+    );
+    JPH_BodyCreationSettings_SetMassPropertiesOverride(settings, &mass_properties);
+    let id = JPH_BodyInterface_CreateAndAddBody(bodies, settings, JPH_Activation_DontActivate);
+    JPH_BodyCreationSettings_Destroy(settings);
+    if id == INVALID_BODY {
+        return Err(NativeError::Body);
+    }
+    JPH_BodyInterface_SetMotionQuality(bodies, id, JPH_MotionQuality_Discrete);
+    Ok(id)
+}
+
+/// The process's one contact-procs table.
+///
+/// The validate slot is empty, as Pin9's `ClearContactValidateProc` leaves
+/// it: joltc then accepts every contact without converting the collide
+/// result. Added and persisted feed either sink. Removed feeds the log only.
+static CONTACT_PROCS: JPH_ContactListener_Procs = JPH_ContactListener_Procs {
+    OnContactValidate: None,
+    OnContactAdded: Some(on_contact_added),
+    OnContactPersisted: Some(on_contact_persisted),
+    OnContactRemoved: Some(on_contact_removed),
+};
+
+/// Installs [`CONTACT_PROCS`] once and creates a listener whose user data is `sink`.
+///
+/// This is the crate's only call to `JPH_ContactListener_Create`, so every
+/// listener the procs see carries a `ContactSink`. A null return is joltc's
+/// allocation failure.
+///
+/// # Safety
+/// `JPH_Init` has succeeded. `sink` is boxed by the caller and stays at that
+/// address until the listener is cleared from its system and destroyed. The
+/// caller owns the returned listener.
+unsafe fn new_contact_listener(sink: &ContactSink) -> *mut JPH_ContactListener {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        // SAFETY:
+        // Ownership: `CONTACT_PROCS` is a process static. joltc keeps its
+        // address in `ManagedContactListener::s_Procs`.
+        // Lifetime: the static lives for the process, longer than any listener.
+        // Threading: `Once` runs this on one thread, before the first listener
+        // exists, so no `Update2` reads the table while it is written. No other
+        // code in the crate calls `JPH_ContactListener_SetProcs`.
+        // Bounds: four slots. Validate is empty, the other three are set.
+        unsafe { JPH_ContactListener_SetProcs(&CONTACT_PROCS) }
+    });
+    let user = (sink as *const ContactSink).cast_mut().cast::<c_void>();
+    JPH_ContactListener_Create(user)
+}
+
+/// Reads a listener's sink.
+///
+/// # Safety
+/// `user` is null or the user data of a listener made by
+/// [`new_contact_listener`], called during `Update2` on that listener's system.
+/// The owning world clears and destroys the listener before it drops the sink,
+/// and does not move the box.
+unsafe fn sink_at<'a>(user: *mut c_void) -> Option<&'a ContactSink> {
+    // SAFETY: as above. The sink is only read through `&`; its mutable state
+    // is atomics or a mutex.
+    unsafe { user.cast::<ContactSink>().cast_const().as_ref() }
+}
+
+/// A contact added during `Update2`.
+///
+/// # Safety
+/// Joltc passes the listener's user data, two bodies, the manifold and the
+/// settings to fill, all live for this call.
+unsafe extern "C" fn on_contact_added(
+    user: *mut c_void,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *mut JPH_ContactSettings,
+) {
+    // SAFETY: joltc's arguments for this listener, live for this call.
+    unsafe { on_contact(user, body1, body2, manifold, settings, PHASE_BEGIN) }
+}
+
+/// A contact that was already touching.
+///
+/// # Safety
+/// As for [`on_contact_added`].
+unsafe extern "C" fn on_contact_persisted(
+    user: *mut c_void,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *mut JPH_ContactSettings,
+) {
+    // SAFETY: joltc's arguments for this listener, live for this call.
+    unsafe { on_contact(user, body1, body2, manifold, settings, PHASE_PERSIST) }
+}
+
+/// Added or persisted: the law combines materials, the log records the pair.
+///
+/// # Safety
+/// As for [`on_contact_added`].
+unsafe fn on_contact(
+    user: *mut c_void,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *mut JPH_ContactSettings,
+    phase: u8,
+) {
+    if body1.is_null() || body2.is_null() {
+        return;
+    }
+    // SAFETY: `user` is this listener's user data (`new_contact_listener`).
+    let Some(sink) = (unsafe { sink_at(user) }) else {
+        return;
+    };
+    let done = std::panic::catch_unwind(AssertUnwindSafe(|| match sink {
+        ContactSink::Law(law) => {
+            if manifold.is_null() || settings.is_null() {
+                return;
+            }
+            // SAFETY: the tag says this listener belongs to a `RegionScene`.
+            // The bodies, manifold and settings are joltc's for this call.
+            unsafe { combine_materials(law, body1, body2, manifold, settings) }
+        }
+        ContactSink::Log(log) => {
+            // SAFETY:
+            // Ownership: `GetID` does not take the body.
+            // Lifetime: both bodies are live for this callback.
+            // Threading: a job worker may be the caller.
+            // Bounds: the ids are body ids, not indexes.
+            let (a, b) = unsafe { (JPH_Body_GetID(body1), JPH_Body_GetID(body2)) };
+            log.push(a, b, phase);
+        }
+    }));
+    if done.is_err() {
+        std::process::abort();
+    }
+}
+
+/// A contact that separated, or a body that was removed. The law ignores it.
+///
+/// # Safety
+/// Joltc passes the listener's user data and its pair, live for this call.
+unsafe extern "C" fn on_contact_removed(user: *mut c_void, pair: *const JPH_SubShapeIDPair) {
+    if pair.is_null() {
+        return;
+    }
+    // SAFETY: `user` is this listener's user data (`new_contact_listener`).
+    let Some(ContactSink::Log(log)) = (unsafe { sink_at(user) }) else {
+        return;
+    };
+    // SAFETY:
+    // Ownership: the getters do not take the pair.
+    // Lifetime: `pair` is live for this callback.
+    // Threading: a job worker may be the caller. The log mutex is the only shared state.
+    // Bounds: the ids are body ids, not indexes into the report buffer.
+    let (a, b) = unsafe {
+        (
+            JPH_SubShapeIDPair_GetBody1ID(pair),
+            JPH_SubShapeIDPair_GetBody2ID(pair),
+        )
+    };
+    if std::panic::catch_unwind(AssertUnwindSafe(|| log.push(a, b, PHASE_END))).is_err() {
+        std::process::abort();
+    }
+}
+
+/// `CombineMaterials` plus `BounceFromTheSurface` for the two bodies in the drop.
+///
+/// # Safety
+/// The arguments are joltc's for one added or persisted call, all non-null and
+/// live, on a listener whose sink is `ContactSink::Law(law)`.
+unsafe fn combine_materials(
+    law: &ContactLaw,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    settings: *mut JPH_ContactSettings,
+) {
+    // SAFETY:
+    // Ownership: the law is the scene's boxed sink; the bodies and the
+    // manifold are the ones Jolt passed, and are not taken.
+    // Lifetime: the callback runs only inside `Update2` on that scene, which
+    // destroys the listener before the box.
+    // Threading: the law fields are atomics. The writes are the two combined
+    // material fields Jolt asked the listener to fill.
+    // Bounds: a point is read only when the manifold says its count is at
+    // least 1, and the index is 0.
+    let f1 = JPH_Body_GetFriction(body1);
+    let r1 = JPH_Body_GetRestitution(body1);
+    let f2 = JPH_Body_GetFriction(body2);
+    let r2 = JPH_Body_GetRestitution(body2);
+    (*settings).combinedFriction = (f1 + f2) * 0.5;
+    let combined = (r1 + r2) * 0.5;
+    (*settings).combinedRestitution = bounce_restitution(law, body1, body2, manifold, combined);
+}
+
+unsafe fn bounce_restitution(
+    law: &ContactLaw,
+    body1: *const JPH_Body,
+    body2: *const JPH_Body,
+    manifold: *const JPH_ContactManifold,
+    restitution: f32,
+) -> f32 {
+    let dt = law.step_seconds();
+    let points = JPH_ContactManifold_GetPointCount(manifold);
+    if restitution <= 0.0 || dt <= 0.0 || points == 0 {
+        return restitution;
+    }
+    let mut normal = zero_vec();
+    JPH_ContactManifold_GetWorldSpaceNormal(manifold, &mut normal);
+    let dynamic1 = JPH_Body_IsDynamic(body1);
+    let dynamic2 = JPH_Body_IsDynamic(body2);
+    let gravity_factor = |body, dynamic| {
+        if dynamic {
+            // SAFETY: The system owns this interface until after listener teardown.
+            // Update pins both contact bodies for this callback. Read only the
+            // supplied body ID through the no-lock interface while Jolt holds
+            // the step locks. No body can be removed or replaced during Update.
+            unsafe {
+                oxijolt_sys::JPH_BodyInterface_GetGravityFactor(
+                    law.bodies_no_lock.load(Ordering::Relaxed),
+                    oxijolt_sys::JPH_Body_GetID(body),
+                )
+            }
+        } else {
+            0.0
+        }
+    };
+    let g1 = gravity_factor(body1, dynamic1);
+    let g2 = gravity_factor(body2, dynamic2);
+    let gravity = JPH_Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: law.gravity_z() * (g2 - g1),
+    };
+    let pull = -dot(gravity, normal);
+    if pull <= 1.0e-3 {
+        return restitution;
+    }
+    let damp1 = linear_damping_of(body1, dynamic1);
+    let damp2 = linear_damping_of(body2, dynamic2);
+    let damping = damp1.max(damp2);
+    let mut p1 = zero_vec();
+    let mut p2 = zero_vec();
+    JPH_ContactManifold_GetWorldSpaceContactPointOn1(manifold, 0, &mut p1);
+    JPH_ContactManifold_GetWorldSpaceContactPointOn2(manifold, 0, &mut p2);
+    let mut v1 = zero_vec();
+    let mut v2 = zero_vec();
+    JPH_Body_GetPointVelocity(body1.cast_mut(), &p1, &mut v1);
+    JPH_Body_GetPointVelocity(body2.cast_mut(), &p2, &mut v2);
+    let relative = JPH_Vec3 {
+        x: v2.x - v1.x,
+        y: v2.y - v1.y,
+        z: v2.z - v1.z,
+    };
+    let closing = -dot(relative, normal);
+    let height = -JPH_ContactManifold_GetPenetrationDepth(manifold);
+    if closing <= MIN_VELOCITY_FOR_RESTITUTION || closing * dt <= height {
+        return restitution;
+    }
+    let before = closing - pull * dt;
+    if before <= 0.0 {
+        return restitution;
+    }
+    let fell = before * before / (2.0 * pull) + height + before * dt / 2.0;
+    if fell <= 0.0 {
+        return restitution;
+    }
+    let leave = restitution * (2.0 * pull * fell).sqrt();
+    let rise = if damping > 1.0e-6 {
+        leave / damping - pull / (damping * damping) * (1.0 + damping * leave / pull).ln()
+    } else {
+        leave * leave / (2.0 * pull)
+    };
+    if rise <= height {
+        return if rise < height / 2.0 { 0.0 } else { 1.0e-4 };
+    }
+    let mut lo = 0.0_f32;
+    let mut hi = (2.0 * pull * (rise - height)).sqrt() + pull * dt + 1.0;
+    let slop = law.slop();
+    let share = law.share();
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if apex(height, mid, pull, damping, dt, slop, share) < rise {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let speed = (lo + hi) / 2.0;
+    (speed / before).min(2.0)
+}
+
+fn apex(
+    height: f32,
+    mut speed: f32,
+    pull: f32,
+    damping: f32,
+    dt: f32,
+    slop: f32,
+    share: f32,
+) -> f32 {
+    let mut y = height;
+    let mut i = 0;
+    while i < 1024 && speed > 0.0 {
+        y += speed * dt;
+        if y < -slop {
+            y += share * (-slop - y);
+        }
+        speed = (speed - pull * dt) * (1.0 - damping * dt).max(0.0);
+        i += 1;
+    }
+    y
+}
+
+unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
+    if !dynamic {
+        return 0.0;
+    }
+    let motion = JPH_Body_GetMotionProperties(body.cast_mut());
+    if motion.is_null() {
+        return 0.0;
+    }
+    JPH_MotionProperties_GetLinearDamping(motion)
+}
+
 /// The region's physics system for the create-time body step.
 ///
 /// Ported from `JoltPhysicsBackend` `ShouldCollide` and the layer tables in
@@ -438,19 +1621,20 @@ pub(crate) struct FlagWorld {
     temp: *mut JPH_TempAllocator,
     jobs: *mut JPH_JobSystem,
     listener: *mut JPH_ContactListener,
-    /// Heap address passed to the listener. Moving this value does not move it.
-    contacts: Box<ContactLog>,
+    /// Heap address the listener holds. Moving this value does not move it.
+    /// Always [`ContactSink::Log`].
+    sink: Box<ContactSink>,
 }
 
 // SAFETY:
-// Ownership: the five pointers belong to this value. The contact log is a
+// Ownership: the five pointers belong to this value. The contact sink is a
 // `Box` whose heap address the listener holds. Moving the value moves that
 // ownership and does not move the log. Nothing else holds the pointers.
 // Lifetime: they stay valid until `Drop`, which clears the listener before
 // destroying the system.
 // Threading: the value is created on the physics thread and used only there
-// after the engine has moved onto that thread. Job workers touch the log
-// only during `step`, through the listener. The value is not shared.
+// after the engine has moved onto that thread. Job workers touch the sink
+// only during `step`, through the listener, and only its mutex. The value is not shared.
 // `Send` lets the still-unopened owner move with the engine. It is not `Sync`.
 // Bounds: no index is taken here.
 unsafe impl Send for FlagWorld {}
@@ -478,8 +1662,9 @@ impl FlagWorld {
         // and enable uses a layer in `0..10` and a broad-phase layer in `0..3`.
         // `max_bodies` is non-zero. Pair and contact caps are clamped. The job
         // pool asks for two threads, not a forced single thread. The listener
-        // user data is the heap address of the contact log, which holds at
-        // most `CONTACT_CAP` reports.
+        // comes from `new_contact_listener` and its user data is the heap
+        // address of a `ContactSink::Log`, which holds at most `CONTACT_CAP`
+        // reports.
         unsafe { open_world(max_bodies, gravity_z) }
     }
 
@@ -512,7 +1697,9 @@ impl FlagWorld {
         unsafe {
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, id);
         }
-        self.contacts.forget(id);
+        if let Some(log) = self.sink.log() {
+            log.forget(id);
+        }
     }
 
     /// Records whether this body wants contact events. A continuing contact
@@ -521,7 +1708,9 @@ impl FlagWorld {
         if id == INVALID_BODY {
             return;
         }
-        self.contacts.watch(id, wants);
+        if let Some(log) = self.sink.log() {
+            log.watch(id, wants);
+        }
     }
 
     /// Wakes one dynamic body. An invalid id does nothing.
@@ -551,11 +1740,11 @@ impl FlagWorld {
             1
         };
         // Reports left from a removal are discarded before this update.
-        let _ = self.contacts.drain();
+        let _ = self.drain_contacts();
         // SAFETY:
         // Ownership: the system, scratch allocator and job pool belong to this
         // value. The step does not take them.
-        // Lifetime: all three live until `Drop`. The contact log outlives this
+        // Lifetime: all three live until `Drop`. The contact sink outlives this
         // call. Workers push into it only while `Update2` runs.
         // Threading: the caller is the physics thread. The job pool's workers
         // run only inside this call, and this thread does not hold the log lock.
@@ -570,7 +1759,7 @@ impl FlagWorld {
     /// Contact reports from the update that just returned, in arrival order.
     /// A report past [`CONTACT_CAP`] was already dropped.
     pub(crate) fn drain_contacts(&mut self) -> Vec<ReportedContact> {
-        self.contacts.drain()
+        self.sink.log().map(ContactLog::drain).unwrap_or_default()
     }
 
     /// Position, linear velocity and the active flag. An invalid id is still.
@@ -616,10 +1805,10 @@ impl Drop for FlagWorld {
         // SAFETY:
         // Ownership: the pointers were created in `open` and this is the one
         // destroy. The listener is cleared before the system, so a destroy
-        // does not call back into the log. The system destroys its bodies
+        // does not call back into the sink. The system destroys its bodies
         // and the layer tables. The body interface is not destroyed on its own.
-        // Lifetime: the pointers are not used after these calls. The log is
-        // dropped after them.
+        // Lifetime: the pointers are not used after these calls. The sink is
+        // dropped after them, with the fields.
         // Threading: `system_lock` is held. Workers are idle.
         // Bounds: each call takes one pointer.
         unsafe {
@@ -629,180 +1818,6 @@ impl Drop for FlagWorld {
             JPH_JobSystem_Destroy(self.jobs);
             JPH_TempAllocator_Destroy(self.temp);
         }
-    }
-}
-
-/// joltc contact procs. One process-wide table. Each listener carries its own log.
-static CONTACT_PROCS: JPH_ContactListener_Procs = JPH_ContactListener_Procs {
-    OnContactValidate: Some(on_contact_validate),
-    OnContactAdded: Some(on_contact_added),
-    OnContactPersisted: Some(on_contact_persisted),
-    OnContactRemoved: Some(on_contact_removed),
-};
-
-static CONTACT_PROCS_ONCE: Once = Once::new();
-
-fn install_contact_procs() {
-    CONTACT_PROCS_ONCE.call_once(|| {
-        // SAFETY:
-        // Ownership: `CONTACT_PROCS` is a static of function pointers. joltc copies it.
-        // Lifetime: the static outlives every listener.
-        // Threading: `Once` runs this on one thread before any listener is created.
-        // Bounds: four procedure slots, all filled.
-        unsafe { JPH_ContactListener_SetProcs(&CONTACT_PROCS) }
-    });
-}
-
-/// Accept every contact. The default does not change which pairs the solver keeps.
-///
-/// # Safety
-/// Joltc calls this with the listener's user data. The arguments are not read.
-unsafe extern "C" fn on_contact_validate(
-    _user: *mut c_void,
-    _body1: *const JPH_Body,
-    _body2: *const JPH_Body,
-    _base_offset: *const JPH_RVec3,
-    _collision_result: *const JPH_CollideShapeResult,
-) -> JPH_ValidateResult {
-    JPH_ValidateResult_AcceptAllContactsForThisBodyPair
-}
-
-/// A contact added during `Update2`.
-///
-/// # Safety
-/// `user` is the heap address of the `ContactLog` stored in the `FlagWorld`
-/// that created this listener. `body1` and `body2` are live for this call.
-unsafe extern "C" fn on_contact_added(
-    user: *mut c_void,
-    body1: *const JPH_Body,
-    body2: *const JPH_Body,
-    _manifold: *const JPH_ContactManifold,
-    _settings: *mut JPH_ContactSettings,
-) {
-    // SAFETY: joltc passes this listener's user data and the two live bodies.
-    unsafe { push_contact(user, body1, body2, PHASE_BEGIN) }
-}
-
-/// A contact that was already touching.
-///
-/// # Safety
-/// As for [`on_contact_added`].
-unsafe extern "C" fn on_contact_persisted(
-    user: *mut c_void,
-    body1: *const JPH_Body,
-    body2: *const JPH_Body,
-    _manifold: *const JPH_ContactManifold,
-    _settings: *mut JPH_ContactSettings,
-) {
-    // SAFETY: joltc passes this listener's user data and the two live bodies.
-    unsafe { push_contact(user, body1, body2, PHASE_PERSIST) }
-}
-
-/// A contact that separated, or a body that was removed.
-///
-/// # Safety
-/// `user` is a live `ContactLog` as for [`on_contact_added`]. `pair` is joltc's
-/// pair, live for this call.
-unsafe extern "C" fn on_contact_removed(user: *mut c_void, pair: *const JPH_SubShapeIDPair) {
-    if user.is_null() || pair.is_null() {
-        return;
-    }
-    // SAFETY:
-    // Ownership: the getters do not take the pair.
-    // Lifetime: `pair` is live for this callback.
-    // Threading: a job worker may be the caller. The log mutex is the only shared state.
-    // Bounds: the ids are body ids, not indexes into the report buffer.
-    let (a, b) = unsafe {
-        (
-            JPH_SubShapeIDPair_GetBody1ID(pair),
-            JPH_SubShapeIDPair_GetBody2ID(pair),
-        )
-    };
-    // SAFETY: `user` is the listener's live contact log, as for the added callback.
-    unsafe { note_contact(user, a, b, PHASE_END) }
-}
-
-/// # Safety
-/// `user` is a live `ContactLog`. `body1` and `body2` are non-null and live for this call.
-#[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn push_contact(
-    user: *mut c_void,
-    body1: *const JPH_Body,
-    body2: *const JPH_Body,
-    phase: u8,
-) {
-    if user.is_null() || body1.is_null() || body2.is_null() {
-        return;
-    }
-    // SAFETY:
-    // Ownership: `GetID` does not take the body.
-    // Lifetime: both bodies are live for this callback.
-    // Threading: a job worker may be the caller.
-    // Bounds: the ids are body ids, not indexes.
-    let (a, b) = unsafe { (JPH_Body_GetID(body1), JPH_Body_GetID(body2)) };
-    // SAFETY: `user` is the listener's live contact log. The ids were just read.
-    unsafe { note_contact(user, a, b, phase) }
-}
-
-/// # Safety
-/// `user` is the heap address of a live `ContactLog`.
-#[allow(unsafe_op_in_unsafe_fn)]
-unsafe fn note_contact(user: *mut c_void, a: u32, b: u32, phase: u8) {
-    // SAFETY:
-    // Ownership: the log is owned by `FlagWorld` and is not moved.
-    // Lifetime: the listener is cleared before the log is dropped.
-    // Threading: workers call this only during `Update2`. The physics thread
-    // does not hold the log mutex across that call.
-    // Bounds: `push` stops at `CONTACT_CAP`.
-    let log = unsafe { &*user.cast::<ContactLog>() };
-    if std::panic::catch_unwind(AssertUnwindSafe(|| log.push(a, b, phase))).is_err() {
-        std::process::abort();
-    }
-}
-
-/// `ShouldCollide`. Query and parked layers never collide. A phantom touches
-/// terrain only. Moving-static uses the static row.
-fn should_collide(mut left: u32, mut right: u32) -> bool {
-    if left == LAYER_QUERY || right == LAYER_QUERY || left == LAYER_PARKED || right == LAYER_PARKED
-    {
-        return false;
-    }
-    if left == LAYER_PHANTOM || right == LAYER_PHANTOM {
-        return left == LAYER_TERRAIN || right == LAYER_TERRAIN;
-    }
-    if left == LAYER_MOVING_STATIC {
-        left = LAYER_STATIC;
-    }
-    if right == LAYER_MOVING_STATIC {
-        right = LAYER_STATIC;
-    }
-    if left > right {
-        std::mem::swap(&mut left, &mut right);
-    }
-    matches!(
-        (left, right),
-        (LAYER_TERRAIN, LAYER_DYNAMIC)
-            | (LAYER_TERRAIN, 3)
-            | (LAYER_TERRAIN, 5)
-            | (LAYER_STATIC, LAYER_DYNAMIC)
-            | (LAYER_STATIC, 3)
-            | (LAYER_STATIC, LAYER_SENSOR)
-            | (LAYER_STATIC, 5)
-            | (LAYER_DYNAMIC, LAYER_DYNAMIC)
-            | (LAYER_DYNAMIC, 3)
-            | (LAYER_DYNAMIC, LAYER_SENSOR)
-            | (LAYER_DYNAMIC, 5)
-            | (3, 3)
-            | (3, LAYER_SENSOR)
-            | (3, 5)
-    )
-}
-
-fn broad_phase(layer: u32) -> u8 {
-    match layer {
-        LAYER_TERRAIN | LAYER_STATIC => BROAD_NON_MOVING,
-        LAYER_SENSOR => BROAD_SENSOR,
-        _ => BROAD_MOVING,
     }
 }
 
@@ -816,7 +1831,6 @@ fn pair_cap(max_bodies: u32) -> u32 {
 ///
 /// The caller's `unsafe` block documents this function. The operations stay
 /// inside the `unsafe fn` rather than in a second block.
-#[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, NativeError> {
     let jobs = JPH_JobSystemThreadPool_Create(&JobSystemThreadPoolConfig {
         maxJobs: 2048,
@@ -896,12 +1910,8 @@ unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, Nativ
         JPH_JobSystem_Destroy(jobs);
         return Err(NativeError::System);
     }
-    let contacts = Box::new(ContactLog::new());
-    let user = (&*contacts as *const ContactLog)
-        .cast_mut()
-        .cast::<c_void>();
-    install_contact_procs();
-    let listener = JPH_ContactListener_Create(user);
+    let sink = Box::new(ContactSink::Log(ContactLog::new()));
+    let listener = new_contact_listener(&sink);
     if listener.is_null() {
         JPH_TempAllocator_Destroy(temp);
         JPH_PhysicsSystem_Destroy(system);
@@ -915,7 +1925,7 @@ unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, Nativ
         temp,
         jobs,
         listener,
-        contacts,
+        sink,
     })
 }
 
@@ -923,7 +1933,6 @@ unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, Nativ
 ///
 /// The caller's `unsafe` block documents this function. The operations stay
 /// inside the `unsafe fn` rather than in a second block.
-#[allow(unsafe_op_in_unsafe_fn)]
 unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
     let half = JPH_Vec3 {
         x: body.half[0],
@@ -973,14 +1982,165 @@ unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
     id
 }
 
-/// `0.max(0.05.min(min_half * 0.1))`.
-fn convex_radius(half: [f32; 3]) -> f32 {
-    let min_half = half[0].min(half[1]).min(half[2]);
-    let scaled = min_half * 0.1;
-    if scaled.is_finite() {
-        scaled.clamp(0.0, 0.05)
+/// `ShouldCollide`. Query and parked layers never collide. A phantom touches
+/// terrain only. Moving-static uses the static row. Checked cell by cell
+/// against Pin9 `JoltPhysicsBackend.ShouldCollide`.
+fn should_collide(mut a: JPH_ObjectLayer, mut b: JPH_ObjectLayer) -> bool {
+    if a == LAYER_QUERY || b == LAYER_QUERY || a == LAYER_PARKED || b == LAYER_PARKED {
+        return false;
+    }
+    if a == LAYER_PHANTOM || b == LAYER_PHANTOM {
+        return a == LAYER_TERRAIN || b == LAYER_TERRAIN;
+    }
+    if a == LAYER_MOVING_STATIC {
+        a = LAYER_STATIC;
+    }
+    if b == LAYER_MOVING_STATIC {
+        b = LAYER_STATIC;
+    }
+    if a > b {
+        std::mem::swap(&mut a, &mut b);
+    }
+    matches!(
+        (a, b),
+        (LAYER_TERRAIN, LAYER_DYNAMIC)
+            | (LAYER_TERRAIN, LAYER_AVATAR)
+            | (LAYER_TERRAIN, LAYER_DEBRIS)
+            | (LAYER_STATIC, LAYER_DYNAMIC)
+            | (LAYER_STATIC, LAYER_AVATAR)
+            | (LAYER_STATIC, LAYER_SENSOR)
+            | (LAYER_STATIC, LAYER_DEBRIS)
+            | (LAYER_DYNAMIC, LAYER_DYNAMIC)
+            | (LAYER_DYNAMIC, LAYER_AVATAR)
+            | (LAYER_DYNAMIC, LAYER_SENSOR)
+            | (LAYER_DYNAMIC, LAYER_DEBRIS)
+            | (LAYER_AVATAR, LAYER_AVATAR)
+            | (LAYER_AVATAR, LAYER_SENSOR)
+            | (LAYER_AVATAR, LAYER_DEBRIS)
+    )
+}
+
+fn broad_phase(layer: JPH_ObjectLayer) -> JPH_BroadPhaseLayer {
+    match layer {
+        LAYER_TERRAIN | LAYER_STATIC => BROAD_NON_MOVING,
+        LAYER_SENSOR => BROAD_SENSOR,
+        _ => BROAD_MOVING,
+    }
+}
+
+/// `CollisionStepsAt`. Rate 0 uses the shipped 6. A positive rate keeps each
+/// solver step at or under 1/60 s and at least `PhysicsStepCollisionSteps`.
+pub(crate) fn collision_steps_at(step_rate: f32, configured: i32, fixed: i32) -> i32 {
+    if step_rate > 0.0 {
+        let ratio = 60.0_f32 / step_rate - 0.001;
+        (f64::from(ratio).ceil() as i32).max(fixed)
     } else {
-        0.0
+        configured
+    }
+}
+
+fn job_threads() -> i32 {
+    let processors = match std::thread::available_parallelism() {
+        Ok(count) => count.get(),
+        Err(_) => 1,
+    };
+    let auto = processors.saturating_sub(1).max(1);
+    // `clamp` keeps this inside 1..=4, so the cast cannot truncate.
+    #[allow(clippy::cast_possible_truncation)]
+    {
+        auto.clamp(1, 4) as i32
+    }
+}
+
+fn max_angular_speed() -> f32 {
+    0.25 * std::f32::consts::PI * 60.0
+}
+
+/// `CreateBoxShape`: `MathF.Max(0, MathF.Min(DefaultConvexRadius, minHalf * 0.1f))`.
+///
+/// Equal to the C# value when no extent is NaN, infinities included. A NaN
+/// extent, where .NET's `MathF.Min` would carry the NaN into the shape, gives 0.
+fn convex_radius(half: [f32; 3]) -> f32 {
+    if half.iter().any(|h| h.is_nan()) {
+        return 0.0;
+    }
+    let min_half = half[0].min(half[1]).min(half[2]);
+    (min_half * 0.1).clamp(0.0, DEFAULT_CONVEX_RADIUS)
+}
+
+fn dot(a: JPH_Vec3, b: JPH_Vec3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn zero_vec() -> JPH_Vec3 {
+    JPH_Vec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    }
+}
+
+fn identity_quat() -> JPH_Quat {
+    JPH_Quat {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    }
+}
+
+fn quarter_turn_x() -> JPH_Quat {
+    let half = std::f32::consts::FRAC_PI_2 * 0.5;
+    let sine = half.sin();
+    JPH_Quat {
+        x: sine,
+        y: 0.0,
+        z: 0.0,
+        w: half.cos(),
+    }
+}
+
+fn mass_properties(mass: f32) -> JPH_MassProperties {
+    let zero = JPH_Vec4 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 0.0,
+    };
+    JPH_MassProperties {
+        mass,
+        inertia: JPH_Mat4 { column: [zero; 4] },
+    }
+}
+
+fn zero_physics_settings() -> JPH_PhysicsSettings {
+    JPH_PhysicsSettings {
+        maxInFlightBodyPairs: 0,
+        stepListenersBatchSize: 0,
+        stepListenerBatchesPerJob: 0,
+        baumgarte: 0.0,
+        speculativeContactDistance: 0.0,
+        penetrationSlop: 0.0,
+        linearCastThreshold: 0.0,
+        linearCastMaxPenetration: 0.0,
+        manifoldTolerance: 0.0,
+        maxPenetrationDistance: 0.0,
+        bodyPairCacheMaxDeltaPositionSq: 0.0,
+        bodyPairCacheCosMaxDeltaRotationDiv2: 0.0,
+        contactNormalCosMaxDeltaRotation: 0.0,
+        contactPointPreserveLambdaMaxDistSq: 0.0,
+        numVelocitySteps: 0,
+        numPositionSteps: 0,
+        minVelocityForRestitution: 0.0,
+        timeBeforeSleep: 0.0,
+        pointVelocitySleepThreshold: 0.0,
+        deterministicSimulation: false,
+        constraintWarmStart: false,
+        useBodyPairContactCache: false,
+        useManifoldReduction: false,
+        useLargeIslandSplitter: false,
+        allowSleeping: false,
+        checkActiveEdges: false,
     }
 }
 
@@ -988,8 +2148,16 @@ fn convex_radius(half: [f32; 3]) -> f32 {
 mod tests {
     use super::*;
 
+    /// Held on the calling thread for a whole Jolt test. The physics thread
+    /// does not take it, so the wait cannot deadlock with [`system_lock`].
+    fn hold_jolt() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     #[test]
     fn one_physics_system_is_created_and_dropped() {
+        let _hold = hold_jolt();
         assert_eq!(JOLT_VERSION, "5.6.0");
         assert_eq!(JOLT_COMMIT, "e77f175595e64cb44218cc9d9d56fc365ad0e36a");
         assert_eq!(JOLTC_COMMIT, "886e088675bae3a086f8318c7803f8ee962c2f2c");
@@ -1000,6 +2168,597 @@ mod tests {
         physics
             .create_and_drop_system()
             .expect("create on the physics thread");
+    }
+
+    /// Pose fields the two drop recordings share. `steps` is the count, not a float.
+    struct RecordedPose {
+        steps: i32,
+        active: bool,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        angular: [u32; 3],
+        rotation: [u32; 4],
+    }
+
+    fn fixture(rel: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(rel)
+    }
+
+    fn parse_samples(text: &str) -> Vec<RecordedPose> {
+        let mut out = Vec::new();
+        for line in text.lines() {
+            if !line.starts_with("i=") {
+                continue;
+            }
+            let mut steps = None;
+            let mut position = [None; 3];
+            let mut velocity = [None; 3];
+            let mut angular = [None; 3];
+            let mut rotation = [None; 4];
+            for token in line.split_whitespace() {
+                let Some((name, value)) = token.split_once('=') else {
+                    continue;
+                };
+                if name == "steps" {
+                    steps = value.parse::<i32>().ok();
+                    continue;
+                }
+                let Some(bits) = u32::from_str_radix(value, 16).ok() else {
+                    continue;
+                };
+                match name {
+                    "px" => position[0] = Some(bits),
+                    "py" => position[1] = Some(bits),
+                    "pz" => position[2] = Some(bits),
+                    "vx" => velocity[0] = Some(bits),
+                    "vy" => velocity[1] = Some(bits),
+                    "vz" => velocity[2] = Some(bits),
+                    "wx" => angular[0] = Some(bits),
+                    "wy" => angular[1] = Some(bits),
+                    "wz" => angular[2] = Some(bits),
+                    "qx" => rotation[0] = Some(bits),
+                    "qy" => rotation[1] = Some(bits),
+                    "qz" => rotation[2] = Some(bits),
+                    "qw" => rotation[3] = Some(bits),
+                    _ => {}
+                }
+            }
+            out.push(RecordedPose {
+                steps: steps.expect("steps"),
+                active: line
+                    .split_whitespace()
+                    .find_map(|t| t.strip_prefix("awake="))
+                    .expect("awake")
+                    == "1",
+                position: position.map(|slot| slot.expect("position")),
+                velocity: velocity.map(|slot| slot.expect("velocity")),
+                angular: angular.map(|slot| slot.expect("angular")),
+                rotation: rotation.map(|slot| slot.expect("rotation")),
+            });
+        }
+        out
+    }
+
+    fn assert_poses(label: &str, got: &[SceneBodyState], want: &[RecordedPose], calls: &[String]) {
+        assert_eq!(
+            got.len(),
+            want.len(),
+            "{label} sample count\n{}",
+            calls.join("\n")
+        );
+        // Free fall only ever lowers vz, so the first recorded sample whose vz
+        // rises is the landing: from there on the contact law has run, and its
+        // `MathF.Log` comes from the platform's libm. D150 pins those bits on
+        // Linux x64 only, so other hosts compare free flight bit for bit and
+        // stop at the landing.
+        let landed = want
+            .windows(2)
+            .position(|pair| {
+                f32::from_bits(pair[1].velocity[2]) > f32::from_bits(pair[0].velocity[2])
+            })
+            .map_or(want.len(), |before| before + 1);
+        let compared = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            want.len()
+        } else {
+            landed
+        };
+        for (index, (sample, recorded)) in got.iter().zip(want).take(compared).enumerate() {
+            let fields = [
+                ("active", sample.active as u32, recorded.active as u32),
+                ("px", sample.position[0].to_bits(), recorded.position[0]),
+                ("py", sample.position[1].to_bits(), recorded.position[1]),
+                ("pz", sample.position[2].to_bits(), recorded.position[2]),
+                ("vx", sample.velocity[0].to_bits(), recorded.velocity[0]),
+                ("vy", sample.velocity[1].to_bits(), recorded.velocity[1]),
+                ("vz", sample.velocity[2].to_bits(), recorded.velocity[2]),
+                ("wx", sample.angular[0].to_bits(), recorded.angular[0]),
+                ("wy", sample.angular[1].to_bits(), recorded.angular[1]),
+                ("wz", sample.angular[2].to_bits(), recorded.angular[2]),
+                ("qx", sample.rotation[0].to_bits(), recorded.rotation[0]),
+                ("qy", sample.rotation[1].to_bits(), recorded.rotation[1]),
+                ("qz", sample.rotation[2].to_bits(), recorded.rotation[2]),
+                ("qw", sample.rotation[3].to_bits(), recorded.rotation[3]),
+            ];
+            for (name, actual, expected) in fields {
+                assert_eq!(
+                    actual,
+                    expected,
+                    "{label} sample {index} {name}: got {actual:08X} want {expected:08X}\n{}",
+                    calls.join("\n")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stepped_drop_matches_both_recordings() {
+        let _hold = hold_jolt();
+        let recorded = parse_samples(
+            &std::fs::read_to_string(fixture("jolt-record/drop/samples.txt"))
+                .expect("record samples"),
+        );
+        let matched_text =
+            std::fs::read_to_string(fixture("jolt-matched/drop.json")).expect("matched drop");
+        let doc: serde_json::Value = serde_json::from_str(&matched_text).expect("matched json");
+        let matched = parse_samples(
+            doc["channels"]["samples.txt"]
+                .as_str()
+                .expect("matched samples channel"),
+        );
+        assert_eq!(recorded.len(), 31);
+        assert!(recorded.iter().all(|sample| sample.steps == 1));
+        assert_eq!(matched.len(), 29);
+        assert_eq!(matched.iter().map(|sample| sample.steps).sum::<i32>(), 118);
+
+        for (rate, trace) in [(0, &recorded), (45, &matched)] {
+            let dt = 1.0 / HEARTBEAT_HZ as f32;
+            let config =
+                ferroan_config::Config::parse(&format!("[Jolt]\nPhysicsStepRate = {rate}"))
+                    .unwrap();
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            physics.set_scene_terrain(&level_map(25.0)).unwrap();
+            physics.heartbeat(f64::from(dt)).unwrap();
+            physics
+                .add_scene_box([0.5; 3], [128.0, 128.0, 30.5], true, 1.0)
+                .unwrap();
+            let mut samples = Vec::new();
+            for recorded in trace {
+                let step = physics.heartbeat(f64::from(dt)).unwrap();
+                assert_eq!(step.count, recorded.steps);
+                samples.push(physics.scene_dynamic_bodies().unwrap()[0]);
+            }
+            assert_poses("worker drop", &samples, trace, &[]);
+            for _ in 0..130 {
+                physics.heartbeat(f64::from(dt)).unwrap();
+            }
+            assert!(!physics.scene_dynamic_bodies().unwrap()[0].active);
+        }
+    }
+
+    /// `[Jolt] Gravity` and `MaxBodies` reach the worker's scene, as Pin9's
+    /// `ToBackendSettings` gives them to the backend (`scene-settings.txt`).
+    /// Gravity 0 holds the box still. Gravity -3.5 lands it at beat 19 and
+    /// rebounds through the contact law's pull. A two-body table holds the
+    /// terrain and one box and refuses the other two.
+    #[test]
+    fn worker_scene_takes_the_configured_gravity_and_body_table() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/scene-settings.txt");
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let field =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "field_z"), 16).unwrap());
+        let start =
+            f32::from_bits(u32::from_str_radix(fixture_word(recording, "start_z"), 16).unwrap());
+        for name in ["still", "low"] {
+            let case = recording
+                .split(&format!("case {name}\n"))
+                .nth(1)
+                .unwrap()
+                .split("case ")
+                .next()
+                .unwrap();
+            let gravity =
+                f32::from_bits(u32::from_str_radix(fixture_word(case, "gravity_z"), 16).unwrap());
+            let ini = format!("[Jolt]\nGravity = {gravity}\nPhysicsStepRate = 45\n");
+            let config = ferroan_config::Config::parse(&ini).unwrap();
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            physics.set_scene_terrain(&level_map(field)).unwrap();
+            physics
+                .add_scene_box([0.5; 3], [128.0, 128.0, start], true, 1.0)
+                .unwrap();
+            let mut samples = vec![physics.scene_dynamic_bodies().unwrap()[0]];
+            let beats: usize = fixture_word(case, "beats").parse().unwrap();
+            for _ in 0..beats {
+                physics.heartbeat(f64::from(dt)).unwrap();
+                samples.push(physics.scene_dynamic_bodies().unwrap()[0]);
+            }
+            // The first recorded beat moving up: from there on the contact has run.
+            let landed = case
+                .lines()
+                .filter(|row| row.starts_with("beat "))
+                .find_map(|row| {
+                    let words: Vec<_> = row.split_whitespace().collect();
+                    let vz = f32::from_bits(u32::from_str_radix(words[13], 16).unwrap());
+                    (vz > 0.0).then(|| words[1].parse::<usize>().unwrap())
+                });
+            assert_eq!(landed.is_some(), name == "low");
+            for row in case.lines().filter(|row| row.starts_with("beat ")) {
+                let words: Vec<_> = row.split_whitespace().collect();
+                let beat: usize = words[1].parse().unwrap();
+                let field = |key| {
+                    let i = words.iter().position(|&w| w == key).unwrap();
+                    u32::from_str_radix(words[i + 1], 16).unwrap()
+                };
+                let want = (["px", "py", "pz"].map(field), ["vx", "vy", "vz"].map(field));
+                let state = &samples[beat];
+                // The rebound goes through the contact law's MathF.Log; D150
+                // pins those bits on Linux x64. Free flight is exact everywhere.
+                if landed.is_some_and(|first| beat >= first) {
+                    for axis in 0..3 {
+                        assert!(
+                            (state.position[axis] - f32::from_bits(want.0[axis])).abs() <= 0.001,
+                            "{name} {row}: position {axis} was {}",
+                            state.position[axis]
+                        );
+                        assert!(
+                            (state.velocity[axis] - f32::from_bits(want.1[axis])).abs() <= 0.01,
+                            "{name} {row}: velocity {axis} was {}",
+                            state.velocity[axis]
+                        );
+                    }
+                    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                    continue;
+                }
+                assert_eq!(bits3(state), want, "{name} {row}");
+            }
+        }
+
+        let case = recording.split("case capacity\n").nth(1).unwrap();
+        let max_bodies: i32 = fixture_word(case, "max_bodies").parse().unwrap();
+        let counts = |key: &str| {
+            let words: Vec<&str> = fixture_word(case, key).split_whitespace().collect();
+            (
+                words[1].parse::<usize>().unwrap(),
+                words[3].parse::<u64>().unwrap(),
+            )
+        };
+        let ini = format!("[Jolt]\nMaxBodies = {max_bodies}\nPhysicsStepRate = 45\n");
+        let config = ferroan_config::Config::parse(&ini).unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        let _refusals = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
+        physics.set_scene_terrain(&level_map(field)).unwrap();
+        assert_eq!(counts("terrain"), (1, 0));
+        let stored: Vec<bool> = (0..3)
+            .map(|i| {
+                physics
+                    .add_scene_box([0.5; 3], [64.0 + 32.0 * i as f32, 128.0, start], true, 1.0)
+                    .is_ok()
+            })
+            .collect();
+        let refused = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - before;
+        let accepted = stored.iter().filter(|kept| **kept).count();
+        assert_eq!((1 + accepted, refused), counts("boxes"));
+        physics.heartbeat(f64::from(dt)).unwrap();
+        assert_eq!((1 + accepted, refused), counts("beat1"));
+        let bodies = physics.scene_dynamic_bodies().unwrap();
+        assert_eq!(bodies.len(), accepted);
+        for row in case.lines().filter(|row| row.starts_with("box ")) {
+            let words: Vec<_> = row.split_whitespace().collect();
+            let index: usize = words[1].parse().unwrap();
+            assert_eq!(stored[index], words[3] == "true", "{row}");
+            if stored[index] {
+                assert_eq!(
+                    bodies[index].position[2].to_bits(),
+                    u32::from_str_radix(words[5], 16).unwrap(),
+                    "{row}"
+                );
+            }
+        }
+    }
+
+    fn level_map(height: f32) -> Vec<f32> {
+        vec![height; 256 * 256]
+    }
+
+    fn slope_map() -> Vec<f32> {
+        let mut map = vec![0.0_f32; 256 * 256];
+        for y in 0..256 {
+            for x in 0..256 {
+                map[y * 256 + x] = 10.0 + (x as f32) * 0.1;
+            }
+        }
+        map
+    }
+
+    fn run_scene<T: Send + 'static>(
+        work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> T {
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        physics
+            .on_thread(move || {
+                let mut scene = RegionScene::new(SceneSettings::SHIPPED)?;
+                work(&mut scene)
+            })
+            .expect("physics thread")
+            .expect("scene")
+    }
+
+    fn step_more(scene: &mut RegionScene, heartbeats: usize) -> Vec<Vec<(SceneBodyState, bool)>> {
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let mut out = Vec::with_capacity(heartbeats);
+        for _ in 0..heartbeats {
+            scene.activate_more();
+            scene.update(heartbeat, 6).expect("step");
+            out.push(scene.read_more().expect("read"));
+        }
+        out
+    }
+
+    fn bits3(sample: &SceneBodyState) -> ([u32; 3], [u32; 3]) {
+        (
+            [
+                sample.position[0].to_bits(),
+                sample.position[1].to_bits(),
+                sample.position[2].to_bits(),
+            ],
+            [
+                sample.velocity[0].to_bits(),
+                sample.velocity[1].to_bits(),
+                sample.velocity[2].to_bits(),
+            ],
+        )
+    }
+
+    #[test]
+    fn rest_slope_and_falling_match_their_recordings() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+
+        let falling = run_scene(move |scene| {
+            add_falling_boxes(scene)?;
+            let mut samples = vec![scene.read_more()?];
+            samples.extend(step_more(scene, 45));
+            Ok(samples)
+        });
+        check_falling(&falling);
+        let rest = include_str!("../../../fixtures/jolt-record/rest.txt");
+        let ground = run_scene(move |scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            scene.update(heartbeat, 6)?;
+            scene.add_wood_box([0.25, 0.25, 0.25], [128.0, 128.0, 26.25], true, 1.0)?;
+            Ok(step_more(scene, 42))
+        });
+        compare_sleep(&ground, rest.split("case ground\n").nth(1).unwrap());
+
+        let platform = run_scene(move |scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            scene.update(heartbeat, 6)?;
+            scene.add_wood_box([1.5, 1.5, 0.25], [128.0, 128.0, 27.75], false, 1.0)?;
+            scene.add_wood_box([0.25, 0.25, 0.25], [128.0, 128.0, 29.25], true, 1.0)?;
+            Ok(step_more(scene, 47))
+        });
+        compare_sleep(&platform, rest.split("case platform\n").nth(1).unwrap());
+
+        let slope = run_scene(|scene| {
+            scene.set_height_map(&slope_map())?;
+            let ground = 10.0 + 80.0 * 0.1;
+            scene.add_wood_box(
+                [0.25, 0.25, 0.25],
+                [80.0, 128.0, ground + 1.0 + 0.25],
+                true,
+                1.0,
+            )?;
+            Ok(step_more(scene, 66))
+        });
+        let recording = include_str!("../../../fixtures/jolt-record/slope.txt");
+        let last = &slope[fixture_word(recording, "samples").parse::<usize>().unwrap() - 1][0];
+        assert_eq!(
+            bits3(&last.0),
+            (
+                fixture_bits(recording, "end_pos"),
+                fixture_bits(recording, "end_vel")
+            )
+        );
+        assert_eq!(last.1, fixture_word(recording, "end_active") == "1");
+    }
+
+    /// Compares the three-box drop against `falling.txt`, the Pin9 record.
+    fn check_falling(falling: &[Vec<(SceneBodyState, bool)>]) {
+        let recording = include_str!("../../../fixtures/jolt-record/falling.txt");
+        for row in recording.lines().filter(|row| row.starts_with("box ")) {
+            let words: Vec<_> = row.split_whitespace().collect();
+            let index = ["full", "half", "seam"]
+                .iter()
+                .position(|&name| name == words[1])
+                .unwrap();
+            let beat: usize = words[3].parse().unwrap();
+            let field = |key| {
+                let i = words.iter().position(|&w| w == key).unwrap();
+                u32::from_str_radix(words[i + 1], 16).unwrap()
+            };
+            let state = &falling[beat][index].0;
+            let position = ["px", "py", "pz"].map(field);
+            let velocity = ["vx", "vy", "vz"].map(field);
+            // Only the full- and half-gravity boxes have bounced by beat 45.
+            // D150 pins the solver and MathF.Log rebound bits on Linux x64.
+            if beat == 45 && words[1] != "seam" {
+                for axis in 0..3 {
+                    assert!(
+                        (state.position[axis] - f32::from_bits(position[axis])).abs() <= 0.001,
+                        "{row}: position {axis} was {}",
+                        state.position[axis]
+                    );
+                    assert!(
+                        (state.velocity[axis] - f32::from_bits(velocity[axis])).abs() <= 0.01,
+                        "{row}: velocity {axis} was {}",
+                        state.velocity[axis]
+                    );
+                }
+                #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+                continue;
+            }
+            assert_eq!(bits3(state), (position, velocity), "{row}");
+        }
+    }
+
+    /// The three boxes `falling.txt` drops onto a level 10 m map.
+    fn add_falling_boxes(scene: &mut RegionScene) -> Result<(), NativeError> {
+        scene.set_height_map(&level_map(10.0))?;
+        for (x, factor) in [(40.0_f32, 1.0_f32), (96.0, 0.5), (160.0, 0.0)] {
+            scene.add_wood_box([0.5, 0.5, 0.5], [x, 64.0, 40.0], true, factor)?;
+        }
+        Ok(())
+    }
+
+    /// joltc has one contact-procs table per process. A drop scene and a
+    /// body-flags world stepped in turn on one thread each get their own
+    /// sink: the drop still matches the Pin9 record bit for bit (its bounce
+    /// is the law's), and the world still logs its pair.
+    #[test]
+    fn a_drop_and_a_flag_world_share_one_contact_table() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        let (falling, contacts, slab, cube) = physics
+            .on_thread(move || -> Result<_, NativeError> {
+                // The world's listener exists before the scene's.
+                let mut world = FlagWorld::open(16, GRAVITY_Z)?;
+                let slab = world.add_box(&BoxBody {
+                    half: [4.0, 4.0, 0.5],
+                    position: [0.0, 0.0, 0.0],
+                    motion: 0,
+                    layer: LAYER_STATIC,
+                    sensor: false,
+                    damping: 0.0,
+                });
+                let cube = world.add_box(&BoxBody {
+                    half: [0.5; 3],
+                    position: [0.0, 0.0, 2.0],
+                    motion: 2,
+                    layer: LAYER_DYNAMIC,
+                    sensor: false,
+                    damping: 0.0,
+                });
+                world.watch_contact(cube, true);
+                world.activate(cube);
+                let mut scene = RegionScene::new(SceneSettings::SHIPPED)?;
+                add_falling_boxes(&mut scene)?;
+                let mut samples = vec![scene.read_more()?];
+                let mut contacts = Vec::new();
+                for _ in 0..45 {
+                    if !world.step(heartbeat, 6) {
+                        return Err(NativeError::System);
+                    }
+                    contacts.extend(world.drain_contacts());
+                    samples.extend(step_more(&mut scene, 1));
+                }
+                Ok((samples, contacts, slab, cube))
+            })
+            .expect("physics thread")
+            .expect("both worlds");
+        check_falling(&falling);
+        assert_ne!(slab, INVALID_BODY);
+        assert_ne!(cube, INVALID_BODY);
+        let pair = |a: u32, b: u32| (a == slab && b == cube) || (a == cube && b == slab);
+        assert!(
+            contacts
+                .iter()
+                .any(|c| matches!(*c, ReportedContact::Begin { a, b } if pair(a, b)))
+        );
+        assert!(
+            contacts
+                .iter()
+                .any(|c| matches!(*c, ReportedContact::Persist { a, b } if pair(a, b)))
+        );
+    }
+
+    /// The enabled cells of Pin9 `JoltPhysicsBackend.ShouldCollide`
+    /// (lines 790-846), before the query, parked, phantom and moving-static
+    /// rewrites, as `(Terrain, Static, Dynamic, Avatar, Sensor, Debris)` pairs.
+    #[test]
+    fn layer_table_matches_pin9_should_collide() {
+        const ENABLED: [(u32, u32); 14] = [
+            (0, 2),
+            (0, 3),
+            (0, 5),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (2, 2),
+            (2, 3),
+            (2, 4),
+            (2, 5),
+            (3, 3),
+            (3, 4),
+            (3, 5),
+        ];
+        let base = |a: u32, b: u32| ENABLED.contains(&(a.min(b), a.max(b)));
+        for a in 0..REGION_LAYERS {
+            for b in 0..REGION_LAYERS {
+                let want = if a == 6 || b == 6 || a == 9 || b == 9 {
+                    false
+                } else if a == 7 || b == 7 {
+                    a == 0 || b == 0
+                } else {
+                    let fold = |l: u32| if l == 8 { 1 } else { l };
+                    base(fold(a), fold(b))
+                };
+                assert_eq!(should_collide(a, b), want, "layers {a} and {b}");
+            }
+            let bucket = match a {
+                0 | 1 => 0,
+                4 => 2,
+                _ => 1,
+            };
+            assert_eq!(broad_phase(a), bucket, "layer {a}");
+        }
+        assert_eq!(convex_radius([0.5, 0.5, 0.5]), 0.05);
+        assert_eq!(
+            convex_radius([0.1, 2.0, 2.0]).to_bits(),
+            (0.1_f32 * 0.1).to_bits()
+        );
+        assert_eq!(convex_radius([-1.0, 1.0, 1.0]), 0.0);
+        assert_eq!(convex_radius([f32::INFINITY; 3]), 0.05);
+        assert_eq!(convex_radius([f32::NAN, 1.0, 1.0]), 0.0);
+    }
+
+    fn fixture_word<'a>(text: &'a str, key: &str) -> &'a str {
+        text.lines()
+            .find_map(|line| {
+                line.split_once(' ')
+                    .filter(|(name, _)| *name == key)
+                    .map(|(_, v)| v)
+            })
+            .unwrap()
+    }
+
+    fn fixture_bits(text: &str, key: &str) -> [u32; 3] {
+        let mut words = fixture_word(text, key).split_whitespace();
+        std::array::from_fn(|_| u32::from_str_radix(words.next().unwrap(), 16).unwrap())
+    }
+
+    fn compare_sleep(samples: &[Vec<(SceneBodyState, bool)>], recording: &str) {
+        let first = samples
+            .iter()
+            .position(|pair| !pair[0].1)
+            .expect("first sleep");
+        assert_eq!(
+            first,
+            fixture_word(recording, "sleep_sample")
+                .parse::<usize>()
+                .unwrap()
+        );
+        assert_eq!(
+            bits3(&samples[first][0].0),
+            (
+                fixture_bits(recording, "sleep_pos"),
+                fixture_bits(recording, "sleep_vel")
+            )
+        );
     }
 
     #[test]
