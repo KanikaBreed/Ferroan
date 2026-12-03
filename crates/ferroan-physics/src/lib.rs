@@ -38,6 +38,7 @@ mod character;
 mod collision;
 mod console_cmds;
 mod dilation;
+mod falling;
 mod gravity;
 mod jolt_config;
 mod mesh;
@@ -71,6 +72,7 @@ pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,
 };
+pub use falling::falling_sample_matches;
 pub use gravity::{
     GravityActor, GravityScale, GravityWrite, legacy_buoyancy, script_gravity_factor, set_buoyancy,
     set_linked_buoyancy, set_vehicle_type,
