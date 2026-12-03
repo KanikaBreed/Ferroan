@@ -440,7 +440,8 @@ const ANGLES4: [Angle; 5] = [
 ];
 
 /// High-detail circle. `AngleList.angles24`, 25 samples including the close.
-#[allow(clippy::excessive_precision)]
+/// The 45-degree entries are PrimMesher's literal doubles, not `FRAC_1_SQRT_2`.
+#[allow(clippy::excessive_precision, clippy::approx_constant)]
 const ANGLES24: [Angle; 25] = [
     Angle {
         angle: 0.0,
