@@ -10,4 +10,5 @@ terrain-refusal
 rest
 slope
 body-flags
+scene-rays
 scene-settings

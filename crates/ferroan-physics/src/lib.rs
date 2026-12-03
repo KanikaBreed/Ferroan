@@ -19,7 +19,9 @@
 //! body where it was. The live set stops at `physics.max-bodies`.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
 //! and reads the pose after the reply. P3.3c steps the harness drop on a
-//! region scene: both stored drop fixtures match bit for bit. P3.3b replays
+//! region scene: both stored drop fixtures match bit for bit. P3.3d casts the
+//! off-grid rest ray and the three analytic rays on that scene, bit for bit.
+//! P3.3b replays
 //! the dilation window and
 //! the stats
 //! transform. A successful simulate contributes 1, and `SimPhysicsStepMs`
@@ -119,8 +121,8 @@ pub use jolt_config::{
 };
 pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
-    JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
-    SceneBodyState,
+    AnalyticKind, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError,
+    PhysicsSystem, SceneBodyState, SceneRayHit,
 };
 pub use physics_enabled::{
     Interval, console_physics, estate_physics, estate_scripts, interval_frame,

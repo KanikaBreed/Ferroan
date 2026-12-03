@@ -144,6 +144,7 @@ static partial class RecordOracle
         manifest.Append("terrain-refusal").Append('\n');
         manifest.Append("rest\nslope\n");
         manifest.Append("body-flags").Append('\n');
+        manifest.Append("scene-rays").Append('\n');
         manifest.Append("scene-settings").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -153,6 +154,7 @@ static partial class RecordOracle
         string envelope = EnvelopeText();
         RejectMachinePaths(envelope, reference);
         File.WriteAllText(Path.Combine(directory, "analytic-envelope.txt"), envelope);
+        File.WriteAllText(Path.Combine(directory, "scene-rays.txt"), SceneRaysText());
         File.WriteAllText(Path.Combine(directory, "rest.txt"), RestText());
         File.WriteAllText(Path.Combine(directory, "slope.txt"), SlopeText());
         string falling = FallingText();
@@ -637,6 +639,39 @@ static partial class RecordOracle
     static void LineCount(StringBuilder text, string key, long value)
     {
         text.Append(key).Append(' ').Append(value.ToString(CultureInfo.InvariantCulture)).Append('\n');
+    }
+
+    static string SceneRaysText()
+    {
+        var text = new StringBuilder("format 1\n");
+        var diagonal = new System.Numerics.Vector3(1, 2, 3);
+        var displacement = diagonal / diagonal.Length() * 10f;
+        text.AppendLine($"oblique {F(displacement.X)} {F(displacement.Y)} {F(displacement.Z)}");
+        var scenario = new Scenario {
+            Name = "scene-rays", DefaultDuration = _ => 2f / 11f,
+            World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
+            Setup = run => {
+                foreach (var (z, id) in new[] { (40f, 7101u), (36f, 7102u) })
+                    run.Actor = run.AddPart(PrimitiveBaseShape.CreateBox(), new Vector3(1f), new Vector3(64.5f, 64.5f, z), Quaternion.Identity, false, id);
+                run.ActorSize = new Vector3(1f);
+            },
+            Input = run => {
+                if (run.Heartbeats != 1) return;
+                var backend = (IPhysicsBackend)Member(run.PhysicsScene, "_backend");
+                var start = new System.Numerics.Vector3(64.5f, 64.5f, 50f);
+                var dir = -System.Numerics.Vector3.UnitZ;
+                foreach (int length in new[] { 4, 2, 1 }) {
+                    RayHit[] hits = new RayHit[length];
+                    int n = backend.RayCastAll(start, dir, 30f, QueryFilter.Terrain | QueryFilter.Static, hits);
+                    if (n != Math.Min(length, 3)) throw new InvalidOperationException("unexpected scene ray count " + n);
+                    text.AppendLine($"span {length} {n}");
+                    foreach (var hit in hits.Take(n))
+                        text.AppendLine($"hit {hit.Body.Value} {hit.UserData} {F(hit.Distance)} {F(hit.Point.Z)} {F(hit.Normal.Z)}");
+                }
+            }
+        };
+        Harness.Run(scenario, new HarnessOptions { RateHz=11, PhysicsRateHz=0, Duration=2f/11f, WarmUpStep=false });
+        return text.ToString().Replace("\r\n", "\n");
     }
 
     // Mass and one horizontal ray for each analytic shape, on the stock rate-0 harness.
