@@ -1,0 +1,30 @@
+[
+  {
+    "pattern": "a",
+    "subject": "ab",
+    "replacement": "Z",
+    "count": -1,
+    "start": 0
+  },
+  {
+    "pattern": "(a+)+b|x",
+    "subject": "aaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaax",
+    "replacement": "Z",
+    "count": 0,
+    "start": 0
+  },
+  {
+    "pattern": "(a+)+b|x",
+    "subject": "aaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaaxaaaaaaaaaaaaaaaax",
+    "replacement": "Z",
+    "count": -1,
+    "start": 0
+  },
+  {
+    "pattern": "(a+)+b",
+    "subject": "aaaaaaaaaaaaaaaaaaaaaaaa",
+    "replacement": "Z",
+    "count": -1,
+    "start": 0
+  }
+]
