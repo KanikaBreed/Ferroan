@@ -201,6 +201,7 @@ fn up_linux(bind: Ipv4Addr) -> Result<String, String> {
                 parcel_seed: None,
                 groups_uri: None,
                 patch_materials: false,
+                viewer_cache: false,
                 objects_culling: false,
                 basic_physics: false,
             },
