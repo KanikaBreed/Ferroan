@@ -45,7 +45,7 @@ use std::io::Read;
 
 use ferroan_diag::{
     Kind, OAR_ASSET_BYTES, OAR_CONTROL_BYTES, OAR_LANDDATA_BYTES, OAR_MEMBER_BYTES, OAR_MEMBERS,
-    OAR_OBJECT_BYTES, OAR_PATH_BYTES, OAR_SETTINGS_BYTES, OAR_TERRAIN_BYTES,
+    OAR_OBJECT_BYTES, OAR_PATH_BYTES, OAR_SETTINGS_BYTES, OAR_TERRAIN_BYTES, OAR_TERRAIN_MEMBER,
 };
 
 pub(super) const TYPE_UNKNOWN: &str = "TYPE_UNKNOWN";
@@ -77,7 +77,7 @@ pub(super) const MAX_MEMBER_BYTES: u64 = 1_610_612_736;
 pub(super) const MAX_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
 /// Kept `objects/` member.
 pub(super) const MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
-/// Kept `terrains/` member. Above Q216b's later 75,759,615-byte `.r32`/`.f32` rule.
+/// Kept `terrains/` member. The walk's `.r32`/`.f32` cap is `oar.terrain-member`.
 pub(super) const MAX_TERRAIN_BYTES: u64 = 128 * 1024 * 1024;
 /// Kept `settings/` member.
 pub(super) const MAX_SETTINGS_BYTES: u64 = 4 * 1024 * 1024;
@@ -258,6 +258,32 @@ pub(super) fn asset_bytes(size: i32) -> Result<(), String> {
     let declared = u64::from(size as u32);
     if declared > MAX_ASSET_BYTES {
         return Err(refuse(OAR_ASSET_BYTES, MAX_ASSET_BYTES, declared));
+    }
+    Ok(())
+}
+
+/// 4352²·4 − 1. The next byte is `oar.terrain-member`. The decoder trims this
+/// length to 4096.
+pub(super) const MAX_TERRAIN_MEMBER_BYTES: u64 = 75_759_615;
+
+/// Refuse a `terrains/` `.r32` or `.f32` member above [`MAX_TERRAIN_MEMBER_BYTES`]
+/// before the body is read. The walk calls this only for a member it will
+/// read. A negative size is left for the read. This is not `oar.terrain-bytes`
+/// and not `terrain.edge`.
+pub(super) fn terrain_member_limit(relative: &str, size: i32) -> Result<(), String> {
+    if size < 0 {
+        return Ok(());
+    }
+    if !(relative.starts_with("terrains/") && crate::is_raw32_name(relative)) {
+        return Ok(());
+    }
+    let declared = u64::from(size as u32);
+    if declared > MAX_TERRAIN_MEMBER_BYTES {
+        return Err(refuse(
+            OAR_TERRAIN_MEMBER,
+            MAX_TERRAIN_MEMBER_BYTES,
+            declared,
+        ));
     }
     Ok(())
 }
@@ -539,7 +565,7 @@ mod tests {
             .is_ok()
         );
         assert!(kept_limit("assets/a.jp2", i32::try_from(MAX_OBJECT_BYTES).unwrap() + 1).is_ok());
-        // Q216b's later .r32 rule starts at 75,759,616. This cap stays above it.
+        // The walk refuses this `.r32` under `oar.terrain-member` before `kept_limit`.
         assert!(kept_limit("terrains/r.r32", 75_759_616).is_ok());
         let cases = [
             ("archive.xml", MAX_CONTROL_BYTES, OAR_CONTROL_BYTES),

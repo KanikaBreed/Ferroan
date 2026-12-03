@@ -1,0 +1,1 @@
+<map><key>message</key><string>ObjectPhysicsProperties</string><key>body</key><map><key>ObjectData</key><array><map><key>LocalID</key><integer>1</integer><key>Density</key><real>1000</real><key>Friction</key><real>0.6</real><key>GravityMultiplier</key><real>1</real><key>Restitution</key><real>0.5</real><key>PhysicsShapeType</key><integer /></map></array></map></map>

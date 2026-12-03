@@ -54,6 +54,7 @@
 
 //! Initial full ObjectUpdate block for a restored world prim.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use crate::client_flags::LinksetPermissions as LinksetUpdateFlags;
@@ -76,10 +77,15 @@ const GRASS: u8 = 95;
 const NEW_TREE: u8 = 111;
 const TREE: u8 = 255;
 
+/// `PrimFlags.CreateSelected`. Sent once, and only to the owner.
+const CREATE_SELECTED: u32 = 2;
+
 /// Restore once per part. Recipients share the IDs, payload and cache revision.
 pub struct StoredPrimUpdate {
     block: ObjectData,
     permissions: PartPermissions,
+    /// The owner consumes this on the first full block. A restored part leaves it clear.
+    create_selected: AtomicBool,
 }
 
 impl StoredPrimUpdate {
@@ -143,17 +149,45 @@ impl StoredPrimUpdate {
         Ok(Self {
             block,
             permissions: PartPermissions::new(part, *linkset, false), // stored world prim
+            create_selected: AtomicBool::new(false),
         })
+    }
+
+    /// A prim this region just rezzed. The wire CRC is the raw tick count.
+    /// `from_store` adds one for a restored root whose effective owner mask changed.
+    pub fn from_rez(
+        part: &ObjectPart,
+        linkset: &LinksetUpdateFlags,
+        local_id: u32,
+        create_selected: bool,
+    ) -> Result<Self, PrimUpdateError> {
+        let mut update = Self::from_store(part, linkset, local_id, local_id)?;
+        update.block.crc = raw_ticks();
+        update
+            .create_selected
+            .store(create_selected, Ordering::Relaxed);
+        Ok(update)
     }
 
     /// Apply the scene dispatcher's flag word for this recipient immediately before sending.
     pub fn block_for(&self, viewer: impl Into<ViewerPermissions>) -> ObjectData {
+        let viewer = viewer.into();
         let mut block = self.block.clone();
-        block.update_flags = self
-            .permissions
-            .viewer_flags(block.update_flags, viewer.into());
+        block.update_flags = self.permissions.viewer_flags(block.update_flags, viewer);
+        if self.permissions.owns(viewer.agent) && self.create_selected.swap(false, Ordering::AcqRel)
+        {
+            block.update_flags |= CREATE_SELECTED;
+        }
         block
     }
+}
+
+fn raw_ticks() -> u32 {
+    const EPOCH_TICKS: u64 = 621_355_968_000_000_000;
+    let unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    EPOCH_TICKS.wrapping_add((unix.as_nanos() / 100) as u64) as u32
 }
 
 fn restored_crc(stored: Option<i32>, root_update: bool) -> u32 {
@@ -598,6 +632,28 @@ mod tests {
                 OBJECT_MODIFY | OBJECT_MOVE | OBJECT_TRANSFER
             );
         }
+    }
+
+    #[test]
+    fn a_new_prim_sends_create_selected_once_to_its_owner() {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(7);
+        part.owner_id = Uuid::from_u128(3);
+        part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = ferroan_types::PERM_MOVE | ferroan_types::PERM_TRANSFER;
+        let flags = LinksetUpdateFlags::from_parts(&part, &[]);
+        let update = StoredPrimUpdate::from_rez(&part, &flags, 1, true).unwrap();
+        assert_eq!(update.block_for(part.owner_id).update_flags, 0x1002_093e);
+        assert_eq!(update.block_for(part.owner_id).update_flags, 0x1002_093c);
+        let other = StoredPrimUpdate::from_rez(&part, &flags, 1, true).unwrap();
+        assert_eq!(other.block_for(Uuid::from_u128(9)).update_flags & 2, 0);
+        assert_eq!(other.block_for(part.owner_id).update_flags, 0x1002_093e);
+        let before = raw_ticks();
+        let stamped = StoredPrimUpdate::from_rez(&part, &flags, 1, false).unwrap();
+        let after = raw_ticks();
+        let crc = stamped.block_for(part.owner_id).crc;
+        assert!(crc >= before && crc <= after);
     }
 
     #[test]

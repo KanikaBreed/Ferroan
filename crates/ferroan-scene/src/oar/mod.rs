@@ -27,6 +27,12 @@
 //   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs
 //     (FindAndLoadControlFile, the region-path gate in DearchiveRegion)
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+//   Source/OpenSim.Region.CoreModules/World/Archiver/ArchiveReadRequest.cs
+//     (scene resolution 458–461, terrains/ member 498–501, LoadTerrain 1271–1284)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
+//     (LoadFromStream 480–493, UpdateBakedMap 752–758)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (SaveBakedTerrain 2291–2294)
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -35,10 +41,16 @@
 //! `load_oar` is `FindAndLoadControlFile` plus the `GetRegionFromPath` test
 //! `DearchiveRegion` applies to every later member. The walk decides from the
 //! path and the declared size, then reads or skips. `load_oar` keeps no member
-//! body after the control file. Terrain, objects, parcels and settings stay
-//! with their own rows. [`load_oar_assets`] uploads `assets/` members. A throw
-//! reports an empty scene list. The regions
-//! parsed before a throw that happens after the control file stay on the report.
+//! body after the control file. Objects, parcels and settings stay with
+//! their own rows. [`load_oar_assets`] uploads `assets/` members. A
+//! `terrains/` `.r32` or `.f32` member the walk will read is refused above
+//! 75,759,615 bytes before the body is read (`oar.terrain-member`). A member
+//! Pin9 skips is skipped first, and the load completes. [`load_oar_terrain`]
+//! merges a member that passes that cap. [`load_oar_terrain_baked`] stores
+//! each resolved scene’s baked row before the next header and leaves its live
+//! row for the deferred tick. A throw reports an empty scene list. The regions
+//! parsed before a throw that happens after the control file stay on the
+//! report.
 
 mod assets;
 mod console;
@@ -52,6 +64,7 @@ pub use assets::{
 };
 pub use console::{LoadOarOptions, LoadOarParse, LoadOarRegion, parse_load_oar};
 
+use std::collections::HashMap;
 use std::io::{Cursor, Read};
 
 use flate2::read::MultiGzDecoder;
@@ -123,8 +136,27 @@ pub struct OarReport {
     pub entries: Vec<OarEntry>,
 }
 
+/// Merge flags the console already parsed. The walk does not read the command line.
+///
+/// `merge` with `merge_terrain` clear skips every `terrains/` member after the
+/// path decision, before the raw-member cap.
+#[derive(Clone, Debug)]
+pub struct OarTerrain {
+    pub merge: bool,
+    pub merge_terrain: bool,
+    pub displacement: [f32; 3],
+    pub rotation_degrees: f32,
+    pub bounding_origin: [f32; 2],
+    pub bounding_size: [f32; 2],
+    /// Live terrain keyed by simulator scene ID, supplied by the caller.
+    pub maps: HashMap<Uuid, crate::Heightmap>,
+    /// Trimmed edge of the last successfully decoded and merged raw member.
+    pub decoded_edge: Option<i32>,
+}
+
 /// Load the control file and map every later member the way Pin8 does.
-/// No member body after the control file is kept.
+/// No member body after the control file is kept, so `oar.terrain-member`
+/// does not apply.
 pub fn load_oar(
     root: &SimulatorRegion,
     scenes: &[SimulatorRegion],
@@ -147,71 +179,131 @@ pub fn load_oar_with<K>(
 where
     K: FnMut(&str, &str, i32, &str, bool) -> bool,
 {
-    match source {
-        OarSource::GzipPath => load_from(
-            root,
-            scenes,
-            tar::Session::new(MultiGzDecoder::new(bytes)),
-            true,
-            || tar::Session::new(MultiGzDecoder::new(bytes)),
-            keep,
-        ),
-        OarSource::TarSeek => load_from(
-            root,
-            scenes,
-            tar::Session::new(Cursor::new(bytes)),
-            true,
-            || tar::Session::new(Cursor::new(bytes)),
-            keep,
-        ),
-        OarSource::TarNoSeek => load_from(
-            root,
-            scenes,
-            tar::Session::new(Cursor::new(bytes)),
-            false,
-            || tar::Session::new(Cursor::new(bytes)),
-            keep,
-        ),
+    finish_in_memory(open_archive(root, scenes, bytes, source), keep, None)
+}
+
+/// [`load_oar`] that also merges each selected raw terrain member into the resolved scene’s live map.
+///
+/// The walk does not parse the console line. `terrain.merge` skips `terrains/`
+/// members unless `terrain.merge_terrain` is set, and that skip happens before
+/// `oar.terrain-member`. Terrain for an unmatched region is skipped the same way.
+/// A raw member this load will read is refused above 75,759,615 bytes before
+/// the body is read.
+pub fn load_oar_terrain(
+    root: &SimulatorRegion,
+    scenes: &[SimulatorRegion],
+    bytes: &[u8],
+    source: OarSource,
+    terrain: &mut OarTerrain,
+) -> OarReport {
+    finish_in_memory(
+        open_archive(root, scenes, bytes, source),
+        |_, _, _, _, _| false,
+        Some(terrain),
+    )
+}
+
+/// Merge and bake each terrain member in its resolved scene before reading the
+/// next header (Pin9 `TerrainModule.UpdateBakedMap`). The caller retains each
+/// tainted live map for `save_terrain_on_tick`.
+pub async fn load_oar_terrain_baked(
+    pool: &ferroan_db::Pool,
+    root: &SimulatorRegion,
+    scenes: &[SimulatorRegion],
+    bytes: &[u8],
+    source: OarSource,
+    terrain: &mut OarTerrain,
+) -> Result<OarReport, crate::error::TerrainError> {
+    let mut archive = match open_archive(root, scenes, bytes, source) {
+        Ok(archive) => archive,
+        Err(report) => return Ok(*report),
+    };
+    loop {
+        match archive.next_merge(&mut |_, _, _, _, _| false, Some(terrain)) {
+            Ok(Some((scene, map))) => {
+                crate::store::store_loaded_baked_terrain(pool, scene, map).await?
+            }
+            Ok(None) => return Ok(archive.finish(None)),
+            Err(error) => return Ok(archive.finish(Some(error))),
+        }
     }
 }
 
-fn load_from<R, F, K>(
+struct Archive<R> {
+    session: tar::Session<R>,
+    scenes: control::Scenes,
+    incoming: [i32; 3],
+    entries: Vec<OarEntry>,
+}
+
+fn open_archive<'a>(
+    root: &SimulatorRegion,
+    scenes: &[SimulatorRegion],
+    bytes: &'a [u8],
+    source: OarSource,
+) -> Result<Archive<Box<dyn Read + Send + 'a>>, Box<OarReport>> {
+    let open = || {
+        let reader: Box<dyn Read + Send> = match source {
+            OarSource::GzipPath => Box::new(MultiGzDecoder::new(bytes)),
+            OarSource::TarSeek | OarSource::TarNoSeek => Box::new(Cursor::new(bytes)),
+        };
+        tar::Session::new(reader)
+    };
+    open_from(root, scenes, open(), source != OarSource::TarNoSeek, open)
+}
+
+fn open_from<R: Read>(
     root: &SimulatorRegion,
     scenes: &[SimulatorRegion],
     mut session: tar::Session<R>,
     can_reopen: bool,
-    reopen: F,
-    mut keep: K,
-) -> OarReport
-where
-    R: Read,
-    F: FnOnce() -> tar::Session<R>,
-    K: FnMut(&str, &str, i32, &str, bool) -> bool,
-{
+    reopen: impl FnOnce() -> tar::Session<R>,
+) -> Result<Archive<R>, Box<OarReport>> {
     let mut incoming = control::default_size_bits();
-    let found = match find_control(&mut session) {
-        Ok(found) => found,
-        Err(error) => return empty_report(Some(error)),
-    };
-    let Some(control_body) = found.body else {
-        return empty_report(Some(MISSING_CONTROL.to_string()));
-    };
+    let found = find_control(&mut session).map_err(|error| Box::new(empty_report(Some(error))))?;
+    let control_body = found
+        .body
+        .ok_or_else(|| Box::new(empty_report(Some(MISSING_CONTROL.to_string()))))?;
     let mut state = control::fresh_scenes();
-    if let Err(error) = control::load_control(&control_body, &mut state, &mut incoming) {
-        return control_failure(error, incoming);
-    }
+    control::load_control(&control_body, &mut state, &mut incoming)
+        .map_err(|error| Box::new(control_failure(error, incoming)))?;
     state.match_simulator(root, scenes);
     if found.late {
         if !can_reopen {
-            return report_of(
+            return Err(Box::new(report_of(
                 state.finish(Some(SEEK_ERROR.to_string()), true, incoming),
                 Vec::new(),
-            );
+            )));
         }
         session = reopen();
     }
-    let (entries, error) = walk(&mut session, &state, &mut keep);
-    report_of(state.finish(error, true, incoming), entries)
+    Ok(Archive {
+        session,
+        scenes: state,
+        incoming,
+        entries: Vec::new(),
+    })
+}
+
+fn finish_in_memory<R: Read, K>(
+    archive: Result<Archive<R>, Box<OarReport>>,
+    mut keep: K,
+    mut terrain: Option<&mut OarTerrain>,
+) -> OarReport
+where
+    K: FnMut(&str, &str, i32, &str, bool) -> bool,
+{
+    let mut archive = match archive {
+        Ok(archive) => archive,
+        Err(report) => return *report,
+    };
+    loop {
+        match archive.next_merge(&mut keep, terrain.as_deref_mut()) {
+            Ok(Some(_)) => continue,
+            Ok(None) => return archive.finish(None),
+            Err(error) => return archive.finish(Some(error)),
+        }
+    }
 }
 
 struct Found {
@@ -249,67 +341,133 @@ fn find_control<R: Read>(session: &mut tar::Session<R>) -> Result<Found, String>
 /// `keep` sees the archive path, the tar type, the declared size, the
 /// region-relative path and `use_entry`. It does not see the body. A directory
 /// is skipped and is not offered to `keep`.
-fn walk<R, K>(
-    session: &mut tar::Session<R>,
-    state: &control::Scenes,
-    keep: &mut K,
-) -> (Vec<OarEntry>, Option<String>)
-where
-    R: Read,
-    K: FnMut(&str, &str, i32, &str, bool) -> bool,
-{
-    let mut entries = Vec::new();
-    loop {
-        let member = match session.next_member() {
-            Ok(Some(member)) => member,
-            Ok(None) => return (entries, None),
-            Err(error) => return (entries, Some(error)),
-        };
-        if let Err(error) = tar::member_limit(member.size) {
-            return (entries, Some(error));
-        }
-        if member.kind == TYPE_DIRECTORY {
-            if let Err(error) = session.skip_body() {
-                return (entries, Some(error));
+enum TerrainAction {
+    /// `--merge` without `--merge-terrain`. The body is not loaded.
+    Skip,
+    /// Decode and `merge_with_bounding`.
+    Merge,
+    /// The keep callback decides, as `load_oar` does.
+    Defer,
+}
+
+fn terrain_action(relative: &str, use_entry: bool, job: Option<&OarTerrain>) -> TerrainAction {
+    let Some(job) = job else {
+        return TerrainAction::Defer;
+    };
+    if !relative.starts_with("terrains/") {
+        return TerrainAction::Defer;
+    }
+    if job.merge && !job.merge_terrain {
+        return TerrainAction::Skip;
+    }
+    if use_entry && crate::is_raw32_name(relative) {
+        return TerrainAction::Merge;
+    }
+    TerrainAction::Defer
+}
+
+fn merge_raw_member<'a>(
+    job: &'a mut OarTerrain,
+    scene: Uuid,
+    body: &[u8],
+) -> Result<&'a crate::Heightmap, String> {
+    let map = job
+        .maps
+        .get_mut(&scene)
+        .ok_or_else(|| format!("no live terrain map for scene {scene}"))?;
+    let incoming = crate::load_raw32(body).map_err(|error| error.to_string())?;
+    let (size_x, size_y) = crate::clip_bounding_size(
+        map.width(),
+        map.height(),
+        job.bounding_size[0],
+        job.bounding_size[1],
+    );
+    crate::merge_with_bounding(
+        map,
+        &incoming,
+        job.displacement,
+        job.rotation_degrees,
+        job.bounding_origin,
+        [size_x, size_y],
+    )
+    .map_err(|error| error.to_string())?;
+    job.decoded_edge = Some(incoming.width());
+    Ok(map)
+}
+
+impl<R: Read> Archive<R> {
+    fn finish(self, error: Option<String>) -> OarReport {
+        report_of(self.scenes.finish(error, true, self.incoming), self.entries)
+    }
+
+    /// Stop at each successful merge so the caller can persist this exact map
+    /// before another member can change it or fail.
+    fn next_merge<'a, K>(
+        &mut self,
+        keep: &mut K,
+        terrain: Option<&'a mut OarTerrain>,
+    ) -> Result<Option<(Uuid, &'a crate::Heightmap)>, String>
+    where
+        K: FnMut(&str, &str, i32, &str, bool) -> bool,
+    {
+        while let Some(member) = self.session.next_member()? {
+            tar::member_limit(member.size)?;
+            if member.kind == TYPE_DIRECTORY {
+                self.session.skip_body()?;
+                self.entries.push(OarEntry {
+                    relative: member.path.clone(),
+                    path: member.path,
+                    kind: member.kind,
+                    use_entry: false,
+                    scene_id: None,
+                    body: Vec::new(),
+                });
+                continue;
             }
-            entries.push(OarEntry {
-                path: member.path.clone(),
+            let (use_entry, scene_id, relative) = self.scenes.region_from_path(&member.path);
+            let mut entry = OarEntry {
+                path: member.path,
                 kind: member.kind,
-                use_entry: false,
-                scene_id: None,
-                relative: member.path,
+                use_entry,
+                scene_id,
+                relative,
                 body: Vec::new(),
-            });
-            continue;
+            };
+            let action = terrain_action(&entry.relative, use_entry, terrain.as_deref());
+            let read = match action {
+                TerrainAction::Skip => false,
+                TerrainAction::Merge => true,
+                TerrainAction::Defer => keep(
+                    &entry.path,
+                    entry.kind,
+                    member.size,
+                    &entry.relative,
+                    use_entry,
+                ),
+            };
+            if read {
+                tar::terrain_member_limit(&entry.relative, member.size)?;
+                if entry.relative.starts_with("assets/") {
+                    tar::asset_bytes(member.size)?;
+                }
+                tar::kept_limit(&entry.relative, member.size)?;
+                let body = self.session.read_body()?;
+                if let TerrainAction::Merge = action {
+                    let scene = scene_id.ok_or_else(|| {
+                        format!("terrain member {} has no destination scene", entry.path)
+                    })?;
+                    let job = terrain.ok_or("terrain merge was requested without maps")?;
+                    let map = merge_raw_member(job, scene, &body)?;
+                    self.entries.push(entry);
+                    return Ok(Some((scene, map)));
+                }
+                entry.body = body;
+            } else {
+                self.session.skip_body()?;
+            }
+            self.entries.push(entry);
         }
-        let (use_entry, scene_id, relative) = state.region_from_path(&member.path);
-        let body = if keep(&member.path, member.kind, member.size, &relative, use_entry) {
-            if relative.starts_with("assets/")
-                && let Err(error) = tar::asset_bytes(member.size)
-            {
-                return (entries, Some(error));
-            }
-            if let Err(error) = tar::kept_limit(&relative, member.size) {
-                return (entries, Some(error));
-            }
-            match session.read_body() {
-                Ok(body) => body,
-                Err(error) => return (entries, Some(error)),
-            }
-        } else {
-            match session.skip_body() {
-                Ok(()) => Vec::new(),
-                Err(error) => return (entries, Some(error)),
-            }
-        };
-        entries.push(OarEntry {
-            path: member.path,
-            kind: member.kind,
-            use_entry,
-            scene_id,
-            relative,
-            body,
-        });
+        Ok(None)
     }
 }
 
@@ -564,21 +722,96 @@ mod tests {
             loc_x: 0,
             loc_y: 0,
         };
-        load_from(
-            &root,
-            &[root],
-            tar::Session::new(bytes),
-            false,
-            || panic!("reopen"),
+        finish_in_memory(
+            open_from(&root, &[root], tar::Session::new(bytes), false, || {
+                panic!("reopen")
+            }),
             keep,
+            None,
         )
+    }
+
+    fn load_merging<R>(bytes: R, terrain: &mut OarTerrain) -> OarReport
+    where
+        R: Read,
+    {
+        let root = SimulatorRegion {
+            id: Uuid::nil(),
+            loc_x: 0,
+            loc_y: 0,
+        };
+        finish_in_memory(
+            open_from(&root, &[root], tar::Session::new(bytes), false, || {
+                panic!("reopen")
+            }),
+            |_, _, _, _, _| false,
+            Some(terrain),
+        )
+    }
+
+    fn flat_job(merge: bool, merge_terrain: bool) -> OarTerrain {
+        OarTerrain {
+            merge,
+            merge_terrain,
+            displacement: [0.0, 0.0, 0.0],
+            rotation_degrees: 0.0,
+            bounding_origin: [0.0, 0.0],
+            bounding_size: [256.0, 256.0],
+            maps: HashMap::from([(
+                one_region().id,
+                crate::InitialTerrain::Flat.generate(256, 256).unwrap(),
+            )]),
+            decoded_edge: None,
+        }
+    }
+
+    /// Header bytes, then `zeros` zero bytes, then EOF.
+    struct ZeroAfter {
+        prefix: Vec<u8>,
+        zeros: u64,
+        at: u64,
+    }
+
+    impl Read for ZeroAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let prefix_len = self.prefix.len() as u64;
+            if self.at < prefix_len {
+                let start = self.at as usize;
+                let n = (self.prefix.len() - start).min(buf.len());
+                buf[..n].copy_from_slice(&self.prefix[start..start + n]);
+                self.at += n as u64;
+                return Ok(n);
+            }
+            let body_at = self.at - prefix_len;
+            if body_at >= self.zeros {
+                return Ok(0);
+            }
+            let n = ((self.zeros - body_at) as usize).min(buf.len());
+            buf[..n].fill(0);
+            self.at += n as u64;
+            Ok(n)
+        }
+    }
+
+    fn recorded_terrain_edge() -> i32 {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/terrain-member/cases.txt"
+        ))
+        .unwrap();
+        assert!(
+            text.starts_with("pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4\n"),
+            "{text}"
+        );
+        let line = text.lines().find(|line| line.starts_with("edge ")).unwrap();
+        line["edge ".len()..].parse().unwrap()
     }
 
     #[test]
     fn a_kept_member_past_its_class_cap_is_refused_before_the_body() {
         let mut bytes = tar_member("archive.xml", control_xml());
         let declared = i32::try_from(tar::MAX_TERRAIN_BYTES).unwrap() + 1;
-        bytes.extend(header_only("terrains/r.r32", declared));
+        bytes.extend(header_only("terrains/notes.txt", declared));
         let _guard = tar::LIMIT_TEST.lock().unwrap();
         let before = limit_hits(ferroan_diag::OAR_TERRAIN_BYTES);
         let report = load_bytes(PanicAfter::new(bytes), |path, _, _, _, _| {
@@ -594,7 +827,7 @@ mod tests {
     fn a_skipped_member_past_its_class_cap_is_not_a_class_hit() {
         let mut bytes = tar_member("archive.xml", control_xml());
         let declared = i32::try_from(tar::MAX_TERRAIN_BYTES).unwrap() + 1;
-        bytes.extend(header_only("terrains/r.r32", declared));
+        bytes.extend(header_only("terrains/notes.txt", declared));
         let _guard = tar::LIMIT_TEST.lock().unwrap();
         let before = limit_hits(ferroan_diag::OAR_TERRAIN_BYTES);
         let report = load_bytes(Cursor::new(bytes), |_, _, _, _, _| false);
@@ -603,7 +836,7 @@ mod tests {
         let terrain = report
             .entries
             .iter()
-            .find(|entry| entry.path == "terrains/r.r32")
+            .find(|entry| entry.path == "terrains/notes.txt")
             .unwrap();
         assert!(terrain.body.is_empty());
     }
@@ -616,12 +849,444 @@ mod tests {
         let _guard = tar::LIMIT_TEST.lock().unwrap();
         let before = limit_hits(ferroan_diag::OAR_MEMBER_BYTES);
         let class_before = limit_hits(ferroan_diag::OAR_TERRAIN_BYTES);
+        let member_before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
         let report = load_bytes(PanicAfter::new(bytes), |_, _, _, _, _| true);
         let error = report.error.expect("member cap");
         assert!(error.contains(ferroan_diag::OAR_MEMBER_BYTES), "{error}");
         assert!(!error.contains(ferroan_diag::OAR_TERRAIN_BYTES), "{error}");
+        assert!(!error.contains(ferroan_diag::OAR_TERRAIN_MEMBER), "{error}");
         assert_eq!(limit_hits(ferroan_diag::OAR_MEMBER_BYTES), before + 1);
         assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_BYTES), class_before);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), member_before);
+    }
+
+    fn refuse_raw(path: &str) {
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
+        let mut bytes = tar_member("archive.xml", control_xml());
+        bytes.extend(header_only(path, declared));
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        let class_before = limit_hits(ferroan_diag::OAR_TERRAIN_BYTES);
+        let report = load_bytes(PanicAfter::new(bytes), |_, _, _, _, _| true);
+        let error = report.error.expect("terrain member cap");
+        assert!(
+            error.contains(ferroan_diag::OAR_TERRAIN_MEMBER),
+            "{path}: {error}"
+        );
+        assert!(!error.contains(ferroan_diag::OAR_TERRAIN_BYTES), "{error}");
+        assert!(!error.contains(ferroan_diag::OAR_MEMBER_BYTES), "{error}");
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before + 1);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_BYTES), class_before);
+    }
+
+    #[test]
+    fn an_oversized_raw_member_is_refused_before_the_body() {
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        refuse_raw("terrains/r.r32");
+        refuse_raw("terrains/r.f32");
+    }
+
+    /// `load_oar_terrain` reads a raw member on `TerrainAction::Merge`.
+    /// Changing `Merge => true` to `false` makes this read the body.
+    fn refuse_merging(merge: bool, merge_terrain: bool) {
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
+        let mut bytes = tar_member("archive.xml", control_xml());
+        bytes.extend(header_only("terrains/r.r32", declared));
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        let class_before = limit_hits(ferroan_diag::OAR_TERRAIN_BYTES);
+        let mut job = flat_job(merge, merge_terrain);
+        let report = load_merging(PanicAfter::new(bytes), &mut job);
+        let error = report.error.expect("terrain member cap");
+        assert!(
+            error.contains(ferroan_diag::OAR_TERRAIN_MEMBER),
+            "merge={merge} merge_terrain={merge_terrain}: {error}"
+        );
+        assert!(!error.contains(ferroan_diag::OAR_TERRAIN_BYTES), "{error}");
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before + 1);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_BYTES), class_before);
+        assert!(job.decoded_edge.is_none());
+    }
+
+    #[test]
+    fn an_oversized_member_on_the_merge_path_is_refused_before_the_body() {
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        refuse_merging(false, false);
+    }
+
+    #[test]
+    fn an_oversized_member_merged_with_terrain_is_refused_before_the_body() {
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        refuse_merging(true, true);
+    }
+
+    #[test]
+    fn a_merge_without_merge_terrain_skips_an_oversized_member() {
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
+        let mut bytes = tar_member("archive.xml", control_xml());
+        bytes.extend(header_only("terrains/r.r32", declared));
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        let mut job = flat_job(true, false);
+        let report = load_merging(Cursor::new(bytes), &mut job);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before);
+        assert_eq!(job.maps[&one_region().id].cells()[0], 21.0);
+        assert!(job.decoded_edge.is_none());
+    }
+
+    const TWO_REGIONS: &[u8] = b"<archive major_version=\"1\" minor_version=\"0\">\n\
+            <regions><row><region>\n\
+            <id>11111111-1111-1111-1111-111111111111</id>\n\
+            <dir>west</dir>\n\
+            <size_in_meters>256,256</size_in_meters>\n\
+            </region><region>\n\
+            <id>22222222-2222-2222-2222-222222222222</id>\n\
+            <dir>east</dir>\n\
+            <size_in_meters>256,256</size_in_meters>\n\
+            </region></row></regions></archive>";
+
+    #[test]
+    fn another_regions_oversized_terrain_is_skipped_before_the_cap() {
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
+        let mut bytes = tar_member("archive.xml", TWO_REGIONS);
+        bytes.extend(header_only("regions/east/terrains/r.r32", declared));
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        let mut job = flat_job(false, false);
+        let report = load_merging(Cursor::new(bytes), &mut job);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before);
+        assert!(job.decoded_edge.is_none());
+        assert_eq!(job.maps[&one_region().id].cells()[0], 21.0);
+    }
+
+    #[test]
+    fn the_terrain_member_cap_uses_an_ordinal_suffix() {
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap() + 1;
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        for path in [
+            "terrains/a.r32\u{200b}",
+            "terrains/a.r\u{ad}32",
+            "terrains/a.r32\u{0}",
+            "terrains/a.R32",
+        ] {
+            assert!(tar::terrain_member_limit(path, declared).is_ok(), "{path}");
+        }
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before);
+        assert!(tar::terrain_member_limit("terrains/a.r32", declared).is_err());
+        assert!(tar::terrain_member_limit("terrains/a.f32", declared).is_err());
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before + 2);
+
+        let mut bytes = tar_member("archive.xml", control_xml());
+        bytes.extend(header_only("terrains/a.R32", declared));
+        let report = load_bytes(Cursor::new(bytes), |_, _, _, _, _| false);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before + 2);
+    }
+
+    fn small_raw(name: &str) -> Vec<u8> {
+        let body = vec![0u8; 256 * 256 * 4];
+        let mut bytes = tar_member("archive.xml", control_xml());
+        bytes.extend(tar_member(name, &body));
+        bytes
+    }
+
+    fn one_region() -> SimulatorRegion {
+        SimulatorRegion {
+            id: Uuid::nil(),
+            loc_x: 0,
+            loc_y: 0,
+        }
+    }
+
+    #[test]
+    fn a_raw_member_under_the_cap_is_merged() {
+        for (name, merge, merge_terrain) in [
+            ("terrains/h.r32", false, false),
+            ("terrains/h.f32", true, true),
+        ] {
+            let bytes = small_raw(name);
+            let mut job = flat_job(merge, merge_terrain);
+            let root = one_region();
+            let report = load_oar_terrain(&root, &[root], &bytes, OarSource::TarNoSeek, &mut job);
+            assert!(report.error.is_none(), "{name}: {:?}", report.error);
+            assert_eq!(job.decoded_edge, Some(256), "{name}");
+            assert_eq!(job.maps[&one_region().id].cells()[0], 0.0, "{name}");
+            let kept = report
+                .entries
+                .iter()
+                .find(|entry| entry.path == name)
+                .unwrap();
+            assert!(kept.body.is_empty(), "{name}");
+        }
+    }
+
+    async fn open_region_store() -> (std::path::PathBuf, String, ferroan_db::Pool) {
+        let dir = std::env::temp_dir().join(format!(
+            "ferroan-oar-baked-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("RegionStore.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/db/sqlite/RegionStore.db");
+        std::fs::copy(&fixture, &path).unwrap();
+        let connection = format!("URI=file:{};UseUTF16Encoding=True", path.display());
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        (dir, connection, pool)
+    }
+
+    #[tokio::test]
+    async fn each_member_bakes_its_resolved_scene_before_the_walk_advances() {
+        let (dir, _, pool) = open_region_store().await;
+        let db = pool.sqlite().unwrap();
+        sqlx::query("CREATE TABLE writes (region TEXT, revision INTEGER, heightfield BLOB)")
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER observe_bake AFTER INSERT ON bakedterrain BEGIN
+                INSERT INTO writes VALUES (NEW.RegionUUID, NEW.Revision, NEW.Heightfield); END",
+        )
+        .execute(db)
+        .await
+        .unwrap();
+        let west = SimulatorRegion {
+            id: Uuid::from_u128(1),
+            loc_x: 0,
+            loc_y: 0,
+        };
+        let east = SimulatorRegion {
+            id: Uuid::from_u128(2),
+            loc_x: 1,
+            loc_y: 0,
+        };
+        let scenes = [west, east];
+        let mut job = flat_job(false, false);
+        job.maps.clear();
+        for scene in scenes {
+            job.maps.insert(
+                scene.id,
+                crate::InitialTerrain::Flat.generate(256, 256).unwrap(),
+            );
+        }
+        let control = tar_member("archive.xml", TWO_REGIONS);
+        let mut archive = control.clone();
+        for (dir, height) in [("west", 1f32), ("east", 2.0), ("west", 3.0)] {
+            archive.extend(tar_member(
+                &format!("regions/{dir}/terrains/r.r32"),
+                &height.to_le_bytes().repeat(256 * 256),
+            ));
+        }
+        // Reuse the maps for the control-only load to catch stale merge state.
+        for bytes in [&archive, &control] {
+            let report = load_oar_terrain_baked(
+                &pool,
+                &west,
+                &scenes,
+                bytes,
+                OarSource::TarNoSeek,
+                &mut job,
+            )
+            .await
+            .unwrap();
+            assert!(report.error.is_none(), "{:?}", report.error);
+            let writes: Vec<(String, i32, Vec<u8>)> =
+                sqlx::query_as("SELECT region, revision, heightfield FROM writes ORDER BY rowid")
+                    .fetch_all(db)
+                    .await
+                    .unwrap();
+            let mut trace = Vec::new();
+            for (id, revision, blob) in writes {
+                let name = match Uuid::parse_str(&id).unwrap() {
+                    id if id == west.id => "west",
+                    id if id == east.id => "east",
+                    id => panic!("unexpected destination {id}"),
+                };
+                let map = crate::Heightmap::from_blob(revision, &blob, 256, 256).unwrap();
+                trace.push(format!("baked {name} {}", map.cells()[0]));
+            }
+            let pin = include_str!("../../../../fixtures/terrain-member/cases.txt");
+            assert_eq!(
+                trace,
+                pin.lines()
+                    .filter(|s| s.starts_with("baked "))
+                    .collect::<Vec<_>>()
+            );
+            for (id, height) in [(west.id, 3.0), (east.id, 2.0)] {
+                let baked = crate::store::read_baked_terrain(&pool, id, 256, 256)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(baked.cells()[0], height);
+                assert_eq!(job.maps[&id].cells()[0], height);
+                assert!(
+                    crate::store::read_terrain(&pool, id, 256, 256)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+        // A failed east write must stop the walk before the second west merge.
+        sqlx::query(&format!(
+            "CREATE TRIGGER fail_east BEFORE INSERT ON bakedterrain
+                WHEN NEW.RegionUUID = '{}' BEGIN SELECT RAISE(ABORT, 'east write failed'); END",
+            east.id
+        ))
+        .execute(db)
+        .await
+        .unwrap();
+        let error = load_oar_terrain_baked(
+            &pool,
+            &west,
+            &scenes,
+            &archive,
+            OarSource::TarNoSeek,
+            &mut job,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("east write failed"), "{error}");
+        assert_eq!(job.maps[&west.id].cells()[0], 1.0);
+        let baked = crate::store::read_baked_terrain(&pool, west.id, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(baked.cells()[0], 1.0);
+        pool.close().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_successful_merge_stores_the_baked_row_and_leaves_the_live_row() {
+        let (dir, connection, pool) = open_region_store().await;
+        let region = one_region().id;
+        let mut job = flat_job(false, false);
+        crate::store::store_terrain(&pool, region, &job.maps[&region])
+            .await
+            .unwrap();
+        let bytes = small_raw("terrains/h.r32");
+        let root = one_region();
+        let report = load_oar_terrain_baked(
+            &pool,
+            &root,
+            &[root],
+            &bytes,
+            OarSource::TarNoSeek,
+            &mut job,
+        )
+        .await
+        .unwrap();
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert!(job.maps[&one_region().id].any_patch_tainted());
+        let baked = crate::store::read_baked_terrain(&pool, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(baked.taints_are_clear());
+        assert!(baked.cells().iter().all(|cell| *cell == 0.0));
+        let live = crate::store::read_terrain(&pool, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(live.cells().iter().all(|cell| *cell == 21.0));
+        assert!(
+            !crate::store::save_terrain_on_tick(&pool, region, job.maps.get_mut(&region).unwrap())
+                .await
+                .unwrap()
+        );
+        let still = crate::store::read_terrain(&pool, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(still.cells().iter().all(|cell| *cell == 21.0));
+
+        pool.close().await;
+        let reopened =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
+        let baked = crate::store::read_baked_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(baked.cells().iter().all(|cell| *cell == 0.0));
+        let live = crate::store::read_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(live.cells().iter().all(|cell| *cell == 21.0));
+
+        job.maps.get_mut(&region).unwrap().check_terrain_updates();
+        assert!(
+            crate::store::save_terrain_on_tick(
+                &reopened,
+                region,
+                job.maps.get_mut(&region).unwrap()
+            )
+            .await
+            .unwrap()
+        );
+        let written = crate::store::read_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(written.cells().iter().all(|cell| *cell == 0.0));
+        let baked = crate::store::read_baked_terrain(&reopened, region, 256, 256)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(baked.cells().iter().all(|cell| *cell == 0.0));
+        reopened.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_merge_without_merge_terrain_skips_a_small_raw_member() {
+        let bytes = small_raw("terrains/h.r32");
+        let mut job = flat_job(true, false);
+        let root = one_region();
+        let report = load_oar_terrain(&root, &[root], &bytes, OarSource::TarNoSeek, &mut job);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert!(job.decoded_edge.is_none());
+        assert_eq!(job.maps[&one_region().id].cells()[0], 21.0);
+    }
+
+    #[test]
+    fn a_raw_member_at_the_cap_is_decoded_and_merged() {
+        let declared = i32::try_from(tar::MAX_TERRAIN_MEMBER_BYTES).unwrap();
+        let mut prefix = tar_member("archive.xml", control_xml());
+        prefix.extend(header_only("terrains/edge.r32", declared));
+        let reader = ZeroAfter {
+            prefix,
+            zeros: u64::from(declared as u32),
+            at: 0,
+        };
+        let _guard = tar::LIMIT_TEST.lock().unwrap();
+        let before = limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER);
+        let mut job = flat_job(false, false);
+        let report = load_merging(reader, &mut job);
+        assert!(report.error.is_none(), "{:?}", report.error);
+        assert_eq!(limit_hits(ferroan_diag::OAR_TERRAIN_MEMBER), before);
+        let recorded = recorded_terrain_edge();
+        assert_eq!(recorded, 4096);
+        assert_eq!(job.decoded_edge, Some(recorded));
+        assert_eq!(job.maps[&one_region().id].width(), 256);
+        assert_eq!(job.maps[&one_region().id].cells()[0], 0.0);
+        let kept = report
+            .entries
+            .iter()
+            .find(|entry| entry.path == "terrains/edge.r32")
+            .unwrap();
+        assert!(kept.body.is_empty());
     }
 
     #[test]

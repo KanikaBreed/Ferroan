@@ -1,0 +1,4 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9067-9073
+scenario: ferrobot
+observe: a Ferrobot session that watches another avatar walk and build
+member: ferrobot

@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs:334-345
+pin9: Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetModule.cs:516-521
+scenario: caps
+observe: the seed capability and the held empty poll
+member: seed
+member: empty-poll

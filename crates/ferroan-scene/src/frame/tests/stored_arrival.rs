@@ -103,7 +103,7 @@ fn batch(feed: &ViewerFeed, count: usize, aliases: &BTreeMap<Uuid, Uuid>, seen: 
             continue;
         };
         delivered += 1;
-        let block = update.unwrap().block_for(Uuid::nil());
+        let block = update.as_ref().as_ref().unwrap().block_for(Uuid::nil());
         assert_eq!(
             (block.full_id, block.id, block.parent_id),
             (part.uuid, part.local_id, part.parent_id)
@@ -260,7 +260,7 @@ async fn admission_clamps_each_part_and_offers_children_in_link_order() {
             else {
                 panic!("missing part")
             };
-            let block = update.unwrap().block_for(viewer.agent_id);
+            let block = update.as_ref().as_ref().unwrap().block_for(viewer.agent_id);
             assert_eq!(part.link_num, link);
             assert_eq!(block.parent_id, root);
             assert!(ids.insert(block.id));

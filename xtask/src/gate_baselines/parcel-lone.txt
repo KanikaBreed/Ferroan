@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6757-6757
+scenario: parcel-lone
+observe: West only
+member: parcel-lone
+fixture: fixtures/parcel-overlay/parcel-lone-owner.bin
+sha256: 1df8f8ba54b769004c52074056fcb4a4ad9f3f4441dc06aa913b40c57c9209b5
+literal: West only

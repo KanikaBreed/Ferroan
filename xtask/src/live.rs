@@ -804,6 +804,7 @@ fn run_ferrobot(basic_physics: bool) -> Result<String, String> {
         let harness = harness(
             &format!("http://127.0.0.1:{}/", started.public_port),
             &probe,
+            &probe,
             &started.password,
             &chat_password,
             &started.log,
@@ -1132,9 +1133,11 @@ fn run_scenarios_with_accounts(
     log: &Path,
     scenario: &str,
 ) -> Result<ScenarioOutcome, String> {
+    let probe = format!("http://127.0.0.1:{public_port}");
     let harness = harness(
         &format!("http://127.0.0.1:{public_port}/"),
-        &format!("http://127.0.0.1:{public_port}"),
+        &probe,
+        &probe,
         password,
         chat_password,
         log,
@@ -1155,6 +1158,7 @@ fn run_scenarios_with_accounts(
 pub(crate) fn harness(
     login_uri: &str,
     service_probe: &str,
+    griduser_probe: &str,
     password: &str,
     chat_password: &str,
     log: &Path,
@@ -1168,7 +1172,8 @@ pub(crate) fn harness(
         .map_err(|_| "the estate owner uuid is not a uuid".to_string())?;
     let chat_id = uuid::Uuid::parse_str(CHAT_USER)
         .map_err(|_| "the chat user uuid is not a uuid".to_string())?;
-    let probe = service_probe.to_owned();
+    let presence = service_probe.to_owned();
+    let griduser = griduser_probe.to_owned();
     Ok(ferroan_bot::scenario::Harness {
         login_uri: login_uri.to_owned(),
         region_id,
@@ -1190,13 +1195,19 @@ pub(crate) fn harness(
         region_log: log.to_owned(),
         require_logout_reply: false,
         neighbour: None,
-        service_probe: probe.clone(),
+        service_probe: presence.clone(),
         metrics: None,
         after_login: None,
         before_login: std::sync::Arc::new(move |principal| {
-            let probe = probe.clone();
+            let presence = presence.clone();
+            let griduser = griduser.clone();
             Box::pin(async move {
-                crate::grid::login_probe::await_settled(&probe, &principal.to_string()).await
+                crate::grid::login_probe::settle_services(
+                    &presence,
+                    &griduser,
+                    &principal.to_string(),
+                )
+                .await
             })
         }),
     })

@@ -116,7 +116,8 @@ pub use coalesced::{
 };
 
 #[cfg(test)]
-pub(crate) use xml_read::{blank_item, blank_part};
+pub(crate) use xml_read::blank_item;
+pub(crate) use xml_read::blank_part;
 pub use xml_read::{from_original_xml, from_xml2};
 
 /// `ExternalRepresentation.SanitizeXml`, shared with an OAR object-asset rewrite.

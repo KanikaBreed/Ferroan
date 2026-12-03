@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:4666-4666
+scenario: animations
+observe: STAND 1, WALK, STAND on the next number
+member: animations
+fixture: fixtures/animations/animations.cap
+literal: STAND 1, WALK, STAND on the next number
