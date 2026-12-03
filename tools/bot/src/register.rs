@@ -92,6 +92,7 @@ pub enum Bot {
     ParcelTiming,
     ParcelProperties,
     ParcelOverlay,
+    ParcelHide,
     Limits,
     Report,
     Ferrobot,
@@ -131,6 +132,10 @@ pub enum Compare {
     /// A Ferroan run compares the walker's `AvatarAnimation` bytes with the
     /// C# capture in `fixtures/animations/`. A C# run finishes the capture.
     Animations,
+    /// A Ferroan run compares the two avatars' full updates, appearances,
+    /// kills and `AvatarAnimation` with the C# capture in
+    /// `fixtures/parcel-hide/`. A C# run finishes the capture.
+    ParcelHide,
     Chat,
     Teleport,
     Neighbour,
@@ -138,9 +143,9 @@ pub enum Compare {
     /// Walk, texture, inventory, assets and caps use this.
     Region,
     /// A C# run finishes the capture, as [`Compare::Region`] does on C#.
-    /// Build, `all`, store-handoff, prim-load and the parcel overlays use
-    /// this. Those rows deny the Ferroan region. Child-view uses it too, and
-    /// its home region may be Ferroan.
+    /// Build and `all` accept a Ferroan target. A Ferroan finish with no
+    /// child observation does not inherit the login compare. Store-handoff,
+    /// prim-load and the parcel overlays still deny it. Child-view uses it too.
     Finish,
 }
 
@@ -151,6 +156,8 @@ pub enum Seed {
     Multi,
     Lone,
     Legacy,
+    /// West half visible, east half `SeeAVs` off. `fixtures/regionstore/hide.sql`.
+    Hide,
 }
 
 /// Region-store fixture the home or neighbour region opens.
@@ -370,6 +377,11 @@ const HELP_PARCEL_PROPERTIES: &str = concat!(
 
 const HELP_PARCELS: &str = "       cargo xtask live run parcel-empty|parcel-multi|parcel-lone|parcel-legacy grid --physics basicphysics\n";
 
+const HELP_PARCEL_HIDE: &str = concat!(
+    "       cargo xtask live run parcel-hide grid --physics basicphysics\n",
+    "       cargo xtask live run parcel-hide grid --region ferroan\n",
+);
+
 const HELP_PRIM_LOAD: &str = "       cargo xtask live run prim-load grid --physics basicphysics\n";
 
 const HELP_STORE_HANDOFF: &str =
@@ -493,7 +505,7 @@ pub const SCENARIOS: &[Scenario] = &[
     row(
         "build",
         Flags::Any,
-        Ferroan::Deny,
+        Ferroan::Allow(28),
         Bot::Build,
         Compare::Finish,
     )
@@ -540,10 +552,16 @@ pub const SCENARIOS: &[Scenario] = &[
     .inventory_probe()
     .standalone()
     .help(160, HELP_ASSETS),
-    row("all", Flags::Any, Ferroan::Deny, Bot::All, Compare::Finish)
-        .sequence(Sequence::Append(&["neighbour"]))
-        .standalone()
-        .help(110, HELP_ALL),
+    row(
+        "all",
+        Flags::Any,
+        Ferroan::Allow(29),
+        Bot::All,
+        Compare::Finish,
+    )
+    .sequence(Sequence::Append(&["neighbour"]))
+    .standalone()
+    .help(110, HELP_ALL),
     row(
         "caps",
         Flags::Any,
@@ -614,6 +632,16 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::Animations,
     )
     .settle_second(),
+    row(
+        "parcel-hide",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(24),
+        Bot::ParcelHide,
+        Compare::ParcelHide,
+    )
+    .seed(Seed::Hide)
+    .settle_second()
+    .help(35, HELP_PARCEL_HIDE),
     row(
         "neighbour",
         Flags::Any,
@@ -1041,7 +1069,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling, object-culling-edge, rez-prim, rez-ray and prim-compressed scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed and all scenarios"
         );
     }
 }

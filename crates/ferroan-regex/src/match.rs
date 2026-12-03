@@ -71,7 +71,7 @@ impl std::fmt::Display for MatchError {
 
 impl std::error::Error for MatchError {}
 
-const START_MESSAGE: &str =
+pub(crate) const START_MESSAGE: &str =
     "Start index cannot be less than 0 or greater than input length. (Parameter 'startat')";
 
 /// Every successful group of every match, in `osMatchString` order.
@@ -183,6 +183,47 @@ struct Hit {
     start: usize,
     end: usize,
     caps: Slots,
+}
+
+pub(crate) struct MatchSpan {
+    pub start: usize,
+    pub end: usize,
+    pub caps: Vec<Option<(usize, usize)>>,
+}
+
+pub(crate) fn prepare(pattern: &str) -> Result<(Parsed, usize), MatchError> {
+    let parsed = parse(pattern).map_err(match_parse)?;
+    let slots = slot_len(&parsed)?;
+    if has_balance(parsed.tree()) {
+        return Err(MatchError::Unsupported);
+    }
+    Ok((parsed, slots))
+}
+
+pub(crate) fn next_span(
+    parsed: &Parsed,
+    units: &[u16],
+    slots: usize,
+    from: usize,
+    anchor: usize,
+) -> Result<Option<MatchSpan>, MatchError> {
+    let mut run = Run {
+        input: units,
+        numbers: parsed.group_numbers(),
+        caps: vec![None; slots],
+        slots: HashMap::new(),
+        origin: anchor,
+        fault: None,
+        rtl: false,
+    };
+    match run.search(parsed.tree(), from)? {
+        None => Ok(None),
+        Some(hit) => Ok(Some(MatchSpan {
+            start: hit.start,
+            end: hit.end,
+            caps: hit.caps,
+        })),
+    }
 }
 
 fn push_groups(out: &mut Vec<Capture>, parsed: &Parsed, hit: &Hit, units: &[u16]) {

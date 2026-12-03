@@ -12,7 +12,10 @@ module. The file command calls private `JoltScene.NoteDilationSample`
 (`JoltScene.cs` 2928-2942) by reflection on `new JoltScene()` and reads the
 private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
-`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. A later row
+`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`.
+It calls the `jolt` console formatters and the `charframe` handler and writes
+`fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
+A later row
 can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
@@ -187,7 +190,11 @@ name is `det-886e0886-linux-x64`, which must equal `BaselineCheck.KeyFor` of
 the loaded build. Any other native prints `SKIPPED` and exits 3, and that
 result does not pass.
 The command clears `JOLT_HARNESS_PHYSICS_RATE` before it builds the harness
-options. It does not patch the pin and it does not start a region.
+options. After the drop and the analytic envelope, it initialises a backend
+with `MaxBodies` 16, fills that table, and calls `SetTerrain` twice. Both
+calls leave the terrain missing. A second backend with room stores the
+terrain body. That text is `terrain-refusal.txt`. It does not patch the pin
+and it does not start a region.
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

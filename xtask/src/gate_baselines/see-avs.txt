@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs:2420-2421
+scenario: see-avs
+observe: a SeeAVs-false parcel hides, restores, and suppresses appearance and animation
+member: hide
+member: reappear
+member: suppression

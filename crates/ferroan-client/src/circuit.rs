@@ -82,8 +82,8 @@ use crate::throttle::{
 };
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
-    self, Kind, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS,
-    UDP_UNACKED,
+    self, Kind, REGION_INBOUND_RETRY, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST,
+    UDP_PENDING_LOGINS, UDP_UNACKED,
 };
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentPause, AgentResume, AgentThrottle, AgentUpdate, ChatFromViewer,
@@ -352,7 +352,8 @@ pub enum SceneCall {
     /// the circuit (the latest only) and is posted again first.
     AlwaysRun(bool),
     /// `AgentAnimation`: each block's id and `StartAnim`. One inbound slot,
-    /// no answer. A refused post is dropped with the inbound readout.
+    /// no answer. A refused post waits on the circuit, behind any animation
+    /// post already waiting, and is posted again.
     AgentAnimation(Vec<(Uuid, bool)>),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
@@ -699,6 +700,9 @@ struct State {
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
     /// a refused `SetAlwaysRun`, so it is never applied with the old value.
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
+    /// Refused `AgentAnimation` posts, oldest first. A start and the stop
+    /// after it both stay: only the latest motion post is worth keeping.
+    pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
     /// A child `CompleteAgentMovement` is waiting for `UpdateAgent`.
     return_wait: bool,
     /// This demotion already started a promotion. Cleared once the agent is root.
@@ -810,6 +814,7 @@ impl State {
             login_scene: None,
             always_run: None,
             pending_update: None,
+            pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
             throttle,
@@ -1774,17 +1779,51 @@ impl State {
     }
 
     /// `HandleAgentAnimation` onto the frame, without waiting. The frame
-    /// refuses a child. The ids were checked with the packet.
+    /// refuses a child. The ids were checked with the packet. A full inbound
+    /// queue keeps the post; C# runs this handler on `packetInbox` and does
+    /// not drop it (`LLClientView.cs` `HandleAgentAnimation`).
     fn forward_agent_animation(&mut self, expect: &CircuitExpect, message: &AgentAnimation) {
-        let Some(scene) = self.login_scene.clone() else {
+        if self.login_scene.is_none() {
             return;
-        };
+        }
         let changes = message
             .animation_list
             .iter()
             .map(|block| (block.anim_id, block.start_anim))
             .collect();
-        let _ = scene(expect.agent_id, SceneCall::AgentAnimation(changes));
+        self.enqueue_animation(expect.agent_id, changes);
+        self.flush_animations();
+    }
+
+    /// Keep one refused animation post. The next one past
+    /// [`INBOUND_RETRY_CAP`] is dropped and reports `region.inbound-retry`.
+    fn enqueue_animation(&mut self, agent: Uuid, changes: Vec<(Uuid, bool)>) {
+        if self.pending_animations.len() >= INBOUND_RETRY_CAP {
+            ferroan_diag::refuse(
+                REGION_INBOUND_RETRY,
+                Kind::Hard,
+                INBOUND_RETRY_CAP as u64,
+                (self.pending_animations.len() + 1) as u64,
+                "inbound-retry",
+            );
+            return;
+        }
+        self.pending_animations.push_back((agent, changes));
+    }
+
+    /// Post the oldest waiting `AgentAnimation`, then the next, and stop at
+    /// the first the frame still refuses. A newer post never passes an older
+    /// one.
+    fn flush_animations(&mut self) {
+        let Some(scene) = self.login_scene.clone() else {
+            return;
+        };
+        while let Some((agent, changes)) = self.pending_animations.front().cloned() {
+            if scene(agent, SceneCall::AgentAnimation(changes)).refused() {
+                return;
+            }
+            self.pending_animations.pop_front();
+        }
     }
 
     /// `SetAlwaysRun` onto the frame, without waiting. Only the latest value
@@ -1813,10 +1852,13 @@ impl State {
         self.flush_motion();
     }
 
-    /// Post the waiting `RegionHandshakeReply`, then the waiting
-    /// `SetAlwaysRun`, then the waiting `AgentUpdate`. The update stays while
-    /// the always-run is still refused, so it never applies with the old speed.
+    /// Post waiting `AgentAnimation` posts oldest first, then the waiting
+    /// `RegionHandshakeReply`, the waiting `SetAlwaysRun`, and the waiting
+    /// `AgentUpdate`. The update stays while the always-run is still refused,
+    /// so it never applies with the old speed. An animation post does not
+    /// wait behind that always-run: a stop has to land.
     fn flush_motion(&mut self) {
+        self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
             return;
         };
@@ -2297,6 +2339,11 @@ const PENDING_BURST_CAP: usize = 32;
 /// `LLUDPServer.PacketReceived` stores the pending queue with a 60 second expiry.
 const PENDING_LOGIN_TTL: Duration = Duration::from_secs(60);
 const INBOX_CAP: usize = 128;
+/// Refused `AgentAnimation` posts kept on one circuit. C# `packetInbox` is
+/// unbounded. One viewer sends a short burst of starts and stops; the
+/// circuit inbox holds 128 datagrams of every kind, so 64 covers that burst
+/// while `region.scene-inbound` stays full.
+const INBOUND_RETRY_CAP: usize = 64;
 
 struct Datagram {
     from: SocketAddr,

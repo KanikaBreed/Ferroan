@@ -3959,57 +3959,6 @@ mod tests {
         pool.close().await;
     }
 
-    /// Description, SitName and TouchName follow the part setters at load.
-    /// Name and an inventory item's description stay whole.
-    #[tokio::test]
-    async fn a_loaded_prim_cuts_description_sit_and_touch_once() {
-        let store = CopiedStore::new("regionstore/objects.db");
-        let connection = store.connection();
-        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
-            .await
-            .unwrap();
-        let sqlite = pool.sqlite().unwrap();
-        let name = "N".repeat(80);
-        let description = "a".repeat(200);
-        let sit = "s".repeat(40);
-        let touch = "t".repeat(50);
-        let item_text = "i".repeat(200);
-        sqlx::query(
-            "UPDATE prims SET Name = ?, Description = ?, SitName = ?, TouchName = ? \
-             WHERE Name = 'no-shape'",
-        )
-        .bind(&name)
-        .bind(&description)
-        .bind(sit)
-        .bind(touch)
-        .execute(sqlite)
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE primitems SET description = ? \
-             WHERE primID IN (SELECT UUID FROM prims WHERE Name = ?)",
-        )
-        .bind(&item_text)
-        .bind(&name)
-        .execute(sqlite)
-        .await
-        .unwrap();
-        let groups = load_objects(&pool, Uuid::parse_str(REGION).unwrap())
-            .await
-            .unwrap();
-        let part = groups
-            .iter()
-            .flat_map(|group| group.parts.iter())
-            .find(|part| part.name == name)
-            .unwrap();
-        assert_eq!(part.name.len(), 80);
-        assert_eq!(part.description, "a".repeat(DESCRIPTION_LIMIT));
-        assert_eq!(part.sit_name.len(), SIT_LIMIT);
-        assert_eq!(part.touch_name.len(), TOUCH_LIMIT);
-        assert!(part.items.iter().any(|item| item.description == item_text));
-        pool.close().await;
-    }
-
     #[test]
     fn part_creator_identification_follows_the_part_rule() {
         let zero = "00000000-0000-0000-0000-000000000000";

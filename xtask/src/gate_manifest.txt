@@ -1,0 +1,50 @@
+# Phase 2 gate manifest. One obligation per line:
+# name obligation verdict baseline observation
+# The baseline is a citation file. `-` is an empty Ferroan result.
+# A pass reads the C# file and the Ferroan file and takes its verdict from them.
+# This copy records no Ferroan result, so the command fails.
+login required pending xtask/src/gate_baselines/login.txt -
+caps required pending xtask/src/gate_baselines/caps.txt -
+walk required pending xtask/src/gate_baselines/walk.txt -
+store-handoff required pending xtask/src/gate_baselines/store-handoff.txt -
+prim-load required pending xtask/src/gate_baselines/prim-load.txt -
+object-properties required pending xtask/src/gate_baselines/object-properties.txt -
+compressed-update required pending xtask/src/gate_baselines/compressed-update.txt -
+prim-arrival required pending xtask/src/gate_baselines/prim-arrival.txt -
+arrival-probes required pending xtask/src/gate_baselines/arrival-probes.txt -
+cache-selection required pending xtask/src/gate_baselines/cache-selection.txt -
+animations required pending xtask/src/gate_baselines/animations.txt -
+avatars required pending xtask/src/gate_baselines/avatars.txt -
+see-avs required pending xtask/src/gate_baselines/see-avs.txt -
+chat required pending xtask/src/gate_baselines/chat.txt -
+ferrobot required pending xtask/src/gate_baselines/ferrobot.txt -
+build required pending xtask/src/gate_baselines/build.txt -
+link required pending xtask/src/gate_baselines/link.txt -
+non-owner-denial required pending xtask/src/gate_baselines/non-owner-denial.txt -
+store-swap required pending xtask/src/gate_baselines/store-swap.txt -
+backup-periodic required pending xtask/src/gate_baselines/backup-periodic.txt -
+backup-forced required pending xtask/src/gate_baselines/backup-forced.txt -
+store-reopen required pending xtask/src/gate_baselines/store-reopen.txt -
+inventory required pending xtask/src/gate_baselines/inventory.txt -
+texture required pending xtask/src/gate_baselines/texture.txt -
+uploads required pending xtask/src/gate_baselines/uploads.txt -
+teleport required pending xtask/src/gate_baselines/teleport.txt -
+hop required pending xtask/src/gate_baselines/hop.txt -
+neighbour required pending xtask/src/gate_baselines/neighbour.txt -
+child-seed required pending xtask/src/gate_baselines/child-seed.txt -
+child-view required pending xtask/src/gate_baselines/child-view.txt -
+agent-position required pending xtask/src/gate_baselines/agent-position.txt -
+child-throttle required pending xtask/src/gate_baselines/child-throttle.txt -
+object-cross required pending xtask/src/gate_baselines/object-cross.txt -
+parcel-timing required pending xtask/src/gate_baselines/parcel-timing.txt -
+parcel-properties required pending xtask/src/gate_baselines/parcel-properties.txt -
+parcel-empty required pending xtask/src/gate_baselines/parcel-empty.txt -
+parcel-multi required pending xtask/src/gate_baselines/parcel-multi.txt -
+parcel-lone required pending xtask/src/gate_baselines/parcel-lone.txt -
+parcel-legacy required pending xtask/src/gate_baselines/parcel-legacy.txt -
+oar-replace required pending xtask/src/gate_baselines/oar-replace.txt -
+oar-merge required pending xtask/src/gate_baselines/oar-merge.txt -
+edit-dispose-restart required pending xtask/src/gate_baselines/edit-dispose-restart.txt -
+cross-backend-reopen required pending xtask/src/gate_baselines/cross-backend-reopen.txt -
+all required pending xtask/src/gate_baselines/all.txt -
+report required pending xtask/src/gate_baselines/report.txt -

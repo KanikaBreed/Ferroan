@@ -14,6 +14,7 @@ mod object_culling;
 mod object_culling_edge;
 mod object_properties;
 mod observer;
+mod parcel_hide;
 mod parcel_properties;
 mod prim_arrival;
 mod rez_prim;
@@ -28,7 +29,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_llsd::{Llsd, from_xml, to_xml};
 use ferroan_protocol::Msg;
@@ -103,6 +104,8 @@ pub struct Neighbour {
     pub y: u32,
     pub home_x: u32,
     pub home_y: u32,
+    /// Expected resting avatar centre at the one-way hop destination.
+    pub hop_landing_z: f32,
 }
 
 /// What `live run` knows about the region. Passwords stay out of `Debug`.
@@ -133,6 +136,9 @@ pub struct Harness {
     /// Region metrics listener. Set for the Ferroan `roots` scenario.
     /// The C# region leaves this empty.
     pub metrics: Option<String>,
+    /// Visual-parameter bytes the avatar service stored before login.
+    /// `None` only requires a non-empty parameter block.
+    pub stored_visual_params: Option<Vec<u8>>,
 }
 
 /// Region handle from map tiles, as `Util.RegionGridLocToHandle` packs it.
@@ -247,6 +253,10 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::Animations) => {
             let line = animations::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::ParcelHide) => {
+            let line = parcel_hide::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(
@@ -470,7 +480,13 @@ async fn login_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
         let _ = leave(harness, &mut session, &harness.owner).await;
         return Err(format!("region {region}"));
     }
-    if let Err(error) = require_avatar(&mut session, &harness.owner).await {
+    if let Err(error) = require_avatar(
+        &mut session,
+        &harness.owner,
+        harness.stored_visual_params.as_deref(),
+    )
+    .await
+    {
         let _ = leave(harness, &mut session, &harness.owner).await;
         return Err(error);
     }
@@ -479,9 +495,13 @@ async fn login_scenario(http: &reqwest::Client, harness: &Harness) -> Result<Str
 }
 
 /// The avatar is not a cloud: one avatar `ObjectUpdate` and one unbaked
-/// `AvatarAppearance` for this agent. Visual-param bytes come from the avatar
-/// service, so this check does not require the constructor defaults.
-async fn require_avatar(session: &mut Session, account: &Account) -> Result<(), String> {
+/// `AvatarAppearance` for this agent, on this login circuit. When `stored`
+/// is set, those visual-parameter bytes have to be the stored appearance.
+async fn require_avatar(
+    session: &mut Session,
+    account: &Account,
+    stored: Option<&[u8]>,
+) -> Result<(), String> {
     let agent = session.agent().agent_id;
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let mut saw_object = false;
@@ -507,8 +527,17 @@ async fn require_avatar(session: &mut Session, account: &Account) -> Result<(), 
             if packet.id == AvatarAppearance::ID
                 && let Ok(message) = packet.decode::<AvatarAppearance>()
             {
+                let params: Vec<u8> = message
+                    .visual_param
+                    .iter()
+                    .map(|param| param.param_value)
+                    .collect();
+                let params_match = match stored {
+                    Some(expected) => params.as_slice() == expected,
+                    None => !params.is_empty(),
+                };
                 saw_appearance |= message.sender.id == agent
-                    && !message.visual_param.is_empty()
+                    && params_match
                     && !message.object_data.texture_entry.is_empty()
                     && message.appearance_data.is_empty()
                     && message.appearance_hover.len() == 1;
@@ -1422,6 +1451,7 @@ async fn teleport_neighbour(http: &reqwest::Client, harness: &Harness) -> Result
         session,
         region_handle(neighbour.x, neighbour.y),
         &mut parked,
+        None,
     )
     .await
     {
@@ -1440,6 +1470,7 @@ async fn teleport_neighbour(http: &reqwest::Client, harness: &Harness) -> Result
         away,
         region_handle(neighbour.home_x, neighbour.home_y),
         &mut parked,
+        None,
     )
     .await?;
     if home.region_id() != Some(harness.region_id) {
@@ -1461,7 +1492,8 @@ async fn teleport_neighbour(http: &reqwest::Client, harness: &Harness) -> Result
 }
 
 /// One hop onto the neighbour. The source keeps the child circuit.
-/// The return hop is a separate check.
+/// The return hop is a separate check. Logout waits until the destination
+/// avatar has stopped moving vertically, so both hop runs store the landing.
 async fn teleport_hop(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let neighbour = harness
         .neighbour
@@ -1469,11 +1501,13 @@ async fn teleport_hop(http: &reqwest::Client, harness: &Harness) -> Result<Strin
         .ok_or("neighbour hop needs a grid-mode harness")?;
     let (session, _) = enter(http, harness, &harness.owner, "last").await?;
     let mut parked: Vec<Session> = Vec::new();
+    let mut landing = HopLanding::new(neighbour.hop_landing_z);
     let away = cross_to(
         http,
         session,
         region_handle(neighbour.x, neighbour.y),
         &mut parked,
+        Some(&mut landing),
     )
     .await?;
     if away.region_id() != Some(neighbour.region_id) {
@@ -1484,12 +1518,125 @@ async fn teleport_hop(http: &reqwest::Client, harness: &Harness) -> Result<Strin
         ));
     }
     let mut away = away;
+    wait_for_hop_landing(&mut away, &mut parked, landing).await?;
     leave(harness, &mut away, &harness.owner).await?;
     drop(parked);
     Ok(format!(
         "teleport hop: pass ({},{})",
         neighbour.x, neighbour.y
     ))
+}
+
+/// Pin9 may suppress a slow position change within 5 cm of the last send
+/// (ScenePresence.cs 4060, 4122–4126). Allow that distance around the
+/// expected resting centre when looking for the landing on the wire.
+const HOP_LANDING_TOLERANCE: f32 = 0.05;
+const HOP_STILL_MOTION: f32 = 0.0005;
+const HOP_QUIET: Duration = Duration::from_millis(400);
+const HOP_STILL_LIMIT_MS: u64 = 5_000;
+const HOP_STILL_LIMIT: Duration = Duration::from_millis(HOP_STILL_LIMIT_MS);
+
+struct HopLanding {
+    expected_z: f32,
+    local_id: Option<u32>,
+    last_z: Option<f32>,
+    /// Height and time at the start of the current quiet interval.
+    quiet_from: Option<(f32, Instant)>,
+}
+
+impl HopLanding {
+    fn new(expected_z: f32) -> Self {
+        Self {
+            expected_z,
+            local_id: None,
+            last_z: None,
+            quiet_from: None,
+        }
+    }
+
+    fn observe(&mut self, packet: &ferroan_protocol::IncomingPacket, owner: Uuid, now: Instant) {
+        for object in world::objects_in(packet) {
+            if object.full_id == owner && object.pcode == world::PCODE_AVATAR {
+                if self.local_id != Some(object.local_id) {
+                    self.quiet_from = None;
+                }
+                self.local_id = Some(object.local_id);
+                self.sample(object.position[2], now);
+            }
+        }
+        for (id, avatar, position) in world::terse_in(packet) {
+            if avatar && self.local_id == Some(id) {
+                self.sample(position.z, now);
+            }
+        }
+    }
+
+    fn sample(&mut self, z: f32, now: Instant) {
+        self.last_z = Some(z);
+        if !z.is_finite() || (z - self.expected_z).abs() > HOP_LANDING_TOLERANCE {
+            self.quiet_from = None;
+        } else if !self
+            .quiet_from
+            .is_some_and(|(start_z, _)| (z - start_z).abs() <= HOP_STILL_MOTION)
+        {
+            self.quiet_from = Some((z, now));
+        }
+    }
+
+    fn settled(&self, now: Instant) -> bool {
+        self.quiet_from
+            .is_some_and(|(_, since)| now.duration_since(since) >= HOP_QUIET)
+    }
+}
+
+/// Drive the destination until the avatar has landed, then the caller logs out.
+///
+/// Pin9 writes `LastPosition` twice on a cross. `ActivityDetector.OnMakeRootAgent`
+/// queues `DoOnMakeRootAgent`, which stores `AbsolutePosition` when that
+/// delegate runs (`ActivityDetector.cs` 72–91 at `41f18f983bb2bfc82e033fed410d361ba57d5aa4`),
+/// and `OnConnectionClose` stores it again (100–119). Logging out during the
+/// fall makes the two servers sample different instants. `ScenePresence.Update`
+/// sends no slow move of `POSITION_SMALLTOLERANCE` 0.05 m or less (4060,
+/// 4122–4126), so this wait can only see the motion the region still sends.
+/// The child circuit stays up for the same reason the hop parked it.
+async fn wait_for_hop_landing(
+    away: &mut Session,
+    parked: &mut Vec<Session>,
+    mut landing: HopLanding,
+) -> Result<(), String> {
+    let agent = away.agent().agent_id;
+    let started = Instant::now();
+    loop {
+        while let Some(packet) = away.poll_inbox() {
+            if let Some(reason) = world::teleport_failure(&packet) {
+                return Err(format!("teleport failed: {reason}"));
+            }
+            landing.observe(&packet, agent, Instant::now());
+        }
+        let now = Instant::now();
+        let elapsed = now.duration_since(started);
+        if elapsed >= HOP_STILL_LIMIT {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_HOP_STILL,
+                ferroan_diag::Kind::Hard,
+                HOP_STILL_LIMIT_MS,
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+                "bot",
+            );
+            return Err(format!(
+                "no confirmed owner landing before bot.hop-still (local ID {:?}, last Z {:?}, expected {})",
+                landing.local_id, landing.last_z, landing.expected_z
+            ));
+        }
+        if landing.settled(now) {
+            return Ok(());
+        }
+        let (destination, ()) = tokio::join!(
+            away.drive(STEP.min(HOP_STILL_LIMIT - elapsed)),
+            drive_parked(parked)
+        );
+        destination.map_err(|error| error.to_string())?;
+    }
 }
 
 /// `TeleportLocationRequest`, then the destination circuit.
@@ -1507,6 +1654,7 @@ async fn cross_to(
     mut from: Session,
     handle: u64,
     parked: &mut Vec<Session>,
+    landing: Option<&mut HopLanding>,
 ) -> Result<Session, String> {
     let eq_url = from.caps().get("EventQueueGet").cloned();
     let request = world::teleport_to(from.agent(), handle, ARRIVE_AT);
@@ -1596,7 +1744,7 @@ async fn cross_to(
     // Tranquillity V2 is still inside `UpdateAgent` until the destination
     // has made this avatar root.
     // Starting the return hop before `AgentMovementComplete` aborts it.
-    wait_for_arrival(&mut from, &mut next, deadline).await?;
+    wait_for_arrival(&mut from, &mut next, deadline, landing).await?;
     parked.push(from);
     Ok(next)
 }
@@ -1620,12 +1768,16 @@ async fn wait_for_arrival(
     from: &mut Session,
     next: &mut Session,
     deadline: std::time::Instant,
+    mut landing: Option<&mut HopLanding>,
 ) -> Result<(), String> {
     let mut source_open = true;
     loop {
         let failed = take_failure(from, source_open);
         let mut arrived = false;
         while let Some(packet) = next.poll_inbox() {
+            if let Some(landing) = landing.as_deref_mut() {
+                landing.observe(&packet, next.agent().agent_id, Instant::now());
+            }
             if packet.id == ferroan_protocol::msgs::AgentMovementComplete::ID {
                 arrived = true;
             }
@@ -2489,6 +2641,64 @@ mod tests {
         assert_eq!(logout_requests(&path, "Chat Bot").unwrap(), 1);
         assert_eq!(logout_requests(&path, "Other User").unwrap(), 0);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn hop_requires_an_owner_sample_at_landing_height_before_silence_counts() {
+        let start = Instant::now();
+        let later = start + HOP_QUIET;
+        let mut landing = HopLanding::new(26.032);
+        assert!(!landing.settled(later));
+        landing.sample(30.0, start);
+        landing.sample(29.0, later);
+        assert!(!landing.settled(later + HOP_STILL_LIMIT));
+        landing.sample(26.031, later);
+        landing.sample(26.032, later + STEP);
+        landing.sample(26.0322, later + 2 * STEP);
+        assert!(!landing.settled(later + HOP_QUIET));
+        assert!(landing.settled(later + STEP + HOP_QUIET));
+        landing.sample(28.0, later + 2 * HOP_QUIET);
+        assert!(!landing.settled(later + HOP_STILL_LIMIT));
+    }
+
+    #[test]
+    fn hop_ignores_another_avatars_terse_before_and_after_owner_identification() {
+        use ferroan_capture::{Kind, read_capture};
+        use ferroan_protocol::parse_packet;
+        let owner = Uuid::from_u128(0x4f0c8d2e_7a51_4b8e_9c3d_2e6f1a0b7c55);
+        let packets: Vec<_> = read_capture(include_bytes!("../../../fixtures/avatars/avatars.cap"))
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.kind == Kind::UdpOut)
+            .map(|r| parse_packet(&r.bytes).unwrap())
+            .collect();
+        let (full, own) = packets
+            .iter()
+            .find_map(|p| {
+                world::objects_in(p)
+                    .into_iter()
+                    .find(|o| o.full_id == owner)
+                    .map(|o| (p, o))
+            })
+            .unwrap();
+        let other = packets
+            .iter()
+            .find(|p| {
+                let blocks = world::terse_in(p);
+                blocks.iter().any(|(_, avatar, _)| *avatar)
+                    && blocks.iter().all(|(id, _, _)| *id != own.local_id)
+            })
+            .unwrap();
+        let now = Instant::now();
+        let mut landing = HopLanding::new(own.position[2]);
+        landing.observe(other, owner, now);
+        assert!(landing.local_id.is_none());
+        assert!(!landing.settled(now + HOP_QUIET));
+        landing.observe(full, owner, now);
+        assert_eq!(landing.local_id, Some(own.local_id));
+        landing.observe(other, owner, now + STEP);
+        assert_eq!(landing.last_z, Some(own.position[2]));
+        assert!(landing.settled(now + HOP_QUIET));
     }
 
     #[test]
