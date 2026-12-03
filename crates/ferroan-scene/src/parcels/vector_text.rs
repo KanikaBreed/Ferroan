@@ -73,7 +73,7 @@ pub(super) fn accepts(text: &str, kind: Components) -> bool {
 }
 
 /// `Vector3.Parse`. `None` is the `FormatException`.
-pub(super) fn vector3(text: &str) -> Option<[f32; 3]> {
+pub(crate) fn vector3(text: &str) -> Option<[f32; 3]> {
     let [x, y, z, _] = components(text, Components::Triple)?;
     Some([x, y, z])
 }

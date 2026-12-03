@@ -1,0 +1,9 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9782-9794
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9218-9225
+pin9: Source/OpenSim.Region.Framework/Scenes/Scene.cs:1615-1615
+scenario: edit-dispose-restart
+observe: a viewer edit, then disposal, then backup, then restart
+member: edit
+member: dispose
+member: backup
+member: restart

@@ -1287,6 +1287,11 @@ impl SimulationState {
         };
         if outcome == ChildReuse::HopDemoted {
             // A flags-16 hop stays an actor until the return arrives or fails.
+            // This is only the provisional child flag (`EntityTransferModule.cs`
+            // 1418). The parcel stays: `HasMovedAway` still reads it, and a
+            // failed hop restores the flag (1435). `Scene.cs` 4337–4338 would
+            // then call `MakeChildAgent`, which zeroes the parcel. This reuse
+            // does not; the return re-stamps it.
             self.mark_child(fields.agent_id, true);
         }
         let path = format!("/CAPS/{}0000/", fields.caps_path);

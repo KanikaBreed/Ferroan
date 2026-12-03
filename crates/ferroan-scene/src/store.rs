@@ -363,6 +363,34 @@ pub async fn store_baked_terrain(
     store(pool, Table::Baked, region, map).await
 }
 
+/// `TerrainModule.UpdateBakedMap` after `MergeWithBounding` (`TerrainModule.cs`
+/// 491–493, 752–759). The baked row is the merged map with taints cleared.
+/// The live map keeps its patch taints, so the later tick still writes `terrain`.
+pub async fn store_loaded_baked_terrain(
+    pool: &Pool,
+    region: Uuid,
+    map: &Heightmap,
+) -> Result<(), TerrainError> {
+    store_baked_terrain(pool, region, &map.baked_copy()).await
+}
+
+/// `EventManager_OnTerrainTick` when `m_tainted` is set (`TerrainModule.cs`
+/// 949–960): clear the flag, then `Scene.SaveTerrain`, which is
+/// `StoreTerrain` of the live heightmap (`Scene.cs` 2283–2286). A clear flag
+/// writes nothing. `PhysicsScene.SetTerrain` is not called. The flag is
+/// cleared before the write, so a failed store is not retried on the next tick.
+pub async fn save_terrain_on_tick(
+    pool: &Pool,
+    region: Uuid,
+    map: &mut Heightmap,
+) -> Result<bool, TerrainError> {
+    if !map.take_terrain_tick() {
+        return Ok(false);
+    }
+    store_terrain(pool, region, map).await?;
+    Ok(true)
+}
+
 /// Delete then insert, as every backend's `StoreTerrain` and
 /// `StoreBakedTerrain` do, in one transaction. MySQL keys the row by the id
 /// string, PostgreSQL by a `uuid` column.
@@ -526,10 +554,31 @@ pub async fn open_terrain(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::height::round3_away;
+    use crate::raw32::load_raw32;
     use crate::test_store::CopiedStore;
     use std::io::Write;
 
     use crate::objects::ObjectStoreKind;
+
+    fn fixture_bytes(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    fn rounded_raw32(name: &str) -> Heightmap {
+        let bytes = fixture_bytes(name);
+        let (chunks, _) = bytes.as_chunks::<4>();
+        let cells = chunks
+            .iter()
+            .map(|chunk| round3_away(f32::from_le_bytes(*chunk)))
+            .collect();
+        Heightmap::from_cells(256, 256, cells)
+    }
 
     use flate2::Compression;
     use flate2::write::GzEncoder;
@@ -629,6 +678,19 @@ mod tests {
                 .all(|(x, y)| x.to_bits() == y.to_bits())
     }
 
+    fn assert_plain(blob: &[u8], fixture: &str) {
+        let stored = Heightmap::decompress_v2(blob).unwrap();
+        let pin = Heightmap::decompress_v2(&fixture_bytes(fixture)).unwrap();
+        assert_eq!(stored.len(), pin.len(), "{fixture} plain length");
+        if let Some(index) = stored
+            .iter()
+            .zip(&pin)
+            .position(|(left, right)| left != right)
+        {
+            panic!("{fixture} plain bytes differ at {index}");
+        }
+    }
+
     const REGION: Uuid = Uuid::from_u128(0x6d1a_7f4e_0c3b_4f53_9a1e_5f0e_3c2a_9b01);
 
     #[tokio::test]
@@ -690,6 +752,78 @@ mod tests {
         assert_eq!(second.source, TerrainSource::Stored);
         assert!(!second.stored_baked);
         assert!(same_cells(&second.map, &csharp));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_terrain_tick_stores_the_loaded_map() {
+        let (dir, connection) = scratch_store("oar-tick");
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let mut map = load_raw32(&fixture_bytes("oar-raw32/initial.r32")).unwrap();
+        let incoming = load_raw32(&fixture_bytes("oar-raw32/member.r32")).unwrap();
+        store_terrain(&pool, REGION, &map).await.unwrap();
+        let before = rows(&pool, "terrain", REGION).await;
+        assert_eq!(before.len(), 1);
+
+        crate::merge::merge_with_bounding(
+            &mut map,
+            &incoming,
+            [0.0, 0.0, 0.0],
+            0.0,
+            [0.0, 0.0],
+            [256.0, 256.0],
+        )
+        .unwrap();
+        assert!(map.any_patch_tainted());
+        let baked = map.baked_copy();
+        assert!(baked.taints_are_clear());
+        assert!(map.any_patch_tainted());
+        store_loaded_baked_terrain(&pool, REGION, &map)
+            .await
+            .unwrap();
+        let baked_rows = rows(&pool, "bakedterrain", REGION).await;
+        assert_eq!(baked_rows.len(), 1);
+        assert_eq!(baked_rows[0].0, 23);
+        assert_plain(&baked_rows[0].1, "oar-raw32/baked-row.bin");
+        assert_eq!(rows(&pool, "terrain", REGION).await, before);
+        assert!(!save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
+        assert_eq!(rows(&pool, "terrain", REGION).await, before);
+
+        map.check_terrain_updates();
+        assert!(save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
+        let after = rows(&pool, "terrain", REGION).await;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].0, 23);
+        let stored = Heightmap::from_blob(23, &after[0].1, 256, 256).unwrap();
+        let pin = Heightmap::from_blob(23, &fixture_bytes("oar-raw32/terrain-row.bin"), 256, 256)
+            .unwrap();
+        assert!(same_cells(&stored, &pin));
+        assert_plain(&after[0].1, "oar-raw32/terrain-row.bin");
+        let rounded = rounded_raw32("oar-raw32/loaded.r32");
+        assert!(same_cells(&stored, &rounded));
+        let rounded_memory = Heightmap::from_cells(
+            256,
+            256,
+            map.cells()
+                .iter()
+                .copied()
+                .map(crate::height::round3_away)
+                .collect(),
+        );
+        assert!(same_cells(&stored, &rounded_memory));
+
+        sqlx::query("UPDATE terrain SET Heightfield = ?1 WHERE RegionUUID = ?2")
+            .bind(&before[0].1)
+            .bind(REGION.as_hyphenated().to_string())
+            .execute(pool.sqlite().unwrap())
+            .await
+            .unwrap();
+        map.check_terrain_updates();
+        assert!(!save_terrain_on_tick(&pool, REGION, &mut map).await.unwrap());
+        assert_eq!(rows(&pool, "terrain", REGION).await, before);
+        pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

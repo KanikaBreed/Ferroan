@@ -151,7 +151,9 @@ pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchivedRegion, OarEntry, OarReport, OarSource, SimulatorRegion, load_oar, load_oar_with,
+    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarReport, OarSource,
+    OarTerrain, SimulatorRegion, load_oar, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
+    parse_load_oar,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -174,7 +176,10 @@ pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness
 pub use raw32::{is_raw32_name, load_raw32};
 pub use rez::RezRequest;
 pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
-pub use store::{TerrainSource, WorldMap, load_world_map, open_terrain};
+pub use store::{
+    TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
+    store_loaded_baked_terrain,
+};
 pub use walk::AVATAR_SIZE_Z;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
