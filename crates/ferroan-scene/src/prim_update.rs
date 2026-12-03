@@ -271,11 +271,11 @@ impl StoredPrimUpdate {
     /// `ScheduleFullUpdate` does not run.
     ///
     /// A part admitted with the region cache on keeps a compressed payload,
-    /// rebuilt with the revised CRC. The edit window holds the group back
-    /// (`IsViewerCachable`, `SceneObjectGroup.cs` 199–209), and once it ends
-    /// the part leaves as `ObjectUpdateCompressed` again
-    /// (`LLClientView.cs` 5206–5207, 5295–5307). A full block the wire cannot
-    /// carry then stays unsent rather than failing the part.
+    /// rebuilt with the revised CRC, including an unchanged one. The edit
+    /// window holds the group back (`IsViewerCachable`, `SceneObjectGroup.cs`
+    /// 199–209), and once it ends the part leaves as `ObjectUpdateCompressed`
+    /// again (`LLClientView.cs` 5206–5207, 5295–5307). A full block the wire
+    /// cannot carry then stays unsent rather than failing the part.
     pub fn revise_steps(
         &self,
         part: &ObjectPart,
@@ -1177,6 +1177,83 @@ mod tests {
         assert_eq!(bits & 0x400, 0x400);
         assert_eq!(bits & 0x08, 0);
         assert_eq!(bits & 0x80, 0);
+    }
+
+    /// A move on a cache-on region keeps the child's compressed payload. Its
+    /// texture animation is past the full block's u8 prefix, so it can only
+    /// leave compressed once the five-minute edit window closes
+    /// (`SceneObjectGroup.cs` 199–209, `LLClientView.cs` 5206–5207).
+    #[test]
+    fn a_moved_cached_child_keeps_its_compressed_payload() {
+        use std::sync::Arc;
+
+        use crate::object_change::{Change, EditDecision};
+        use crate::{ObjectGroup, PhysicsScaleLimits};
+
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.owner_id = Uuid::from_u128(0x69);
+        root.shape.pcode = 9;
+        root.shape.scale = [0.5, 0.5, 0.5];
+        let mut child = root.clone();
+        child.uuid = Uuid::from_u128(2);
+        child.texture_animation = vec![3; 300];
+        let mut next = 10u32;
+        let scene = crate::stored_scene::StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let before = {
+            let view = scene.view(child_id).expect("child");
+            view.update.as_ref().as_ref().expect("admitted").block.crc
+        };
+        let applied = scene.apply_change(
+            child_id,
+            Change {
+                kind: 0x01,
+                position: [1.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [0.5, 0.5, 0.5],
+            },
+            EditDecision {
+                can_edit: true,
+                can_move: true,
+                can_entry: true,
+            },
+        );
+        assert!(applied.changed);
+        let view = scene.view(child_id).expect("child");
+        let update = view.update.as_ref().as_ref().expect("revised child");
+        assert!(!update.sends_full());
+        assert_eq!(update.block.crc, before.wrapping_add(1));
+        let (_, data) = update
+            .compressed_for(Uuid::nil())
+            .expect("compressed payload");
+        assert_eq!(
+            data,
+            crate::compressed_update::payload(
+                &view.part,
+                child_id,
+                root_id,
+                before.wrapping_add(1)
+            )
+        );
+        assert!(!scene.viewer_cachable(root_id, crate::viewer_cache::utc_ticks()));
+        assert!(scene.viewer_cachable(root_id, i64::MAX));
     }
 
     /// A cache-on admission reports the full-path particle limit only for a
