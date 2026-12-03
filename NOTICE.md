@@ -125,6 +125,8 @@ Q132's `crates/ferroan-physics/src/prim_rings.rs` ports `TryGetPrimProfileRings`
 
 Q158's `crates/ferroan-physics/src/crossing.rs` ports `JoltPrim.CrossingFailure` and `LeaveOutOfBounds` (`JoltPrim.cs` 902-955) at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4` (MPL-2.0, Copyright (c) 2026 Legion Builds, lines 1-36). The file keeps that notice and remains available under MPL-2.0. The C# source is not copied. `tools/jolt-config-oracle` calls the pinned methods for the crossing fixture and is new Ferroan code. A missing parked body is a rebuild request. The recording backend does not cook the replacement. That port does not link a native library.
 
+Q185 records three falling boxes under `LegacyBuoyancy` (`HalcyonBasicForces.cs` 100–104) and `ScriptGravityFactor` (`JoltPrim.cs` 1784–1819). The compare is `free_flight` in `falling.rs` against the Pin9 harness recording. The C# source is not copied. Water is not an input.
+
 Q175's `crates/ferroan-physics/src/console_cmds.rs` ports the `jolt` console names (`JoltScene.cs` 626-647), capacity formatting (`CapacityReport.cs`) and metrics formatting (`JoltMetrics.cs` 96-109 and 166-189), plus the `charframe` window (`JoltScene.cs` 751-759 and 2836-2874), at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4` (MPL-2.0, Copyright (c) 2026 Legion Builds). The file keeps that notice and remains available under MPL-2.0. The C# source is not copied. `tools/jolt-config-oracle` calls the pinned methods for the console fixture and is new Ferroan code. That port does not link a native library. No command is added to the Ferroan console.
 ## Native libraries
 
@@ -138,7 +140,18 @@ Q175's `crates/ferroan-physics/src/console_cmds.rs` ports the `jolt` console nam
 
 The published `oxijolt-sys` 1.6.0 crate ships Jolt's `vendor/JoltPhysics/LICENSE` and joltc's `vendor/joltc/LICENSE`. It has no `LICENSE-MIT` or `LICENSE-APACHE`. Those `oxijolt-sys` licence texts are at the repository root of tag `v1.6.0` and at the root of each release archive. Checked against that tag and the crate's vendored Jolt licence. joltc is MIT, copyright Amer Koleci and Contributors. The crate's `vendor/joltc/LICENSE` is identical to joltc commit `886e088675bae3a086f8318c7803f8ee962c2f2c`. `native/joltc_ext` revision 30 is compiled into the same archive. Each file there is MIT, like joltc, and is an `oxijolt-sys` source (copyright Artem Balashow). The extension has no separate licence file.
 
-Linden Lab's [SLua engine](https://github.com/secondlife/slua), MIT (copyright Linden Lab), a fork of Luau (MIT, copyright Roblox), is still planned. Its licence text will be added when that dependency lands.
+`crates/ferroan-scripting/src/executor.cpp` and `ferroan_executor.h` are the C interface over Linden's `Executor` ([D123](docs/DECISIONS.md)). Both files are GPL-3.0-or-later, copyright Ferroan contributors. They link the MIT engine and do not go back into that tree. The build obtains the pinned revision and compiles it under Cargo's `OUT_DIR` ([D151](docs/DECISIONS.md)). Nothing from the engine is committed.
+
+Linden Lab's [SLua engine](https://github.com/secondlife/slua) at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1` is MIT. `LICENSE.txt` names Linden Lab, Roblox (Luau) and Lua.org, PUC-Rio. The Lua.org grant is also in `lua_LICENSE.txt`. Tailslide, which the LSL compiler links, is MIT (`Tailslide/LICENSE`). `Tailslide/NOTICE.txt` is the upstream notice that some of that tree was public domain unless noted. The build does not relicense it.
+
+| Name | Licence | Text |
+| --- | --- | --- |
+| SLua `a02d459a` | MIT | [licenses/slua-MIT.txt](licenses/slua-MIT.txt) |
+| Lua.org, PUC-Rio | MIT | [licenses/slua-Lua.org.txt](licenses/slua-Lua.org.txt) |
+| Tailslide | MIT | [licenses/tailslide-MIT.txt](licenses/tailslide-MIT.txt) |
+| Tailslide notice | upstream notice | [licenses/tailslide-NOTICE.txt](licenses/tailslide-NOTICE.txt) |
+
+The sources fingerprint is SHA-256 over the sorted relative paths and contents of the files that build compiles. `sha2` 0.10.9 (MIT OR Apache-2.0) is the build dependency that computes it. CMake (BSD-3-Clause), the host C++ compiler and curl (MIT) are tools. None of them is AGPL.
 
 ## Not used as sources
 

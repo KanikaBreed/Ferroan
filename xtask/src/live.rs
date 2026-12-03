@@ -1210,6 +1210,7 @@ pub(crate) fn harness(
                 .await
             })
         }),
+        stored_visual_params: None,
     })
 }
 
