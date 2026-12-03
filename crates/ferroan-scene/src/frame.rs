@@ -9636,9 +9636,9 @@ mod tests {
         frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         wait_until(&frame, |frame| !frame.objects.runtime_ids().is_empty());
         let local_id = frame.objects.runtime_ids()[0];
-        // The rez and its follow-up leave the queue before the move.
-        let _ = full_flags(&owner_feed, owner);
-        let _ = full_flags(&stranger_feed, stranger);
+        // The rez and its follow-up leave the queue before the move. The
+        // forced follow-up answers on the frame thread, so both are offered.
+        frame.schedule_rez_follow_ups().unwrap();
         let _ = full_flags(&owner_feed, owner);
         let _ = full_flags(&stranger_feed, stranger);
 
@@ -9651,6 +9651,8 @@ mod tests {
         wait_until(&frame, |frame| {
             frame.objects.view(local_id).unwrap().part.group_position == moved
         });
+        // The part changes before the offers; one answered request waits them out.
+        let _ = frames(&frame);
         assert!(frame.objects.changed_ticks_for_test(local_id) > ticks_before);
         assert!(
             !frame
@@ -9670,6 +9672,7 @@ mod tests {
         wait_until(&frame, |frame| {
             frame.objects.view(local_id).unwrap().part.rotation[2] == yaw_z
         });
+        let _ = frames(&frame);
         let owner_turn = full_blocks(&owner_feed, owner);
         let stranger_turn = full_blocks(&stranger_feed, stranger);
         assert_eq!(owner_turn.len(), 1);
@@ -9698,6 +9701,7 @@ mod tests {
         wait_until(&frame, |frame| {
             frame.objects.view(local_id).unwrap().part.shape.scale == [1.5, 0.5, 2.0]
         });
+        let _ = frames(&frame);
         let owner_scale = full_blocks(&owner_feed, owner);
         assert_eq!(owner_scale.len(), 1);
         assert_eq!(owner_scale[0].scale.to_array(), [1.5, 0.5, 2.0]);
