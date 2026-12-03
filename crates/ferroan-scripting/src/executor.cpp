@@ -16,6 +16,7 @@
 
 #include "lua.h"
 #include "lualib.h"
+#include "llsl.h"
 // LSLCompiler.cpp defines luau_lsl_compile_asset with C++ linkage. That file
 // does not include luacode.h, so the library's LUACODE_API does not apply.
 // Hide the header's extern "C" declaration and declare the C++ symbol.
@@ -93,8 +94,9 @@ void write_cstr(char *err, size_t cap, const char *msg) {
     write_err(err, cap, msg, len);
 }
 
-// Defined with the memory host functions. Ordinary eval and the memory image
-// both install it, so `ll.GetMemoryLimit` is the default on a base state.
+// Defined with the memory host functions. Ordinary eval, the memory image and
+// the default-script run all install it, so `ll.GetMemoryLimit` is the default
+// on a base state and on a running script.
 void populate_memory(IEnvironment &, lua_State *);
 
 } // namespace
@@ -283,7 +285,10 @@ void register_say(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-void populate_say(IEnvironment &, lua_State *L) {
+// A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
+// and SLua `ll.GetMemoryLimit` work beside `Say`.
+void populate_say(IEnvironment &environment, lua_State *L) {
+    populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
 }
@@ -422,9 +427,17 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *chan
 
 double still_clock() { return 0.0; }
 
+// Pin9 declares the four memory functions as LSL integers (LSLSystemAPI.cs
+// 3134-3142). `lua_pushinteger` pushes a double (lapi.cpp 748-753), which an
+// LSL `==` against an integer literal does not match. `luaSL_pushnativeinteger`
+// pushes the LSL integer on an LSL VM and a number otherwise (llsl.cpp
+// 1374-1385).
+int push_memory_int(lua_State *L, int value) {
+    return luaSL_pushnativeinteger(L, value);
+}
+
 int ll_get_memory_limit(lua_State *L) {
-    lua_pushinteger(L, kDefaultMemoryLimit);
-    return 1;
+    return push_memory_int(L, kDefaultMemoryLimit);
 }
 
 struct MemorySample {
@@ -439,8 +452,7 @@ int ll_get_used_memory(lua_State *L) {
     Script *script = Script::fromLuaState(L);
     int used = script == nullptr ? 0 : script->getUsedMemory();
     memory_sample.at_used = used;
-    lua_pushinteger(L, used);
-    return 1;
+    return push_memory_int(L, used);
 }
 
 int ll_get_free_memory(lua_State *L) {
@@ -453,8 +465,7 @@ int ll_get_free_memory(lua_State *L) {
     }
     memory_sample.at_free_limit = limit;
     memory_sample.at_free_used = used;
-    lua_pushinteger(L, limit - used);
-    return 1;
+    return push_memory_int(L, limit - used);
 }
 
 int ll_set_memory_limit(lua_State *L) {
@@ -471,8 +482,7 @@ int ll_set_memory_limit(lua_State *L) {
         }
         result = 1;
     }
-    lua_pushinteger(L, result);
-    return 1;
+    return push_memory_int(L, result);
 }
 
 void register_memory(lua_State *L, const char *table) {

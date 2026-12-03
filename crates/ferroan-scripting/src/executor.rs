@@ -8,6 +8,7 @@
 //! script thread opens that value and is the only thread that calls `eval`.
 //! [`run_script`] runs one default script on that thread and records `ll.Say`.
 //! That open installs the memory functions, so `ll.GetMemoryLimit` is 131072.
+//! The default-script run installs them beside `ll.Say`.
 //! Used and free memory are read from an instantiated script. The memory
 //! account runs on that thread: one source, its own environment,
 //! then free.
@@ -674,6 +675,40 @@ seen = 1
         assert_ne!(ran_on, thread::current().id());
         assert_eq!(said.channel, 0);
         assert_eq!(said.message, b"Script running");
+    }
+
+    #[test]
+    fn a_running_script_reads_the_memory_limit_as_an_integer() {
+        // Pin9 values from the oracle header, not from this executor.
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        let same = field(header, "same");
+        let other = field(header, "other");
+        let worker = ScriptThread::start().unwrap();
+
+        // The LSL integer compares equal to the literal, casts to a string
+        // without a fraction, and serves as a chat channel.
+        let lsl = format!(
+            "default{{state_entry(){{\
+             if (llGetMemoryLimit() == {limit} && llSetMemoryLimit({limit}) == {same} \
+             && llSetMemoryLimit({below}) == {other}) \
+             llSay(llGetMemoryLimit(), (string)llGetMemoryLimit()); \
+             else llSay(1, \"mismatch\");}}}}",
+            below = limit - 1,
+        );
+        let (said, _) = worker.run_script(lsl.as_bytes(), true).unwrap();
+        assert_eq!(said.channel, limit);
+        assert_eq!(said.message, limit.to_string().as_bytes());
+
+        let lua = format!(
+            "ll.Say(ll.GetMemoryLimit(), \
+             if ll.GetMemoryLimit() == {limit} and ll.SetMemoryLimit({limit}) == {same} \
+             and ll.SetMemoryLimit({below}) == {other} then \"limit\" else \"mismatch\")",
+            below = limit - 1,
+        );
+        let (said, _) = worker.run_script(lua.as_bytes(), false).unwrap();
+        assert_eq!(said.channel, limit);
+        assert_eq!(said.message, b"limit");
     }
 
     #[test]
