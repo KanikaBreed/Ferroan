@@ -727,7 +727,9 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
     let link = ViewerLink {
         feed: Arc::clone(&feed),
         seeds_sent: Arc::new(true.into()),
-        circuit_open: Arc::new(false.into()),
+        // `UseCircuitCode` opened it: an inactive client gets no terse
+        // update (`ScenePresence.cs` 4189–4206).
+        circuit_open: Arc::new(true.into()),
         look: Arc::new(AvatarLook {
             first_name: "Test".into(),
             last_name: "User".into(),
