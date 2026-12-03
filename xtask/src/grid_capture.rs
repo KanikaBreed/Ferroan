@@ -1512,6 +1512,31 @@ pub(super) fn records(path: &Path) -> Result<Vec<Record>, String> {
     read_complete_prefix(&bounded(path, MAX_CAPTURE)?).map_err(|error| error.to_string())
 }
 
+/// The first login's GridUser observation. A later login appends another
+/// `setposition` and rewrites the online file. The position check stays here.
+pub(super) fn snapshot_first_login(directory: &Path) -> Result<(), String> {
+    let online = bounded(&directory.join("root-arrival-online.json"), MAX_BODY)?;
+    let capture = bounded(&directory.join("proxy-robust-private.cap"), MAX_CAPTURE)?;
+    let end = super::avatars_capture::complete_end(&capture)?;
+    fs::write(directory.join("root-arrival-online-first.json"), &online).map_err(|error| {
+        format!(
+            "could not write {}: {error}",
+            directory.join("root-arrival-online-first.json").display()
+        )
+    })?;
+    fs::write(
+        directory.join("proxy-robust-private-first.cap"),
+        &capture[..end],
+    )
+    .map_err(|error| {
+        format!(
+            "could not write {}: {error}",
+            directory.join("proxy-robust-private-first.cap").display()
+        )
+    })?;
+    Ok(())
+}
+
 fn extract(
     directory: &Path,
     allow_neighbour_deregister: bool,
