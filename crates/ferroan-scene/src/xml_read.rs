@@ -407,6 +407,7 @@ fn apply_part(
         "CameraAtOffset" => part.camera_at = vec3_of(child)?,
         "SoundID" => part.sound = uuid_of(child),
         "SoundGain" => part.sound_gain = need_f64(child)?,
+        "SoundRadius" => part.sound_radius = need_f64(child)?,
         "SoundFlags" => part.sound_flags = need_i32(child)? as u8,
         "SOPAnims" => {
             let text = child.text();
@@ -425,10 +426,10 @@ fn apply_part(
         // Known elements the object model does not keep. The writer emits the
         // fixed defaults. Crossing targets stay for Q77 and Q78.
         "FolderID" | "RegionHandle" | "Category" | "OwnershipCost" | "Buoyancy" | "Force"
-        | "Torque" | "SoundRadius" | "SoundQueueing" | "AllowUnsit" | "ScriptedSitOnly"
-        | "CTMoveTarget" | "CTMoveTau" | "CTHoverHeight" | "CTHoverType" | "CTHoverTau"
-        | "CTHoverRepel" | "CTLookTarget" | "CTLookStrength" | "CTLookDamping" | "CTDragAgent"
-        | "CTDragAnchor" | "CTDragTarget" => {}
+        | "Torque" | "SoundQueueing" | "AllowUnsit" | "ScriptedSitOnly" | "CTMoveTarget"
+        | "CTMoveTau" | "CTHoverHeight" | "CTHoverType" | "CTHoverTau" | "CTHoverRepel"
+        | "CTLookTarget" | "CTLookStrength" | "CTLookDamping" | "CTDragAgent" | "CTDragAnchor"
+        | "CTDragTarget" => {}
         _ => {}
     }
     Some(())
@@ -1025,6 +1026,7 @@ pub(crate) fn blank_part() -> ObjectPart {
         pay_price: [-2; 5],
         sound: Uuid::nil(),
         sound_gain: 0.0,
+        sound_radius: 0.0,
         sound_flags: 0,
         texture_animation: Vec::new(),
         particles: Vec::new(),

@@ -824,6 +824,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         config.prim_scale_limits,
         config.physics_scale_limits,
         config.collidable_prims,
+        config.viewer_objects_cache,
         config.server.clone(),
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
@@ -1589,6 +1590,7 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         viewer: expect.agent_id,
                         object_animations: Arc::clone(&agent.object_animations),
                         supports_pbr: Arc::clone(&agent.supports_pbr),
+                        viewer_objects_cache: config.viewer_objects_cache,
                         feed,
                         region_handle: arrival.region_handle,
                         events: Some(events),
@@ -1879,6 +1881,9 @@ type PhysicsEvents = Arc<dyn Fn(&[u8]) + Send + Sync>;
 struct SceneFeed {
     object_animations: Arc<std::sync::atomic::AtomicBool>,
     supports_pbr: Arc<std::sync::atomic::AtomicBool>,
+    /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. The viewer's
+    /// handshake flags do not choose compressed blocks.
+    viewer_objects_cache: bool,
     viewer: Uuid,
     feed: Arc<ferroan_scene::terse::ViewerFeed>,
     region_handle: u64,
@@ -1916,15 +1921,23 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     animation_count,
                     part,
                     queued,
+                    cachable,
                 } => {
-                    // Oversize fields were reported at admission.
                     let Ok(update) = update.as_ref().as_ref() else {
                         return;
                     };
-                    let block = update.block_for(viewer);
-                    // Pin9 subtracts 24 + 20 * count at dequeue, then may skip
-                    // the packet. The count stays when the packet does not.
-                    batch.push_full(&block, animation_count);
+                    if self.viewer_objects_cache
+                        && cachable
+                        && let Some((flags, data)) = update.compressed_for(viewer)
+                    {
+                        batch.push_compressed(flags, data, part.shape.pcode);
+                    } else if update.sends_full() {
+                        // Pin9 subtracts 24 + 20 * count at dequeue, then may skip
+                        // the packet. The count stays when the packet does not.
+                        batch.push_full(&update.block_for(viewer), animation_count);
+                    } else {
+                        return;
+                    }
                     if let Some(anims) = animations.as_deref() {
                         let listed: Vec<(uuid::Uuid, i32)> =
                             anims.iter().map(|anim| (anim.id, anim.sequence)).collect();
@@ -2799,6 +2812,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let scene = SceneFeed {
+            viewer_objects_cache: false,
             object_animations: Arc::new(AtomicBool::new(false)),
             supports_pbr: Arc::new(AtomicBool::new(false)),
             viewer: agent,
@@ -2909,6 +2923,7 @@ mod tests {
             feed: Arc::clone(&feed),
             region_handle: 0,
             events: None,
+            viewer_objects_cache: false,
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut found = Vec::new();
@@ -3008,6 +3023,7 @@ mod tests {
             feed: std::sync::Arc::clone(&feed),
             region_handle: 0,
             events: None,
+            viewer_objects_cache: false,
         };
         feed.offer_full_anim(4, part.local_id);
         let on = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
@@ -3105,6 +3121,7 @@ mod tests {
             feed: std::sync::Arc::clone(&feed),
             region_handle: 0,
             events: None,
+            viewer_objects_cache: false,
         };
         feed.offer_full_anim(4, part.local_id);
         let sent = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
@@ -3201,6 +3218,7 @@ mod tests {
             feed: std::sync::Arc::clone(&feed),
             region_handle: 0,
             events: None,
+            viewer_objects_cache: false,
         };
         feed.offer_full_anim(4, first.local_id);
         feed.offer_full(4, second.local_id);
@@ -5304,16 +5322,8 @@ mod tests {
         .unwrap();
         // Wait for the frame that offered the root to finish offering its child.
         frame.frames().unwrap().wait().await.unwrap();
-        let scene_feed = SceneFeed {
-            feed,
-            viewer,
-            region_handle: 7,
-            object_animations: Arc::default(),
-            supports_pbr: Arc::default(),
-            events: None,
-        };
-        let ferroan_client::TaskPackets { full, .. } =
-            ferroan_client::TaskBatch::drain(&scene_feed, 7, 0, 8);
+        let packets = drain_scene(feed, viewer, false);
+        let ferroan_client::TaskPackets { full, .. } = packets;
         assert_eq!(full.len(), 1);
         let mut wire = vec![0xc0, 0, 0, 0, 1, 0];
         wire.extend_from_slice(&full[0]);
@@ -5323,6 +5333,185 @@ mod tests {
             .unwrap();
         assert_eq!(packet.object_data.len(), 1);
         assert_eq!(packet.object_data[0].full_id, child);
+    }
+
+    #[tokio::test]
+    async fn a_cached_child_leaves_as_object_update_compressed() {
+        use ferroan_protocol::msgs::ObjectUpdateCompressed;
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/regionstore/objects-xml.json"
+        ))
+        .unwrap();
+        let mut group =
+            ferroan_scene::from_xml2(fixture["groups"][1]["xml2"].as_str().unwrap()).unwrap();
+        assert_eq!(group.parts.len(), 2);
+        group.parts[0]
+            .shape
+            .texture
+            .resize(usize::from(u16::MAX) + 1, 1);
+        let child = group.parts[1].uuid;
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+        let viewer = Uuid::from_u128(91);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                viewer,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(viewer, pose, uuid::Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(viewer, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame.handshake_reply(viewer).unwrap();
+        let wake = feed.wake();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !feed.has_updates() {
+                wake.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+        let ferroan_client::TaskPackets {
+            full, compressed, ..
+        } = drain_scene(feed, viewer, true);
+        assert!(full.is_empty());
+        assert_eq!(compressed.len(), 1);
+        let mut wire = vec![0xc0, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&compressed[0]);
+        let packet = ferroan_protocol::parse_packet(&wire).unwrap();
+        assert_eq!(packet.id, ObjectUpdateCompressed::ID);
+        assert_ne!(packet.flags & ferroan_protocol::PacketFlags::ZEROCODED, 0);
+        let update = packet.decode::<ObjectUpdateCompressed>().unwrap();
+        assert_eq!(update.object_data.len(), 1);
+        assert_eq!(&update.object_data[0].data[..16], child.as_bytes());
+    }
+
+    /// A physical root is not cachable. Cache on still sends the full blocks.
+    /// Dropping `&& cachable` sends the compressed payload built for that group.
+    #[tokio::test]
+    async fn a_physical_root_stays_on_the_full_update_when_the_cache_is_on() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/regionstore/objects-xml.json"
+        ))
+        .unwrap();
+        let mut group =
+            ferroan_scene::from_xml2(fixture["groups"][1]["xml2"].as_str().unwrap()).unwrap();
+        assert_eq!(group.parts.len(), 2);
+        group.parts[0].flags |= 1;
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+        let viewer = Uuid::from_u128(91);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                viewer,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(viewer, pose, uuid::Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(viewer, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame.handshake_reply(viewer).unwrap();
+        let wake = feed.wake();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !feed.has_updates() {
+                wake.notified().await;
+            }
+        })
+        .await
+        .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+        let ferroan_client::TaskPackets {
+            full, compressed, ..
+        } = drain_scene(feed, viewer, true);
+        assert!(!full.is_empty());
+        assert!(compressed.is_empty());
+    }
+
+    fn drain_scene(
+        feed: Arc<ferroan_scene::terse::ViewerFeed>,
+        viewer: Uuid,
+        viewer_objects_cache: bool,
+    ) -> ferroan_client::TaskPackets {
+        let scene_feed = SceneFeed {
+            feed,
+            viewer,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache,
+            events: None,
+        };
+        ferroan_client::TaskBatch::drain(&scene_feed, 7, 0, 8)
     }
 
     /// The feed turns the frame's avatar packets into the wire messages:
@@ -5360,6 +5549,7 @@ mod tests {
                 viewer,
                 object_animations: Arc::default(),
                 supports_pbr: Arc::default(),
+                viewer_objects_cache: false,
                 feed,
                 region_handle: 77,
                 events: None,
@@ -5455,6 +5645,7 @@ mod tests {
                 viewer: watcher,
                 object_animations: Arc::default(),
                 supports_pbr: Arc::default(),
+                viewer_objects_cache: false,
                 feed,
                 region_handle: 77,
                 events: None,
@@ -5613,6 +5804,7 @@ mod tests {
             region_handle: 7,
             object_animations: Arc::default(),
             supports_pbr: Arc::new(pbr.into()),
+            viewer_objects_cache: false,
             events: None,
         };
         let ferroan_client::TaskPackets {

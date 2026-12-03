@@ -1143,6 +1143,7 @@ mod tests {
             None,
             crate::PhysicsScaleLimits::default(),
             true,
+            false,
             || {
                 let id = next;
                 next += 1;

@@ -218,6 +218,10 @@ pub struct RegionConfig {
     pub object_store: Option<ObjectStore>,
     /// `[ClientStack.LindenUDP] CaptureFile`. Empty leaves datagram capture off.
     pub udp_capture: Option<PathBuf>,
+    /// `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent means on,
+    /// matching `LLUDPServer`'s field default. The harness writes false for the
+    /// full-update captures.
+    pub viewer_objects_cache: bool,
     /// `[InterestManagement] UpdatePrioritizationScheme` when that key is set.
     /// Absent leaves the shipped default. Startup warns when the value is not
     /// `BestAvatarResponsiveness`. This process does not compute another scheme.
@@ -513,6 +517,12 @@ impl RegionConfig {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from),
+            viewer_objects_cache: boolean_or(
+                server,
+                "ClientStack.LindenUDP",
+                "SupportViewerObjectsCache",
+                true,
+            )?,
             prioritization_scheme: server
                 .get("InterestManagement", "UpdatePrioritizationScheme")
                 .map(str::to_owned),
@@ -1478,6 +1488,39 @@ mod tests {
             server.set("Startup", "LoginConnectWaitSeconds", invalid);
             assert!(RegionConfig::from_configs(&server, &regions()).is_err());
         }
+    }
+
+    #[test]
+    fn viewer_objects_cache_defaults_true_in_the_lindenudp_section() {
+        assert!(
+            RegionConfig::from_configs(&server(), &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
+        let mut configured = server();
+        configured.set(
+            "ClientStack.LindenUDP",
+            "SupportViewerObjectsCache",
+            "false",
+        );
+        assert!(
+            !RegionConfig::from_configs(&configured, &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
+        configured.set("ClientStack.LindenUDP", "SupportViewerObjectsCache", "true");
+        assert!(
+            RegionConfig::from_configs(&configured, &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
+        let mut wrong = server();
+        wrong.set("Startup", "SupportViewerObjectsCache", "false");
+        assert!(
+            RegionConfig::from_configs(&wrong, &regions())
+                .unwrap()
+                .viewer_objects_cache
+        );
     }
 
     #[test]
