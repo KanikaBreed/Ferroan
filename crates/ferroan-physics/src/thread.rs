@@ -22,8 +22,10 @@
 //! so rays waiting on the queue cannot refuse it, as Pin8's `Simulate` always
 //! runs. Rays and bodies the frame held for that simulate are drained before
 //! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
-//! and 3107–3118). The stock stepped frame that reads a box pose is P3.64.
-//! Avatars stay on the stand-in until P3.76.
+//! and 3107–3118). The stock scenario places the drop box and caches the pose
+//! read after the backend step (P3.64). An ordinary region leaves that box
+//! absent. A zero-step reply keeps the cached pose. Avatars stay on the
+//! stand-in until P3.76.
 
 use std::cell::Cell;
 use std::error::Error;
@@ -41,6 +43,11 @@ use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
+
+/// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
+const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
+/// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
+const STOCK_HALF: [f32; 3] = [0.5, 0.5, 0.5];
 
 /// Waiting requests on the physics thread. Same depth as `region.scene-inbound`.
 pub const REQUEST_QUEUE: usize = 256;
@@ -130,9 +137,13 @@ pub struct Step {
     pub heartbeat_seconds: f32,
     /// [`DilationWindow::time_dilation`] after this heartbeat, as bits.
     pub time_dilation_bits: u32,
+    /// The drop box after this heartbeat, when the stock scenario placed one.
+    /// Absent on an ordinary region.
+    pub stock_box: Option<StockBox>,
 }
 
-/// The pose after the latest heartbeat reply. Empty of bodies until P3.64.
+/// The pose after the latest heartbeat reply. The stock box is absent until
+/// the first reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pose {
     /// A heartbeat has been answered.
@@ -143,6 +154,22 @@ pub struct Pose {
     pub total_steps: i64,
     /// [`Step::time_dilation_bits`]. Full dilation until the second heartbeat.
     pub time_dilation_bits: u32,
+    /// The stock drop box. Absent until a heartbeat has been answered.
+    pub stock_box: Option<StockBox>,
+}
+
+/// The drop box carried on a heartbeat reply.
+///
+/// Position and velocity are the bits read from the body after the backend
+/// step. A later sample returns this same value. A zero-step reply repeats
+/// it. The pre-contact samples are compared with the drop recording. The
+/// engine contact is P3.66.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StockBox {
+    /// World position, as `f32` bits.
+    pub position_bits: [u32; 3],
+    /// Linear velocity, as `f32` bits.
+    pub velocity_bits: [u32; 3],
 }
 
 /// A ray answered on the physics thread.
@@ -308,6 +335,15 @@ struct Engine {
     dilation: DilationWindow,
     last_simulate: Option<Instant>,
     owner: crate::body_flags::StepOwner,
+    /// The drop scenario. Ordinary regions leave this false.
+    stock: bool,
+    /// Index of the drop box in the step owner. Cleared when that body is removed.
+    stock_index: Option<usize>,
+    /// Pose read after the latest backend step. Samples return this value.
+    /// Cleared with the body, so a later occupant of the same index is not the box.
+    stock_cache: Option<StockBox>,
+    /// The drop box was placed and then removed. Later heartbeats do not place another.
+    stock_gone: bool,
 }
 
 /// One region's physics thread.
@@ -321,14 +357,35 @@ pub struct Physics {
 impl Physics {
     /// Starts the thread for the frame. The ini is `[Startup] physics = Jolt`
     /// and the heartbeat is the frame's own period, not a `FrameTime` key.
+    /// An ordinary region does not place the stock drop box.
     pub fn for_frame(heartbeat_seconds: f32) -> Result<Self, SpawnError> {
         let config = Config::parse("[Startup]\nphysics = Jolt\n").map_err(|_| SpawnError)?;
         Self::start(&config, heartbeat_seconds)
     }
 
+    /// The drop scenario. `[Jolt] PhysicsStepRate` is 0, so each heartbeat is
+    /// one backend step of `heartbeat_seconds`. The 1 m box is placed on the
+    /// worker before that step. [`Self::for_frame`] does not call this.
+    pub fn for_stock_drop(heartbeat_seconds: f32) -> Result<Self, SpawnError> {
+        let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+            .map_err(|_| SpawnError)?;
+        Self::open(&config, heartbeat_seconds, true)
+    }
+
     /// Starts the thread. `heartbeat_seconds` is passed to [`jolt_config::load`]
-    /// and is not read from `[Startup] FrameTime`.
+    /// and is not read from `[Startup] FrameTime`. The stock drop box is not
+    /// placed.
     pub fn start(config: &Config, heartbeat_seconds: f32) -> Result<Self, SpawnError> {
+        Self::open(config, heartbeat_seconds, false)
+    }
+
+    /// [`Self::start`] for the drop scenario on a caller-supplied ini.
+    #[cfg(test)]
+    fn start_stock(config: &Config, heartbeat_seconds: f32) -> Result<Self, SpawnError> {
+        Self::open(config, heartbeat_seconds, true)
+    }
+
+    fn open(config: &Config, heartbeat_seconds: f32, stock: bool) -> Result<Self, SpawnError> {
         let loaded = jolt_config::load(config, heartbeat_seconds);
         let (requests_tx, requests_rx) = mpsc::sync_channel(REQUEST_QUEUE);
         let (heartbeats_tx, heartbeats_rx) = mpsc::sync_channel(1);
@@ -347,7 +404,7 @@ impl Physics {
             .name("ferroan-physics".to_owned())
             .spawn(move || {
                 run(
-                    Engine::from_load(&loaded, stopping),
+                    Engine::from_load(&loaded, stopping, stock),
                     heartbeats_rx,
                     requests_rx,
                     wake_rx,
@@ -394,6 +451,7 @@ impl Physics {
             last_count: step.count,
             total_steps: step.total_steps,
             time_dilation_bits: step.time_dilation_bits,
+            stock_box: step.stock_box,
         })
     }
 
@@ -643,7 +701,7 @@ impl Drop for Physics {
 }
 
 impl Engine {
-    fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>) -> Self {
+    fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>, stock: bool) -> Self {
         Self {
             scene: None,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
@@ -669,6 +727,10 @@ impl Engine {
                 u32::try_from(loaded.config.collision_steps).unwrap_or(0),
                 body_budget(loaded.config.max_bodies),
             ),
+            stock,
+            stock_index: None,
+            stock_cache: None,
+            stock_gone: false,
         }
     }
 
@@ -678,6 +740,57 @@ impl Engine {
             last_count: self.last_count,
             total_steps: self.total_steps,
             time_dilation_bits: self.dilation.time_dilation().to_bits(),
+            stock_box: self.stock_cache,
+        }
+    }
+
+    /// Places the 1 m drop box once. A failed insert leaves the scenario off
+    /// so a later heartbeat does not retry it.
+    fn place_stock_box(&mut self) {
+        if !self.stock || self.stock_gone || self.stock_index.is_some() {
+            return;
+        }
+        let placed = crate::body_flags::PlacedBody {
+            flags: crate::body_flags::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: STOCK_START,
+            half: STOCK_HALF,
+        };
+        match self.owner.insert(placed) {
+            Ok(_) => self.stock_index = Some(self.owner.len().saturating_sub(1)),
+            Err(_) => self.stock = false,
+        }
+    }
+
+    /// Copies the drop box pose into the fixed-size cache. A missing body
+    /// clears the cache. A later body at the same index is not the drop box.
+    fn remember_stock_box(&mut self) {
+        let Some(index) = self.stock_index else {
+            return;
+        };
+        let Some(view) = self.owner.view(index) else {
+            self.stock_index = None;
+            self.stock_cache = None;
+            self.stock_gone = true;
+            return;
+        };
+        self.stock_cache = Some(StockBox {
+            position_bits: view.position.map(f32::to_bits),
+            velocity_bits: view.velocity.map(f32::to_bits),
+        });
+    }
+
+    /// The removed body was the drop box. The cache and the index go with it.
+    fn forget_stock_at(&mut self, index: usize) {
+        if self.stock_index == Some(index) {
+            self.stock_index = None;
+            self.stock_cache = None;
+            self.stock_gone = true;
         }
     }
 
@@ -712,6 +825,7 @@ impl Engine {
             effective_rate: self.effective_rate,
             heartbeat_seconds: self.heartbeat_seconds,
             time_dilation_bits: self.dilation.time_dilation().to_bits(),
+            stock_box: None,
         }
     }
 
@@ -923,8 +1037,11 @@ fn dispatch(engine: &mut Engine, job: Job) {
             }
             // Rays and new bodies land before the step, as DrainCameraRays
             // and DrainPendingActivation do. A zero step still drains.
+            // The drop box is placed only for the stock scenario, then read
+            // after the backend step into a fixed-size cache.
+            engine.place_stock_box();
             let bodies = accept_held(engine, held);
-            let step = engine.take_steps(frame_seconds);
+            let mut step = engine.take_steps(frame_seconds);
             let owner_dt = engine.step_seconds();
             if engine.owner.has_target() {
                 if step.count <= 0 {
@@ -949,6 +1066,8 @@ fn dispatch(engine: &mut Engine, job: Job) {
                     .map_err(|_| Refusal::Simulation),
                 _ => Ok(()),
             };
+            engine.remember_stock_box();
+            step.stock_box = engine.stock_cache;
             reply_held_bodies(engine, bodies);
             let _ = reply.send(result.map(|()| step));
         }
@@ -987,7 +1106,11 @@ fn dispatch(engine: &mut Engine, job: Job) {
         }
         Job::RemoveBody { reply } => {
             debug_assert!(on_physics_thread());
+            let removed = engine.owner.len();
             let changed = engine.owner.remove_last();
+            if changed {
+                engine.forget_stock_at(removed.saturating_sub(1));
+            }
             let _ = reply.send(Ok(BodyReply { changed }));
         }
         Job::ReadPlaced { reply } => {
@@ -1755,5 +1878,200 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         let second = physics.frame_tick(0.0).expect("second");
         assert_eq!(second.time_dilation_bits, 0.0f32.to_bits());
+    }
+
+    /// An ordinary region never places the drop box.
+    #[test]
+    fn an_ordinary_region_omits_the_stock_box() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let held = physics.frame_tick(0.0).expect("zero");
+        assert!(held.ready);
+        assert!(held.stock_box.is_none());
+        let stepped = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(stepped.stock_box.is_none());
+        assert!(physics.sample().expect("sample").stock_box.is_none());
+        assert!(physics.placed_views().expect("views").is_empty());
+    }
+
+    /// A heartbeat that takes no backend step leaves the placed box where it
+    /// was. The next sample is that same cached pose.
+    #[test]
+    fn a_zero_step_reply_keeps_the_stock_box() {
+        let text = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(text).expect("ini");
+        let physics = Physics::start_stock(&config, 1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(0.0).expect("first");
+        assert_eq!(first.last_count, 0);
+        assert_eq!(first.total_steps, 0);
+        let box_at_rest = first.stock_box.expect("placed");
+        assert_eq!(box_at_rest.position_bits, STOCK_START.map(f32::to_bits));
+        assert_eq!(box_at_rest.velocity_bits, [0; 3]);
+        let second = physics.frame_tick(0.0).expect("second");
+        assert_eq!(second.last_count, 0);
+        assert_eq!(second.total_steps, 0);
+        assert_eq!(second.stock_box, Some(box_at_rest));
+        assert_eq!(
+            physics.sample().expect("sample").stock_box,
+            Some(box_at_rest)
+        );
+    }
+
+    /// Removing the drop box clears the cache. An empty table does not keep
+    /// the old pose, and a static body that reuses the index is not that box.
+    #[test]
+    fn removing_the_stock_box_clears_the_cached_pose() {
+        let physics = Physics::for_stock_drop(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(first.stock_box.is_some());
+        assert!(physics.remove_body().expect("remove").changed);
+        let empty = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("empty");
+        assert!(empty.stock_box.is_none());
+        assert!(physics.placed_views().expect("empty views").is_empty());
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [14.0, 31.0, 42.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("insert").changed);
+        let reused = physics
+            .frame_tick(f64::from(1.0f32 / 11.0))
+            .expect("reused");
+        assert!(reused.stock_box.is_none());
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].position[0].to_bits(), 14.0f32.to_bits());
+        assert_eq!(views[0].position[1].to_bits(), 31.0f32.to_bits());
+        assert_eq!(views[0].position[2].to_bits(), 42.0f32.to_bits());
+    }
+
+    /// The replacement reuses the index before another heartbeat. The empty
+    /// heartbeat is not what clears the cache: removal already did.
+    #[test]
+    fn replacing_the_stock_box_before_the_next_heartbeat_is_not_that_box() {
+        let physics = Physics::for_stock_drop(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(first.stock_box.is_some());
+        assert!(physics.remove_body().expect("remove").changed);
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [14.0, 31.0, 42.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("insert").changed);
+        assert!(physics.sample().expect("sample").stock_box.is_none());
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].position[0].to_bits(), 14.0f32.to_bits());
+        assert_eq!(views[0].position[1].to_bits(), 31.0f32.to_bits());
+        assert_eq!(views[0].position[2].to_bits(), 42.0f32.to_bits());
+        let reused = physics
+            .frame_tick(f64::from(1.0f32 / 11.0))
+            .expect("reused");
+        assert!(reused.stock_box.is_none());
+    }
+
+    /// Samples before `land-start` are the pose read after the backend step.
+    /// The pose is empty before the first reply. The contact sample is not
+    /// continued free flight.
+    #[test]
+    fn the_stock_frame_reads_the_drop_box_after_the_reply() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/drop");
+        let samples = std::fs::read_to_string(root.join("samples.txt")).expect("samples");
+        let events = std::fs::read_to_string(root.join("events.txt")).expect("events");
+        let config = std::fs::read_to_string(root.join("config.txt")).expect("config");
+        let provenance = std::fs::read_to_string(root.join("provenance.txt")).expect("provenance");
+        assert_eq!(drop_header(&config, "Gravity "), "C11CE80A");
+        assert_eq!(drop_header(&config, "PrimLinearDamping "), "3CA3D70A");
+        assert_eq!(drop_header(&config, "CollisionSteps "), "6");
+        let heartbeat = f32::from_bits(
+            u32::from_str_radix(drop_header(&provenance, "simulate_dt_f32 "), 16).expect("dt"),
+        );
+        assert_eq!(heartbeat.to_bits(), 0x3DBA_2E8C);
+        let contact = events
+            .lines()
+            .find(|line| line.contains("phase=land-start"))
+            .map(|line| drop_token(line, "i").parse::<u32>().expect("index"))
+            .expect("land-start");
+        assert_eq!(contact, 11);
+        let physics = Physics::for_stock_drop(heartbeat).expect("thread");
+        let before = physics.sample().expect("before");
+        assert!(!before.ready);
+        assert!(before.stock_box.is_none());
+        for index in 0..contact {
+            let pose = physics.frame_tick(f64::from(heartbeat)).expect("tick");
+            assert!(pose.ready);
+            let body = pose.stock_box.expect("box");
+            let sampled = physics
+                .sample()
+                .expect("sample")
+                .stock_box
+                .expect("sampled");
+            assert_eq!(sampled, body);
+            let line = samples
+                .lines()
+                .find(|line| line.starts_with(&format!("i={index} ")))
+                .unwrap_or_else(|| panic!("sample {index}"));
+            assert_eq!(
+                body.position_bits,
+                [
+                    drop_bits(line, "px"),
+                    drop_bits(line, "py"),
+                    drop_bits(line, "pz"),
+                ],
+                "sample {index} position"
+            );
+            assert_eq!(
+                body.velocity_bits,
+                [
+                    drop_bits(line, "vx"),
+                    drop_bits(line, "vy"),
+                    drop_bits(line, "vz"),
+                ],
+                "sample {index} velocity"
+            );
+            assert_eq!(drop_token(line, "touching"), "0");
+        }
+        let landed = physics.frame_tick(f64::from(heartbeat)).expect("contact");
+        let landed_box = landed.stock_box.expect("landed box");
+        let contact_line = samples
+            .lines()
+            .find(|line| line.starts_with("i=11 "))
+            .expect("contact sample");
+        assert_ne!(
+            landed_box.velocity_bits[2],
+            drop_bits(contact_line, "vz"),
+            "contact is not free flight"
+        );
+    }
+
+    fn drop_header<'a>(text: &'a str, key: &str) -> &'a str {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .trim()
+    }
+
+    fn drop_token<'a>(line: &'a str, key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    fn drop_bits(line: &str, key: &str) -> u32 {
+        u32::from_str_radix(drop_token(line, key), 16).expect("hex")
     }
 }

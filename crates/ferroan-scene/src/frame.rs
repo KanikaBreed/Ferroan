@@ -665,6 +665,11 @@ enum Request {
     PendingRays {
         reply: oneshot::Sender<u32>,
     },
+    /// The pose of the last heartbeat that answered held work. Tests only.
+    #[cfg(test)]
+    HeldAnsweredPose {
+        reply: oneshot::Sender<Option<Pose>>,
+    },
     /// `Physics::sample` on the worker. Tests only. Skipping the heartbeat
     /// must not stop this reply.
     #[cfg(test)]
@@ -1010,6 +1015,10 @@ struct Scene {
     /// a successful heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]
     pending_rays: u32,
+    /// The pose of the last heartbeat that answered a held ray or body.
+    /// A test reads which heartbeat answered without racing the next one.
+    #[cfg(test)]
+    held_answered_pose: Option<Pose>,
     /// `Scene.TimeDilation`. The physics window, shared with each viewer's feed.
     time_dilation: Arc<AtomicU32>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
@@ -1095,9 +1104,54 @@ impl TerrainFrame {
     /// so `[Jolt]` keys and the warning for a `[Startup] physics` other than
     /// `Jolt` apply here. `viewer_objects_cache` is the region's already
     /// parsed `[ClientStack.LindenUDP] SupportViewerObjectsCache`. Absent
-    /// means on.
+    /// means on. Ordinary startup does not place the stock drop box.
     #[allow(clippy::too_many_arguments)]
     pub fn with_object_settings(
+        map: Option<Heightmap>,
+        parcels: Option<crate::parcels::ParcelMap>,
+        groups: Arc<Vec<ObjectGroup>>,
+        limits: Option<PrimScaleLimits>,
+        physics: PhysicsScaleLimits,
+        collidable_prims: bool,
+        viewer_objects_cache: bool,
+        config: Config,
+    ) -> Result<Self, TerrainError> {
+        Self::open_scene(
+            map,
+            parcels,
+            groups,
+            limits,
+            physics,
+            collidable_prims,
+            viewer_objects_cache,
+            FramePhysics {
+                config,
+                stock_heartbeat: None,
+            },
+        )
+    }
+
+    /// The stock drop scenario. The frame's reply carries that box. Ordinary
+    /// [`Self::start`] does not call this.
+    #[cfg(test)]
+    pub(crate) fn start_stock_drop(heartbeat_seconds: f32) -> Result<Self, TerrainError> {
+        Self::open_scene(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            FramePhysics {
+                config: default_jolt_config()?,
+                stock_heartbeat: Some(heartbeat_seconds),
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_scene(
         map: Option<Heightmap>,
         mut parcels: Option<crate::parcels::ParcelMap>,
         groups: Arc<Vec<ObjectGroup>>,
@@ -1105,7 +1159,7 @@ impl TerrainFrame {
         physics: PhysicsScaleLimits,
         collidable_prims: bool,
         viewer_objects_cache: bool,
-        config: Config,
+        frame_physics: FramePhysics,
     ) -> Result<Self, TerrainError> {
         // `ForceUpdateLandInfo` stores the bounding box before the first encode.
         if let Some(parcels) = parcels.as_mut() {
@@ -1163,6 +1217,8 @@ impl TerrainFrame {
             held_bodies: Vec::new(),
             #[cfg(test)]
             pending_rays: 0,
+            #[cfg(test)]
+            held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -1177,7 +1233,17 @@ impl TerrainFrame {
         clock_ms(Instant::now());
         let thread = std::thread::Builder::new()
             .name("ferroan-scene".to_owned())
-            .spawn(move || run(map, scene, rx, inbound_rx, frame_wake, ready_tx, config))
+            .spawn(move || {
+                run(
+                    map,
+                    scene,
+                    rx,
+                    inbound_rx,
+                    frame_wake,
+                    ready_tx,
+                    frame_physics,
+                )
+            })
             .map_err(|_| TerrainError::Thread)?;
         ready_rx.recv().map_err(|_| TerrainError::Thread)?;
         Ok(Self {
@@ -1888,6 +1954,14 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The pose of the last heartbeat that answered a held ray or body.
+    #[cfg(test)]
+    pub(crate) fn held_answered_pose(&self) -> Result<Pending<Option<Pose>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::HeldAnsweredPose { reply })?;
+        Ok(answer)
+    }
+
     /// Rays still waiting for simulate.
     #[cfg(test)]
     pub(crate) fn pending_rays(&self) -> Result<Pending<u32>, TerrainError> {
@@ -2103,6 +2177,10 @@ fn answer(
         #[cfg(test)]
         Request::PendingRays { reply } => {
             let _ = reply.send(scene.pending_rays);
+        }
+        #[cfg(test)]
+        Request::HeldAnsweredPose { reply } => {
+            let _ = reply.send(scene.held_answered_pose);
         }
         #[cfg(test)]
         Request::SamplePhysics { reply } => {
@@ -3100,12 +3178,15 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
     }
     match physics.frame_tick_held(f64::from(FRAME_TIME), held) {
         Ok(pose) => {
-            finish_held(ray_wait);
-            finish_held(body_wait);
             #[cfg(test)]
             {
+                if !ray_wait.is_empty() || !body_wait.is_empty() {
+                    scene.held_answered_pose = Some(pose);
+                }
                 scene.pending_rays = 0;
             }
+            finish_held(ray_wait);
+            finish_held(body_wait);
             Ok(pose)
         }
         Err((refusal, returned)) => {
@@ -3162,6 +3243,12 @@ fn restore_held(
     }
 }
 
+/// The region's ini, plus the stock drop when a test opts into that box.
+struct FramePhysics {
+    config: Config,
+    stock_heartbeat: Option<f32>,
+}
+
 fn run(
     map: Option<Heightmap>,
     mut scene: Scene,
@@ -3169,13 +3256,19 @@ fn run(
     inbound: Receiver<Inbound>,
     wake: Arc<AtomicBool>,
     ready: Sender<()>,
-    config: Config,
+    frame_physics: FramePhysics,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
     // supplies `[Jolt]` and `[Startup] physics`. Drop detaches this thread;
-    // the frame does not join it.
-    let Ok(physics) = Physics::start(&config, FRAME_TIME) else {
+    // the frame does not join it. Ordinary startup leaves `stock_heartbeat`
+    // empty, so the drop box is not placed.
+    let started = if let Some(heartbeat) = frame_physics.stock_heartbeat {
+        Physics::for_stock_drop(heartbeat)
+    } else {
+        Physics::start(&frame_physics.config, FRAME_TIME)
+    };
+    let Ok(physics) = started else {
         return;
     };
     if ready.send(()).is_err() {
@@ -3187,6 +3280,7 @@ fn run(
         last_count: 0,
         total_steps: 0,
         time_dilation_bits: 1.0f32.to_bits(),
+        stock_box: None,
     };
     let mut next = Instant::now() + frame_wait();
     loop {
@@ -3194,13 +3288,14 @@ fn run(
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
-            // Pose after the reply, then the stand-in. P3.64 reads a box pose.
-            // P3.76 is what removes the stand-in. A refused heartbeat is logged
-            // and leaves the queued ray and body in place. The time is not
-            // dropped without a trace. Physics off skips the worker and keeps
-            // the last dilation word. Objects and presences still run. The
-            // next successful heartbeat answers the queued ray and inserts the
-            // queued body before the step.
+            // Pose after the reply, then the stand-in. The reply carries the
+            // stock drop box only when that scenario is running. An ordinary
+            // region leaves it absent. P3.76 is what removes the stand-in. A refused
+            // heartbeat is logged and leaves the queued ray and body in place.
+            // The time is not dropped without a trace. Physics off skips the
+            // worker and keeps the last dilation word. Objects and presences
+            // still run. The next successful heartbeat answers the queued ray
+            // and inserts the queued body before the step.
             if scene.physics_enabled {
                 match take_physics_heartbeat(&physics, &mut scene) {
                     Ok(pose) => {
@@ -5050,6 +5145,7 @@ mod tests {
             held_rays: Vec::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
+            held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -5739,6 +5835,7 @@ mod tests {
             last_count: 0,
             total_steps: 0,
             time_dilation_bits: 1.0f32.to_bits(),
+            stock_box: None,
         }
     }
 
@@ -5757,6 +5854,64 @@ mod tests {
             .iter()
             .map(|count| count.as_i64().unwrap())
             .collect()
+    }
+
+    /// Ordinary startup does not place the drop box.
+    #[test]
+    fn an_ordinary_frame_leaves_the_stock_box_absent() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let pose = wait_for_physics_steps(&frame, 1);
+        assert!(pose.stock_box.is_none());
+    }
+
+    /// The frame keeps the stock pose from the heartbeat reply and matches
+    /// the Pin9 sample for that step. Dropping the field fails this test.
+    #[test]
+    fn the_frame_caches_the_recorded_stock_pose() {
+        let heartbeat = f32::from_bits(0x3DBA_2E8C);
+        let frame = TerrainFrame::start_stock_drop(heartbeat).unwrap();
+        let started = std::time::Instant::now();
+        let mut pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        while pose.stock_box.is_none() && started.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        }
+        let body = pose.stock_box.expect("frame dropped the stock box");
+        let index = pose.total_steps - 1;
+        assert!((0..11).contains(&index), "step {index}");
+        let samples = std::fs::read_to_string(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/jolt-record/drop/samples.txt"),
+        )
+        .expect("samples");
+        let line = samples
+            .lines()
+            .find(|line| line.starts_with(&format!("i={index} ")))
+            .unwrap_or_else(|| panic!("sample {index}"));
+        let bits = |key: &str| {
+            let prefix = format!("{key}=");
+            let word = line
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix(&prefix))
+                .unwrap_or_else(|| panic!("missing {key}"));
+            u32::from_str_radix(word, 16).expect("hex")
+        };
+        assert_eq!(
+            body.position_bits,
+            [bits("px"), bits("py"), bits("pz")],
+            "sample {index} position"
+        );
+        assert_eq!(
+            body.velocity_bits,
+            [bits("vx"), bits("vy"), bits("vz")],
+            "sample {index} velocity"
+        );
+        assert_eq!(
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix("touching="))
+                .unwrap_or(""),
+            "0"
+        );
     }
 
     fn wait_for_physics_steps(frame: &TerrainFrame, at_least: i64) -> Pose {
@@ -6432,6 +6587,7 @@ mod tests {
             held_rays: Vec::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
+            held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
@@ -8218,10 +8374,18 @@ mod tests {
             .expect("body on the same heartbeat")
             .expect("body")
             .expect("body answer");
-        let resumed = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+        // The frame keeps stepping after the replies, so a later pose read
+        // can already be past the answering heartbeat on a slow host. Read
+        // the pose of the heartbeat that answered instead.
+        let answered = frame
+            .held_answered_pose()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("a heartbeat answered the held work");
         assert_eq!(
-            resumed.total_steps,
-            frozen.total_steps + i64::from(resumed.last_count),
+            answered.total_steps,
+            frozen.total_steps + i64::from(answered.last_count),
             "replies waited past the first resumed heartbeat"
         );
         assert!(!ray_answer.hit);
@@ -8230,7 +8394,7 @@ mod tests {
             "z {}",
             body_answer.position[2]
         );
-        assert!(resumed.total_steps > frozen.total_steps);
+        assert!(answered.total_steps > frozen.total_steps);
         assert_eq!(frame.pending_rays().unwrap().blocking_wait().unwrap(), 0);
     }
 
