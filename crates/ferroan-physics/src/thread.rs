@@ -37,7 +37,7 @@ use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
 
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, JoltLoad};
-use crate::native::{NativeError, PhysicsSystem};
+use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
 
 /// Waiting requests on the physics thread. Same depth as `region.scene-inbound`.
@@ -92,6 +92,8 @@ impl Error for SpawnError {}
 pub enum Refusal {
     /// [`REQUEST_QUEUE`] requests were already waiting. The caller did not wait.
     Full,
+    /// The native simulation could not advance.
+    Simulation,
     /// The thread is gone. The caller did not stay blocked.
     Stopped,
     /// The body's table is at `physics.max-bodies`. Nothing was stored.
@@ -101,6 +103,7 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Simulation => "native simulation update failed",
             Self::Full => "physics request queue is full",
             Self::Stopped => "physics thread has stopped",
             Self::Capacity => "physics body table is full",
@@ -184,8 +187,16 @@ enum Job {
     RemoveBody {
         reply: Sender<Result<BodyReply, Refusal>>,
     },
+    Scene(Box<dyn FnOnce(&mut Engine) + Send>),
     Native {
         reply: Sender<Result<(), NativeError>>,
+    },
+    /// One closure on the physics thread. The drop scene uses it. The closure
+    /// does not outlive the call.
+    #[cfg(test)]
+    Work {
+        work: Box<dyn FnOnce() + Send>,
+        done: Sender<()>,
     },
 }
 
@@ -240,6 +251,11 @@ struct Share {
 }
 
 struct Engine {
+    scene: Option<RegionScene>,
+    /// The loaded `[Jolt] Gravity` and `MaxBodies` the scene is created with.
+    /// `None` when the loaded gravity is not finite; the scene is then refused.
+    scene_settings: Option<SceneSettings>,
+    collision_steps: i32,
     accumulator: Option<SubstepAccumulator>,
     total_steps: i64,
     last_count: i32,
@@ -286,10 +302,17 @@ impl Physics {
             heartbeat_seconds: loaded.heartbeat_seconds,
             effective_rate: loaded.effective_step_rate,
         };
-        let engine = Engine::from_load(&loaded, stopping);
+
         let thread = std::thread::Builder::new()
             .name("ferroan-physics".to_owned())
-            .spawn(move || run(engine, heartbeats_rx, requests_rx, wake_rx))
+            .spawn(move || {
+                run(
+                    Engine::from_load(&loaded, stopping),
+                    heartbeats_rx,
+                    requests_rx,
+                    wake_rx,
+                )
+            })
             .map_err(|_| SpawnError)?;
         Ok(Self {
             share,
@@ -367,9 +390,97 @@ impl Physics {
         self.share.body(false)
     }
 
+    /// Install the row-major terrain samples for one 256 m region on the owner thread.
+    pub fn set_scene_terrain(&self, heights: &[f32]) -> Result<(), NativeError> {
+        let cells = crate::native::REGION_METRES.pow(2);
+        if heights.len() != cells {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_HEIGHTS,
+                Kind::Hard,
+                cells as u64,
+                heights.len() as u64,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        if !heights.iter().all(|height| height.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let heights = heights.to_vec();
+        self.with_scene(move |scene| scene.set_height_map(&heights))
+    }
+
+    /// Add a wood box to the same native scene that the frame heartbeat advances.
+    pub fn add_scene_box(
+        &self,
+        half: [f32; 3],
+        position: [f32; 3],
+        dynamic: bool,
+        gravity_factor: f32,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| scene.add_wood_box(half, position, dynamic, gravity_factor))
+    }
+
+    /// Sample dynamic bodies in insertion order after any preceding heartbeat.
+    pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
+        self.with_scene(|scene| {
+            Ok(scene
+                .read_more()?
+                .into_iter()
+                .map(|(pose, _)| pose)
+                .collect())
+        })
+    }
+
+    fn with_scene<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> Result<T, NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let result = (|| {
+                    if engine.scene.is_none() {
+                        let settings = engine.scene_settings.ok_or(NativeError::Bounds)?;
+                        engine.scene = Some(RegionScene::new(settings)?);
+                    }
+                    work(engine.scene.as_mut().ok_or(NativeError::System)?)
+                })();
+                let _ = tx.send(result);
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))?
+    }
+
     /// Create one [`PhysicsSystem`] on this thread and drop it there.
     pub fn create_and_drop_system(&self) -> Result<(), NativeError> {
         self.share.create_and_drop_system()
+    }
+
+    /// Runs `work` on this physics thread and returns what it returns.
+    #[cfg(test)]
+    pub(crate) fn on_thread<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Refusal> {
+        let (result_tx, result_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let job = Job::Work {
+            work: Box::new(move || {
+                let _ = result_tx.send(work());
+            }),
+            done: done_tx,
+        };
+        self.share.try_post(job)?;
+        match done_rx.recv() {
+            Ok(()) => {}
+            Err(_) => return Err(Refusal::Stopped),
+        }
+        match result_rx.recv() {
+            Ok(value) => Ok(value),
+            Err(_) => Err(Refusal::Stopped),
+        }
     }
 }
 
@@ -385,6 +496,14 @@ impl Drop for Physics {
 impl Engine {
     fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>) -> Self {
         Self {
+            scene: None,
+            scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
+                .ok(),
+            collision_steps: crate::native::collision_steps_at(
+                loaded.effective_step_rate,
+                loaded.config.collision_steps,
+                loaded.config.physics_step_collision_steps,
+            ),
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
             total_steps: 0,
             last_count: 0,
@@ -624,9 +743,18 @@ fn dispatch(engine: &mut Engine, job: Job) {
                 pause(&hold, &engine.stopping);
             }
             let step = engine.take_steps(frame_seconds);
-            let dt = engine.step_seconds();
-            engine.owner.simulate(step.count, dt);
-            let _ = reply.send(Ok(step));
+            engine.owner.simulate(step.count, engine.step_seconds());
+            let dt = engine
+                .accumulator
+                .as_ref()
+                .map_or(frame_seconds as f32, SubstepAccumulator::step_seconds);
+            let result = match engine.scene.as_mut() {
+                Some(scene) if dt.is_finite() && dt > 0.0 => scene
+                    .advance(step.count, dt, engine.collision_steps)
+                    .map_err(|_| Refusal::Simulation),
+                _ => Ok(()),
+            };
+            let _ = reply.send(result.map(|()| step));
         }
         Job::Sample { reply } => {
             // The step that was running has already finished: this thread
@@ -670,9 +798,16 @@ fn dispatch(engine: &mut Engine, job: Job) {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(engine.owner.views()));
         }
+        Job::Scene(work) => work(engine),
         Job::Native { reply } => {
             let result = PhysicsSystem::new().map(drop);
             let _ = reply.send(result);
+        }
+        #[cfg(test)]
+        Job::Work { work, done } => {
+            debug_assert!(on_physics_thread());
+            work();
+            let _ = done.send(());
         }
     }
 }

@@ -32,16 +32,23 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! ProcessEntityUpdates at Pin8, LLClientView.cs 4996–5431 and LLUDPZeroEncoder.cs.
-//! Dequeue estimates and the encoded packet split are independent. Material
-//! bodies ride along after the full and terse lists and do not spend the budget.
+//! ProcessEntityUpdates at Pin9, LLClientView.cs 4996–5431, 5685–5727 and
+//! LLUDPZeroEncoder.cs. Dequeue estimates and the encoded packet split are
+//! independent. An object-animation body follows the terse list and does not
+//! spend another budget: the full or compressed update already reserved
+//! `24 + 20 * count`.
+//! Material bodies ride along after that and do not spend the budget.
 
 use crate::AVATAR_TERSE_LEN;
+use ferroan_diag::{Kind, UDP_DATAGRAM};
 use ferroan_protocol::{
     Msg, Writer,
     msgs::{
-        ObjectProperties, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed,
-        object_update::ObjectData, object_update_compressed::ObjectData as CompressedObjectData,
+        ObjectAnimation, ObjectProperties, ObjectUpdate, ObjectUpdateCached,
+        ObjectUpdateCompressed,
+        object_animation::{AnimationList, Sender},
+        object_update::ObjectData,
+        object_update_compressed::ObjectData as CompressedObjectData,
     },
     packet::{HEADER_SIZE, MAX_DATAGRAM},
 };
@@ -63,6 +70,8 @@ pub struct TaskPackets {
     pub probes: Vec<Vec<u8>>,
     pub terse: Vec<Vec<u8>>,
     pub materials: Vec<Vec<u8>>,
+    /// Reliable unencoded `ObjectAnimation` bodies, after terse and before materials.
+    pub animations: Vec<Vec<u8>>,
     /// Local ids recorded from `PrimUpdateFlags.Kill` during this drain.
     pub kills: Vec<u32>,
 }
@@ -84,6 +93,7 @@ pub struct TaskBatch {
     probes: Vec<ProbeRecord>,
     terse: Vec<Vec<u8>>,
     materials: Vec<Vec<u8>>,
+    animations: Vec<Vec<u8>>,
     kills: Vec<u32>,
 }
 
@@ -111,6 +121,7 @@ impl TaskBatch {
             probes: Vec::new(),
             terse: Vec::new(),
             materials: Vec::new(),
+            animations: Vec::new(),
             kills: Vec::new(),
         }
     }
@@ -156,12 +167,7 @@ impl TaskBatch {
             150
         };
         self.budget -= cost + if self.full.is_none() { 18 } else { 0 };
-        if let Some(count) = animation_count {
-            let bytes = 24usize.saturating_add(20usize.saturating_mul(count));
-            self.budget = self
-                .budget
-                .saturating_sub(i32::try_from(bytes).unwrap_or(i32::MAX));
-        }
+        self.charge_animations(animation_count);
         let mut writer = Writer::new();
         block.encode(&mut writer);
         let region_handle = self.region_handle;
@@ -174,7 +180,15 @@ impl TaskBatch {
     /// One compressed part. Trees cost 64 and other prims 120. The first
     /// compressed packet of the callback costs 18, separate from the full list.
     /// The split is `MAXPAYLOAD - 200` (position 1000), not the full update's 900.
-    pub fn push_compressed(&mut self, update_flags: u32, data: &[u8], pcode: u8) {
+    /// A queued animation is charged here too: Pin9 reserves it at dequeue,
+    /// before it chooses compressed or full output (`LLClientView.cs` 5196–5207).
+    pub fn push_compressed(
+        &mut self,
+        update_flags: u32,
+        data: &[u8],
+        pcode: u8,
+        animation_count: Option<usize>,
+    ) {
         self.slots -= 1;
         let cost = if matches!(pcode, 95 | 111 | 255) {
             64
@@ -182,6 +196,7 @@ impl TaskBatch {
             120
         };
         self.budget -= cost + if self.compressed.is_none() { 18 } else { 0 };
+        self.charge_animations(animation_count);
         let mut writer = Writer::new();
         CompressedObjectData {
             update_flags,
@@ -193,6 +208,17 @@ impl TaskBatch {
         self.compressed
             .get_or_insert_with(|| FullPackets::compressed(region_handle, time_dilation))
             .push(&writer.buf);
+    }
+
+    /// `24 + 20 * count` for a dequeued animation collection, even when the
+    /// `ObjectAnimation` packet is later skipped.
+    fn charge_animations(&mut self, animation_count: Option<usize>) {
+        if let Some(count) = animation_count {
+            let bytes = 24usize.saturating_add(20usize.saturating_mul(count));
+            self.budget = self
+                .budget
+                .saturating_sub(i32::try_from(bytes).unwrap_or(i32::MAX));
+        }
     }
 
     /// One cached probe. The first probe of this callback costs 18, then each
@@ -216,6 +242,11 @@ impl TaskBatch {
         self.materials.push(body);
     }
 
+    /// One `ObjectAnimation` body. The full or compressed update already reserved its bytes.
+    pub fn push_animation(&mut self, body: Vec<u8>) {
+        self.animations.push(body);
+    }
+
     fn finish(self) -> TaskPackets {
         TaskPackets {
             full: self.full.map(FullPackets::finish).unwrap_or_default(),
@@ -223,6 +254,7 @@ impl TaskBatch {
             probes: encode_probes(self.region_handle, self.time_dilation, &self.probes),
             terse: self.terse,
             materials: self.materials,
+            animations: self.animations,
             kills: self.kills,
         }
     }
@@ -231,6 +263,43 @@ impl TaskBatch {
     pub(crate) fn budget(&self) -> i32 {
         self.budget
     }
+}
+
+/// `ProcessEntityUpdates` writes one reliable unencoded High 30 body.
+/// The count byte holds at most 255, and the finished datagram stays inside
+/// `udp.datagram`. A longer collection is reported and the tail is left out.
+pub fn object_animation_payload(part: uuid::Uuid, anims: &[(uuid::Uuid, i32)]) -> Vec<u8> {
+    let prefix = 1 + 16 + 1;
+    let room = MAX_DATAGRAM.saturating_sub(HEADER_SIZE + prefix);
+    let cap = (room / 20).min(255).min(anims.len());
+    if cap < anims.len() {
+        let observed = HEADER_SIZE
+            .saturating_add(prefix)
+            .saturating_add(anims.len().saturating_mul(20));
+        ferroan_diag::refuse(
+            UDP_DATAGRAM,
+            Kind::Hard,
+            MAX_DATAGRAM as u64,
+            observed as u64,
+            "udp",
+        );
+    }
+    let message = ObjectAnimation {
+        sender: Sender { id: part },
+        animation_list: anims
+            .iter()
+            .take(cap)
+            .map(|(id, sequence)| AnimationList {
+                anim_id: *id,
+                anim_sequence_id: *sequence,
+            })
+            .collect(),
+        omitted_trailing_blocks: 0,
+    };
+    let mut writer = Writer::new();
+    ObjectAnimation::ID.encode(&mut writer.buf);
+    message.encode_body(&mut writer);
+    writer.buf
 }
 
 /// LLUDPZeroEncoder.Position excludes the open run until Finish. Payloads
@@ -561,11 +630,51 @@ mod tests {
     }
 
     #[test]
+    fn one_known_animation_is_a_reliable_unencoded_object_animation() {
+        use ferroan_protocol::{PacketFlags, parse_packet};
+
+        let part = uuid::Uuid::from_u128(0x1111);
+        let anim = uuid::Uuid::from_u128(0x2222);
+        let body = object_animation_payload(part, &[(anim, 41)]);
+        let mut wire = vec![PacketFlags::RELIABLE, 0, 0, 0, 1, 0];
+        wire.extend_from_slice(&body);
+        let packet = parse_packet(&wire).unwrap();
+        assert!(packet.reliable());
+        assert_eq!(packet.flags & PacketFlags::ZEROCODED, 0);
+        assert_eq!(packet.id, ObjectAnimation::ID);
+        let message = packet.decode::<ObjectAnimation>().unwrap();
+        assert_eq!(message.sender.id, part);
+        assert_eq!(message.animation_list.len(), 1);
+        assert_eq!(message.animation_list[0].anim_id, anim);
+        assert_eq!(message.animation_list[0].anim_sequence_id, 41);
+
+        let empty = object_animation_payload(part, &[]);
+        assert_eq!(empty.len(), 18);
+        assert_eq!(empty[17], 0);
+    }
+
+    #[test]
     fn a_selected_empty_animation_collection_costs_24_bytes() {
         for (count, cost) in [(None, 0), (Some(0), 24), (Some(3), 84)] {
             let mut batch = TaskBatch::new(7, 500, 1, 1.0);
             batch.push_full(&ObjectData::default(), count);
             assert_eq!(batch.budget(), 500 - 18 - 150 - cost);
+        }
+    }
+
+    #[test]
+    fn a_compressed_part_charges_its_animations_before_the_next_part() {
+        // Pin9: 18 for the first compressed packet, 120 for the part and
+        // 24 + 20 for one animation. 182 exhausts a 169-byte budget.
+        let mut batch = TaskBatch::new(7, 169, 4, 1.0);
+        assert!(batch.has_room());
+        batch.push_compressed(0x11, &[1], 9, Some(1));
+        assert_eq!(batch.budget(), 169 - 18 - 120 - 44);
+        assert!(!batch.has_room());
+        for (count, cost) in [(None, 0), (Some(0), 24), (Some(3), 84)] {
+            let mut batch = TaskBatch::new(7, 500, 1, 1.0);
+            batch.push_compressed(0x11, &[1], 255, count);
+            assert_eq!(batch.budget(), 500 - 18 - 64 - cost);
         }
     }
 
@@ -712,8 +821,8 @@ mod tests {
     fn a_compressed_part_is_message_13_between_the_full_and_terse_budgets() {
         let mut batch = TaskBatch::new(u64::MAX, 500, 4, 1.0);
         batch.push_full(&ObjectData::default(), None);
-        batch.push_compressed(0x11, &[7, 8, 9], 255);
-        batch.push_compressed(0x12, &[4, 5], 9);
+        batch.push_compressed(0x11, &[7, 8, 9], 255, None);
+        batch.push_compressed(0x12, &[4, 5], 9, None);
         assert_eq!(batch.budget(), 500 - 18 - 150 - 18 - 64 - 120);
         batch.push_terse(&[0; AVATAR_TERSE_LEN]);
         let TaskPackets {
@@ -1000,7 +1109,7 @@ mod tests {
             f32::from_bits(0x3F40_0000),
         );
         batch.push_full(&ObjectData::default(), None);
-        batch.push_compressed(0x11, &[7, 8, 9], 255);
+        batch.push_compressed(0x11, &[7, 8, 9], 255, None);
         for index in 0..99 {
             batch.push_probe(index, 1, 1);
         }

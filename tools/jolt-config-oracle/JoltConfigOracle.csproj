@@ -26,7 +26,7 @@
 
   <ItemGroup>
     <!-- The harness recorder is a second project in this directory. It must not enter the no-native build. -->
-    <Compile Remove="RecordOracle.cs" />
+    <Compile Remove="RecordOracle.cs;RestOracle.cs;SlopeOracle.cs;FallingOracle.cs;SettingsOracle.cs" />
     <Compile Remove="RecordProgram.cs" />
     <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
@@ -34,7 +34,6 @@
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/TelehubManager.cs" Link="pin/TelehubManager.cs" />
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateTerrainXferHandler.cs" Link="pin/EstateTerrainXferHandler.cs" />
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs" Link="pin/SceneCommandsModule.cs" />
-    <Compile Remove="FallingOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>
