@@ -423,7 +423,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectAdd(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
-            | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
+            | SceneCall::ObjectDeselect(_)
+            | SceneCall::MultipleObjectUpdate(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -634,7 +635,7 @@ impl crate::EntityUpdates for ferroan_scene::terse::ViewerFeed {
 
     fn take_updates(&self, batch: &mut crate::TaskBatch) {
         for block in self.take_terse(batch.budget()) {
-            batch.push_terse(block);
+            batch.push_terse(&block);
         }
     }
 
@@ -3324,7 +3325,7 @@ impl crate::EntityUpdates for BlockFeed {
         }
         let mut blocks = self.blocks.lock().unwrap();
         while batch.has_room() && !blocks.is_empty() {
-            batch.push_terse(blocks.remove(0));
+            batch.push_terse(&blocks.remove(0));
         }
         if batch.has_room()
             && let Some(full) = self.full.lock().unwrap().take()
