@@ -25,7 +25,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs
-//   (TryGetPrimProfileRings 786-814, ExtrudePrimShape 821-911,
+//   (CreateSimpleBoxMesh 169-213, TryGetPrimProfileRings 786-814, ExtrudePrimShape 821-911,
 //   PrimMesh.Scale at the call 796)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
@@ -355,6 +355,71 @@ pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
         layer_twists: nodes.iter().map(|node| node.twist).collect(),
         vertices,
         faces,
+    })
+}
+
+/// The eight corners and twelve faces used by Meshmerizer for small mesh bounds.
+pub(crate) fn bounding_box_mesh(points: &[[f32; 3]]) -> ([[f32; 3]; 8], [[u32; 3]; 12]) {
+    let mut lo = [f32::INFINITY; 3];
+    let mut hi = [f32::NEG_INFINITY; 3];
+    for p in points {
+        for axis in 0..3 {
+            lo[axis] = lo[axis].min(p[axis]);
+            hi[axis] = hi[axis].max(p[axis]);
+        }
+    }
+    let [x, y, z] = lo;
+    let [xx, yy, zz] = hi;
+    let corners = [
+        [x, yy, z],
+        [xx, yy, z],
+        [xx, y, z],
+        [x, y, z],
+        [xx, yy, zz],
+        [x, yy, zz],
+        [x, y, zz],
+        [xx, y, zz],
+    ];
+    let faces = [
+        [0, 1, 2],
+        [0, 2, 3],
+        [4, 5, 6],
+        [4, 6, 7],
+        [5, 0, 3],
+        [5, 3, 6],
+        [1, 0, 5],
+        [1, 5, 4],
+        [7, 1, 4],
+        [7, 2, 1],
+        [3, 2, 7],
+        [3, 7, 6],
+    ];
+    (corners, faces)
+}
+
+/// The uncut half-circle and Curve1 path produced by PrimitiveBaseShape.CreateSphere.
+pub(crate) fn sphere_rings(size: [f32; 3]) -> Option<PrimRings> {
+    circular_rings(&CircularPrim {
+        profile_curve: PROFILE_HALF_CIRCLE,
+        path_curve: PATH_CURVE1,
+        profile_begin: 0,
+        profile_end: 0,
+        profile_hollow: 0,
+        path_begin: 0,
+        path_end: 0,
+        path_scale_x: 100,
+        path_scale_y: 100,
+        path_twist: 0,
+        path_twist_begin: 0,
+        path_shear_x: 0,
+        path_shear_y: 0,
+        path_taper_x: 0,
+        path_taper_y: 0,
+        path_skew: 0,
+        path_radius_offset: 0,
+        path_revolutions: 0,
+        size,
+        lod: 32.0,
     })
 }
 

@@ -9,7 +9,9 @@
 //   (Initialize, ShouldCollide and the layer tables, the contact-procs table
 //    1284-1330, contact added 1425-1439, the continuing-contact gate
 //    1628-1635, CreateHeightFieldShape, SetTerrain, CreateBoxShape,
-//    CreateBody, one Update2 of the collision slices 5150-5174)
+//    CreateBody, one Update2 of the collision slices 5150-5174,
+//    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
+//    SetBodyDensity 2594-2617)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309)
@@ -39,6 +41,9 @@
 // native call. Each call site that enters them is one `unsafe` block whose
 // `SAFETY` comment covers that whole call.
 #![allow(unsafe_op_in_unsafe_fn)]
+
+mod ellipsoid;
+
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
@@ -62,15 +67,18 @@ use oxijolt_sys::{
     JPH_BodyCreationSettings_SetOverrideMassProperties, JPH_BodyCreationSettings_SetRestitution,
     JPH_BodyCreationSettings_SetUserData, JPH_BodyID, JPH_BodyInterface,
     JPH_BodyInterface_ActivateBody, JPH_BodyInterface_CreateAndAddBody,
-    JPH_BodyInterface_GetAngularVelocity, JPH_BodyInterface_GetGravityFactor,
-    JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetPosition,
-    JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
+    JPH_BodyInterface_DeactivateBody, JPH_BodyInterface_GetAngularVelocity,
+    JPH_BodyInterface_GetGravityFactor, JPH_BodyInterface_GetLinearVelocity,
+    JPH_BodyInterface_GetMotionType, JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation,
+    JPH_BodyInterface_GetShape, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
     JPH_BodyInterface_IsSensor, JPH_BodyInterface_RemoveAndDestroyBody,
     JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetGravityFactor,
     JPH_BodyInterface_SetIsSensor, JPH_BodyInterface_SetLinearVelocity,
-    JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetObjectLayer,
-    JPH_BodyInterface_SetRotation, JPH_BodyLockInterface_LockRead,
-    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockRead, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
+    JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetMotionType,
+    JPH_BodyInterface_SetObjectLayer, JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape,
+    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_LockWrite,
+    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead,
+    JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
     JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
@@ -2249,6 +2257,7 @@ unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
 /// The C# source is not copied. This type owns the system, the job pool, the
 /// scratch allocator and the contact listener. The caller is the physics thread.
 pub(crate) struct FlagWorld {
+    pub(crate) two_sided_meshes: bool,
     system: *mut JPH_PhysicsSystem,
     bodies: *mut JPH_BodyInterface,
     temp: *mut JPH_TempAllocator,
@@ -2665,6 +2674,177 @@ impl FlagWorld {
         // Bounds: the id is one this system issued.
         unsafe { JPH_BodyInterface_IsSensor(self.bodies, id) }
     }
+
+    /// Swaps the box shape and keeps the body id. `half` is metres on each axis.
+    ///
+    /// `SetBodyShape` passes `recomputeMass: false` (`JoltPhysicsBackend.cs` 2264).
+    /// The caller writes the mass afterwards.
+    pub(crate) fn replace_box(&mut self, id: u32, half: [f32; 3]) -> bool {
+        if id == INVALID_BODY || !half.iter().all(|axis| axis.is_finite() && *axis > 0.0) {
+            return false;
+        }
+        // SAFETY:
+        // Ownership: this call creates the shape and destroys that reference
+        // before returning. `SetShape` retains the body's own reference.
+        // Lifetime: the half-extent vector is a local. `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. Each half is finite and positive.
+        unsafe {
+            let half_vec = JPH_Vec3 {
+                x: half[0],
+                y: half[1],
+                z: half[2],
+            };
+            let shape = JPH_BoxShape_Create(&half_vec, convex_radius(half));
+            if shape.is_null() {
+                return false;
+            }
+            JPH_BodyInterface_SetShape(
+                self.bodies,
+                id,
+                shape as *const JPH_Shape,
+                false,
+                JPH_Activation_DontActivate,
+            );
+            JPH_Shape_Destroy(shape as *mut JPH_Shape);
+        }
+        true
+    }
+
+    /// Swaps in a sphere of `radius` metres and keeps the body id.
+    ///
+    /// Pin9's sphere is `max(0.001, size/2)` (`JoltPhysicsBackend.CreateSphereShape`).
+    pub(crate) fn replace_sphere(&mut self, id: u32, radius: f32) -> bool {
+        if id == INVALID_BODY || !radius.is_finite() || radius <= 0.0 {
+            return false;
+        }
+        let radius = radius.max(0.001);
+        // SAFETY:
+        // Ownership: this call creates the sphere and destroys that reference
+        // before returning. `SetShape` retains the body's own reference.
+        // Lifetime: `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. `radius` is finite and at least 0.001.
+        unsafe {
+            let shape = JPH_SphereShape_Create(radius);
+            if shape.is_null() {
+                return false;
+            }
+            JPH_BodyInterface_SetShape(
+                self.bodies,
+                id,
+                shape as *const JPH_Shape,
+                false,
+                JPH_Activation_DontActivate,
+            );
+            JPH_Shape_Destroy(shape as *mut JPH_Shape);
+        }
+        true
+    }
+
+    /// Mass from the shape volume times `density`, the `SetBodyDensity` record.
+    ///
+    /// A dynamic body receives the shape inertia scaled to that mass. A kinematic body keeps
+    /// the recorded mass and does not rewrite motion properties, matching
+    /// `SetBodyDensity` when the motion type is not dynamic.
+    pub(crate) fn apply_density(
+        &mut self,
+        id: u32,
+        density: f32,
+        mass_volume: Option<f32>,
+    ) -> Option<f32> {
+        if id == INVALID_BODY || !density.is_finite() || density <= 0.0 {
+            return None;
+        }
+        // SAFETY:
+        // Ownership: the lock is taken and released here. The shape pointer is
+        // the body's and is not destroyed. Jolt fills a local mass tensor and
+        // copies it into the motion properties the body already owns.
+        // Lifetime: the lock is a local. `system` and `bodies` live until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. `density` is finite and positive.
+        unsafe {
+            let shape = JPH_BodyInterface_GetShape(self.bodies, id);
+            if shape.is_null() {
+                return None;
+            }
+            let volume = mass_volume.unwrap_or_else(|| JPH_Shape_GetVolume(shape));
+            if !volume.is_finite() || volume < 0.0 {
+                return None;
+            }
+            let mass = (volume * density).max(1.0e-3);
+            if !mass.is_finite() {
+                return None;
+            }
+            // The body-interface read takes its own lock. Only the owner can
+            // change motion type between this read and the mass-properties write.
+            if JPH_BodyInterface_GetMotionType(self.bodies, id) != JPH_MotionType_Dynamic {
+                return Some(mass);
+            }
+            let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(self.system);
+            if lock_iface.is_null() {
+                return None;
+            }
+            let mut held = JPH_BodyLockWrite {
+                lockInterface: std::ptr::null(),
+                mutex: std::ptr::null_mut(),
+                body: std::ptr::null_mut(),
+            };
+            JPH_BodyLockInterface_LockWrite(lock_iface, id, &mut held);
+            let mut applied = None;
+            if !held.body.is_null() {
+                let properties = JPH_Body_GetMotionProperties(held.body);
+                if !properties.is_null() {
+                    let mut mp = std::mem::MaybeUninit::uninit();
+                    oxijolt_sys::JPH_Shape_GetMassProperties(shape, mp.as_mut_ptr());
+                    oxijolt_sys::JPH_MassProperties_ScaleToMass(mp.as_mut_ptr(), mass);
+                    let dofs = oxijolt_sys::JPH_MotionProperties_GetAllowedDOFs(properties);
+                    oxijolt_sys::JPH_MotionProperties_SetMassProperties(
+                        properties,
+                        dofs,
+                        mp.as_ptr(),
+                    );
+                    applied = Some(mass);
+                }
+            }
+            JPH_BodyLockInterface_UnlockWrite(lock_iface, &mut held);
+            applied
+        }
+    }
+
+    /// `HoldSelected` or `ReleaseSelected`: kinematic and asleep, or dynamic.
+    ///
+    /// Velocity is cleared. The caller reapplies mass after a release.
+    pub(crate) fn set_kept_still(&mut self, id: u32, still: bool) -> bool {
+        if id == INVALID_BODY {
+            return false;
+        }
+        let motion = if still {
+            JPH_MotionType_Kinematic
+        } else {
+            JPH_MotionType_Dynamic
+        };
+        let zero = JPH_Vec3 {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        // SAFETY:
+        // Ownership: the writes do not take the body.
+        // Lifetime: the zero vector is a local. `bodies` lives until `Drop`.
+        // Threading: the caller is the physics thread, outside `step`.
+        // Bounds: the id is one this system issued. The body was created movable.
+        unsafe {
+            JPH_BodyInterface_SetMotionType(self.bodies, id, motion, JPH_Activation_DontActivate);
+            JPH_BodyInterface_SetLinearVelocity(self.bodies, id, &zero);
+            if still {
+                JPH_BodyInterface_DeactivateBody(self.bodies, id);
+            } else {
+                JPH_BodyInterface_ActivateBody(self.bodies, id);
+            }
+        }
+        true
+    }
 }
 
 /// No-lock body access for one step-listener call.
@@ -3004,6 +3184,7 @@ unsafe fn open_world(max_bodies: u32, gravity_z: f32) -> Result<FlagWorld, Nativ
     }
     JPH_PhysicsSystem_SetContactListener(system, listener);
     Ok(FlagWorld {
+        two_sided_meshes: false,
         system,
         bodies,
         temp,
@@ -3065,6 +3246,11 @@ unsafe fn add_box(bodies: *mut JPH_BodyInterface, body: &BoxBody) -> u32 {
     }
     if body.sensor {
         JPH_BodyCreationSettings_SetIsSensor(settings, true);
+    }
+    // A static body has no motion properties and cannot later become dynamic.
+    // A physical prim is created movable so a size hold can make it kinematic.
+    if body.motion != 0 {
+        JPH_BodyCreationSettings_SetAllowDynamicOrKinematic(settings, true);
     }
     if body.motion != 0 && body.damping.is_finite() {
         JPH_BodyCreationSettings_SetLinearDamping(settings, body.damping);

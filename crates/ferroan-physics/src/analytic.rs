@@ -148,7 +148,7 @@ fn prim_has_no_cuts(cuts: PrimCuts) -> bool {
 }
 
 /// `JoltScene.Approx` (`JoltScene.cs` 2230–2231).
-fn approx(a: f32, b: f32) -> bool {
+pub(crate) fn approx(a: f32, b: f32) -> bool {
     let scale = 1f32.max(a.abs().max(b.abs()));
     (a - b).abs() <= 1e-4f32 * scale
 }

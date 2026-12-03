@@ -192,6 +192,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "analytic-envelope"));
     assert!(manifest.lines().any(|line| line == "falling"));
     assert!(manifest.lines().any(|line| line == "toggle"));
+    assert!(manifest.lines().any(|line| line == "resize"));
     let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!falling.contains(banned), "{banned}");
@@ -217,6 +218,16 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(toggle.contains("phase phantom "));
     assert!(toggle.contains("phase through "));
     assert!(toggle.contains("phase sensor "));
+    let resize = std::fs::read_to_string(root.join("resize.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!resize.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&resize, "format "), "1");
+    assert_eq!(value(&resize, "scenario "), "resize");
+    assert!(resize.contains("mass box1 "));
+    assert!(resize.contains("mass sphere "));
+    assert!(resize.contains("actor small step 3 "));
+    assert!(resize.contains("include "));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!flags.contains(banned), "{banned}");

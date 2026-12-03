@@ -361,7 +361,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q120 | P3.6: Gravity command matrix | DONE (this PR) |
 | Q185 | P3.65: Three falling boxes | DONE (this PR) |
 | Q121 | P3.40: Live physical, phantom and volume-detect toggle | DONE (this PR) |
-| Q122 | P3.41: Resize and reshape, uncut | READY after Q117 and Q118 |
+| Q122 | P3.41: Resize and reshape, uncut | DONE (this PR) |
 | Q123 | P3.42: Set position and rotation of a physical body | READY after Q118 |
 | Q124 | P3.43: Grab | READY after Q118 and Q393 |
 | Q125 | P3.44: Angular lock | READY after Q126 |
