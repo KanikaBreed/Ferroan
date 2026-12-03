@@ -1,0 +1,234 @@
+format 1
+method CrossingFailure
+method LeaveOutOfBounds
+source JoltPrim.cs 902-908
+source JoltPrim.cs 944-955
+native not_called
+min_simulation_height C2C80000
+max_simulation_height 47435000
+min_body_z C2C80000
+max_body_z 47C35000
+lift 3E4CCCCD
+edge 3F000000
+byte_order little-endian
+digest 7BFC71A58A814608CB3FE236503897FB90416AEAB94D998093443576C6850EBA
+case failure-outside
+kind failure
+region 256 256
+threw none
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+after_position 3F000000 437F8000 41233333
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 1
+after_parked 0
+removed false
+rebuilds 0
+case failure-z-low
+kind failure
+region 256 256
+threw none
+before_position 41200000 41A00000 C47A0000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+after_position 41200000 41A00000 C2C80000
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 1
+after_parked 0
+removed false
+rebuilds 0
+case failure-z-high
+kind failure
+region 256 256
+threw none
+before_position 41200000 41A00000 47C35000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+after_position 41200000 41A00000 47435000
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 1
+after_parked 0
+removed false
+rebuilds 0
+case failure-ignored
+kind failure
+region 256 256
+threw none
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away None
+before_body 0
+before_parked 1
+after_position C0800000 43960000 41200000
+after_linear 3F800000 40000000 40400000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 0
+after_parked 1
+removed false
+rebuilds 0
+case failure-edge-512
+kind failure
+region 512 512
+threw none
+before_position BF800000 44160000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+after_position 3F000000 43FFC000 41233333
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 1
+after_parked 0
+removed false
+rebuilds 0
+case failure-empty-region
+kind failure-throw
+region 0 256
+threw ArgumentException
+before_position C0800000 41200000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 1
+after_position C0800000 41200000 41200000
+after_linear 3F800000 40000000 40400000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away Crossing
+after_body 0
+after_parked 1
+removed false
+rebuilds 0
+case failure-no-parked
+kind failure
+region 256 256
+threw none
+before_position C0800000 43960000 41200000
+before_linear 3F800000 40000000 40400000
+before_angular 40800000 40A00000 40C00000
+before_orientation 00000000 00000000 00000000 3F800000
+before_away Crossing
+before_body 0
+before_parked 0
+after_position 3F000000 437F8000 41233333
+after_linear 00000000 00000000 00000000
+after_angular 40800000 40A00000 40C00000
+after_orientation 00000000 00000000 00000000 3F800000
+after_away None
+after_body 0
+after_parked 0
+removed false
+rebuilds 1
+case bounds-low-z
+kind bounds
+region 256 256
+threw none
+before_position C0800000 43960000 C3FA0000
+before_linear 40E00000 41000000 41100000
+before_angular 41200000 41300000 41400000
+before_orientation 00000000 00000000 00000000 00000000
+before_away None
+before_body 0
+before_parked 0
+after_position C0800000 43960000 C2C80000
+after_linear 00000000 00000000 00000000
+after_angular 00000000 00000000 00000000
+after_orientation 3E800000 BF000000 3E000000 3F800000
+after_away OutOfBounds
+after_body 0
+after_parked 0
+removed false
+rebuilds 0
+case bounds-high-z
+kind bounds
+region 256 256
+threw none
+before_position 3F800000 40000000 48435000
+before_linear 40E00000 41000000 41100000
+before_angular 41200000 41300000 41400000
+before_orientation 00000000 00000000 00000000 00000000
+before_away None
+before_body 0
+before_parked 0
+after_position 3F800000 40000000 47C35000
+after_linear 00000000 00000000 00000000
+after_angular 00000000 00000000 00000000
+after_orientation 3E800000 BF000000 3E000000 3F800000
+after_away OutOfBounds
+after_body 0
+after_parked 0
+removed false
+rebuilds 0
+case bounds-inside-z
+kind bounds
+region 256 256
+threw none
+before_position 3F800000 40000000 41F00000
+before_linear 40E00000 41000000 41100000
+before_angular 41200000 41300000 41400000
+before_orientation 00000000 00000000 00000000 00000000
+before_away None
+before_body 0
+before_parked 0
+after_position 3F800000 40000000 41F00000
+after_linear 00000000 00000000 00000000
+after_angular 00000000 00000000 00000000
+after_orientation 3E800000 BF000000 3E000000 3F800000
+after_away OutOfBounds
+after_body 0
+after_parked 0
+removed false
+rebuilds 0
+case bounds-remove-body
+kind bounds
+region 256 256
+threw none
+before_position 3F800000 40000000 41F00000
+before_linear 40E00000 41000000 41100000
+before_angular 41200000 41300000 41400000
+before_orientation 00000000 00000000 00000000 00000000
+before_away None
+before_body 1
+before_parked 0
+after_position 3F800000 40000000 41F00000
+after_linear 00000000 00000000 00000000
+after_angular 00000000 00000000 00000000
+after_orientation 3E800000 BF000000 3E000000 3F800000
+after_away OutOfBounds
+after_body 0
+after_parked 0
+removed true
+rebuilds 0
