@@ -230,6 +230,7 @@ struct RuntimeObjects {
 
 /// One part and its shared full-update block, after the runtime lock is dropped.
 pub(crate) struct PartView {
+    flags: u32,
     pub part: Arc<ObjectPart>,
     pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
@@ -652,6 +653,19 @@ impl StoredScene {
         })
     }
 
+    /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
+    /// `Scene.PacketHandlers.cs` 177–181 adds `MaterialOvr` whenever
+    /// `RenderMaterials` is not null, including an empty override list and a
+    /// reflection probe. Arrival's flags omit that bit for those parts.
+    pub(crate) fn request_update(&self, id: u32) -> Option<(PriorityEntity, u32)> {
+        let view = self.view(id)?;
+        let mut flags = view.flags & !MATERIAL_OVR;
+        if view.part.shape.materials.is_some() {
+            flags |= MATERIAL_OVR;
+        }
+        Some((self.priority_entity(id)?, flags))
+    }
+
     pub(crate) fn view(&self, id: u32) -> Option<PartView> {
         if self.hidden(id) {
             return None;
@@ -659,6 +673,7 @@ impl StoredScene {
         if let Some(&index) = self.by_local_id.get(&id) {
             let entry = &self.parts[index];
             return Some(PartView {
+                flags: entry.flags,
                 part: Arc::clone(&entry.snapshot),
                 update: Arc::clone(&entry.update),
             });
@@ -666,6 +681,7 @@ impl StoredScene {
         let runtime = self.runtime();
         let prim = runtime.parts.get(&id)?;
         Some(PartView {
+            flags: prim.flags,
             part: Arc::new(prim.part.clone()),
             update: Arc::clone(&prim.update),
         })
