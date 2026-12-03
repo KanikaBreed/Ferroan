@@ -91,9 +91,10 @@ use ferroan_protocol::msgs::{
     LogoutReply, LogoutRequest, MultipleObjectUpdate, ObjectAdd, ObjectClickAction,
     ObjectDescription, ObjectDeselect, ObjectExtraParams, ObjectFlagUpdate, ObjectImage,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSelect, ObjectShape, PacketAck,
-    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestObjectPropertiesFamily,
-    SetAlwaysRun, StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest,
-    UseCircuitCode, logout_reply, packet_ack, start_ping_check,
+    ParcelOverlay, ParcelPropertiesRequest, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, SetAlwaysRun, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply, packet_ack,
+    start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -358,7 +359,8 @@ pub enum SceneCall {
     AgentAnimation(Vec<(Uuid, bool)>),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
-    HandshakeReply,
+    /// The `u32` is `RegionInfo.Flags`.
+    HandshakeReply(u32),
     /// `ParcelPropertiesRequest`. The frame queues the elements, then answers.
     ParcelRequest(ParcelQuery),
     /// `RequestObjectPropertiesFamily`. One post, no answer. A full inbound
@@ -384,6 +386,8 @@ pub enum SceneCall {
     PrimFlags(FlagUpdate),
     /// `ObjectPermissions`. One post carries every block. A mismatched agent or session is dropped.
     PrimPermissions(Vec<PermissionUpdate>),
+    /// `RequestMultipleObjects`. The frame queues a full update per known id.
+    Objects(Vec<u32>),
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -870,8 +874,8 @@ struct State {
     feed: Option<EntityFeed>,
     /// `m_nextOnQueueEmpty`: the feed is asked again from this instant.
     queue_empty_at: Instant,
-    /// A `RegionHandshakeReply` the frame has not taken yet.
-    handshake_reply: Option<Uuid>,
+    /// A `RegionHandshakeReply` the frame has not taken yet, with its flags.
+    handshake_reply: Option<(Uuid, u32)>,
     /// `UUIDNameRequest` answers. Absent when the region has no name lookup.
     names: Option<CircuitNames>,
     /// `HandlerDeRezObject`'s multi-packet collection, keyed by TransactionID.
@@ -1152,8 +1156,8 @@ impl State {
     /// `BeginFireQueueEmpty` for the task category: when its outbox holds
     /// fewer than five packets and the feed has updates, at most every 20 ms,
     /// take what the task bucket drips in 30 ms and queue full, then compressed,
-    /// then terse, then object animations, then plain material packets. True
-    /// when packets were queued.
+    /// then probes, then terse, then object animations, then plain material
+    /// packets. True when packets were queued.
     fn take_entity_updates(&mut self) -> Result<bool, CircuitError> {
         let Some(feed) = self.feed.as_ref() else {
             return Ok(false);
@@ -1173,12 +1177,13 @@ impl State {
         let crate::TaskPackets {
             full,
             compressed,
+            probes,
             terse: blocks,
             materials,
             animations,
             kills,
         } = crate::TaskBatch::drain(feed.updates.as_ref(), region_handle, budget, room);
-        let mut queued = !full.is_empty() || !compressed.is_empty();
+        let mut queued = !full.is_empty() || !compressed.is_empty() || !probes.is_empty();
         for bytes in full {
             self.pending_task.push_back(Payload {
                 bytes,
@@ -1191,6 +1196,14 @@ impl State {
             self.pending_task.push_back(Payload {
                 bytes,
                 coding: Coding::Preencoded,
+                reliable: true,
+            });
+        }
+        for bytes in probes {
+            // ObjectUpdateCachedHeader is reliable and not zero-coded.
+            self.pending_task.push_back(Payload {
+                bytes,
+                coding: Coding::Plain,
                 reliable: true,
             });
         }
@@ -1688,8 +1701,12 @@ impl State {
                 self.forward_parcel_request(expect, &request).await?;
             }
         } else if packet.id == RegionHandshakeReply::ID {
-            if packet.decode::<RegionHandshakeReply>().is_ok() {
-                self.forward_handshake_reply(expect);
+            if let Ok(reply) = packet.decode::<RegionHandshakeReply>() {
+                self.forward_handshake_reply(expect, reply.region_info.flags);
+            }
+        } else if packet.id == RequestMultipleObjects::ID {
+            if let Ok(request) = packet.decode::<RequestMultipleObjects>() {
+                self.forward_object_request(expect, &request).await?;
             }
         } else if packet.id == UUIDNameRequest::ID {
             self.request_names(packet)?;
@@ -2165,11 +2182,11 @@ impl State {
     }
 
     /// `RegionHandshakeReply` onto the frame, without waiting.
-    fn forward_handshake_reply(&mut self, expect: &CircuitExpect) {
+    fn forward_handshake_reply(&mut self, expect: &CircuitExpect, flags: u32) {
         if self.login_scene.is_none() {
             return;
         }
-        self.handshake_reply = Some(expect.agent_id);
+        self.handshake_reply = Some((expect.agent_id, flags));
         self.flush_motion();
     }
 
@@ -2183,8 +2200,8 @@ impl State {
         let Some(scene) = self.login_scene.clone() else {
             return;
         };
-        if let Some(agent) = self.handshake_reply
-            && !scene(agent, SceneCall::HandshakeReply).refused()
+        if let Some((agent, flags)) = self.handshake_reply
+            && !scene(agent, SceneCall::HandshakeReply(flags)).refused()
         {
             self.handshake_reply = None;
         }
@@ -2226,6 +2243,36 @@ impl State {
         )
         .reply()
         .await;
+        Ok(())
+    }
+
+    /// `RequestMultipleObjects`. The frame queues each known part before this
+    /// returns. `CacheMissType` is ignored. A different agent or session, no
+    /// scene, or a stopped frame sends nothing.
+    async fn forward_object_request(
+        &self,
+        expect: &CircuitExpect,
+        request: &RequestMultipleObjects,
+    ) -> Result<(), CircuitError> {
+        if !same_agent(
+            request.agent_data.agent_id,
+            request.agent_data.session_id,
+            expect,
+        ) {
+            return Ok(());
+        }
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let ids = request
+            .object_data
+            .iter()
+            .take(255)
+            .map(|block| block.id)
+            .collect();
+        let _ = scene(expect.agent_id, SceneCall::Objects(ids))
+            .reply()
+            .await;
         Ok(())
     }
 
@@ -4215,12 +4262,13 @@ mod tests {
                 SceneCall::AgentUpdate(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
-                | SceneCall::HandshakeReply
+                | SceneCall::HandshakeReply(_)
                 | SceneCall::InitialLand
                 | SceneCall::ParcelRequest(_)
                 | SceneCall::PropertiesFamily { .. }
                 | SceneCall::ObjectSelect(_)
                 | SceneCall::DeRezDelete(_)
+                | SceneCall::Objects(_)
                 | SceneCall::ObjectAdd(_)
                 | SceneCall::ObjectName(_)
                 | SceneCall::ObjectDescription(_)
