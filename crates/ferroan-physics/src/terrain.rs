@@ -10,6 +10,9 @@
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (SetTerrain invalid body id 4573-4582)
+//   and, for the test maps only,
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Diagnostics/JoltTestCommands.cs
+//   (terrainslope and terrainhill 161-220)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -329,6 +332,54 @@ mod tests {
             ray,
             "the rest height is the ray, not this"
         );
+    }
+
+    /// `terrainslope` and `terrainhill` (`JoltTestCommands.cs` 161-220) as
+    /// `SetTerrain` stores them: the padded square matches the recorded
+    /// SHA-256 and samples, far edge included. On the hill's off-grid point
+    /// `TerrainHeightAt` gives the recorded bilinear value, which is not the
+    /// cooked ray. `native` compares the rays.
+    #[test]
+    fn slope_and_hill_pad_as_recorded() {
+        let text = include_str!("../../../fixtures/jolt-record/slope.txt");
+        let slope_block = text.split("\nslope\n").nth(1).expect("slope block");
+        let hill_block = text.split("\nhill\n").nth(1).expect("hill block");
+        assert_eq!(line(slope_block, "edge "), "257");
+        for (name, block, map) in [
+            ("slope", slope_block, super::tests_maps::slope()),
+            ("hill", hill_block, super::tests_maps::hill()),
+        ] {
+            let block = block.split("\nray ").next().unwrap_or(block);
+            let block = block.split("\nhill\n").next().unwrap_or(block);
+            assert_eq!(line(block, "exact "), "1", "{name}");
+            let padded = pad_heightfield(256, 256, &map).expect("pad");
+            assert_eq!(padded.len(), 257 * 257);
+            let mut hasher = Sha256::new();
+            for sample in &padded {
+                hasher.update(sample.to_le_bytes());
+            }
+            assert_eq!(hex(&hasher.finalize()), line(block, "sha256 "), "{name}");
+            let mut checked = 0;
+            for row in block.lines().filter(|row| row.starts_with("sample ")) {
+                let words: Vec<&str> = row.split_whitespace().collect();
+                let x: usize = words[1].parse().expect("x");
+                let y: usize = words[2].parse().expect("y");
+                let bits = u32::from_str_radix(words[3], 16).expect("bits");
+                assert_eq!(padded[y * 257 + x].to_bits(), bits, "{name} {row}");
+                checked += 1;
+            }
+            assert!(checked >= 4, "{name}");
+        }
+        let offgrid: Vec<u32> = line(text, "offgrid ")
+            .split_whitespace()
+            .take(4)
+            .map(|word| u32::from_str_radix(word, 16).expect("offgrid"))
+            .collect();
+        let ground = super::GroundSpan::from_heightmap(256, 256, &super::tests_maps::hill())
+            .expect("hill field");
+        let height = ground.height_at(f32::from_bits(offgrid[0]), f32::from_bits(offgrid[1]), 0.0);
+        assert_eq!(height.to_bits(), offgrid[2], "TerrainHeightAt on the hill");
+        assert_ne!(height.to_bits(), offgrid[3], "the kept height is the ray");
     }
 
     #[test]
@@ -788,5 +839,33 @@ mod tests {
             limit_hits(ferroan_diag::PHYSICS_MAX_BODIES),
             before + refused
         );
+    }
+}
+
+/// `terrainslope` and `terrainhill` maps (`JoltTestCommands.cs` 161-220),
+/// row-major for a 256 m region, as the slope recorder builds them.
+#[cfg(test)]
+pub(crate) mod tests_maps {
+    /// `z = 10 + x * 0.1`.
+    pub(crate) fn slope() -> Vec<f32> {
+        (0..256 * 256)
+            .map(|i| 10.0 + ((i % 256) as f32) * 0.1)
+            .collect()
+    }
+
+    /// `z = 20 + 40 * max(0, 1 - dist((x, y), (128, 128)) / 200)`. The
+    /// distance is a float sum taken through a double square root, as
+    /// `HillAt` computes it.
+    pub(crate) fn hill_at(x: f32, y: f32) -> f32 {
+        let dx = x - 128.0;
+        let dy = y - 128.0;
+        let d = f64::from(dx * dx + dy * dy).sqrt() as f32;
+        20.0 + 40.0 * (1.0 - d / 200.0).max(0.0)
+    }
+
+    pub(crate) fn hill() -> Vec<f32> {
+        (0..256 * 256)
+            .map(|i| hill_at((i % 256) as f32, (i / 256) as f32))
+            .collect()
     }
 }

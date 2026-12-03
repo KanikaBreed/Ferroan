@@ -182,6 +182,8 @@ Q141's `crates/ferroan-physics/src/cook_select.rs` ports `CookMeshShape`, `CookM
 
 Q112 adds `JoltPrim.AddForce` without push (`JoltPrim.cs` 2185–2192), `JoltPhysicsBackend.GetBodyMass` (2520–2523) and `ApplyForce` (2800–2808) to Q389's `crates/ferroan-physics/src/native.rs`, at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4` (MPL-2.0, Copyright (c) 2026 Legion Builds). They act on the same `RegionScene` and its one contact-procs table. The file keeps that notice. The C# source is not copied. The lift and the wake are compared with the Pin9 `rest` recording that `tools/jolt-config-oracle` already writes from `ContactScenarios` (`LiftAtTime`, `rest-ground`, `rest-platform`).
 
+Q113's tests use the `terrainslope` and `terrainhill` maps of `JoltTestCommands.cs` 161–220 (`Source/OpenSim.Region.PhysicsModules.Jolt.Diagnostics`) at Tranquillity `41f18f983bb2bfc82e033fed410d361ba57d5aa4` (MPL-2.0, Copyright (c) 2026 Legion Builds), in `crates/ferroan-physics/src/terrain.rs`, which keeps that notice. The rays go through Q390's `RegionScene::ray_cast` on Q389's scene. No scene or contact table is added. The C# source is not copied. The comparison is the Pin9 `slope` recording that `tools/jolt-config-oracle` already writes.
+
 ## Native libraries
 
 `ferroan-physics` links [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.6.0 (commit `e77f175595e64cb44218cc9d9d56fc365ad0e36a`) through [`oxijolt-sys`](https://github.com/pockerhead/oxijolt) 1.6.0 (tag `v1.6.0`). The crate is MIT OR Apache-2.0, copyright Artem Balashow. Jolt is MIT, copyright Jorrit Rouwe. The build uses `JOLTC_PREBUILT=require` and `cross-platform-deterministic`, single precision. The safe `oxijolt` crate is not a dependency. Only `ferroan-physics` depends on `oxijolt-sys`.
