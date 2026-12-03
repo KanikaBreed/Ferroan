@@ -170,6 +170,7 @@ pub use store::{
     store_loaded_baked_terrain,
 };
 pub use walk::AVATAR_SIZE_Z;
+pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
     to_original_xml, to_xml2,

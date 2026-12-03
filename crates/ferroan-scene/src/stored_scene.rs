@@ -88,6 +88,20 @@ impl Default for ObjectCap {
     }
 }
 
+/// `GroupRotation * OffsetPosition`. Identity rotation leaves the offset.
+fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
+    let [x, y, z, w] = rotation;
+    let [vx, vy, vz] = offset;
+    let tx = 2.0 * (y * vz - z * vy);
+    let ty = 2.0 * (z * vx - x * vz);
+    let tz = 2.0 * (x * vy - y * vx);
+    [
+        vx + w * tx + (y * tz - z * ty),
+        vy + w * ty + (z * tx - x * tz),
+        vz + w * tz + (x * ty - y * tx),
+    ]
+}
+
 /// Effective nonphysical scale limits when ClampPrimSize is enabled.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct PrimScaleLimits {
@@ -216,6 +230,7 @@ struct RuntimeObjects {
 
 /// One part and its shared full-update block, after the runtime lock is dropped.
 pub(crate) struct PartView {
+    flags: u32,
     pub part: Arc<ObjectPart>,
     pub update: Arc<Result<StoredPrimUpdate, PrimUpdateError>>,
 }
@@ -638,6 +653,19 @@ impl StoredScene {
         })
     }
 
+    /// The full-update flags `RequestPrim` queues. An unknown local id is absent.
+    /// `Scene.PacketHandlers.cs` 177–181 adds `MaterialOvr` whenever
+    /// `RenderMaterials` is not null, including an empty override list and a
+    /// reflection probe. Arrival's flags omit that bit for those parts.
+    pub(crate) fn request_update(&self, id: u32) -> Option<(PriorityEntity, u32)> {
+        let view = self.view(id)?;
+        let mut flags = view.flags & !MATERIAL_OVR;
+        if view.part.shape.materials.is_some() {
+            flags |= MATERIAL_OVR;
+        }
+        Some((self.priority_entity(id)?, flags))
+    }
+
     pub(crate) fn view(&self, id: u32) -> Option<PartView> {
         if self.hidden(id) {
             return None;
@@ -645,6 +673,7 @@ impl StoredScene {
         if let Some(&index) = self.by_local_id.get(&id) {
             let entry = &self.parts[index];
             return Some(PartView {
+                flags: entry.flags,
                 part: Arc::clone(&entry.snapshot),
                 update: Arc::clone(&entry.update),
             });
@@ -652,6 +681,7 @@ impl StoredScene {
         let runtime = self.runtime();
         let prim = runtime.parts.get(&id)?;
         Some(PartView {
+            flags: prim.flags,
             part: Arc::new(prim.part.clone()),
             update: Arc::clone(&prim.update),
         })
@@ -745,6 +775,33 @@ impl StoredScene {
             root_local_id: root.local_id,
             is_root: entry.part == 0,
         })
+    }
+
+    /// Name, owner and world position of a live part. A root is its group
+    /// position, including when that part stores a nonzero offset. A child is
+    /// the group position plus the root rotation of its offset. A removed id
+    /// is absent.
+    pub(crate) fn speaker(&self, uuid: Uuid) -> Option<([f32; 3], String, Uuid)> {
+        let local_id = *self.by_uuid.get(&uuid)?;
+        if self.hidden(local_id) {
+            return None;
+        }
+        let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
+        let group = &self.groups[entry.group];
+        let root = group.parts.first()?;
+        let part = group.parts.get(entry.part)?;
+        // Pin9 AbsolutePosition returns GroupPosition for a root (`_parentID == 0`).
+        let position = if entry.part == 0 {
+            root.group_position
+        } else {
+            let turned = rotate_offset(root.rotation, part.offset);
+            [
+                root.group_position[0] + turned[0],
+                root.group_position[1] + turned[1],
+                root.group_position[2] + turned[2],
+            ]
+        };
+        Some((position, part.name.clone(), part.owner_id))
     }
 
     /// Root local id of a live part. A child and its root share that id.

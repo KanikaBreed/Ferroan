@@ -33,7 +33,8 @@
 // Source/OpenSim.Framework/ChatTypeEnum.cs at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
 // Chat message bytes follow LLClientView.SendChatMessage at the same Pin8 revision.
 // The seat map and the outbound queue are new Rust. Parcel hide, the god
-// prefix, object chat and instant messages are not ported. Distances are the
+// prefix and instant messages are not ported. An object say on channel 0
+// uses this same seat queue and the 20 m say range. Distances are the
 // ChatModule defaults (whisper 10 m, say 20 m, shout 100 m), not INI keys.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -208,7 +209,9 @@ impl RegionChat {
     }
 }
 
-pub(crate) struct ChatAudience(Arc<HashMap<Uuid, Seat>>);
+/// Seats that can receive a chat datagram. The region builds one from the
+/// live circuits and passes it to [`deliver_script_say`].
+pub struct ChatAudience(Arc<HashMap<Uuid, Seat>>);
 
 impl ChatAudience {
     pub(crate) fn seated_ids(&self) -> Vec<Uuid> {
@@ -264,6 +267,51 @@ impl ChatAudience {
             }
         }
     }
+
+    /// Deliver one object say. The packet is already the prim's channel-0
+    /// record. A viewer farther than the say range is left out, as
+    /// `TrySendChatMessage` leaves out a squared distance above the say cap.
+    /// The seat queue is the same `client.chat-queue` an avatar say uses.
+    pub(crate) fn publish_object(
+        &self,
+        packet: &ChatFromSimulator,
+        places: &HashMap<Uuid, [f32; 3]>,
+    ) {
+        let from = [
+            packet.chat_data.position.x,
+            packet.chat_data.position.y,
+            packet.chat_data.position.z,
+        ];
+        for (id, seat) in self.0.iter() {
+            if let Some(&to) = places.get(id)
+                && !matches!(
+                    SAY_SQ.partial_cmp(&distance_squared(from, to)),
+                    Some(std::cmp::Ordering::Less)
+                )
+            {
+                seat.send(ViewerBound::Chat(packet.clone()));
+            }
+        }
+    }
+}
+
+/// Take one object say from the scene and queue it for viewers in say range.
+///
+/// Channel 0 returns the prim packet and queues that same packet. Any other
+/// channel, and a missing prim, return `Ok(None)` and queue nothing.
+pub fn deliver_script_say(
+    frame: &ferroan_scene::TerrainFrame,
+    audience: &ChatAudience,
+    places: &HashMap<Uuid, [f32; 3]>,
+    source: Uuid,
+    channel: i32,
+    message: &str,
+) -> Result<Option<ChatFromSimulator>, ferroan_scene::TerrainError> {
+    let packet = frame.object_say(source, channel, message)?;
+    if let Some(packet) = &packet {
+        audience.publish_object(packet, places);
+    }
+    Ok(packet)
 }
 
 fn is_typing(chat_type: u8) -> bool {
@@ -578,5 +626,81 @@ mod tests {
         hub.audience().publish(speaker_id, SAY, 0, "after", &here);
         assert_eq!(chat_of(&take(&mut listener.rx)).len(), 1);
         assert!(alerts_of(&take(&mut speaker.rx)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_object_say_reaches_the_near_viewer_as_the_pin_packet() {
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let prim_at = [12.5_f32, 40.0, 23.0];
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = source;
+        root.name = "Prim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        root.offset = [3.0, 0.0, 0.0];
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+        let near_id = Uuid::from_u128(0x3333);
+        let far_id = Uuid::from_u128(0x4444);
+        let near_at = [12.5, 50.0, 23.0];
+        let far_at = [1.0, 2.0, 3.0];
+        let hub = RegionChat::new();
+        let mut far = hub.seat(far_id, "Far".to_owned());
+        let seated = crate::circuit::SeatedSend::prepare(&hub, near_id, "Near");
+        let places = HashMap::from([(near_id, near_at), (far_id, far_at)]);
+        let audience = hub.audience();
+        let worker = ferroan_scripting::ScriptThread::start().unwrap();
+        let script_thread = worker.id();
+        let (delivered_tx, delivered_rx) = std::sync::mpsc::channel();
+        let (said, ran_on) = worker
+            .run_script_with(lsl, true, move |said| {
+                let here = std::thread::current().id();
+                let message = std::str::from_utf8(&said.message).unwrap_or("");
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
+                let skipped = deliver_script_say(
+                    &frame,
+                    &audience,
+                    &places,
+                    source,
+                    said.channel.saturating_add(1),
+                    message,
+                );
+                let _ = delivered_tx.send((here, packet, skipped));
+            })
+            .unwrap();
+        assert_eq!(ran_on, script_thread);
+        assert_ne!(ran_on, std::thread::current().id());
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
+        let (delivered_on, packet, skipped) = delivered_rx.recv().unwrap();
+        assert_eq!(delivered_on, script_thread);
+        let packet = packet.unwrap().unwrap();
+        assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
+        assert_ne!(packet.chat_data.position, Vec3::from_array(near_at));
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(packet.chat_data.source_type, 2);
+        assert!(skipped.unwrap().is_none());
+        assert!(take(&mut far.rx).is_empty());
+        let raw = seated.datagram().await;
+        let expected = include_bytes!("../../../fixtures/object-say/packet.bin");
+        assert_eq!(raw, expected);
+        const {
+            assert!(!ChatFromSimulator::ZEROCODED);
+        };
+        assert_eq!(raw[0] & ferroan_protocol::PacketFlags::ZEROCODED, 0);
+        assert!((raw[0] & 0x40) != 0);
+        assert!(take(&mut far.rx).is_empty());
     }
 }
