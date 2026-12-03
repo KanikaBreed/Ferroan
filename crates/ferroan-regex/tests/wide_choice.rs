@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! Wide patterns whose choices must stay O(1).
 //!
@@ -11,7 +11,7 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use ferroan_regex::captures;
+use ferroan_regex::{captures, captures_timeout};
 
 fn budget() -> Duration {
     if cfg!(debug_assertions) {
@@ -81,4 +81,17 @@ fn eight_thousand_optional_groups_match_inside_the_script_budget() {
     let trailing = found.get(8_001).expect("empty match");
     assert_eq!(trailing.index, 8_000);
     assert!(trailing.units.is_empty());
+}
+
+#[test]
+fn wide_patterns_finish_inside_the_match_timeout() {
+    let alternation = format!("(?:a|b)*{}", r"\d\w".repeat(1_000));
+    let subject = format!("{}{}", "a".repeat(50_000), "1a".repeat(1_000));
+    let found = captures_timeout(&alternation, &subject, 0).expect("alternation");
+    assert_eq!(found.first().expect("group 0").index, 0);
+
+    let optional = "(a?)".repeat(8_000);
+    let letters = "a".repeat(8_000);
+    let found = captures_timeout(&optional, &letters, 0).expect("optional groups");
+    assert_eq!(found.len(), 16_002);
 }

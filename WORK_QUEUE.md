@@ -249,7 +249,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q220 | P2.0e4.6a: OAR parcels in memory | DONE (this PR) |
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
 | Q222 | P2.0e4.7: OAR region, environment and estate settings | READY after Q225, Q226 and Q227 |
-| Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | READY after Q218 |
+| Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | DONE (this PR) |
 | Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | READY after Q74 |
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (this PR) |
@@ -359,7 +359,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
 | Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118, Q183 and Q392 |
 | Q120 | P3.6: Gravity command matrix | DONE (this PR) |
-| Q185 | P3.65: Three falling boxes | READY after Q120 and Q118 |
+| Q185 | P3.65: Three falling boxes | DONE (this PR) |
 | Q121 | P3.40: Live physical, phantom and volume-detect toggle | READY after Q118 |
 | Q122 | P3.41: Resize and reshape, uncut | READY after Q117 and Q118 |
 | Q123 | P3.42: Set position and rotation of a physical body | READY after Q118 |

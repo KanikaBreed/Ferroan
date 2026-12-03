@@ -458,6 +458,7 @@ const INCLUDES: &[&str] = &[
     "Bytecode/include",
     "Executor/include",
     "Compiler/include",
+    "Ast/include",
     "LSLBuiltins/include",
 ];
 
