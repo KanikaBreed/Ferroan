@@ -24,6 +24,7 @@ pub mod names;
 pub mod objects;
 pub mod owners;
 pub mod remote_asset;
+pub mod script_http;
 pub mod settings;
 pub mod simulation;
 pub mod simulation_client;

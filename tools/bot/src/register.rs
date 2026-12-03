@@ -115,6 +115,7 @@ pub enum Compare {
     ObjectCross,
     SeatedCross,
     PrimCapture,
+    PrimCompressed,
     PrimArrival,
     MaterialOverride,
     ObjectProperties,
@@ -217,6 +218,8 @@ pub struct Scenario {
     pub settle_second: bool,
     pub observe_login: bool,
     pub groups_always: bool,
+    /// Write `SupportViewerObjectsCache = true` and wait for compressed blocks.
+    pub viewer_cache: bool,
 }
 
 const fn row(
@@ -254,6 +257,7 @@ const fn row(
         settle_second: false,
         observe_login: false,
         groups_always: false,
+        viewer_cache: false,
     }
 }
 
@@ -316,6 +320,10 @@ impl Scenario {
     }
     const fn groups_always(mut self) -> Self {
         self.groups_always = true;
+        self
+    }
+    const fn viewer_cache(mut self) -> Self {
+        self.viewer_cache = true;
         self
     }
     const fn seed(mut self, seed: Seed) -> Self {
@@ -381,6 +389,11 @@ const HELP_STORE_HANDOFF: &str =
 
 const HELP_PRIM_CAPTURE: &str =
     "       cargo xtask live run prim-capture grid --physics basicphysics\n";
+
+const HELP_PRIM_COMPRESSED: &str = concat!(
+    "       cargo xtask live run prim-compressed grid --physics basicphysics\n",
+    "       cargo xtask live run prim-compressed grid --region ferroan\n",
+);
 
 const HELP_CHILD_VIEW: &str = concat!(
     "       cargo xtask live run child-view grid --physics basicphysics\n",
@@ -659,6 +672,16 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .home(Store::Prim)
     .help(70, HELP_PRIM_CAPTURE),
+    row(
+        "prim-compressed",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(28),
+        Bot::Stored(Stored::Capture),
+        Compare::PrimCompressed,
+    )
+    .home(Store::Prim)
+    .viewer_cache()
+    .help(75, HELP_PRIM_COMPRESSED),
     row(
         "prim-arrival",
         Flags::Pin8OrFerroan,
@@ -1046,7 +1069,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build and all scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed and all scenarios"
         );
     }
 }
