@@ -1,0 +1,10 @@
+scenario: all
+observe: the child pass lines, including neighbour
+child: login
+child: walk
+child: chat
+child: build
+child: teleport
+child: texture
+child: inventory
+child: neighbour

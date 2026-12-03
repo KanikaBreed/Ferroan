@@ -190,6 +190,16 @@ fn drop_recording_keeps_the_pinned_structure() {
     );
 
     assert!(manifest.lines().any(|line| line == "analytic-envelope"));
+    assert!(manifest.lines().any(|line| line == "falling"));
+    let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!falling.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&falling, "format "), "1");
+    assert_eq!(value(&falling, "scenario "), "falling");
+    assert!(falling.contains("box full step 2 "));
+    assert!(falling.contains("box half step 2 "));
+    assert!(falling.contains("box seam step 2 "));
     assert!(manifest.lines().any(|line| line == "terrain-refusal"));
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {

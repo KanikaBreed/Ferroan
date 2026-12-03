@@ -1,0 +1,14 @@
+[package]
+name = "ferroan-script-link"
+description = "Downstream binary that links the script engine through ferroan-scripting"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ferroan-scripting = { path = "../../crates/ferroan-scripting" }
+
+[lints]
+workspace = true
