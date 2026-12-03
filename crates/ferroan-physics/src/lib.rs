@@ -97,6 +97,7 @@ mod live_flags;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
+mod net_sort;
 mod physical_limits;
 mod physics_enabled;
 #[cfg(test)]

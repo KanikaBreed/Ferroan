@@ -2149,8 +2149,11 @@ unsafe fn cast_limited(
         });
     }
     let kept = &mut bucket.kept[..bucket.count];
-    // `Span.Sort` with `float.CompareTo`. Fractions from Jolt are finite.
-    kept.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+    // `SortByFraction`: `Span.Sort` with `float.CompareTo`. That introsort is
+    // not stable, so equal fractions take its order, not the collector's.
+    crate::net_sort::sort(kept, |a, b| {
+        crate::net_sort::float_compare_to(a.fraction, b.fraction)
+    });
     for (output, result) in out.iter_mut().zip(kept.iter()) {
         *output = fill_hit(system, bodies, origin_v, ray_dir, max_distance, result);
     }

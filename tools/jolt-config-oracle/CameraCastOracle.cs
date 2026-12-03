@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Viewer camera rays cast against live bodies on the stock rate-0 harness.
-// Setup places two static boxes and a static sphere over flat terrain. The
-// second input queues each ray through JoltScene.RaycastWorld (2681-2690), and
-// the next Simulate answers them in DrainCameraRays (2693-2705) through
-// AnswerCameraRay (2707-2724): CastAll (2415-2448) with RayCastMaxHits and the
-// AllPrims filter, then the closest hit. Two reads must match.
+// Setup places two static boxes, a static sphere and 32 coincident static
+// boxes over flat terrain. The second input queues each ray through
+// JoltScene.RaycastWorld (2681-2690), and the next Simulate answers them in
+// DrainCameraRays (2693-2705) through AnswerCameraRay (2707-2724): CastAll
+// (2415-2448) with RayCastMaxHits and the AllPrims filter, then the closest
+// hit. Two reads must match.
 
 using System.Reflection;
 using System.Text;
@@ -20,12 +21,18 @@ namespace Ferroan.JoltConfigOracle;
 
 static partial class RecordOracle
 {
+    // The last 32 are the same static box at one place: the "tie" ray meets
+    // them all at one fraction, so SortByFraction's unstable Span.Sort
+    // (JoltPhysicsBackend.RayCasts.cs 323-325 and 365-366) picks the part.
     static readonly (string Kind, uint Local, Vector3 Size, Vector3 Position)[] CameraShapes =
-    {
-        ("box", 7201u, new Vector3(1f, 1f, 1f), new Vector3(64.5f, 64.5f, 40f)),
-        ("box", 7202u, new Vector3(1f, 1f, 1f), new Vector3(64.5f, 64.5f, 36f)),
-        ("sphere", 7203u, new Vector3(2f, 2f, 2f), new Vector3(96f, 96f, 30f)),
-    };
+        new[]
+        {
+            ("box", 7201u, new Vector3(1f, 1f, 1f), new Vector3(64.5f, 64.5f, 40f)),
+            ("box", 7202u, new Vector3(1f, 1f, 1f), new Vector3(64.5f, 64.5f, 36f)),
+            ("sphere", 7203u, new Vector3(2f, 2f, 2f), new Vector3(96f, 96f, 30f)),
+        }
+        .Concat(Enumerable.Range(0, 32).Select(i => ("box", 8200u + (uint)i, new Vector3(1f, 1f, 1f), new Vector3(200.5f, 200.5f, 40f))))
+        .ToArray();
 
     static readonly (string Name, Vector3 Origin, Vector3 Direction, float Length)[] CameraRays =
     {
@@ -37,6 +44,7 @@ static partial class RecordOracle
         ("clipped", new Vector3(-20f, 64.5f, 40f), new Vector3(1f, 0f, 0f), 100f),
         ("oblique", new Vector3(86f, 95.3f, 31.7f), new Vector3(1f, 0.07f, -0.17f), 20f),
         ("zero", new Vector3(64.5f, 64.5f, 50f), new Vector3(0f, 0f, 0f), 30f),
+        ("tie", new Vector3(200.5f, 200.5f, 50f), new Vector3(0f, 0f, -1f), 30f),
     };
 
     static string CameraCastText()

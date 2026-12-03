@@ -48,6 +48,7 @@ static class CameraOracle
         text.Append("avatar excluded\n");
         text.Append("native not_called\n");
         Constraint(text);
+        Sort(text);
 
         Closest(text);
         None(text);
@@ -91,6 +92,49 @@ static class CameraOracle
             text.Append($"constraint_body {Convert.ToHexString(packet.ToBytes().AsSpan(7))}\n");
             text.Append($"constraint_plane {Bits(plane.X)} {Bits(plane.Y)} {Bits(plane.Z)} {Bits(plane.W)}\n");
         }
+    }
+
+    // Private SortByFraction (JoltPhysicsBackend.RayCasts.cs 365-366) on 32
+    // kept hits with tied fractions, through the pinned .NET Span.Sort. Body i
+    // starts at index i. The fractions repeat 0.25, 0.75, 0.5 from index 1,
+    // and index 0 is 0.75, so the first of the tied closest hits is the
+    // sort's choice, not the start order's.
+    static void Sort(StringBuilder text)
+    {
+        Type backend = typeof(JoltPhysicsBackend);
+        Type result = backend.GetNestedType("NativeRayCastResult", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("NativeRayCastResult was not found");
+        MethodInfo sort = backend.GetMethod("SortByFraction", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("SortByFraction was not found");
+        Type span = typeof(Span<>).MakeGenericType(result);
+        var call = new System.Reflection.Emit.DynamicMethod("SortKept", null, new[] { typeof(Array) }, backend.Module, true);
+        var il = call.GetILGenerator();
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        il.Emit(System.Reflection.Emit.OpCodes.Castclass, result.MakeArrayType());
+        il.Emit(System.Reflection.Emit.OpCodes.Newobj, span.GetConstructor(new[] { result.MakeArrayType() }));
+        il.Emit(System.Reflection.Emit.OpCodes.Call, sort);
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        var run = (Action<Array>)call.CreateDelegate(typeof(Action<Array>));
+        FieldInfo body = result.GetField("BodyId");
+        FieldInfo fraction = result.GetField("Fraction");
+        float[] cycle = { 0.25f, 0.75f, 0.5f };
+        Array kept = Array.CreateInstance(result, 32);
+        text.Append("\ncase sort\nsource JoltPhysicsBackend.RayCasts.cs 323-325 365-366\nsort_in");
+        for (int i = 0; i < 32; i++)
+        {
+            object hit = Activator.CreateInstance(result);
+            float f = i == 0 ? 0.75f : cycle[(i - 1) % 3];
+            body.SetValue(hit, (uint)i);
+            fraction.SetValue(hit, f);
+            kept.SetValue(hit, i);
+            text.Append(' ').Append(Bits(f));
+        }
+        text.Append('\n');
+        run(kept);
+        text.Append("sort_out");
+        for (int i = 0; i < 32; i++)
+            text.Append(' ').Append(((uint)body.GetValue(kept.GetValue(i))).ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
     }
 
     static void Closest(StringBuilder text)

@@ -523,8 +523,9 @@ mod tests {
         assert_eq!(waiting.recv().expect("answered"), queue_miss());
     }
 
-    /// Pin9 `RaycastWorld` on the record harness: two static boxes and a
-    /// static sphere over flat terrain, eight rays queued before one simulate.
+    /// Pin9 `RaycastWorld` on the record harness: two static boxes, a static
+    /// sphere and 32 coincident boxes over flat terrain, nine rays queued after
+    /// the first simulate and answered on the next.
     /// The worker casts the same rays against its region scene.
     #[test]
     fn camera_rays_cast_live_bodies_as_recorded() {
@@ -560,6 +561,10 @@ mod tests {
                 )
                 .expect("shape");
         }
+        // The harness activates its bodies in the first simulate and queues
+        // the rays at heartbeat 1, so one step has updated the broadphase
+        // before the cast. Equal fractions come back in that tree's order.
+        physics.heartbeat(1.0 / 11.0).expect("first heartbeat");
         let mut waiting = Vec::new();
         for line in text.lines().filter(|line| line.starts_with("ray ")) {
             let t: Vec<&str> = line.split(' ').collect();
@@ -576,7 +581,7 @@ mod tests {
             );
             waiting.push((t[1].to_owned(), rx));
         }
-        assert_eq!(waiting.len(), 8);
+        assert_eq!(waiting.len(), 9);
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let replies: Vec<&str> = text
             .lines()
