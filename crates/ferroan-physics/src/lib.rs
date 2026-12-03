@@ -36,7 +36,9 @@
 //! P3.7a extrudes one cut box's profile and path rings and its indexed
 //! triangles. P3.7b extrudes the uncut straight box, prism and cylinder.
 //! P3.68 extrudes a torus, a square tube on that hole, and the sphere.
-//! Vertices and triangles stop at `physics.prim-points`.
+//! P3.69 extrudes a hollow box, that box opened by the cut, a circle with a
+//! square hole, a square with a circular hole, and a hollow torus. Vertices and triangles stop at
+//! `physics.prim-points`.
 //! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
 //! linear velocity and unparks. Out of bounds clamps Z and zeros both
 //! velocities. A crossing that succeeds is Phase 4.

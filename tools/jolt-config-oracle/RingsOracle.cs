@@ -410,6 +410,183 @@ static class RingsOracle
         text.Append("byte_order little-endian\n");
     }
 
+    internal static string CaptureHollow()
+    {
+        string first = ReadHollow();
+        string second = ReadHollow();
+        if (first != second)
+            throw new InvalidOperationException("hollow extrusions differed between two reads");
+        return first;
+    }
+
+    static string ReadHollow()
+    {
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("method TryGetPrimProfileRings\n");
+        text.Append("source Meshmerizer.cs 786-814\n");
+        text.Append("source_extrude Meshmerizer.cs 821-947\n");
+        text.Append("source_profile PrimMesher.cs 608\n");
+        text.Append("source_hollow PrimMesher.cs 675-918\n");
+        text.Append("source_angles PrimMesher.cs 503\n");
+        text.Append("source_path PrimMesher.cs 1240\n");
+        text.Append("source_mesh PrimMesher.cs 1453\n");
+        text.Append("source_extrude_fn PrimMesher.cs 1703\n");
+        text.Append("source_measure PrimMesher.cs 1618-1656\n");
+        text.Append("path mixed\n");
+        text.Append("winding v1 v2 v3\n");
+        text.Append("bottom_cap per-case\n");
+        text.Append("cases 5\n");
+        AppendHollow(text, "box-hollow", HollowBox(), false, 100, 100);
+        AppendHollow(text, "box-cut-hollow", HollowCutBox(), false, 100, 100);
+        AppendHollow(text, "circle-square-hollow", HollowCircleSquare(), false, 100, 100);
+        AppendHollow(text, "square-circle-hollow", HollowSquareCircle(), false, 100, 100);
+        AppendHollow(text, "torus-hollow", HollowTorus(), true, 100, 150);
+        return text.ToString();
+    }
+
+    /// <summary>27500 * 2e-5 is 0.55, under both hollow clamps.</summary>
+    const ushort HollowAmount = 27500;
+
+    static PrimitiveBaseShape HollowBox()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileHollow = HollowAmount;
+        return shape;
+    }
+
+    /// <summary>The cut box's ProfileBegin, plus the same hollow.</summary>
+    static PrimitiveBaseShape HollowCutBox()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileBegin = 9375;
+        shape.ProfileHollow = HollowAmount;
+        return shape;
+    }
+
+    /// <summary>A circle with a square hole. The stitch counts differ.</summary>
+    static PrimitiveBaseShape HollowCircleSquare()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileShape = ProfileShape.Circle;
+        shape.HollowShape = HollowShape.Square;
+        shape.ProfileHollow = HollowAmount;
+        return shape;
+    }
+
+    /// <summary>A square with a circular hole. The inner ring has more vertices.</summary>
+    static PrimitiveBaseShape HollowSquareCircle()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileShape = ProfileShape.Square;
+        shape.HollowShape = HollowShape.Circle;
+        shape.ProfileHollow = HollowAmount;
+        return shape;
+    }
+
+    /// <summary>The torus hole from the circular row, with the same hollow.</summary>
+    static PrimitiveBaseShape HollowTorus()
+    {
+        PrimitiveBaseShape shape = PrimitiveBaseShape.CreateBox();
+        shape.ProfileShape = ProfileShape.Circle;
+        shape.PathCurve = (byte)Extrusion.Curve1;
+        shape.PathScaleX = 100;
+        shape.PathScaleY = 150;
+        shape.ProfileHollow = HollowAmount;
+        return shape;
+    }
+
+    static void AppendHollow(
+        StringBuilder text, string name, PrimitiveBaseShape shape, bool circular, byte scaleX, byte scaleY)
+    {
+        if (shape.ProfileHollow != HollowAmount)
+            throw new InvalidOperationException(name + " hollow");
+        if (circular)
+        {
+            if (shape.PathCurve != (byte)Extrusion.Curve1)
+                throw new InvalidOperationException(name + " path curve");
+            if (shape.ProfileBegin != 0 || shape.ProfileEnd != 0 || shape.PathBegin != 0 || shape.PathEnd != 0)
+                throw new InvalidOperationException(name + " cut");
+        }
+        else if (shape.PathCurve != (byte)Extrusion.Straight)
+            throw new InvalidOperationException(name + " path curve");
+        if (shape.PathScaleX != scaleX || shape.PathScaleY != scaleY)
+            throw new InvalidOperationException(name + " path scale");
+        if (shape.PathTaperX != 0 || shape.PathTaperY != 0 || shape.PathTwist != 0 || shape.PathTwistBegin != 0)
+            throw new InvalidOperationException(name + " taper or twist");
+        if (shape.PathSkew != 0 || shape.PathShearX != 0 || shape.PathShearY != 0 || shape.PathRadiusOffset != 0)
+            throw new InvalidOperationException(name + " skew, shear or radius");
+        if (shape.PathRevolutions != 0)
+            throw new InvalidOperationException(name + " revolutions");
+
+        Vector3 size = new Vector3(2f, 3f, 4f);
+        const float lod = (float)LevelOfDetail.Medium;
+        var mesher = new Meshmerizer();
+        if (!mesher.TryGetPrimProfileRings(name, shape, size, lod, out PrimProfileRings rings))
+            throw new InvalidOperationException(name + " rings failed");
+        PrimMesh mesh = ExtrudePinned(mesher, name, shape, lod);
+        mesh.Scale(size.X, size.Y, size.Z);
+        if (mesh.coords.Count != rings.Vertices.Count)
+            throw new InvalidOperationException(name + " vertex count differs");
+        for (int i = 0; i < mesh.coords.Count; i++)
+        {
+            Coord coord = mesh.coords[i];
+            Vector3 vertex = rings.Vertices[i];
+            if (Bits(coord.X) != Bits(vertex.X) || Bits(coord.Y) != Bits(vertex.Y) || Bits(coord.Z) != Bits(vertex.Z))
+                throw new InvalidOperationException(name + " vertex differs");
+        }
+
+        text.Append("case ").Append(name).Append('\n');
+        Line(text, "profile_begin", shape.ProfileBegin.ToString(CultureInfo.InvariantCulture));
+        Line(text, "profile_end", shape.ProfileEnd.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_begin", shape.PathBegin.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_end", shape.PathEnd.ToString(CultureInfo.InvariantCulture));
+        Line(text, "profile_curve", shape.ProfileCurve.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_curve", shape.PathCurve.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_scale_x", shape.PathScaleX.ToString(CultureInfo.InvariantCulture));
+        Line(text, "path_scale_y", shape.PathScaleY.ToString(CultureInfo.InvariantCulture));
+        Line(text, "hollow", shape.ProfileHollow.ToString(CultureInfo.InvariantCulture));
+        text.Append("bottom_cap ").Append(circular ? "none" : "flip v1 with v3").Append('\n');
+        text.Append("size ").Append(Hex(size.X)).Append(' ').Append(Hex(size.Y)).Append(' ').Append(Hex(size.Z)).Append('\n');
+        text.Append("lod 16\n");
+        Line(text, "layer_count", rings.LayerCount.ToString(CultureInfo.InvariantCulture));
+        Line(text, "layer_vertex_count", rings.LayerVertexCount.ToString(CultureInfo.InvariantCulture));
+        text.Append("has_centre ").Append(rings.HasCentreVertex ? "true" : "false").Append('\n');
+        Line(text, "outer_vertex_count", rings.OuterVertexCount.ToString(CultureInfo.InvariantCulture));
+        Line(text, "hollow_vertex_count", rings.HollowVertexCount.ToString(CultureInfo.InvariantCulture));
+        text.Append("angles");
+        for (int i = 0; i < rings.ProfileAngles.Count; i++)
+            text.Append(' ').Append(Hex(rings.ProfileAngles[i]));
+        text.Append('\n');
+        text.Append("turns");
+        for (int i = 0; i < rings.LayerTurns.Count; i++)
+            text.Append(' ').Append(Hex(rings.LayerTurns[i]));
+        text.Append('\n');
+        text.Append("twists");
+        for (int i = 0; i < rings.LayerTwists.Count; i++)
+            text.Append(' ').Append(Hex(rings.LayerTwists[i]));
+        text.Append('\n');
+        Line(text, "vertex_count", rings.Vertices.Count.ToString(CultureInfo.InvariantCulture));
+        text.Append("vertices\n");
+        for (int i = 0; i < rings.Vertices.Count; i++)
+        {
+            Vector3 vertex = rings.Vertices[i];
+            text.Append(Hex(vertex.X)).Append(' ').Append(Hex(vertex.Y)).Append(' ').Append(Hex(vertex.Z)).Append('\n');
+        }
+        Line(text, "face_count", mesh.faces.Count.ToString(CultureInfo.InvariantCulture));
+        text.Append("faces\n");
+        for (int i = 0; i < mesh.faces.Count; i++)
+        {
+            Face face = mesh.faces[i];
+            text.Append(face.v1.ToString(CultureInfo.InvariantCulture));
+            text.Append(' ').Append(face.v2.ToString(CultureInfo.InvariantCulture));
+            text.Append(' ').Append(face.v3.ToString(CultureInfo.InvariantCulture));
+            text.Append('\n');
+        }
+        text.Append("digest ").Append(Digest(rings, mesh)).Append('\n');
+        text.Append("byte_order little-endian\n");
+    }
+
     /// <summary>
     /// Calls private ExtrudePrimShape and reads the out PrimMesh.
     /// </summary>

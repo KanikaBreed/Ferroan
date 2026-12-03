@@ -29,8 +29,9 @@
 //   PrimMesh.Scale at the call 796)
 //   and
 //   Source/OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs
-//   (Profile 608, AngleList.makeAngles 503, Path 1240, PrimMesh 1453,
-//   Extrude 1703, ExtrudeLinear 2196, ExtrudeCircular 2207, Scale 2398)
+//   (Profile 608, hollow faces 675-918, AngleList.makeAngles 503, Path 1240,
+//   PrimMesh 1453, MeasureProfileAngles 1618, Extrude 1703, ExtrudeLinear 2196,
+//   ExtrudeCircular 2207, Scale 2398)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // The mesher remains available under BSD-3-Clause and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -42,9 +43,10 @@
 //! The cut box is `PrimitiveBaseShape.CreateBox` with `ProfileBegin` 9375.
 //! The uncut straight shapes are that same box, an equilateral prism, and a
 //! circle on a straight path at medium detail. The circular shapes are a
-//! torus, a square tube on that same hole, and `CreateSphere`. Hollow, cut
-//! seams and the parameter sweep are later rows. Vertices and triangles stop
-//! at `physics.prim-points` before those buffers grow.
+//! torus, a square tube on that same hole, and `CreateSphere`. A hollow above
+//! 0 adds the inner ring and the seam a profile cut leaves open. The parameter
+//! sweep is a later row. Vertices and triangles stop at `physics.prim-points`
+//! before those buffers grow.
 
 use ferroan_diag::{Kind, PHYSICS_PRIM_POINTS, refuse};
 
@@ -110,7 +112,8 @@ pub struct CutBox {
 /// `profile_curve` is `HollowShape` in the high nibble and `ProfileShape` in
 /// the low three bits. `path_curve` is `Extrusion.Straight` or `Flexible`.
 /// `lod` is the `LevelOfDetail` value `ExtrudePrimShape` casts from the float
-/// `CreateMesh` passes. Medium is 16. Hollow stays 0. Path scale stays 100.
+/// `CreateMesh` passes. Medium is 16. `profile_hollow` is the protocol
+/// `ProfileHollow`. Path scale stays 100.
 #[derive(Clone, Copy, Debug)]
 pub struct StraightPrim {
     /// `PrimitiveBaseShape.ProfileBegin`.
@@ -125,6 +128,8 @@ pub struct StraightPrim {
     pub profile_curve: u8,
     /// `PrimitiveBaseShape.PathCurve`.
     pub path_curve: u8,
+    /// `PrimitiveBaseShape.ProfileHollow`. 0 is a solid profile.
+    pub profile_hollow: u16,
     /// Size passed to `TryGetPrimProfileRings`, in metres.
     pub size: [f32; 3],
     /// Level of detail, as the float passed to `ExtrudePrimShape`.
@@ -135,10 +140,10 @@ pub struct StraightPrim {
 ///
 /// `path_curve` is `Extrusion.Curve1` or `Curve2`. `path_scale_x` and
 /// `path_scale_y` are the protocol bytes. The torus hole is path scale Y 150,
-/// the value `CreateMesh` stores for a torus. Hollow stays 0. Taper, twist,
-/// skew, shear, radius offset and revolutions stay at the `PrimMesh` defaults.
-/// `lod` is the `LevelOfDetail` value. Medium is 16. High detail's 24-side
-/// table is not ported.
+/// the value `CreateMesh` stores for a torus. `profile_hollow` is the protocol
+/// `ProfileHollow`. Taper, twist, skew, shear, radius offset and revolutions
+/// stay at the `PrimMesh` defaults. `lod` is the `LevelOfDetail` value. Medium
+/// is 16. High detail's 24-side table is not ported.
 #[derive(Clone, Copy, Debug)]
 pub struct CircularPrim {
     /// `PrimitiveBaseShape.ProfileBegin`.
@@ -157,6 +162,8 @@ pub struct CircularPrim {
     pub path_scale_x: u8,
     /// `PrimitiveBaseShape.PathScaleY`.
     pub path_scale_y: u8,
+    /// `PrimitiveBaseShape.ProfileHollow`. 0 is a solid profile.
+    pub profile_hollow: u16,
     /// Size passed to `TryGetPrimProfileRings`, in metres.
     pub size: [f32; 3],
     /// Level of detail, as the float passed to `ExtrudePrimShape`.
@@ -177,7 +184,7 @@ pub struct PrimRings {
     pub has_centre: bool,
     /// Outer-ring vertices in one layer.
     pub outer_vertex_count: u32,
-    /// Hollow-ring vertices in one layer. Zero for this uncut-hollow box.
+    /// Hollow-ring vertices in one layer. Zero when `ProfileHollow` is 0.
     pub hollow_vertex_count: u32,
     /// Profile angles in radians, measured before the layer is rotated.
     pub profile_angles: Vec<f32>,
@@ -203,6 +210,7 @@ pub fn cut_box_rings(shape: &CutBox) -> Option<PrimRings> {
         path_end: shape.path_end,
         profile_curve: PROFILE_SQUARE,
         path_curve: PATH_STRAIGHT,
+        profile_hollow: 0,
         size: shape.size,
         lod: LOD_MEDIUM as f32,
     })
@@ -211,7 +219,7 @@ pub fn cut_box_rings(shape: &CutBox) -> Option<PrimRings> {
 /// Extrude one straight box, prism, or cylinder the way `ExtrudeLinear` does.
 ///
 /// `None` is a non-finite size or level of detail, a circular path, a sphere
-/// profile, a profile `makeAngles` rejects, a hollow above 0, or a count past
+/// profile, a profile `makeAngles` rejects, or a count past
 /// `physics.prim-points`.
 pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
     if shape.size.iter().any(|value| !value.is_finite()) || !shape.lod.is_finite() {
@@ -225,13 +233,11 @@ pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
     let (profile_start, profile_end) = clamp_profile(shape.profile_begin, shape.profile_end);
     let path_begin = f32::from(shape.path_begin) * 2.0e-5;
     let path_end = 1.0 - f32::from(shape.path_end) * 2.0e-5;
-    // ProfileHollow is 0 on these shapes. The straight arm still scales that
-    // copy before Profile sees it. A result above 0 would be a hollow ring.
-    let (initial_profile_rot, hollow) = adjust_straight_hollow(sides, hollow_sides, 0.0);
-    if hollow > 0.0 {
-        return None;
-    }
-    let mut profile = build_profile(sides, profile_start, profile_end, hollow)?;
+    // The side stitch reads the constructor hollow. Profile receives the copy
+    // the straight arm scales.
+    let raw_hollow = clamped_profile_hollow(shape.profile_hollow);
+    let (initial_profile_rot, hollow) = adjust_straight_hollow(sides, hollow_sides, raw_hollow);
+    let mut profile = build_profile(sides, profile_start, profile_end, hollow, hollow_sides)?;
     let has_centre = profile.coords.len() - profile.num_outer - profile.num_hollow > 0;
     let profile_angles = measure_profile_angles(&profile);
     if initial_profile_rot != 0.0 {
@@ -258,7 +264,7 @@ pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
     }
 
     let has_profile_cut = profile_end - profile_start < 0.9999;
-    let has_hollow = hollow > 0.001;
+    let has_hollow = raw_hollow > 0.001;
     let mut budget = PointBudget::new();
     let mut vertices = Vec::new();
     let mut faces = Vec::new();
@@ -314,8 +320,8 @@ pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
 
 /// Extrude one closed torus, tube, or sphere the way `ExtrudeCircular` does.
 ///
-/// `None` is a non-finite size or level of detail, a straight path, a hollow,
-/// a profile `makeAngles` rejects, or a count past `physics.prim-points`.
+/// `None` is a non-finite size or level of detail, a straight path, a profile
+/// `makeAngles` rejects, or a count past `physics.prim-points`.
 /// A closed path does not flip the end caps. The first and last layers still
 /// keep their profile faces, because those nodes sit on the path ends.
 pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
@@ -331,11 +337,11 @@ pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
         circular_profile_range(shape.profile_curve, shape.profile_begin, shape.profile_end);
     let path_begin = f32::from(shape.path_begin) * 2.0e-5;
     let path_end = 1.0 - f32::from(shape.path_end) * 2.0e-5;
-    let (initial_profile_rot, hollow) = adjust_circular_hollow(sides, hollow_sides, 0.0);
-    if hollow > 0.0 {
-        return None;
-    }
-    let mut profile = build_profile(sides, profile_start, profile_end, hollow)?;
+    // The side stitch reads the constructor hollow. Profile receives the copy
+    // the circular arm scales.
+    let raw_hollow = clamped_profile_hollow(shape.profile_hollow);
+    let (initial_profile_rot, hollow) = adjust_circular_hollow(sides, hollow_sides, raw_hollow);
+    let mut profile = build_profile(sides, profile_start, profile_end, hollow, hollow_sides)?;
     let has_centre = profile.coords.len() - profile.num_outer - profile.num_hollow > 0;
     let profile_angles = measure_profile_angles(&profile);
     if initial_profile_rot != 0.0 {
@@ -350,7 +356,7 @@ pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
     }
 
     let has_profile_cut = profile_end - profile_start < 0.9999;
-    let has_hollow = hollow > 0.001;
+    let has_hollow = raw_hollow > 0.001;
     // Closed path, taper 0, skew 0, twist 0, radius offset 0: no end flip.
     let need_end_faces = path_begin != 0.0 || path_end != 1.0;
     let mut budget = PointBudget::new();
@@ -523,9 +529,15 @@ fn hollow_sides_for(profile_curve: u8, sides: i32, lod: f32) -> i32 {
     }
 }
 
-/// Straight arm of `Extrude` (the non-circular branch). Hollow stays 0 here,
-/// so the scale does not move a vertex. The rotation is what turns a square
-/// onto its flat.
+/// `ExtrudePrimShape` stores `ProfileHollow * 2.0e-5f` and stops that at 0.95.
+/// The constructor's later 0.99 clamp does not move a value already at 0.95.
+fn clamped_profile_hollow(profile_hollow: u16) -> f32 {
+    let hollow = f32::from(profile_hollow) * 2.0e-5;
+    if hollow > 0.95 { 0.95 } else { hollow }
+}
+
+/// Straight arm of `Extrude` (the non-circular branch). A hollow of 0 leaves
+/// the scale idle. The rotation is what turns a square onto its flat.
 fn adjust_straight_hollow(sides: i32, hollow_sides: i32, mut hollow: f32) -> (f32, f32) {
     let mut rotation = 0.0_f32;
     if sides == 3 {
@@ -959,9 +971,15 @@ struct Profile {
     num_hollow: usize,
 }
 
-fn build_profile(sides: i32, profile_start: f32, profile_end: f32, hollow: f32) -> Option<Profile> {
+fn build_profile(
+    sides: i32,
+    profile_start: f32,
+    profile_end: f32,
+    hollow: f32,
+    hollow_sides: i32,
+) -> Option<Profile> {
     if hollow > 0.0 {
-        return None;
+        return build_hollow_profile(sides, profile_start, profile_end, hollow, hollow_sides);
     }
     // A square's corners are this far from the centre. The mesher stores the
     // literal. It is not `1/sqrt(2)`. Every other profile uses 0.5.
@@ -1004,6 +1022,129 @@ fn build_profile(sides: i32, profile_start: f32, profile_end: f32, hollow: f32) 
     })
 }
 
+/// `Profile` when `hollow > 0`. Faces are built before the reversed inner ring
+/// is appended, and they address that ring as if it already followed the outer
+/// vertices. A hollow profile has no centre. `calcVertexNormals` is false, so
+/// the cut-index arm does not run.
+fn build_hollow_profile(
+    sides: i32,
+    profile_start: f32,
+    profile_end: f32,
+    hollow: f32,
+    hollow_sides: i32,
+) -> Option<Profile> {
+    let (x_scale, y_scale) = if sides == 4 {
+        #[allow(clippy::approx_constant)]
+        let scale = 0.707107_f32;
+        (scale, scale)
+    } else {
+        (0.5_f32, 0.5_f32)
+    };
+    let two_pi = 2.0_f32 * (std::f64::consts::PI as f32);
+    let start_angle = profile_start * two_pi;
+    let stop_angle = profile_end * two_pi;
+    let angles = make_angles(sides, start_angle, stop_angle)?;
+    let hollow_angles = if hollow_sides == sides {
+        angles.iter().map(Angle::clone_angle).collect()
+    } else {
+        make_angles(hollow_sides, start_angle, stop_angle)?
+    };
+    let num_outer = angles.len();
+    let num_hollow = hollow_angles.len();
+    let mut hollow_coords = Vec::new();
+    if hollow_sides != sides {
+        for angle in &hollow_angles {
+            hollow_coords.push([hollow * x_scale * angle.x, hollow * y_scale * angle.y, 0.0]);
+        }
+    }
+    let mut coords = Vec::new();
+    for angle in &angles {
+        let x = angle.x * x_scale;
+        let y = angle.y * y_scale;
+        coords.push([x, y, 0.0]);
+        if hollow_sides == sides {
+            hollow_coords.push([x * hollow, y * hollow, 0.0]);
+        }
+    }
+    hollow_coords.reverse();
+    let faces = stitch_hollow_faces(num_outer, num_hollow, &angles, &hollow_angles)?;
+    coords.extend(hollow_coords);
+    Some(Profile {
+        coords,
+        faces,
+        num_outer,
+        num_hollow,
+    })
+}
+
+/// The three hollow-face branches. Equal counts walk the outer ring and stop
+/// one edge short, which is the cut seam. Unequal counts step whichever ring
+/// is ahead by the stored angle, fraction or radians as `makeAngles` left it.
+fn stitch_hollow_faces(
+    num_outer: usize,
+    num_hollow: usize,
+    angles: &[Angle],
+    hollow_angles: &[Angle],
+) -> Option<Vec<[i32; 3]>> {
+    let num_outer_i = i32::try_from(num_outer).ok()?;
+    let num_hollow_i = i32::try_from(num_hollow).ok()?;
+    let num_total = num_outer_i.checked_add(num_hollow_i)?;
+    let mut faces = Vec::new();
+    if num_outer == num_hollow {
+        let last = num_outer_i.checked_sub(1)?;
+        let mut coord_index = 0_i32;
+        while coord_index < last {
+            faces.push([coord_index, coord_index + 1, num_total - coord_index - 1]);
+            faces.push([
+                coord_index + 1,
+                num_total - coord_index - 2,
+                num_total - coord_index - 1,
+            ]);
+            coord_index += 1;
+        }
+    } else if num_outer < num_hollow {
+        let mut j = 0_i32;
+        let max_j = num_outer_i - 1;
+        let mut index = 0_i32;
+        while index < num_hollow_i {
+            if j < max_j {
+                let ahead = stored_angle(angles, j + 1)?;
+                let here = stored_angle(angles, j)?;
+                let inner = stored_angle(hollow_angles, index)?;
+                if ahead - inner < inner - here + 0.000001 {
+                    faces.push([num_total - index - 1, j, j + 1]);
+                    j += 1;
+                }
+            }
+            faces.push([j, num_total - index - 2, num_total - index - 1]);
+            index += 1;
+        }
+    } else {
+        let mut j = 0_i32;
+        let max_j = num_hollow_i - 1;
+        let mut index = 0_i32;
+        while index < num_outer_i {
+            if j < max_j {
+                let ahead = stored_angle(hollow_angles, j + 1)?;
+                let here = stored_angle(hollow_angles, j)?;
+                let outer = stored_angle(angles, index)?;
+                if ahead - outer < outer - here + 0.000001 {
+                    faces.push([index, num_total - j - 2, num_total - j - 1]);
+                    j += 1;
+                }
+            }
+            faces.push([num_total - j - 1, index, index + 1]);
+            index += 1;
+        }
+    }
+    Some(faces)
+}
+
+fn stored_angle(angles: &[Angle], index: i32) -> Option<f32> {
+    let index = usize::try_from(index).ok()?;
+    angles.get(index).map(|angle| angle.angle)
+}
+
 fn measure_profile_angles(profile: &Profile) -> Vec<f32> {
     let mut angles = vec![0.0_f32; profile.coords.len()];
     if profile.num_outer == 0 {
@@ -1024,6 +1165,25 @@ fn measure_profile_angles(profile: &Profile) -> Vec<f32> {
         }
         previous = angle;
         angles[centre + k] = (angle - zero) as f32;
+    }
+    if profile.num_hollow > 0 {
+        // The layer stores the hollow ring reversed. Walk it from the same ray
+        // as the first outer vertex.
+        let first = centre + profile.num_outer;
+        previous = zero;
+        for j in 0..profile.num_hollow {
+            let index = first + profile.num_hollow - 1 - j;
+            let coord = profile.coords[index];
+            let mut angle = f64::atan2(f64::from(coord[1]), f64::from(coord[0]));
+            while angle < previous - 1.0e-4 {
+                angle += 2.0 * std::f64::consts::PI;
+            }
+            while j == 0 && angle > zero + std::f64::consts::PI {
+                angle -= 2.0 * std::f64::consts::PI;
+            }
+            previous = angle;
+            angles[index] = (angle - zero) as f32;
+        }
     }
     angles
 }
@@ -1525,6 +1685,260 @@ mod tests {
     }
 
     #[test]
+    fn hollow_and_cut_seams_match_the_pinned_profiles() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-file/hollow/extrude.txt");
+        let text = std::fs::read_to_string(&path).expect("hollow fixture");
+        let cases = parse_hollow(&text);
+        assert_eq!(cases.len(), 5);
+        let box_hollow = match_hollow(&cases[0], PATH_STRAIGHT, 1, 100, 100, 0, "flip v1 with v3");
+        let cut_hollow = match_hollow(
+            &cases[1],
+            PATH_STRAIGHT,
+            1,
+            100,
+            100,
+            9375,
+            "flip v1 with v3",
+        );
+        let square_hole =
+            match_hollow(&cases[2], PATH_STRAIGHT, 32, 100, 100, 0, "flip v1 with v3");
+        let round_hole = match_hollow(&cases[3], PATH_STRAIGHT, 17, 100, 100, 0, "flip v1 with v3");
+        let torus_hollow = match_hollow(&cases[4], PATH_CURVE1, 0, 100, 150, 0, "none");
+        assert_eq!(box_hollow.case_name, "box-hollow");
+        assert_eq!(cut_hollow.case_name, "box-cut-hollow");
+        assert_eq!(square_hole.case_name, "circle-square-hollow");
+        assert_eq!(round_hole.case_name, "square-circle-hollow");
+        assert_eq!(torus_hollow.case_name, "torus-hollow");
+        assert!(round_hole.rings.outer_vertex_count < round_hole.rings.hollow_vertex_count);
+        assert_eq!(box_hollow.rings.layer_count, 2);
+        assert_eq!(cut_hollow.rings.layer_count, 2);
+        assert_eq!(square_hole.rings.layer_count, 2);
+        assert_eq!(torus_hollow.rings.layer_count, 25);
+        assert!(box_hollow.rings.hollow_vertex_count > 0);
+        assert!(cut_hollow.rings.hollow_vertex_count > 0);
+        assert!(square_hole.rings.hollow_vertex_count > 0);
+        assert!(torus_hollow.rings.hollow_vertex_count > 0);
+        assert!(!box_hollow.rings.has_centre);
+        assert_ne!(
+            square_hole.rings.hollow_vertex_count,
+            square_hole.rings.outer_vertex_count
+        );
+        // The cut keeps the equal-count stitch and moves the opened corner.
+        assert_ne!(cut_hollow.rings.vertices, box_hollow.rings.vertices);
+    }
+
+    fn match_hollow(
+        fixture: &HollowCase,
+        path_curve: u8,
+        profile_curve: u8,
+        path_scale_x: u8,
+        path_scale_y: u8,
+        profile_begin: u16,
+        bottom_cap: &str,
+    ) -> Matched {
+        assert_eq!(fixture.profile_begin, profile_begin);
+        assert_eq!(fixture.profile_end, 0);
+        assert_eq!(fixture.path_begin, 0);
+        assert_eq!(fixture.path_end, 0);
+        assert_eq!(fixture.profile_curve, profile_curve);
+        assert_eq!(fixture.path_curve, path_curve);
+        assert_eq!(fixture.path_scale_x, path_scale_x);
+        assert_eq!(fixture.path_scale_y, path_scale_y);
+        assert_eq!(fixture.hollow, 27500);
+        assert_eq!(fixture.bottom_cap, bottom_cap);
+        assert_eq!(
+            fixture.size_bits,
+            [2.0f32.to_bits(), 3.0f32.to_bits(), 4.0f32.to_bits()]
+        );
+        let size = [
+            f32::from_bits(fixture.size_bits[0]),
+            f32::from_bits(fixture.size_bits[1]),
+            f32::from_bits(fixture.size_bits[2]),
+        ];
+        let got = if path_curve == PATH_STRAIGHT {
+            straight_rings(&StraightPrim {
+                profile_begin: fixture.profile_begin,
+                profile_end: fixture.profile_end,
+                path_begin: fixture.path_begin,
+                path_end: fixture.path_end,
+                profile_curve: fixture.profile_curve,
+                path_curve: fixture.path_curve,
+                profile_hollow: fixture.hollow,
+                size,
+                lod: LOD_MEDIUM as f32,
+            })
+            .expect("hollow straight extrusion")
+        } else {
+            circular_rings(&CircularPrim {
+                profile_begin: fixture.profile_begin,
+                profile_end: fixture.profile_end,
+                path_begin: fixture.path_begin,
+                path_end: fixture.path_end,
+                profile_curve: fixture.profile_curve,
+                path_curve: fixture.path_curve,
+                path_scale_x: fixture.path_scale_x,
+                path_scale_y: fixture.path_scale_y,
+                profile_hollow: fixture.hollow,
+                size,
+                lod: LOD_MEDIUM as f32,
+            })
+            .expect("hollow circular extrusion")
+        };
+        assert_eq!(got.layer_count, fixture.layer_count);
+        assert_eq!(got.layer_vertex_count, fixture.layer_vertex_count);
+        assert_eq!(got.has_centre, fixture.has_centre);
+        assert_eq!(got.outer_vertex_count, fixture.outer_vertex_count);
+        assert_eq!(got.hollow_vertex_count, fixture.hollow_vertex_count);
+        assert!(got.hollow_vertex_count > 0);
+        assert_eq!(bits_of(&got.profile_angles), fixture.angles);
+        assert_eq!(bits_of(&got.layer_turns), fixture.turns);
+        assert_eq!(bits_of(&got.layer_twists), fixture.twists);
+        assert_eq!(vertex_bits(&got.vertices), fixture.vertices);
+        assert_eq!(got.faces, fixture.faces);
+        assert_eq!(digest(&got), fixture.digest);
+        Matched {
+            case_name: fixture.name.clone(),
+            rings: got,
+        }
+    }
+
+    struct HollowCase {
+        name: String,
+        profile_begin: u16,
+        profile_end: u16,
+        path_begin: u16,
+        path_end: u16,
+        profile_curve: u8,
+        path_curve: u8,
+        path_scale_x: u8,
+        path_scale_y: u8,
+        hollow: u16,
+        bottom_cap: String,
+        size_bits: [u32; 3],
+        layer_count: u32,
+        layer_vertex_count: u32,
+        has_centre: bool,
+        outer_vertex_count: u32,
+        hollow_vertex_count: u32,
+        angles: Vec<u32>,
+        turns: Vec<u32>,
+        twists: Vec<u32>,
+        vertices: Vec<[u32; 3]>,
+        faces: Vec<[u32; 3]>,
+        digest: String,
+    }
+
+    fn parse_hollow(text: &str) -> Vec<HollowCase> {
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("format 1"));
+        assert_eq!(lines.next(), Some("method TryGetPrimProfileRings"));
+        assert_eq!(lines.next(), Some("source Meshmerizer.cs 786-814"));
+        assert_eq!(lines.next(), Some("source_extrude Meshmerizer.cs 821-947"));
+        assert_eq!(lines.next(), Some("source_profile PrimMesher.cs 608"));
+        assert_eq!(lines.next(), Some("source_hollow PrimMesher.cs 675-918"));
+        assert_eq!(lines.next(), Some("source_angles PrimMesher.cs 503"));
+        assert_eq!(lines.next(), Some("source_path PrimMesher.cs 1240"));
+        assert_eq!(lines.next(), Some("source_mesh PrimMesher.cs 1453"));
+        assert_eq!(lines.next(), Some("source_extrude_fn PrimMesher.cs 1703"));
+        assert_eq!(lines.next(), Some("source_measure PrimMesher.cs 1618-1656"));
+        assert_eq!(lines.next(), Some("path mixed"));
+        assert_eq!(lines.next(), Some("winding v1 v2 v3"));
+        assert_eq!(lines.next(), Some("bottom_cap per-case"));
+        assert_eq!(lines.next(), Some("cases 5"));
+        let mut cases = Vec::new();
+        for name in [
+            "box-hollow",
+            "box-cut-hollow",
+            "circle-square-hollow",
+            "square-circle-hollow",
+            "torus-hollow",
+        ] {
+            let expected = format!("case {name}");
+            assert_eq!(lines.next(), Some(expected.as_str()));
+            cases.push(read_hollow_case(&mut lines, name));
+        }
+        assert_eq!(lines.next(), None);
+        cases
+    }
+
+    fn read_hollow_case<'a>(lines: &mut impl Iterator<Item = &'a str>, name: &str) -> HollowCase {
+        let profile_begin = keyed_u16(lines.next(), "profile_begin");
+        let profile_end = keyed_u16(lines.next(), "profile_end");
+        let path_begin = keyed_u16(lines.next(), "path_begin");
+        let path_end = keyed_u16(lines.next(), "path_end");
+        let profile_curve = keyed_u16(lines.next(), "profile_curve") as u8;
+        let path_curve = keyed_u16(lines.next(), "path_curve") as u8;
+        let path_scale_x = keyed_u16(lines.next(), "path_scale_x") as u8;
+        let path_scale_y = keyed_u16(lines.next(), "path_scale_y") as u8;
+        let hollow = keyed_u16(lines.next(), "hollow");
+        let bottom_cap = keyed_string(lines.next(), "bottom_cap");
+        let size_bits = keyed_hex3(lines.next(), "size");
+        assert_eq!(lines.next(), Some("lod 16"));
+        let layer_count = keyed_u32(lines.next(), "layer_count");
+        let layer_vertex_count = keyed_u32(lines.next(), "layer_vertex_count");
+        let has_centre = lines.next() == Some("has_centre true");
+        let outer_vertex_count = keyed_u32(lines.next(), "outer_vertex_count");
+        let hollow_vertex_count = keyed_u32(lines.next(), "hollow_vertex_count");
+        let angles = keyed_hex_list(lines.next(), "angles");
+        let turns = keyed_hex_list(lines.next(), "turns");
+        let twists = keyed_hex_list(lines.next(), "twists");
+        let vertex_count = keyed_u32(lines.next(), "vertex_count") as usize;
+        assert_eq!(lines.next(), Some("vertices"));
+        let mut vertices = Vec::new();
+        for _ in 0..vertex_count {
+            let line = lines.next().expect("vertex");
+            let mut parts = line.split(' ');
+            vertices.push([
+                hex_u32(parts.next().expect("x")),
+                hex_u32(parts.next().expect("y")),
+                hex_u32(parts.next().expect("z")),
+            ]);
+            assert!(parts.next().is_none());
+        }
+        let face_count = keyed_u32(lines.next(), "face_count") as usize;
+        assert_eq!(lines.next(), Some("faces"));
+        let mut faces = Vec::new();
+        for _ in 0..face_count {
+            let line = lines.next().expect("face");
+            let mut parts = line.split(' ');
+            faces.push([
+                parts.next().expect("v1").parse().expect("v1"),
+                parts.next().expect("v2").parse().expect("v2"),
+                parts.next().expect("v3").parse().expect("v3"),
+            ]);
+            assert!(parts.next().is_none());
+        }
+        let digest = keyed_string(lines.next(), "digest");
+        assert_eq!(lines.next(), Some("byte_order little-endian"));
+        HollowCase {
+            name: name.to_owned(),
+            profile_begin,
+            profile_end,
+            path_begin,
+            path_end,
+            profile_curve,
+            path_curve,
+            path_scale_x,
+            path_scale_y,
+            hollow,
+            bottom_cap,
+            size_bits,
+            layer_count,
+            layer_vertex_count,
+            has_centre,
+            outer_vertex_count,
+            hollow_vertex_count,
+            angles,
+            turns,
+            twists,
+            vertices,
+            faces,
+            digest,
+        }
+    }
+
+    #[test]
     fn a_straight_path_is_not_a_circular_extrusion() {
         let mut shape = closed_circle();
         shape.path_curve = PATH_STRAIGHT;
@@ -1545,6 +1959,7 @@ mod tests {
             path_curve: PATH_CURVE1,
             path_scale_x: 100,
             path_scale_y: 150,
+            profile_hollow: 0,
             size: [2.0, 3.0, 4.0],
             lod: LOD_MEDIUM as f32,
         }
@@ -1580,6 +1995,7 @@ mod tests {
             path_curve: fixture.path_curve,
             path_scale_x: fixture.path_scale_x,
             path_scale_y: fixture.path_scale_y,
+            profile_hollow: fixture.hollow,
             size: [
                 f32::from_bits(fixture.size_bits[0]),
                 f32::from_bits(fixture.size_bits[1]),
@@ -1765,6 +2181,7 @@ mod tests {
             path_end: 0,
             profile_curve,
             path_curve: PATH_STRAIGHT,
+            profile_hollow: 0,
             size: [2.0, 3.0, 4.0],
             lod: LOD_MEDIUM as f32,
         }
@@ -1794,6 +2211,7 @@ mod tests {
             path_end: fixture.path_end,
             profile_curve: fixture.profile_curve,
             path_curve: fixture.path_curve,
+            profile_hollow: fixture.hollow,
             size: [
                 f32::from_bits(fixture.size_bits[0]),
                 f32::from_bits(fixture.size_bits[1]),
