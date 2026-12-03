@@ -242,6 +242,91 @@ fn gets_physical_actor(
         && actor_clamps_scale(part, is_root, root.flags, attachment, collidable)
 }
 
+/// A part's physics actor as `UpdatePrimFlags` sees it: none, nonphysical,
+/// or physical with the actor's own phantom state (`PhysicsActor.Phantom`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Actor {
+    None,
+    Nonphysical,
+    Physical { phantom: bool },
+}
+
+/// Parts whose actor no longer follows their flags after a flag edit. A part
+/// is in at most one set, so the region object cap bounds them all.
+#[derive(Default)]
+struct ActorOverrides {
+    /// The flags ask for physics; the actor stayed nonphysical because
+    /// `physical_prim` is off. Not counted.
+    held: HashSet<u32>,
+    /// The flags give an actor; a cleared physics flag removed it. Not
+    /// counted, and the next edit that keeps an actor makes a new one.
+    removed: HashSet<u32>,
+    /// A physical actor whose phantom state is not the flag's, because
+    /// `DoPhysicsPropertyUpdate` returned before copying it.
+    phantom: HashMap<u32, bool>,
+}
+
+impl ActorOverrides {
+    fn forget(&mut self, id: u32) {
+        self.held.remove(&id);
+        self.removed.remove(&id);
+        self.phantom.remove(&id);
+    }
+
+    /// The actor before an edit, from the flags and what this tracked.
+    fn actor(&self, id: u32, has_actor: bool, root_flags: u32) -> Actor {
+        if !has_actor || self.removed.contains(&id) {
+            Actor::None
+        } else if root_flags & PHYSICS == 0 || self.held.contains(&id) {
+            Actor::Nonphysical
+        } else {
+            let phantom = self
+                .phantom
+                .get(&id)
+                .copied()
+                .unwrap_or(root_flags & PHANTOM != 0);
+            Actor::Physical { phantom }
+        }
+    }
+
+    /// Keeps where `actor` differs from what flags `root_flags` give a part
+    /// that has an actor.
+    fn record(&mut self, id: u32, actor: Actor, root_flags: u32) {
+        self.forget(id);
+        let physical = root_flags & PHYSICS != 0;
+        match actor {
+            Actor::None => {
+                self.removed.insert(id);
+            }
+            Actor::Nonphysical if physical => {
+                self.held.insert(id);
+            }
+            Actor::Physical { phantom } if phantom != (root_flags & PHANTOM != 0) => {
+                self.phantom.insert(id, phantom);
+            }
+            _ => {}
+        }
+    }
+
+    /// Parts with no physical actor whatever their flags say.
+    fn uncounted(&self) -> impl Iterator<Item = u32> + '_ {
+        self.held.iter().chain(self.removed.iter()).copied()
+    }
+}
+
+/// `UpdatePrimFlags` returns before touching the actor when the physics,
+/// temporary, phantom and volume-detect states are all unchanged
+/// (`SceneObjectPart.cs` 4937–4941).
+fn flag_edit_changes(before: &ObjectPart, after: &ObjectPart) -> bool {
+    const WATCHED: u32 = PHYSICS | PHANTOM | TEMPORARY_ON_REZ;
+    before.flags & WATCHED != after.flags & WATCHED || prim_volume(before) != prim_volume(after)
+}
+
+/// `VolumeDetectActive`: the column, or the JointLP2P bit after a load.
+fn prim_volume(part: &ObjectPart) -> bool {
+    part.volume_detect || part.flags & VOLUME_DETECT != 0
+}
+
 struct PreparedPart {
     group: usize,
     part: usize,
@@ -444,10 +529,9 @@ pub(crate) struct StoredScene {
     /// `[Startup] physical_prim = false` (`Scene.PhysicalPrims`, `Scene.cs`
     /// 1010). False, the default, lets a flag edit make an actor physical.
     physical_prims_disabled: AtomicBool,
-    /// Parts whose physics flag a flag edit set while physical prims were
-    /// disabled, on an actor that stayed nonphysical. They are not counted.
-    /// At most one entry per live part, so the region object cap bounds it.
-    held_nonphysical: Mutex<HashSet<u32>>,
+    /// Parts whose actor a flag edit left apart from their flags
+    /// ([`Self::track_actor_edits`]).
+    actor_overrides: Mutex<ActorOverrides>,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -681,7 +765,7 @@ impl StoredScene {
             backup_max: AtomicI64::new(0),
             physical_parts: Mutex::new(None),
             physical_prims_disabled: AtomicBool::new(false),
-            held_nonphysical: Mutex::new(HashSet::new()),
+            actor_overrides: Mutex::new(ActorOverrides::default()),
         }
     }
 
@@ -696,34 +780,53 @@ impl StoredScene {
             .store(!enabled, Ordering::Relaxed);
     }
 
-    fn held_nonphysical(&self) -> MutexGuard<'_, HashSet<u32>> {
-        self.held_nonphysical
+    fn actor_overrides(&self) -> MutexGuard<'_, ActorOverrides> {
+        self.actor_overrides
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// `UpdatePrimFlags` for each part of an edited group while physical
-    /// prims are disabled (`SceneObjectPart.cs` 4930–5020). A part that had
-    /// an actor and was not physical stays nonphysical when the edit sets
-    /// physics (`DoPhysicsPropertyUpdate` returns, 2499–2500). A part with no
-    /// actor gets one through `AddToPhysics(UsePhysics)`, which counts it
-    /// physical. A part left without the flag, or without an actor, is no
-    /// longer held.
-    fn hold_refused_physics(&self, before: &[ObjectPart], after: &[ObjectPart]) {
-        if !self.physical_prims_disabled.load(Ordering::Relaxed) {
-            return;
-        }
+    /// `UpdatePrimFlags` for each part of an edited group
+    /// (`SceneObjectPart.cs` 4930–5020), tracked where the actor stops
+    /// following the flags:
+    ///
+    /// - A part whose flags did not change returns at once (4937–4941).
+    /// - A part the flags leave without an actor loses it (4974–4983).
+    /// - A part with no actor gets one through `AddToPhysics(UsePhysics)`,
+    ///   physical when the edit asks for physics (4988–4998, 5115–5119).
+    /// - With `physical_prim` off, `DoPhysicsPropertyUpdate` returns before
+    ///   an existing actor turns physical, and before its phantom state is
+    ///   copied from the flags (2499–2500, 2564–2566).
+    /// - Clearing physics on a physical actor whose own phantom state is set
+    ///   removes the actor unless it detects volume (2513–2523), whatever the
+    ///   flags now say. The next edit that keeps an actor makes a new one.
+    fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) {
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
             return;
         };
         let collidable = self.collidable_prims;
-        let before_attachment = before_root.shape.pcode == 9 && before_root.shape.state != 0;
-        let mut held = self.held_nonphysical();
+        let disabled = self.physical_prims_disabled.load(Ordering::Relaxed);
+        let attachment = |root: &ObjectPart| root.shape.pcode == 9 && root.shape.state != 0;
+        let (before_attachment, after_attachment) =
+            (attachment(before_root), attachment(after_root));
+        let use_physics = after_root.flags & PHYSICS != 0;
+        let set_phantom = after_root.flags & PHANTOM != 0;
+        let mut overrides = self.actor_overrides();
         for (index, (previous, part)) in before.iter().zip(after.iter()).enumerate() {
             let is_root = index == 0;
             let id = part.local_id;
-            if !gets_physical_actor(part, is_root, after_root, collidable) {
-                held.remove(&id);
+            let keeps_actor = actor_clamps_scale(
+                part,
+                is_root,
+                after_root.flags,
+                after_attachment,
+                collidable,
+            );
+            if !keeps_actor {
+                overrides.forget(id);
+                continue;
+            }
+            if !flag_edit_changes(previous, part) {
                 continue;
             }
             let had_actor = actor_clamps_scale(
@@ -733,13 +836,26 @@ impl StoredScene {
                 before_attachment,
                 collidable,
             );
-            let was_physical = gets_physical_actor(previous, is_root, before_root, collidable)
-                && !held.contains(&id);
-            if had_actor && !was_physical {
-                held.insert(id);
-            } else {
-                held.remove(&id);
-            }
+            let actor = overrides.actor(id, had_actor, before_root.flags);
+            let next = match actor {
+                Actor::None if use_physics => Actor::Physical {
+                    phantom: set_phantom,
+                },
+                Actor::None => Actor::Nonphysical,
+                current if disabled && use_physics => current,
+                Actor::Physical { phantom } if !use_physics => {
+                    if phantom && !prim_volume(part) {
+                        Actor::None
+                    } else {
+                        Actor::Nonphysical
+                    }
+                }
+                _ if use_physics => Actor::Physical {
+                    phantom: set_phantom,
+                },
+                _ => Actor::Nonphysical,
+            };
+            overrides.record(id, next, after_root.flags);
         }
     }
 
@@ -1155,9 +1271,9 @@ impl StoredScene {
     /// make those actors yet, so this counts the parts `ApplyPhysics` would
     /// give one with the root's physical flag (`SceneObjectPart.cs`
     /// 2335–2368, 5115–5119): collidable prims, a root or a part whose shape
-    /// type is not none, not an attachment and not flexible. A part a flag
-    /// edit made physical while `physical_prim` was off is left out: its
-    /// actor never turned physical ([`Self::set_physical_prims`]).
+    /// type is not none, not an attachment and not flexible. A part whose
+    /// actor a flag edit left nonphysical or removed is left out
+    /// ([`Self::track_actor_edits`]).
     pub(crate) fn physical_part_count(&self) -> u64 {
         let mut cached = self
             .physical_parts
@@ -1180,7 +1296,7 @@ impl StoredScene {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
-        hidden.extend(self.held_nonphysical().iter().copied());
+        hidden.extend(self.actor_overrides().uncounted());
         let runtime = self.runtime();
         let current = |entry: &PreparedPart| -> Arc<ObjectPart> {
             runtime.posed.get(&entry.snapshot.local_id).map_or_else(
@@ -1627,7 +1743,7 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
-        self.hold_refused_physics(&before, &parts);
+        self.track_actor_edits(&before, &parts);
         self.note_temporary_storage(&parts, edit);
         if !effect.stored && effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
             return effect;
@@ -1743,7 +1859,7 @@ impl StoredScene {
             runtime.dirty.remove(&root_local_id);
             runtime.windows.remove(&root_local_id);
             runtime.rezzed.remove(&root_local_id);
-            self.held_nonphysical().remove(&root_local_id);
+            self.actor_overrides().forget(root_local_id);
             return runtime.parts.remove(&root_local_id).is_some();
         };
         if self.parts[index].part != 0 {
@@ -1770,9 +1886,9 @@ impl StoredScene {
         removed.extend(ids.iter().copied());
         drop(removed);
         {
-            let mut held = self.held_nonphysical();
+            let mut overrides = self.actor_overrides();
             for id in &ids {
-                held.remove(id);
+                overrides.forget(*id);
             }
         }
         let mut runtime = self.runtime();
@@ -2623,7 +2739,99 @@ mod flag_tests {
         scene.apply_flag_edit(&physics(true));
         assert_eq!(scene.physical_part_count(), 0);
         assert!(scene.remove_group(root_id));
-        assert!(scene.held_nonphysical().is_empty());
+        assert_eq!(scene.actor_overrides().uncounted().count(), 0);
+    }
+
+    /// One restored box with `flags`, the single part of its group.
+    fn restored_box(flags: u32) -> (StoredScene, u32) {
+        let mut part = crate::xml::blank_part();
+        part.uuid = uuid::Uuid::from_u128(1);
+        part.owner_id = uuid::Uuid::from_u128(0x210);
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.flags = flags;
+        let scene = StoredScene::admit(
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: uuid::Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || 10,
+        );
+        let id = scene.groups[0].parts[0].local_id;
+        (scene, id)
+    }
+
+    fn flags_edit(local_id: u32, use_physics: bool, phantom: bool) -> PrimFlagEdit {
+        PrimFlagEdit::Flags {
+            local_id,
+            use_physics,
+            temporary: false,
+            phantom,
+            extra: None,
+        }
+    }
+
+    /// `physical_prim = false`, a restored physical phantom box. Clearing
+    /// both flags runs `DoPhysicsPropertyUpdate(false)` on a physical actor
+    /// whose phantom state is set, which removes it (`SceneObjectPart.cs`
+    /// 2513–2523). Asking for physics alone then finds no actor and
+    /// `AddToPhysics(true)` makes a physical one (4988–4998, 5115–5119), so
+    /// the count reads 1 → 0 → 1, as the reviewed Pin9 run did. Clearing
+    /// physics on that solid actor keeps it, nonphysical, and asking again is
+    /// refused.
+    #[test]
+    fn a_removed_phantom_actor_comes_back_physical_with_physical_prims_off() {
+        let (scene, id) = restored_box(super::PHYSICS | super::PHANTOM);
+        scene.set_physical_prims(false);
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&flags_edit(id, true, false));
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&flags_edit(id, true, false));
+        assert_eq!(scene.physical_part_count(), 0);
+        assert!(scene.remove_group(id));
+        assert_eq!(scene.actor_overrides().uncounted().count(), 0);
+    }
+
+    /// `physical_prim = false`, a restored physical solid box. Making it
+    /// phantom keeps physics, so `DoPhysicsPropertyUpdate(true)` returns
+    /// before the actor's phantom state follows the flag (2499–2500,
+    /// 2564–2566). Clearing both flags then finds a solid physical actor,
+    /// which stops but stays, and asking for physics again is refused.
+    #[test]
+    fn a_phantom_edit_refused_with_physical_prims_off_keeps_the_actor_solid() {
+        let (scene, id) = restored_box(super::PHYSICS);
+        scene.set_physical_prims(false);
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&flags_edit(id, true, true));
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&flags_edit(id, true, false));
+        assert_eq!(scene.physical_part_count(), 0);
+    }
+
+    /// `physical_prim` on: a removed phantom actor comes back the same way,
+    /// and the count follows the flags throughout.
+    #[test]
+    fn a_removed_phantom_actor_comes_back_physical_with_physical_prims_on() {
+        let (scene, id) = restored_box(super::PHYSICS | super::PHANTOM);
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&flags_edit(id, true, false));
+        assert_eq!(scene.physical_part_count(), 1);
+        scene.apply_flag_edit(&flags_edit(id, false, false));
+        scene.apply_flag_edit(&flags_edit(id, true, false));
+        assert_eq!(scene.physical_part_count(), 1);
     }
 
     #[test]
