@@ -36,6 +36,9 @@
     <Compile Include="../jolt-config-oracle/SlopeOracle.cs" Link="SlopeOracle.cs" />
     <Compile Include="../jolt-config-oracle/FallingOracle.cs" Link="FallingOracle.cs" />
     <Compile Include="../jolt-config-oracle/SettingsOracle.cs" Link="SettingsOracle.cs" />
+    <Compile Include="../jolt-config-oracle/ToggleOracle.cs" Link="ToggleOracle.cs" />
+    <Compile Include="../jolt-config-oracle/ResizeOracle.cs" Link="ResizeOracle.cs" />
+    <Compile Include="../jolt-config-oracle/PoseOracle.cs" Link="PoseOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>
