@@ -191,6 +191,7 @@ fn drop_recording_keeps_the_pinned_structure() {
 
     assert!(manifest.lines().any(|line| line == "analytic-envelope"));
     assert!(manifest.lines().any(|line| line == "falling"));
+    assert!(manifest.lines().any(|line| line == "toggle"));
     let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!falling.contains(banned), "{banned}");
@@ -204,6 +205,18 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "targets"));
     assert!(manifest.lines().any(|line| line == "hover-ground"));
     assert!(manifest.lines().any(|line| line == "hover-ground-east"));
+    let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!toggle.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&toggle, "format "), "1");
+    assert_eq!(value(&toggle, "scenario "), "toggle");
+    assert!(toggle.contains("phase born "));
+    assert!(toggle.contains("phase static "));
+    assert!(toggle.contains("phase dynamic "));
+    assert!(toggle.contains("phase phantom "));
+    assert!(toggle.contains("phase through "));
+    assert!(toggle.contains("phase sensor "));
     let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!flags.contains(banned), "{banned}");

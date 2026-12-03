@@ -91,6 +91,7 @@ mod falling;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
+mod live_flags;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
@@ -147,6 +148,9 @@ pub use hull_cells::{
 pub use jolt_config::{
     BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,
     startup_physics_warning,
+};
+pub use live_flags::{
+    collision_layer, layer_change_keeps_body, phantom_fall_matches, physical_toggle_recreates,
 };
 pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
