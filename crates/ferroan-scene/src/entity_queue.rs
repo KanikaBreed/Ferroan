@@ -556,6 +556,39 @@ impl EntityUpdateQueue {
         Some(next)
     }
 
+    /// The update [`Self::dequeue`] would take, without removing it or
+    /// advancing the fair rotation.
+    pub fn peek(&self) -> Option<QueuedUpdate> {
+        for queue in 0..IMMEDIATE_QUEUES {
+            if self.heaps[queue].len() > 0 {
+                return self.head(queue);
+            }
+        }
+        if self.count_from_queue > 0 && self.heaps[self.next_queue].len() > 0 {
+            return self.head(self.next_queue);
+        }
+        let mut next_queue = self.next_queue;
+        for _ in IMMEDIATE_QUEUES..QUEUE_COUNT {
+            next_queue += 1;
+            if next_queue >= QUEUE_COUNT {
+                next_queue = IMMEDIATE_QUEUES;
+            }
+            if self.heaps[next_queue].len() == 0 {
+                continue;
+            }
+            return self.head(next_queue);
+        }
+        None
+    }
+
+    fn head(&self, queue: usize) -> Option<QueuedUpdate> {
+        let local_id = *self.heaps[queue].items.first()?;
+        if self.heaps[queue].len() == 0 {
+            return None;
+        }
+        self.get(local_id)
+    }
+
     pub fn dequeue(&mut self) -> Option<QueuedUpdate> {
         for queue in 0..IMMEDIATE_QUEUES {
             if self.heaps[queue].len() > 0 {

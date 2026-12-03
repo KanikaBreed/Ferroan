@@ -47,6 +47,18 @@ pub struct Agent {
 /// `REGION_HANDSHAKE_SUPPORTS_SELF_APPEARANCE | SEND_ALL_CACHEABLE | CACHE_EMPTY`.
 /// The bot keeps no object cache, so the region sends every cacheable object.
 const HANDSHAKE_FLAGS: u32 = 0x4 | 0x1 | 0x2;
+/// `HANDSHAKE_FLAGS` with the empty-cache bit clear. This is not a captured
+/// Firestorm mask. `GetViewerCaps` treats bit 1 (value 2) as `cacheEmpty`.
+pub const PROBE_HANDSHAKE_FLAGS: u32 = 0x4 | 0x1;
+
+/// Handshake flags for a scenario row. The empty-cache bit follows `cache_empty`.
+pub fn handshake_flags(cache_empty: bool) -> u32 {
+    if cache_empty {
+        HANDSHAKE_FLAGS
+    } else {
+        PROBE_HANDSHAKE_FLAGS
+    }
+}
 /// `GenericStreamingMessage` method for a glTF material override.
 const MATERIAL_OVERRIDE_METHOD: u16 = 16757;
 const WINDOW_HEIGHT: u16 = 1080;
@@ -124,6 +136,7 @@ pub struct Session {
     arrival_capture: Option<ArrivalCapture>,
     extra_seed: Vec<String>,
     handshake_sent: bool,
+    handshake_flags: u32,
     handshake_sequence: Option<u32>,
     /// A border cross proves arrival with `AgentMovementComplete` alone.
     /// Pin9 does not send a second `RegionHandshake` when `CrossingFlags` is set.
@@ -161,6 +174,7 @@ impl Session {
             arrival_capture: None,
             extra_seed: Vec::new(),
             handshake_sent: false,
+            handshake_flags: HANDSHAKE_FLAGS,
             handshake_sequence: None,
             accept_crossing_arrival: false,
             generation: 0,
@@ -203,6 +217,11 @@ impl Session {
 
     pub fn agent(&self) -> Agent {
         self.agent
+    }
+
+    /// `RegionHandshakeReply.Flags`. The default is [`HANDSHAKE_FLAGS`].
+    pub fn set_handshake_flags(&mut self, flags: u32) {
+        self.handshake_flags = flags;
     }
 
     /// Send one message. The caller drives the circuit so acks and resends run.
@@ -596,7 +615,7 @@ impl Session {
                 let mut reply = RegionHandshakeReply::default();
                 reply.agent_data.agent_id = self.agent.agent_id;
                 reply.agent_data.session_id = self.agent.session_id;
-                reply.region_info.flags = HANDSHAKE_FLAGS;
+                reply.region_info.flags = self.handshake_flags;
                 if self.circuit.send(&reply, true).await.is_err() {
                     return;
                 }
@@ -720,7 +739,7 @@ mod tests {
         packet
     }
 
-    async fn fake_region(sock: UdpSocket, send_arrival: bool) -> Vec<String> {
+    async fn fake_region(sock: UdpSocket, send_arrival: bool, flags: u32) -> Vec<String> {
         let mut seen = Vec::new();
         let mut buf = [0u8; 4096];
         let mut seq = 1u32;
@@ -759,7 +778,7 @@ mod tests {
             }
             if name == "RegionHandshakeReply" {
                 let reply = packet.decode::<RegionHandshakeReply>().unwrap();
-                assert_eq!(reply.region_info.flags, HANDSHAKE_FLAGS);
+                assert_eq!(reply.region_info.flags, flags);
                 assert_eq!(reply.agent_data.agent_id, Uuid::from_u128(1));
             }
             if name == "CompletePingCheck" {
@@ -902,7 +921,7 @@ mod tests {
         let mut session = Session::connect(sim.local_addr().unwrap(), agent())
             .await
             .unwrap();
-        let region = tokio::spawn(fake_region(sim, false));
+        let region = tokio::spawn(fake_region(sim, false, HANDSHAKE_FLAGS));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let seed = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
@@ -916,6 +935,33 @@ mod tests {
         assert!(hit.load(Ordering::SeqCst));
         assert!(session.handshake_sent && session.movement_sent);
         assert_eq!(session.arrived_generation, None);
+        region.abort();
+    }
+
+    #[tokio::test]
+    async fn a_filled_cache_handshake_clears_only_the_empty_bit() {
+        let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut session = Session::connect(sim.local_addr().unwrap(), agent())
+            .await
+            .unwrap();
+        session.set_handshake_flags(PROBE_HANDSHAKE_FLAGS);
+        let region = tokio::spawn(fake_region(sim, false, PROBE_HANDSHAKE_FLAGS));
+        let hit = std::sync::Arc::new(AtomicBool::new(false));
+        let seed = serve_seed(hit.clone()).await;
+        let http = crate::login::http_client().unwrap();
+        let result = session
+            .run_until_ready(&http, &seed, Duration::from_millis(200))
+            .await;
+        assert!(matches!(
+            result,
+            Err(SessionError::Timeout("AgentMovementComplete"))
+        ));
+        assert_eq!(session.handshake_flags, PROBE_HANDSHAKE_FLAGS);
+        assert_eq!(PROBE_HANDSHAKE_FLAGS, HANDSHAKE_FLAGS & !0x2);
+        let row = crate::register::get("prim-probes").unwrap();
+        assert!(!row.cache_empty);
+        assert_eq!(handshake_flags(row.cache_empty), PROBE_HANDSHAKE_FLAGS);
+        assert_eq!(handshake_flags(true), HANDSHAKE_FLAGS);
         region.abort();
     }
 
@@ -1067,7 +1113,7 @@ mod tests {
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let seed = serve_seed(hit.clone()).await;
-        let region = tokio::spawn(fake_region(sim, true));
+        let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS));
         let http = crate::login::http_client().unwrap();
         let mut session = Session::connect(sim_addr, agent()).await.unwrap();
         session
@@ -1218,7 +1264,7 @@ mod tests {
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let seed = serve_seed(hit).await;
-        let region = tokio::spawn(fake_region(sim, true));
+        let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS));
         let http = crate::login::http_client().unwrap();
         let mut session = Session::connect(sim_addr, agent()).await.unwrap();
         session

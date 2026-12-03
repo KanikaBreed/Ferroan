@@ -241,7 +241,7 @@ impl StoredPrimUpdate {
         let viewer = viewer.into();
         debug_assert!(self.full_error.is_none());
         let mut block = self.block.clone();
-        block.update_flags = self.permissions.viewer_flags(block.update_flags, viewer);
+        block.update_flags = self.viewer_update_flags(viewer);
         if self.permissions.owns(viewer.agent) && self.create_selected.swap(false, Ordering::AcqRel)
         {
             block.update_flags |= CREATE_SELECTED;
@@ -279,6 +279,18 @@ impl StoredPrimUpdate {
         }
         next.create_selected.store(selected, Ordering::Release);
         Ok(next)
+    }
+
+    /// `GenerateClientFlags` for a probe. Unlike [`Self::compressed_for`], this
+    /// does not need a compressed payload.
+    pub fn viewer_update_flags(&self, viewer: impl Into<ViewerPermissions>) -> u32 {
+        self.permissions
+            .viewer_flags(self.block.update_flags, viewer.into())
+    }
+
+    /// Revised `PseudoCRC`. The compressed block and `ObjectUpdateCached` send it.
+    pub(crate) fn crc(&self) -> u32 {
+        self.block.crc
     }
 }
 
