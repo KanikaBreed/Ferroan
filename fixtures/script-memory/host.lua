@@ -1,0 +1,5 @@
+limit = ll.GetMemoryLimit()
+same = ll.SetMemoryLimit(131072)
+other = ll.SetMemoryLimit(131071)
+free = ll.GetFreeMemory()
+used = ll.GetUsedMemory()
