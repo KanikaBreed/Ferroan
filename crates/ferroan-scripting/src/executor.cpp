@@ -288,9 +288,21 @@ void populate_say(IEnvironment &, lua_State *L) {
     register_say(L, "llcompat");
 }
 
+// Both builtin tables are process-global and their loaders are not
+// thread-safe. Tailslide's loader marks itself loaded before it fills the
+// symbol table (Tailslide/tailslide/builtins.cc 265-285), so a second script
+// thread could compile LSL against a half-filled table. The first LSL compile
+// loads it (LSLCompiler.cpp 2312-2318), so one compile runs inside the once.
 void init_builtins() {
     static std::once_flag once;
-    std::call_once(once, [] { luauSL_init_global_builtins(nullptr); });
+    std::call_once(once, [] {
+        luauSL_init_global_builtins(nullptr);
+        static const char warm[] = "default{state_entry(){}}";
+        size_t warm_len = 0;
+        bool warm_error = false;
+        FreeBuf warm_asset;
+        warm_asset.bytes = luau_lsl_compile_asset(warm, sizeof(warm) - 1, 0, &warm_len, &warm_error);
+    });
 }
 
 int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *channel, uint8_t *message,
