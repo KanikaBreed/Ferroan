@@ -73,16 +73,19 @@ fn main() -> Result<(), Fail> {
     }
 
     let stamp_path = out.join("slua-stamp");
-    let stamp = format!("{PIN}\n{fingerprint}\n{source_tag}\n");
+    let mut stamp = format!("{PIN}\n{fingerprint}\n{source_tag}\n");
     let os = env::var("CARGO_CFG_TARGET_OS")
         .map_err(|_| Fail("CARGO_CFG_TARGET_OS is unset".to_owned()))?;
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let layout = host_layout(&os, &target_env)?;
+    if let HostKind::WindowsMsvc { static_crt } = layout.kind {
+        stamp.push_str(&format!("msvc-cxx-api static_crt={static_crt}\n"));
+    }
     let libs_ready = fs::read_to_string(&stamp_path).ok().as_deref() == Some(stamp.as_str())
         && lib_present(&build, layout.vm)
         && lib_present(&build, layout.executor);
     if !libs_ready {
-        compile_engine(&src, &build)?;
+        compile_engine(&src, &build, &layout)?;
         fs::write(&stamp_path, &stamp)
             .map_err(|error| Fail(format!("could not write stamp: {error}")))?;
     }
@@ -378,7 +381,7 @@ fn block_paths(text: &str, marker: &str) -> Result<Vec<String>, Fail> {
     Err(Fail(format!("{marker} did not end")))
 }
 
-fn compile_engine(src: &Path, build: &Path) -> Result<(), Fail> {
+fn compile_engine(src: &Path, build: &Path, layout: &Layout) -> Result<(), Fail> {
     if build.exists() {
         fs::remove_dir_all(build)
             .map_err(|error| Fail(format!("could not remove the old build: {error}")))?;
@@ -386,7 +389,23 @@ fn compile_engine(src: &Path, build: &Path) -> Result<(), Fail> {
     let jobs = std::thread::available_parallelism()
         .map(|n| n.get().to_string())
         .unwrap_or_else(|_| "1".to_string());
-    run(Command::new("cmake")
+    let mut configure = Command::new("cmake");
+    if let HostKind::WindowsMsvc { static_crt } = layout.kind {
+        // The pinned VM returns a C++ container from lua_collectfreeobjects.
+        // MSVC requires C++ linkage for it. Keep the VM's longjmp error mode.
+        configure.args([
+            "-DCMAKE_C_COMPILER=cl",
+            "-DCMAKE_CXX_COMPILER=cl",
+            "-DLUAU_EXTERN_C=OFF",
+            "-DCMAKE_CXX_FLAGS_INIT=/DLUA_USE_LONGJMP=1",
+        ]);
+        if static_crt {
+            configure.arg("-DLUAU_STATIC_CRT=ON");
+        }
+    } else {
+        configure.arg("-DLUAU_EXTERN_C=ON");
+    }
+    run(configure
         .arg("-S")
         .arg(src)
         .arg("-B")
@@ -398,7 +417,6 @@ fn compile_engine(src: &Path, build: &Path) -> Result<(), Fail> {
         .arg("-DLUAU_BUILD_CLI=OFF")
         .arg("-DLUAU_BUILD_TESTS=OFF")
         .arg("-DLUAU_BUILD_WEB=OFF")
-        .arg("-DLUAU_EXTERN_C=ON")
         .arg("-DLUAU_WERROR=OFF")
         .arg("-DTAILSLIDE_SKIP_GEN=ON")
         .arg("-DTAILSLIDE_BUILD_CLI=OFF"))?;
@@ -458,7 +476,7 @@ struct Layout {
 enum HostKind {
     Linux,
     Macos,
-    WindowsMsvc,
+    WindowsMsvc { static_crt: bool },
     WindowsGnu,
 }
 
@@ -485,7 +503,12 @@ fn host_layout(os: &str, target_env: &str) -> Result<Layout, Fail> {
             system: &["pthread", "dl", "m", "c++"],
         }),
         ("windows", "msvc") => Ok(Layout {
-            kind: HostKind::WindowsMsvc,
+            kind: HostKind::WindowsMsvc {
+                static_crt: env::var("CARGO_CFG_TARGET_FEATURE")
+                    .unwrap_or_default()
+                    .split(',')
+                    .any(|feature| feature == "crt-static"),
+            },
             shim: "ferroan_executor.lib",
             combined: "ferroan_slua.lib",
             vm: "Luau.VM.lib",
@@ -516,7 +539,9 @@ fn compile_shim(layout: &Layout, manifest: &Path, src: &Path, out: &Path) -> Res
             compile_unix(manifest, src, out, "g++", layout.shim)
         }
         HostKind::Macos => compile_unix(manifest, src, out, "c++", layout.shim),
-        HostKind::WindowsMsvc => compile_msvc(manifest, src, out, layout.shim),
+        HostKind::WindowsMsvc { static_crt } => {
+            compile_msvc(manifest, src, out, layout.shim, static_crt)
+        }
     }
 }
 
@@ -547,17 +572,25 @@ fn compile_unix(
     run(Command::new("ar").arg("crs").arg(&archive).arg(&object))
 }
 
-fn compile_msvc(manifest: &Path, src: &Path, out: &Path, shim: &str) -> Result<(), Fail> {
+fn compile_msvc(
+    manifest: &Path,
+    src: &Path,
+    out: &Path,
+    shim: &str,
+    static_crt: bool,
+) -> Result<(), Fail> {
     let object = out.join("executor.obj");
     let archive = out.join(shim);
     let mut cmd = Command::new("cl");
     cmd.arg("/nologo")
         .arg("/std:c++17")
         .arg("/O2")
+        .arg(if static_crt { "/MT" } else { "/MD" })
         .arg("/DNDEBUG")
+        .arg("/DFERROAN_SLUA_CPP_LINKAGE")
         .arg("/EHsc")
         .arg("/c")
-        .arg(format!("/Fo:{}", object.display()))
+        .arg(format!("/Fo{}", object.display()))
         .arg(manifest.join("src/executor.cpp"));
     for include in INCLUDES {
         cmd.arg(format!("/I{}", src.join(include).display()));
@@ -605,7 +638,7 @@ fn combine_archives(
             }
             run(&mut cmd)
         }
-        HostKind::WindowsMsvc => {
+        HostKind::WindowsMsvc { .. } => {
             let mut cmd = Command::new("lib");
             cmd.arg("/nologo")
                 .arg(format!("/OUT:{}", combined.display()));

@@ -7,10 +7,8 @@
 // ferroan_executor.h.
 
 #define LUA_USE_LONGJMP 1
-#ifndef LUA_API
+#ifndef FERROAN_SLUA_CPP_LINKAGE
 #define LUA_API extern "C"
-#endif
-#ifndef LUACODE_API
 #define LUACODE_API extern "C"
 #endif
 

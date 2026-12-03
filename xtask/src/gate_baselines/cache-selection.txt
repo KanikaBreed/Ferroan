@@ -1,0 +1,13 @@
+pin9: Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs:199-209
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:5569-5569
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9744-9753
+pin9: Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs:2308-2308
+scenario: cache-selection
+observe: cache eligibility, selection, and the stored pseudo-CRC
+member: selected
+member: recent-edit
+member: eligibility-window
+member: excluded
+member: cache-miss
+member: distance-reentry
+member: pseudo-crc

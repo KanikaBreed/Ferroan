@@ -1,0 +1,7 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:6757-6757
+scenario: parcel-properties
+observe: Your Parcel, sequence 0
+member: parcel-properties
+fixture: fixtures/parcel-properties/arrival.bin
+sha256: b9d323dfff449326ed3fb3f957713c92884eba52daee7ef45e9da896c17dd0e5
+literal: Your Parcel, sequence 0

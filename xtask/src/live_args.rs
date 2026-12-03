@@ -106,6 +106,14 @@ impl RunSpec {
             .iter()
             .any(|service| service == "presence")
     }
+
+    /// True when this grid run serves avatars from `ferroan-robust`.
+    ///
+    /// The caller lives in the Linux harness. Tests compile it too.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn rust_avatar(&self) -> bool {
+        self.rust_services.iter().any(|service| service == "avatar")
+    }
 }
 
 pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> {
@@ -116,9 +124,10 @@ pub(crate) fn require_known_services(services: &[String]) -> Result<(), String> 
             && service != "griduser"
             && service != "presence"
             && service != "agentprefs"
+            && service != "avatar"
         {
             return Err(format!(
-                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence and agentprefs"
+                "{service} is not served by this harness yet; grid --rust wires assets, accounts, auth, griduser, presence, agentprefs and avatar"
             ));
         }
     }
@@ -158,6 +167,7 @@ enum Command {
     Diag {
         urls: Vec<String>,
     },
+    Gate,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +285,7 @@ fn execute(command: Command) -> ExitCode {
         } => compare_service(&service, db, backend),
         Command::Fixture { kind, path } => fixture(kind, &path),
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
+        Command::Gate => crate::gate::run(),
     }
 }
 
@@ -345,8 +356,9 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "auth" => crate::auth::compare(),
         "griduser" => crate::form_compare::compare_griduser(),
         "agentprefs" => crate::form_compare::compare_agentprefs(),
+        "avatar" => crate::avatar_live::compare(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, presence and agentprefs; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, presence, agentprefs and avatar; {service} is not wired yet"
         ))),
     }
 }
@@ -424,6 +436,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             urls: rest.iter().map(|url| (*url).to_owned()).collect(),
         }),
         ["record-twice"] => Ok(Command::RecordTwice),
+        ["gate"] => Ok(Command::Gate),
         ["run", rest @ ..] => parse_run(rest),
         ["compare", service, rest @ ..] => {
             if service.starts_with('-') {
@@ -492,6 +505,7 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
         ["griduser", rest @ ..] => compare_alias("griduser", rest),
         ["presence", rest @ ..] => compare_alias("presence", rest),
         ["agentprefs", rest @ ..] => compare_alias("agentprefs", rest),
+        ["avatar", rest @ ..] => compare_alias("avatar", rest),
         ["accounts", rest @ ..] => {
             let flags = flags(rest)?;
             if flags.running
@@ -809,7 +823,12 @@ mod tests {
         let presence = run(&["run", "login", "grid", "--rust", "presence"]);
         assert!(presence.rust_presence());
         assert_eq!(presence.db, Database::Sqlite);
+        let avatar = run(&["run", "login", "grid", "--rust", "avatar"]);
+        assert!(avatar.rust_avatar());
+        assert!(!avatar.rust_accounts());
+        assert!(!avatar.rust_auth());
         assert!(require_known_services(&griduser.rust_services).is_ok());
+        assert!(require_known_services(&avatar.rust_services).is_ok());
     }
 
     #[test]
@@ -865,6 +884,21 @@ mod tests {
             }
             other => panic!("expected compare, got {other:?}"),
         }
+        match parse(&["avatar"]).unwrap() {
+            Command::Compare { service, db, .. } => {
+                assert_eq!(service, "avatar");
+                assert_eq!(db, Database::Sqlite);
+            }
+            other => panic!("expected compare, got {other:?}"),
+        }
+        match parse(&["compare", "avatar"]).unwrap() {
+            Command::Compare { service, .. } => assert_eq!(service, "avatar"),
+            other => panic!("expected compare, got {other:?}"),
+        }
+        assert!(matches!(
+            parse(&["avatar", "--backend", "xasset"]),
+            Err(ParseFail::Message(text)) if text.contains("live assets")
+        ));
         assert!(require_known_services(&["accounts".into()]).is_ok());
         match parse(&["griduser"]).unwrap() {
             Command::Compare { service, db, .. } => {
@@ -974,6 +1008,22 @@ mod tests {
         assert!(properties.ferroan_region);
         assert!(!properties.basic_physics);
         assert!(parse(&["run", "parcel-properties", "grid", "--region", "ferroan"]).is_ok());
+        assert!(parse(&["run", "parcel-hide", "grid"]).is_err());
+        assert!(run(&["run", "parcel-hide", "grid", "--physics", "basicphysics"]).basic_physics);
+        let hide = run(&["run", "parcel-hide", "grid", "--region", "ferroan"]);
+        assert!(hide.ferroan_region);
+        assert!(!hide.basic_physics);
+        let both = run(&[
+            "run",
+            "parcel-hide",
+            "grid",
+            "--region",
+            "ferroan",
+            "--physics",
+            "basicphysics",
+        ]);
+        assert!(both.ferroan_region);
+        assert!(both.basic_physics);
     }
 
     #[test]
@@ -997,6 +1047,7 @@ mod tests {
     #[test]
     fn existing_live_forms_still_parse() {
         assert!(matches!(parse(&["build"]), Ok(Command::Build)));
+        assert!(matches!(parse(&["gate"]), Ok(Command::Gate)));
         assert!(matches!(parse(&["record-twice"]), Ok(Command::RecordTwice)));
         assert!(parse(&["record-twice", "login"]).is_err());
         assert!(matches!(
