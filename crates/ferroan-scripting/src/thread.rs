@@ -1372,6 +1372,42 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_account_runs_beside_a_parked_script() {
+        let mut thread = ScriptThread::start().unwrap();
+        let first = b"print(tostring(ll.GetMemoryLimit()))\nlocal total = 0\nfor i = 1, 80 do\n    total += i\nend\nprint(\"two\")\n";
+        let opened = thread.begin_script(1, first, 0.001, 0.005).unwrap();
+        assert_eq!(opened.status, 1, "{}", opened.printed);
+        thread.sleep(1, 10, Wake::None).unwrap();
+
+        let host = include_bytes!("../../../fixtures/script-memory/host.lua");
+        let account = thread.memory_host(host).unwrap();
+        assert_eq!(account.limit, 131_072);
+        assert_eq!(thread.ran_on(), thread.id());
+        assert!(matches!(
+            thread.resume_script(1),
+            Err(ScheduleError::Parked)
+        ));
+
+        let due = thread.tick(10).unwrap();
+        assert_eq!(due.running, vec![1]);
+        let mut again = thread.resume_script(1).unwrap();
+        let mut steps = 0;
+        while again.status == 1 && steps < 32 {
+            again = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert_eq!(again.status, 0, "{}", again.printed);
+        assert_eq!(
+            again.printed.matches("131072").count(),
+            1,
+            "{}",
+            again.printed
+        );
+        assert!(again.printed.contains("two"), "{}", again.printed);
+        thread.stop().unwrap();
+    }
+
+    #[test]
     fn a_sleeping_script_resumes_only_when_the_wake_is_due() {
         let mut thread = ScriptThread::start().unwrap();
         let first = b"print(\"one\")\nlocal total = 0\nfor i = 1, 80 do\n    total += i\nend\nprint(\"two\")\n";

@@ -935,7 +935,10 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-void populate_print(IEnvironment &, lua_State *L) {
+// A quanta script sees the memory functions too, the same bindings the
+// default script and ordinary evaluation install.
+void populate_print(IEnvironment &environment, lua_State *L) {
+    populate_memory(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
 }
