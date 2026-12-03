@@ -714,6 +714,18 @@ impl Physics {
         self.with_scene(move |scene| scene.add_wood_box(half, position, dynamic, gravity_factor))
     }
 
+    /// Put the frame's restored prims in the region scene the camera ray
+    /// casts against. Each local in `remove` leaves first. A local in `place`
+    /// replaces its old body. Placement stops at the first prim past
+    /// `physics.scene-bodies`. Returns how many of `place` are in the scene.
+    pub fn sync_scene_prims(
+        &self,
+        remove: Vec<u32>,
+        place: Vec<crate::ScenePrim>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| Ok(scene.sync_prims(&remove, &place)))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {

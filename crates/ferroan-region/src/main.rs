@@ -5456,6 +5456,154 @@ mod tests {
         }
     }
 
+    /// Q156 on the viewer connection: a region restored with a one-metre
+    /// box, a viewer whose `AgentUpdate` puts its camera behind the box,
+    /// then in clear space. The frame casts against the box the restore put
+    /// in the physics scene, and the circuit adapter sends the Pin9 hit
+    /// plane, then the reset, as `CameraConstraint` packets.
+    #[tokio::test]
+    async fn a_restored_wall_constrains_the_viewer_camera_then_resets() {
+        use ferroan_protocol::msgs::CameraConstraint;
+        let agent = Uuid::from_u128(92);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(93);
+        part.owner_id = agent;
+        part.group_position = [126.0, 128.0, 26.0];
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.shape.profile_curve = 1;
+        part.shape.path_curve = 16;
+        part.shape.path_scale_x = 100;
+        part.shape.path_scale_y = 100;
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0; 3],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            events: None,
+            viewer_objects_cache: false,
+        };
+        let fixture = include_str!("../../../fixtures/jolt-file/camera/rays.txt");
+        let oracle_plane = |step: &str| -> Vec<u32> {
+            let head = format!("check {step} ");
+            fixture
+                .lines()
+                .skip_while(|line| !line.starts_with(&head))
+                .skip(1)
+                .take_while(|line| !line.starts_with("check "))
+                .find_map(|line| line.strip_prefix("check_plane "))
+                .unwrap()
+                .split(' ')
+                .map(|x| u32::from_str_radix(x, 16).unwrap())
+                .collect()
+        };
+        let now = ferroan_scene::clock_ms(std::time::Instant::now());
+        for (sequence, camera, step) in [
+            (1, [124.0, 128.0, 26.0], "behind"),
+            (2, [128.0, 124.0, 26.0], "clear"),
+        ] {
+            frame
+                .agent_update(
+                    agent,
+                    ferroan_scene::MotionUpdate {
+                        now_ms: now + u64::from(sequence) * 50,
+                        sequence,
+                        child: false,
+                        in_transit: false,
+                        body_rotation: [0.0, 0.0, 0.0, 1.0],
+                        head_rotation: [0.0, 0.0, 0.0, 1.0],
+                        state: 0,
+                        camera_center: camera,
+                        camera_at: [1.0, 0.0, 0.0],
+                        camera_left: [0.0, 1.0, 0.0],
+                        camera_up: [0.0, 0.0, 1.0],
+                        far: 96.0,
+                        control_flags: 0,
+                        flags: 0,
+                    },
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let packet = loop {
+                let found = adapter
+                    .take_avatar_packets(64)
+                    .into_iter()
+                    .find_map(|packet| match packet {
+                        ferroan_client::AvatarPacket::CameraConstraint(packet) => Some(packet),
+                        _ => None,
+                    });
+                if let Some(packet) = found {
+                    break packet;
+                }
+                assert!(std::time::Instant::now() < deadline, "no {step} plane");
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            };
+            let mut wire = Vec::new();
+            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire);
+            let received = ferroan_protocol::parse_packet(&wire)
+                .unwrap()
+                .decode::<CameraConstraint>()
+                .unwrap();
+            assert_eq!(
+                received
+                    .camera_collide_plane
+                    .plane
+                    .to_array()
+                    .map(f32::to_bits)
+                    .as_slice(),
+                oracle_plane(step),
+                "{step}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_cached_child_leaves_as_object_update_compressed() {
         use ferroan_protocol::msgs::ObjectUpdateCompressed;

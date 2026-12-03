@@ -58,7 +58,7 @@
 
 //! Restored world objects share one set of local IDs and cache revisions across viewers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
@@ -218,6 +218,60 @@ fn actor_clamps_scale(
     (!phantom || physical || volume) && !attachment && part.shape.path_curve != FLEXIBLE
 }
 
+/// `SceneObjectPart.ApplyPhysics` then `AddPrimShape` for one part, when
+/// `CookPrimShape` builds it as a box, sphere or cylinder (`JoltScene.cs`
+/// 1217–1260). A part that gets no actor has no body. A physical group, and a
+/// mesh, sculpt or any other shape, are not placed yet: the frame does not
+/// own dynamic bodies, and the mesher is its own row.
+fn scene_prim(
+    part: &ObjectPart,
+    root: &ObjectPart,
+    collidable: bool,
+) -> Option<ferroan_physics::ScenePrim> {
+    let is_root = part.local_id == root.local_id;
+    // `IsAttachmentCheckFull`, as admission reads it.
+    let attachment = root.shape.pcode == 9 && root.shape.state != 0;
+    if !actor_clamps_scale(part, is_root, root.flags, attachment, collidable)
+        || root.flags & PHYSICS != 0
+        || crate::xml::extra_sculpt(&part.shape.extra_params).is_some()
+    {
+        return None;
+    }
+    let shape = &part.shape;
+    let cuts = ferroan_physics::PrimCuts {
+        profile_begin: shape.profile_begin,
+        profile_end: shape.profile_end,
+        profile_hollow: shape.profile_hollow,
+        path_twist: shape.path_twist,
+        path_twist_begin: shape.path_twist_begin,
+        path_begin: shape.path_begin,
+        path_end: shape.path_end,
+        path_taper_x: shape.path_taper_x,
+        path_taper_y: shape.path_taper_y,
+        path_scale_x: shape.path_scale_x,
+        path_scale_y: shape.path_scale_y,
+        path_shear_x: shape.path_shear_x,
+        path_shear_y: shape.path_shear_y,
+    };
+    // `ProfileShape` is the low nibble of `ProfileCurve`.
+    let analytic = ferroan_physics::analytic_shape(
+        shape.profile_curve & 0x0F,
+        shape.path_curve,
+        cuts,
+        shape.scale,
+    )?;
+    let pose = pose_of(part, root);
+    Some(ferroan_physics::ScenePrim {
+        local: part.local_id,
+        shape: analytic,
+        position: pose.position,
+        rotation: pose.rotation,
+        // `AddToPhysics` sets `SetVolumeDetect(1)`. The column and the
+        // JointLP2P bit are the same flag after a load.
+        sensor: part.volume_detect || part.flags & VOLUME_DETECT != 0,
+    })
+}
+
 struct PreparedPart {
     group: usize,
     part: usize,
@@ -263,6 +317,9 @@ struct RuntimeObjects {
     windows: HashMap<u32, (i64, i64, i64)>,
     /// Root uuids `DeleteFromStorage` still has to remove.
     pending_delete: Vec<Uuid>,
+    /// Roots whose physics bodies the frame has not yet brought up to date.
+    /// At most one entry per live or removed root.
+    physics_dirty: BTreeSet<u32>,
 }
 
 struct PosedPart {
@@ -1013,6 +1070,7 @@ impl StoredScene {
                 selected,
             },
         );
+        runtime.physics_dirty.insert(local_id);
     }
 
     /// `ClampPrimSize`, then `ClampScale` for a part that would receive an actor.
@@ -1188,6 +1246,7 @@ impl StoredScene {
         let (min, max) = crate::persist::persist_window(window.0, window.1, window.2);
         runtime.windows.insert(root, (first, min, max));
         runtime.dirty.insert(root);
+        runtime.physics_dirty.insert(root);
     }
 
     /// Write a name, a description, or both. A missing part is left alone.
@@ -1577,7 +1636,11 @@ impl StoredScene {
             runtime.dirty.remove(&root_local_id);
             runtime.windows.remove(&root_local_id);
             runtime.rezzed.remove(&root_local_id);
-            return runtime.parts.remove(&root_local_id).is_some();
+            let removed = runtime.parts.remove(&root_local_id).is_some();
+            if removed {
+                runtime.physics_dirty.insert(root_local_id);
+            }
+            return removed;
         };
         if self.parts[index].part != 0 {
             return false;
@@ -1609,7 +1672,74 @@ impl StoredScene {
         runtime.dirty.remove(&root_local_id);
         runtime.windows.remove(&root_local_id);
         runtime.rezzed.remove(&root_local_id);
+        runtime.physics_dirty.insert(root_local_id);
         true
+    }
+
+    /// Every live root, for the frame's first physics sync.
+    pub(crate) fn physics_roots(&self) -> Vec<u32> {
+        let mut roots: Vec<u32> = self
+            .spans
+            .iter()
+            .flatten()
+            .map(|span| span.root_local_id)
+            .filter(|root| !self.hidden(*root))
+            .collect();
+        roots.extend(self.runtime().parts.keys().copied());
+        roots
+    }
+
+    /// Roots edited, rezzed or removed since the last call.
+    pub(crate) fn take_physics_dirty(&self) -> Vec<u32> {
+        std::mem::take(&mut self.runtime().physics_dirty)
+            .into_iter()
+            .collect()
+    }
+
+    /// The region-scene bodies for the live group whose root is `root`, as
+    /// `SceneObjectGroup.ApplyPhysics` would make them now. A removed or
+    /// unknown root has none.
+    pub(crate) fn physics_prims(&self, root: u32) -> Vec<ferroan_physics::ScenePrim> {
+        if self.hidden(root) {
+            return Vec::new();
+        }
+        let collidable = self.collidable_prims;
+        if let Some(&index) = self.by_local_id.get(&root) {
+            let group = &self.groups[self.parts[index].group];
+            let posed = {
+                let runtime = self.runtime();
+                group
+                    .parts
+                    .iter()
+                    .map(|part| {
+                        runtime
+                            .posed
+                            .get(&part.local_id)
+                            .map(|posed| Arc::clone(&posed.part))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let live: Vec<&ObjectPart> = group
+                .parts
+                .iter()
+                .zip(&posed)
+                .map(|(part, posed)| posed.as_deref().unwrap_or(part))
+                .collect();
+            let Some(root_part) = live.first().copied() else {
+                return Vec::new();
+            };
+            return live
+                .iter()
+                .filter_map(|part| scene_prim(part, root_part, collidable))
+                .collect();
+        }
+        let runtime = self.runtime();
+        runtime
+            .parts
+            .get(&root)
+            .and_then(|prim| scene_prim(&prim.part, &prim.part, collidable))
+            .into_iter()
+            .collect()
     }
 
     /// World poses for the geometric rez ray. Hidden parts are skipped.
@@ -2581,6 +2711,99 @@ mod backup_tests {
                 id
             },
         )
+    }
+
+    fn box_part(id: u128, scale: [f32; 3]) -> crate::ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = uuid::Uuid::from_u128(id);
+        part.shape.scale = scale;
+        part.shape.profile_curve = 1;
+        part.shape.path_curve = 16;
+        part.shape.path_scale_x = 100;
+        part.shape.path_scale_y = 100;
+        part
+    }
+
+    /// `ApplyPhysics` and the analytic `CookPrimShape` for each part: a box
+    /// child at its world pose, a volume-detect part on the sensor layer, a
+    /// hollow part and a sculpt part left for the mesher, and no body at all
+    /// for a static phantom or a physical group.
+    #[test]
+    fn restored_parts_make_the_bodies_apply_physics_would() {
+        let quarter_z = [
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        let mut root = box_part(1, [1.0, 2.0, 3.0]);
+        root.group_position = [10.0, 20.0, 30.0];
+        root.rotation = quarter_z;
+        let mut child = box_part(2, [1.0, 1.0, 1.0]);
+        child.offset = [2.0, 0.0, 0.0];
+        let mut detector = box_part(3, [1.0, 1.0, 1.0]);
+        detector.volume_detect = true;
+        let mut hollow = box_part(4, [1.0, 1.0, 1.0]);
+        hollow.shape.profile_hollow = 5000;
+        let mut sculpt = box_part(5, [1.0, 1.0, 1.0]);
+        // One extra parameter: sculpt (0x30), 17 bytes, a texture and type 1.
+        sculpt.shape.extra_params = [&[1u8, 0x30, 0, 17, 0, 0, 0][..], &[0; 16], &[1]].concat();
+        let scene = admit(vec![root.clone(), child, detector, hollow, sculpt]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let prims = scene.physics_prims(root_id);
+        let locals: Vec<u32> = prims.iter().map(|prim| prim.local).collect();
+        let ids: Vec<u32> = scene.groups[0]
+            .parts
+            .iter()
+            .map(|part| part.local_id)
+            .collect();
+        assert_eq!(locals, ids[..3]);
+        assert_eq!(
+            prims[0].shape,
+            ferroan_physics::AnalyticShape::Box {
+                half: [0.5, 1.0, 1.5]
+            }
+        );
+        assert_eq!(prims[0].position, [10.0, 20.0, 30.0]);
+        assert_eq!(prims[0].rotation, quarter_z);
+        assert!(!prims[0].sensor);
+        // The root's quarter turn carries the child's offset onto +Y.
+        let [x, y, z] = prims[1].position;
+        assert!((x - 10.0).abs() < 1e-5 && (y - 22.0).abs() < 1e-5 && z == 30.0);
+        assert!(prims[2].sensor);
+        assert_eq!(scene.physics_roots(), vec![root_id]);
+
+        let mut phantom = root.clone();
+        phantom.flags = super::PHANTOM;
+        let scene = admit(vec![phantom]);
+        assert!(
+            scene
+                .physics_prims(scene.groups[0].parts[0].local_id)
+                .is_empty()
+        );
+        let mut physical = root;
+        physical.flags = super::PHYSICS;
+        let scene = admit(vec![physical]);
+        assert!(
+            scene
+                .physics_prims(scene.groups[0].parts[0].local_id)
+                .is_empty()
+        );
+    }
+
+    /// A deleted group is marked for the frame's next physics sync, and then
+    /// makes no bodies.
+    #[test]
+    fn a_removed_group_is_dirty_and_has_no_bodies() {
+        let scene = admit(vec![box_part(1, [1.0; 3])]);
+        let root_id = scene.groups[0].parts[0].local_id;
+        assert!(scene.take_physics_dirty().is_empty());
+        assert_eq!(scene.physics_prims(root_id).len(), 1);
+        assert!(scene.remove_group(root_id));
+        assert_eq!(scene.take_physics_dirty(), vec![root_id]);
+        assert!(scene.take_physics_dirty().is_empty());
+        assert!(scene.physics_prims(root_id).is_empty());
+        assert!(scene.physics_roots().is_empty());
     }
 
     #[test]

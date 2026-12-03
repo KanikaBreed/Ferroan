@@ -452,6 +452,12 @@ impl SceneSettings {
     }
 }
 
+/// A restored prim's body and the shape only it uses.
+struct HeldPrim {
+    id: JPH_BodyID,
+    shape: *mut JPH_Shape,
+}
+
 /// A box kept beside the drop's single body.
 struct HeldBody {
     id: JPH_BodyID,
@@ -480,6 +486,26 @@ pub enum AnalyticKind {
     Box,
     Sphere,
     Cylinder,
+}
+
+/// One restored prim in the region scene: `AddPrimShape` for a part
+/// `CookPrimShape` builds as a box, sphere or cylinder (`JoltScene.cs`
+/// 1150–1260). The body is static and its user data is `local`, the part's
+/// local id, so a query hit names the part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScenePrim {
+    /// The part's scene local id.
+    pub local: u32,
+    /// The analytic shape, from [`crate::analytic_shape`].
+    pub shape: crate::AnalyticShape,
+    /// `AbsolutePosition`.
+    pub position: [f32; 3],
+    /// `GetWorldRotation()`, XYZW. A cylinder's axis correction is applied
+    /// here, before this rotation (`JoltPrim.cs` 237).
+    pub rotation: [f32; 4],
+    /// `VolumeDetectActive`: the `Sensor` layer, which wins over phantom
+    /// (`JoltPrim.cs` 50–54). Otherwise the `Static` layer.
+    pub sensor: bool,
 }
 
 /// One pose the body interface returns after a heartbeat.
@@ -740,6 +766,10 @@ pub(crate) struct RegionScene {
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
+    /// Restored prims by local id. Each entry owns its body and its shape.
+    prims: std::collections::BTreeMap<u32, HeldPrim>,
+    /// The next query handle. A removed body's handle is not reused.
+    next_handle: u32,
     settings: SceneSettings,
     deterministic: bool,
     calls: Vec<String>,
@@ -775,6 +805,8 @@ impl RegionScene {
             terrain_body: INVALID_BODY,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
+            prims: std::collections::BTreeMap::new(),
+            next_handle: 0,
             settings,
             deterministic: created.deterministic,
             calls: Vec::new(),
@@ -897,19 +929,156 @@ impl RegionScene {
     /// as a body and `CreateAndAddBody` refuses past `MaxBodies`
     /// (`JoltPhysicsBackend.cs` 2131-2138). The terrain slot is held whether
     /// or not `SetTerrain` has run yet.
+    fn held_bodies(&self) -> usize {
+        self.more_bodies.len() + self.prims.len()
+    }
+
     fn admit_body(&self) -> Result<(), NativeError> {
         let slots = self.settings.box_slots();
-        if self.more_bodies.len() >= slots as usize {
+        if self.held_bodies() >= slots as usize {
             ferroan_diag::refuse(
                 ferroan_diag::PHYSICS_SCENE_BODIES,
                 ferroan_diag::Kind::Hard,
                 u64::from(slots),
-                self.more_bodies.len() as u64 + 1,
+                self.held_bodies() as u64 + 1,
                 "physics.scene",
             );
             return Err(NativeError::Bounds);
         }
         Ok(())
+    }
+
+    /// Remove the restored prims in `remove`, then place each of `place`.
+    /// A local already placed is replaced. A prim with a non-finite pose or
+    /// size is skipped. Placement stops at the first prim past
+    /// `physics.scene-bodies`, which is reported once. Returns how many of
+    /// `place` are in the scene.
+    pub(crate) fn sync_prims(&mut self, remove: &[u32], place: &[ScenePrim]) -> usize {
+        for local in remove {
+            self.remove_prim(*local);
+        }
+        let mut placed = 0;
+        for prim in place {
+            self.remove_prim(prim.local);
+            if self.admit_body().is_err() {
+                break;
+            }
+            if self.place_prim(prim).is_ok() {
+                placed += 1;
+            }
+        }
+        placed
+    }
+
+    /// One static analytic prim, with the part's world rotation. The cooked
+    /// shape is `CookPrimShape`'s, as in [`Self::add_analytic_static`].
+    fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
+        let (kind, size, rotation) = match prim.shape {
+            crate::AnalyticShape::Box { half } => (
+                AnalyticKind::Box,
+                [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0],
+                prim.rotation,
+            ),
+            crate::AnalyticShape::Sphere { radius } => {
+                (AnalyticKind::Sphere, [radius * 2.0; 3], prim.rotation)
+            }
+            crate::AnalyticShape::Cylinder {
+                half_height,
+                radius,
+                axis,
+            } => (
+                AnalyticKind::Cylinder,
+                [radius * 2.0, radius * 2.0, half_height * 2.0],
+                crate::analytic::numerics_multiply(axis, prim.rotation),
+            ),
+        };
+        if !size.iter().all(|v| v.is_finite() && *v > 0.0)
+            || !prim.position.iter().all(|v| v.is_finite())
+            || !rotation.iter().all(|v| v.is_finite())
+        {
+            return Err(NativeError::Bounds);
+        }
+        self.admit_body()?;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the cooked shape and the body id go into `prims` once
+        // both exist. A body that is not created leaves the shape owned here,
+        // and it is destroyed before this returns. `remove_prim` and `Drop`
+        // are the one destroy of a stored entry, body first.
+        // Lifetime: `bodies` lives until `Drop`. The cylinder settings object
+        // is destroyed in `cook_cylinder` before this returns.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: `admit_body` keeps the stored bodies inside the configured
+        // `MaxBodies` less the terrain slot. The sizes are finite and
+        // positive, so the half extents and the clamped convex radius are too.
+        let id = unsafe {
+            let (shape, _) = cook_analytic(kind, size)?;
+            let added = add_posed_static(
+                self.bodies,
+                shape,
+                &PosedStatic {
+                    position: JPH_Vec3 {
+                        x: prim.position[0],
+                        y: prim.position[1],
+                        z: prim.position[2],
+                    },
+                    rotation: JPH_Quat {
+                        x: rotation[0],
+                        y: rotation[1],
+                        z: rotation[2],
+                        w: rotation[3],
+                    },
+                    friction: BOX_FRICTION,
+                    restitution: BOX_RESTITUTION,
+                    layer: if prim.sensor {
+                        LAYER_SENSOR
+                    } else {
+                        LAYER_STATIC
+                    },
+                    user_data: u64::from(prim.local),
+                },
+            );
+            match added {
+                Ok(id) => {
+                    self.prims.insert(prim.local, HeldPrim { id, shape });
+                    id
+                }
+                Err(error) => {
+                    JPH_Shape_Destroy(shape);
+                    return Err(error);
+                }
+            }
+        };
+        self.register_handle(id);
+        self.note(format!(
+            "CreateBody prim user={:X} pos={} sensor={}",
+            prim.local,
+            fmt3(prim.position),
+            prim.sensor
+        ));
+        Ok(())
+    }
+
+    /// `RemovePrim` for a restored prim. An id that is not placed does nothing.
+    fn remove_prim(&mut self, local: u32) -> bool {
+        let Some(held) = self.prims.remove(&local) else {
+            return false;
+        };
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the entry was just taken out of `prims`, so this is the
+        // one destroy of its body and its shape, body first.
+        // Lifetime: `bodies` lives until `Drop`, after this call. Nothing else
+        // holds the shape pointer.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: the id is one this system issued, not an index.
+        unsafe {
+            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
+            JPH_Shape_Destroy(held.shape);
+        }
+        self.handles.remove(&held.id);
+        self.note(format!("RemoveBody prim user={local:X}"));
+        true
     }
 
     /// A wood box. `dynamic` is false for the platform. The gravity factor is
@@ -1109,7 +1278,8 @@ impl RegionScene {
     // These scene operations retain every created body until scene destruction.
     // HandleTable.Add assigns generation one and the next slot, including terrain.
     fn register_handle(&mut self, id: u32) {
-        let handle = (1 << 24) | self.handles.len() as u32;
+        let handle = (1 << 24) | self.next_handle;
+        self.next_handle = (self.next_handle + 1) & 0x00FF_FFFF;
         self.handles.insert(id, handle);
     }
 
@@ -1375,9 +1545,13 @@ impl Drop for RegionScene {
         // when the scene was created there; the lock still excludes another
         // create.
         // Bounds: the calls take those pointers, the drop body, the terrain
-        // body and each extra body id. They do not index a layer.
+        // body, each extra body id and each restored prim's body and shape.
+        // They do not index a layer.
         unsafe {
             if !self.bodies.is_null() {
+                for held in self.prims.values() {
+                    JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
+                }
                 for held in &self.more_bodies {
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
                 }
@@ -1394,6 +1568,11 @@ impl Drop for RegionScene {
             for shape in &self.more_shapes {
                 if !shape.is_null() {
                     JPH_Shape_Destroy(*shape);
+                }
+            }
+            for held in self.prims.values() {
+                if !held.shape.is_null() {
+                    JPH_Shape_Destroy(held.shape);
                 }
             }
             if !self.terrain_shape.is_null() {

@@ -515,6 +515,102 @@ mod tests {
         }
     }
 
+    fn cast_once(physics: &crate::Physics, ray: CameraRay) -> CameraReply {
+        let waiting = physics.camera_ray(ray);
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        waiting.recv().expect("answered")
+    }
+
+    /// Restored prims go in by local id with their world rotation, a
+    /// cylinder's axis correction before it, and leave by local id.
+    #[test]
+    fn restored_prims_are_cast_under_their_local_ids_until_removed() {
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let quarter_x = [
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        let wall = crate::ScenePrim {
+            local: 42,
+            shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+            position: [128.0, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+        };
+        // Four metres tall before its rotation, lying along Y after it.
+        let Some(log) = crate::analytic_shape(0, 16, no_cuts(), [1.0, 1.0, 4.0]) else {
+            panic!("cylinder");
+        };
+        let log = crate::ScenePrim {
+            local: 43,
+            shape: log,
+            position: [140.0, 128.0, 40.0],
+            rotation: quarter_x,
+            sensor: false,
+        };
+        let detector = crate::ScenePrim {
+            local: 44,
+            shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+            position: [100.0, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: true,
+        };
+        let placed = physics
+            .sync_scene_prims(Vec::new(), vec![wall, log, detector])
+            .expect("sync");
+        assert_eq!(placed, 3);
+        let down_at = |x: f32, y: f32| CameraRay {
+            origin: [x, y, 50.0],
+            direction: [0.0, 0.0, -1.0],
+            length: 30.0,
+        };
+        let hit = cast_once(&physics, down());
+        assert!(hit.hit);
+        assert_eq!(hit.id, 42);
+        // 1.5 m along Y from the log's centre is inside its length only when
+        // the correction and the rotation both apply.
+        let along = cast_once(&physics, down_at(140.0, 129.5));
+        assert!(along.hit);
+        assert_eq!(along.id, 43);
+        assert!((f32::from_bits(along.depth_bits) - 9.5).abs() < 1e-3);
+        let sensed = cast_once(&physics, down_at(100.0, 128.0));
+        assert!(sensed.hit);
+        assert_eq!(sensed.id, 44);
+
+        // Removed: the wall misses. Moved: the detector is hit where it went.
+        let moved = crate::ScenePrim {
+            position: [100.0, 140.0, 40.0],
+            ..detector
+        };
+        let placed = physics
+            .sync_scene_prims(vec![42], vec![moved])
+            .expect("sync");
+        assert_eq!(placed, 1);
+        assert!(!cast_once(&physics, down()).hit);
+        assert!(!cast_once(&physics, down_at(100.0, 128.0)).hit);
+        assert_eq!(cast_once(&physics, down_at(100.0, 140.0)).id, 44);
+    }
+
+    fn no_cuts() -> crate::PrimCuts {
+        crate::PrimCuts {
+            profile_begin: 0,
+            profile_end: 0,
+            profile_hollow: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_begin: 0,
+            path_end: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+        }
+    }
+
     #[test]
     fn a_ray_with_no_region_scene_misses() {
         let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
