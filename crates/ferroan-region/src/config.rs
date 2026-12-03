@@ -209,6 +209,9 @@ pub struct RegionConfig {
     pub physics_scale_limits: ferroan_scene::PhysicsScaleLimits,
     /// Whether stored prims can acquire physics actors on admission.
     pub collidable_prims: bool,
+    /// `[Startup] physical_prim`, default true: whether a flag edit can make
+    /// an actor physical (`Scene.PhysicalPrims`).
+    pub physical_prims: bool,
     /// `RegionInfo.ObjectCapacity`. Regions.ini `MaxPrims`, default 15,000.
     /// A value that is not a signed 32-bit integer stops startup.
     pub object_capacity: i32,
@@ -510,6 +513,7 @@ impl RegionConfig {
             prim_scale_limits: scales.clamp,
             physics_scale_limits: scales.physics,
             collidable_prims: boolean_or(server, "Startup", "collidable_prim", true)?,
+            physical_prims: boolean_or(server, "Startup", "physical_prim", true)?,
             object_capacity: object_capacity(regions, name)?,
             object_store: object_store(server),
             udp_capture: server
@@ -1657,6 +1661,25 @@ mod tests {
                 .unwrap()
                 .collidable_prims
         );
+    }
+
+    #[test]
+    fn physical_prims_follow_startup_and_default_to_enabled() {
+        let mut server = server();
+        let regions = regions();
+        assert!(
+            RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .physical_prims
+        );
+        server.set("Startup", "physical_prim", "false");
+        assert!(
+            !RegionConfig::from_configs(&server, &regions)
+                .unwrap()
+                .physical_prims
+        );
+        server.set("Startup", "physical_prim", "nope");
+        assert!(RegionConfig::from_configs(&server, &regions).is_err());
     }
 
     #[test]

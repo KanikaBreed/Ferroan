@@ -441,6 +441,13 @@ pub(crate) struct StoredScene {
     /// `m_physicalPrim` as of the last count. A rez, a removal or an edit
     /// clears it, and the next read counts again.
     physical_parts: Mutex<Option<u64>>,
+    /// `[Startup] physical_prim = false` (`Scene.PhysicalPrims`, `Scene.cs`
+    /// 1010). False, the default, lets a flag edit make an actor physical.
+    physical_prims_disabled: AtomicBool,
+    /// Parts whose physics flag a flag edit set while physical prims were
+    /// disabled, on an actor that stayed nonphysical. They are not counted.
+    /// At most one entry per live part, so the region object cap bounds it.
+    held_nonphysical: Mutex<HashSet<u32>>,
 }
 
 /// One part `GetBoundsRadius` reads. A re-entry enqueues `CancelKill`, so the
@@ -673,6 +680,66 @@ impl StoredScene {
             backup_min: AtomicI64::new(0),
             backup_max: AtomicI64::new(0),
             physical_parts: Mutex::new(None),
+            physical_prims_disabled: AtomicBool::new(false),
+            held_nonphysical: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// `Scene.PhysicalPrims`, from `[Startup] physical_prim` (default true).
+    /// Off, a flag edit still stores the physics flag, but
+    /// `DoPhysicsPropertyUpdate` returns before the actor turns physical and
+    /// before `AddPhysicalPrim` (`SceneObjectPart.cs` 2499–2500). A restore or
+    /// a rez still gives a physical actor (`AddToPhysics`, 5115–5119).
+    pub(crate) fn set_physical_prims(&self, enabled: bool) {
+        let _recount = PhysicalRecount(&self.physical_parts);
+        self.physical_prims_disabled
+            .store(!enabled, Ordering::Relaxed);
+    }
+
+    fn held_nonphysical(&self) -> MutexGuard<'_, HashSet<u32>> {
+        self.held_nonphysical
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// `UpdatePrimFlags` for each part of an edited group while physical
+    /// prims are disabled (`SceneObjectPart.cs` 4930–5020). A part that had
+    /// an actor and was not physical stays nonphysical when the edit sets
+    /// physics (`DoPhysicsPropertyUpdate` returns, 2499–2500). A part with no
+    /// actor gets one through `AddToPhysics(UsePhysics)`, which counts it
+    /// physical. A part left without the flag, or without an actor, is no
+    /// longer held.
+    fn hold_refused_physics(&self, before: &[ObjectPart], after: &[ObjectPart]) {
+        if !self.physical_prims_disabled.load(Ordering::Relaxed) {
+            return;
+        }
+        let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
+            return;
+        };
+        let collidable = self.collidable_prims;
+        let before_attachment = before_root.shape.pcode == 9 && before_root.shape.state != 0;
+        let mut held = self.held_nonphysical();
+        for (index, (previous, part)) in before.iter().zip(after.iter()).enumerate() {
+            let is_root = index == 0;
+            let id = part.local_id;
+            if !gets_physical_actor(part, is_root, after_root, collidable) {
+                held.remove(&id);
+                continue;
+            }
+            let had_actor = actor_clamps_scale(
+                previous,
+                is_root,
+                before_root.flags,
+                before_attachment,
+                collidable,
+            );
+            let was_physical = gets_physical_actor(previous, is_root, before_root, collidable)
+                && !held.contains(&id);
+            if had_actor && !was_physical {
+                held.insert(id);
+            } else {
+                held.remove(&id);
+            }
         }
     }
 
@@ -1088,7 +1155,9 @@ impl StoredScene {
     /// make those actors yet, so this counts the parts `ApplyPhysics` would
     /// give one with the root's physical flag (`SceneObjectPart.cs`
     /// 2335–2368, 5115–5119): collidable prims, a root or a part whose shape
-    /// type is not none, not an attachment and not flexible.
+    /// type is not none, not an attachment and not flexible. A part a flag
+    /// edit made physical while `physical_prim` was off is left out: its
+    /// actor never turned physical ([`Self::set_physical_prims`]).
     pub(crate) fn physical_part_count(&self) -> u64 {
         let mut cached = self
             .physical_parts
@@ -1106,11 +1175,12 @@ impl StoredScene {
         if !self.collidable_prims {
             return 0;
         }
-        let hidden = self
+        let mut hidden = self
             .removed
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        hidden.extend(self.held_nonphysical().iter().copied());
         let runtime = self.runtime();
         let current = |entry: &PreparedPart| -> Arc<ObjectPart> {
             runtime.posed.get(&entry.snapshot.local_id).map_or_else(
@@ -1134,8 +1204,10 @@ impl StoredScene {
                 count = count.saturating_add(1);
             }
         }
-        for prim in runtime.parts.values() {
-            if gets_physical_actor(&prim.part, true, &prim.part, self.collidable_prims) {
+        for (id, prim) in &runtime.parts {
+            if !hidden.contains(id)
+                && gets_physical_actor(&prim.part, true, &prim.part, self.collidable_prims)
+            {
                 count = count.saturating_add(1);
             }
         }
@@ -1555,6 +1627,7 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
+        self.hold_refused_physics(&before, &parts);
         self.note_temporary_storage(&parts, edit);
         if !effect.stored && effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
             return effect;
@@ -1670,6 +1743,7 @@ impl StoredScene {
             runtime.dirty.remove(&root_local_id);
             runtime.windows.remove(&root_local_id);
             runtime.rezzed.remove(&root_local_id);
+            self.held_nonphysical().remove(&root_local_id);
             return runtime.parts.remove(&root_local_id).is_some();
         };
         if self.parts[index].part != 0 {
@@ -1695,6 +1769,12 @@ impl StoredScene {
         }
         removed.extend(ids.iter().copied());
         drop(removed);
+        {
+            let mut held = self.held_nonphysical();
+            for id in &ids {
+                held.remove(id);
+            }
+        }
         let mut runtime = self.runtime();
         for id in ids {
             runtime.posed.remove(&id);
@@ -2485,6 +2565,65 @@ mod flag_tests {
         assert_eq!(scene.physical_part_count(), 1);
         assert!(scene.remove_group(root_id));
         assert_eq!(scene.physical_part_count(), 0);
+    }
+
+    /// `[Startup] physical_prim = false`: a flag edit stores the physics flag
+    /// on a restored nonphysical linkset, but `DoPhysicsPropertyUpdate`
+    /// returns before `AddPhysicalPrim` (`SceneObjectPart.cs` 2499–2500), so
+    /// the count stays 0. Clearing the flag and setting it again changes
+    /// nothing. With the setting on, the same edit counts both parts.
+    #[test]
+    fn a_flag_edit_with_physical_prims_off_leaves_the_count_alone() {
+        let (scene, root_id, _child_id) = owned_linkset();
+        let physics = |use_physics| PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        };
+        scene.set_physical_prims(false);
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&physics(true));
+        let root = scene.view(root_id).expect("root").part.clone();
+        assert_ne!(root.flags & super::PHYSICS, 0, "the flag is stored");
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&physics(false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&physics(true));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&physics(false));
+        scene.set_physical_prims(true);
+        scene.apply_flag_edit(&physics(true));
+        assert_eq!(scene.physical_part_count(), 2);
+    }
+
+    /// A linkset whose actors are already physical stands in for a restored
+    /// physical one, which `ApplyPhysics` makes physical whatever
+    /// `physical_prim` says (`AddToPhysics`, `SceneObjectPart.cs` 5115–5119).
+    /// With the setting off, clearing physics still removes them
+    /// (`RemovePhysicalPrim`, 2511–2515), and setting it again does not bring
+    /// them back.
+    #[test]
+    fn a_physical_actor_with_physical_prims_off_can_only_stop() {
+        let (scene, root_id, _child_id) = owned_linkset();
+        let physics = |use_physics| PrimFlagEdit::Flags {
+            local_id: root_id,
+            use_physics,
+            temporary: false,
+            phantom: false,
+            extra: None,
+        };
+        scene.apply_flag_edit(&physics(true));
+        assert_eq!(scene.physical_part_count(), 2);
+        scene.set_physical_prims(false);
+        assert_eq!(scene.physical_part_count(), 2);
+        scene.apply_flag_edit(&physics(false));
+        assert_eq!(scene.physical_part_count(), 0);
+        scene.apply_flag_edit(&physics(true));
+        assert_eq!(scene.physical_part_count(), 0);
+        assert!(scene.remove_group(root_id));
+        assert!(scene.held_nonphysical().is_empty());
     }
 
     #[test]
