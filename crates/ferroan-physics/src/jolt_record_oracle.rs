@@ -194,6 +194,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "toggle"));
     assert!(manifest.lines().any(|line| line == "resize"));
     assert!(manifest.lines().any(|line| line == "pose"));
+    assert!(manifest.lines().any(|line| line == "camera-cast"));
     let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!falling.contains(banned), "{banned}");

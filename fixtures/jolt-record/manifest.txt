@@ -18,3 +18,4 @@ hover-ground-east
 toggle
 resize
 pose
+camera-cast

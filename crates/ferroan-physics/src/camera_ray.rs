@@ -6,6 +6,8 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   (CastAll 2415-2448, ClipRay and Slab 2460-2481, the camera queue
+//    2676-2741)
 //   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
@@ -20,12 +22,16 @@
 //! When that is false the base `RaycastWorld` (`PhysicsScene.cs` 327–329)
 //! answers at once. `DrainCameraRays` (2693–2705) answers the current ray
 //! before it reads the clock, then leaves the rest queued. `AnswerCameraRay`
-//! (2707–2724) keeps the closest hit. `AnswerQueuedCameraRaysWithMisses`
+//! (2707–2724) casts the ray with `CastAll` (2415–2448) against the region
+//! scene and keeps the closest hit. `AnswerQueuedCameraRaysWithMisses`
 //! (2737–2741, called from `Dispose` at 3721–3724) answers a miss. The
 //! filter is `RayFilterFlags.AllPrims`, which is static, dynamic and sensor.
 //! The scene frame delivers completed replies to the controlling viewer.
 
 use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use crate::native::{RAY_COLLECT_CAP, REGION_METRES, RegionScene, SceneRayHit};
 
 /// Waiting camera rays. Pin8's queue is unbounded. Ferroan refuses past this.
 pub const CAMERA_RAY_BACKLOG: usize = 256;
@@ -39,13 +45,20 @@ pub const DEFAULT_BUDGET_MS: f64 = 30.0;
 /// Tick scale for [`budget_limit`]. One tick is one millisecond.
 pub const CLOCK_FREQUENCY: i64 = 1_000;
 
-/// One scripted backend hit. Distances are the backend's, before `from` is added.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScriptedHit {
-    pub distance_bits: u32,
-    pub id: u32,
-    pub position_bits: [u32; 3],
-    pub normal_bits: [u32; 3],
+/// `PhysicsBackendSettings.DefaultRayCastSimulatorBudgetMs` (`IPhysicsBackend.cs` 1139).
+const DEFAULT_SIMULATOR_BUDGET_MS: f32 = 5.0;
+
+/// `JoltScene.RayClipMargin`, `RayClipMinZ` and `RayClipMaxZ` (2409–2413).
+const RAY_CLIP_MARGIN: f32 = 8.0;
+const RAY_CLIP_MIN_Z: f32 = -128.0;
+const RAY_CLIP_MAX_Z: f32 = 10_000.0;
+
+/// One viewer camera request: `RaycastWorld(position, direction, length, callback)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraRay {
+    pub origin: [f32; 3],
+    pub direction: [f32; 3],
+    pub length: f32,
 }
 
 /// What the callback receives.
@@ -60,8 +73,31 @@ pub struct CameraReply {
 
 /// One queued request. The physics thread sends [`CameraReply`] on `reply`.
 pub(crate) struct PendingRay {
-    pub hits: Box<[ScriptedHit]>,
+    pub ray: CameraRay,
     pub reply: Sender<CameraReply>,
+}
+
+/// The `[Jolt]` values one camera cast reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CastLimits {
+    /// `RayCastMaxHits`, the span `AnswerCameraRay` asks `CastAll` for.
+    pub max_hits: usize,
+    /// `RayCastMaxTestedHits`.
+    pub max_tested: u32,
+    /// `RayCastSimulatorBudgetMs`. `RayCastBudget.None` still stops the cast there.
+    pub simulator_budget_ms: f32,
+}
+
+impl CastLimits {
+    pub(crate) fn from_config(config: &crate::JoltConfig) -> Self {
+        Self {
+            max_hits: usize::try_from(config.ray_cast_max_hits)
+                .unwrap_or(1)
+                .clamp(1, RAY_COLLECT_CAP),
+            max_tested: u32::try_from(config.ray_cast_max_tested_hits).unwrap_or(1),
+            simulator_budget_ms: config.ray_cast_simulator_budget_ms,
+        }
+    }
 }
 
 /// `CameraRayBudgetMs > 0`.
@@ -111,18 +147,21 @@ pub fn base_miss() -> CameraReply {
     }
 }
 
-/// Closest hit by depth. Equal depths keep the earlier hit. `from` is zero
-/// for a ray that starts inside the region, so depth is the backend distance.
-#[must_use]
-pub fn answer(hits: &[ScriptedHit]) -> CameraReply {
-    let mut best: Option<&ScriptedHit> = None;
+/// One `ContactResult` from `CastAll`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CameraHit {
+    pub depth: f32,
+    pub id: u32,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+/// `AnswerCameraRay`'s choice: the closest hit by depth. Equal depths keep
+/// the earlier hit. No hit is [`queue_miss`].
+pub(crate) fn closest(hits: impl IntoIterator<Item = CameraHit>) -> CameraReply {
+    let mut best: Option<CameraHit> = None;
     for hit in hits {
-        let depth = f32::from_bits(hit.distance_bits);
-        let replace = match best {
-            None => true,
-            Some(current) => depth < f32::from_bits(current.distance_bits),
-        };
-        if replace {
+        if best.is_none_or(|current| hit.depth < current.depth) {
             best = Some(hit);
         }
     }
@@ -130,12 +169,193 @@ pub fn answer(hits: &[ScriptedHit]) -> CameraReply {
         None => queue_miss(),
         Some(hit) => CameraReply {
             hit: true,
-            position_bits: hit.position_bits,
+            position_bits: hit.position.map(f32::to_bits),
             id: hit.id,
-            depth_bits: hit.distance_bits,
-            normal_bits: hit.normal_bits,
+            depth_bits: hit.depth.to_bits(),
+            normal_bits: hit.normal.map(f32::to_bits),
         },
     }
+}
+
+/// `AnswerCameraRay` on the worker's region scene: `CastAll` with
+/// `RayCastMaxHits`, the AllPrims filter and `RayCastBudget.None`, then the
+/// closest hit. A missing scene is `_backend == null`, so a miss. A native
+/// failure is the caught exception, so a miss.
+pub(crate) fn cast(
+    scene: Option<&mut RegionScene>,
+    ray: &CameraRay,
+    limits: CastLimits,
+) -> CameraReply {
+    let Some(scene) = scene else {
+        return queue_miss();
+    };
+    let Some((start, unit, from, to)) = clipped(ray) else {
+        return queue_miss();
+    };
+    let mut hits = [SceneRayHit::default(); RAY_COLLECT_CAP];
+    let want = limits.max_hits.clamp(1, RAY_COLLECT_CAP);
+    let budget_ms = if limits.simulator_budget_ms > 0.0 {
+        limits.simulator_budget_ms
+    } else {
+        DEFAULT_SIMULATOR_BUDGET_MS
+    };
+    let now = Instant::now();
+    let deadline = Duration::try_from_secs_f64(f64::from(budget_ms) / 1000.0)
+        .ok()
+        .and_then(|budget| now.checked_add(budget))
+        .unwrap_or(now);
+    let Ok(found) = scene.ray_cast_limited(
+        start,
+        unit,
+        to - from,
+        crate::native::CastStop {
+            filter: CAMERA_FILTER_BITS,
+            max_tested: limits.max_tested,
+            deadline,
+        },
+        &mut hits[..want],
+    ) else {
+        return queue_miss();
+    };
+    closest(hits[..found.kept].iter().map(|hit| CameraHit {
+        depth: from + hit.distance,
+        id: u32::try_from(hit.user_data).unwrap_or(0),
+        position: hit.point,
+        normal: hit.normal,
+    }))
+}
+
+/// `CastAll`'s checks, the unit direction and `ClipRay` (2421–2432). Returns
+/// the clipped start, the unit direction and `[from, to]`.
+fn clipped(ray: &CameraRay) -> Option<([f32; 3], [f32; 3], f32, f32)> {
+    let CameraRay {
+        origin,
+        direction,
+        length,
+    } = *ray;
+    if length.is_nan()
+        || length <= 0.0
+        || !length.is_finite()
+        || !origin.iter().all(|v| v.is_finite())
+        || !direction.iter().all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let unit = normalize(direction);
+    if !unit.iter().all(|v| v.is_finite()) || unit == [0.0; 3] {
+        return None;
+    }
+    let size = REGION_METRES as f32;
+    let mut from = 0.0f32;
+    let mut to = length;
+    let inside = slab(
+        origin[0],
+        unit[0],
+        -RAY_CLIP_MARGIN,
+        size + RAY_CLIP_MARGIN,
+        &mut from,
+        &mut to,
+    ) && slab(
+        origin[1],
+        unit[1],
+        -RAY_CLIP_MARGIN,
+        size + RAY_CLIP_MARGIN,
+        &mut from,
+        &mut to,
+    ) && slab(
+        origin[2],
+        unit[2],
+        RAY_CLIP_MIN_Z,
+        RAY_CLIP_MAX_Z,
+        &mut from,
+        &mut to,
+    );
+    if !inside {
+        return None;
+    }
+    let start = std::array::from_fn(|axis| origin[axis] + unit[axis] * from);
+    Some((start, unit, from, to))
+}
+
+/// `JoltScene.Slab` (2471–2481).
+fn slab(p: f32, d: f32, min: f32, max: f32, from: &mut f32, to: &mut f32) -> bool {
+    if d.abs() < 1e-9 {
+        return p >= min && p <= max;
+    }
+    let mut a = (min - p) / d;
+    let mut b = (max - p) / d;
+    if a > b {
+        std::mem::swap(&mut a, &mut b);
+    }
+    *from = net_max(*from, a);
+    *to = net_min(*to, b);
+    *from < *to
+}
+
+/// `MathF.Max`: NaN wins, and +0 is above -0.
+fn net_max(x: f32, y: f32) -> f32 {
+    if x.is_nan() || y.is_nan() {
+        return f32::NAN;
+    }
+    if x == y {
+        return if x.is_sign_negative() { y } else { x };
+    }
+    if x > y { x } else { y }
+}
+
+/// `MathF.Min`: NaN wins, and -0 is below +0.
+fn net_min(x: f32, y: f32) -> f32 {
+    if x.is_nan() || y.is_nan() {
+        return f32::NAN;
+    }
+    if x == y {
+        return if x.is_sign_negative() { x } else { y };
+    }
+    if x < y { x } else { y }
+}
+
+// `normalize` follows OpenMetaverse.Types/Vector3.cs (`Normalize`, 225–262)
+// at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
+/*
+ * Copyright (c) 2006-2016, openmetaverse.co
+ * All rights reserved.
+ *
+ * - Redistribution and use in source and binary forms, with or without
+ *   modification, are permitted provided that the following conditions are met:
+ *
+ * - Redistributions of source code must retain the above copyright notice, this
+ *   list of conditions and the following disclaimer.
+ * - Neither the name of the openmetaverse.co nor the names
+ *   of its contributors may be used to endorse or promote products derived from
+ *   this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+/// OpenMetaverse `Vector3.Normalize`: a squared length at or below 1e-6 is
+/// zero. With SSE4.1 the components are divided by the length (`DIVPS`);
+/// otherwise they are multiplied by its reciprocal.
+fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let squared = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if squared.is_nan() || squared <= 1e-6 {
+        return [0.0; 3];
+    }
+    let length = squared.sqrt();
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    if std::is_x86_feature_detected!("sse4.1") {
+        return v.map(|x| x / length);
+    }
+    let reciprocal = 1.0 / length;
+    v.map(|x| x * reciprocal)
 }
 
 /// `RaycastWorld`. A null callback does not answer. A disabled budget answers
@@ -145,7 +365,7 @@ fn submit(
     queue: &mut std::collections::VecDeque<PendingRay>,
     budget_ms: f64,
     null_callback: bool,
-    hits: Vec<ScriptedHit>,
+    ray: CameraRay,
     reply: Sender<CameraReply>,
 ) -> bool {
     if null_callback {
@@ -155,33 +375,31 @@ fn submit(
         let _ = reply.send(base_miss());
         return true;
     }
-    queue.push_back(PendingRay {
-        hits: hits.into_boxed_slice(),
-        reply,
-    });
+    queue.push_back(PendingRay { ray, reply });
     true
 }
 
 /// `DrainCameraRays`. An empty queue does not read the clock. The ray already
 /// popped is answered before the elapsed check. `pop` must not return a ray
-/// the caller still wants queued.
+/// the caller still wants queued. `answer` is `AnswerCameraRay`.
 pub(crate) fn drain(
     mut pop: impl FnMut() -> Option<PendingRay>,
     budget_ms: f64,
     mut now: impl FnMut() -> i64,
     frequency: i64,
+    mut answer: impl FnMut(&CameraRay) -> CameraReply,
 ) {
     let Some(first) = pop() else {
         return;
     };
     let start = now();
     let limit = budget_limit(budget_ms, frequency);
-    send_answer(first);
+    let _ = first.reply.send(answer(&first.ray));
     if now().saturating_sub(start) > limit {
         return;
     }
     while let Some(ray) = pop() {
-        send_answer(ray);
+        let _ = ray.reply.send(answer(&ray.ray));
         if now().saturating_sub(start) > limit {
             break;
         }
@@ -193,10 +411,6 @@ pub(crate) fn teardown(mut pop: impl FnMut() -> Option<PendingRay>) {
     while let Some(ray) = pop() {
         let _ = ray.reply.send(queue_miss());
     }
-}
-
-fn send_answer(ray: PendingRay) {
-    let _ = ray.reply.send(answer(&ray.hits));
 }
 
 #[cfg(test)]
@@ -235,7 +449,7 @@ mod tests {
         assert!(null_case.callbacks_zero);
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut queue = std::collections::VecDeque::new();
-        assert!(!submit(&mut queue, DEFAULT_BUDGET_MS, true, Vec::new(), tx));
+        assert!(!submit(&mut queue, DEFAULT_BUDGET_MS, true, down(), tx));
         assert!(queue.is_empty());
     }
 
@@ -248,15 +462,12 @@ mod tests {
             crate::Physics::start(&config, 1.0 / 11.0).unwrap()
         };
         let disabled = start("0");
-        assert_eq!(
-            disabled.camera_ray(Vec::new()).try_recv().unwrap(),
-            base_miss()
-        );
+        assert_eq!(disabled.camera_ray(down()).try_recv().unwrap(), base_miss());
 
         // A positive sub-nanosecond budget rounds to zero stopwatch ticks.
         let limited = start("0.0000001");
-        let first = limited.camera_ray(Vec::new());
-        let second = limited.camera_ray(Vec::new());
+        let first = limited.camera_ray(down());
+        let second = limited.camera_ray(down());
         limited.heartbeat(1.0 / 11.0).unwrap();
         assert_eq!(first.try_recv().unwrap(), queue_miss());
         assert!(second.try_recv().is_err());
@@ -264,32 +475,37 @@ mod tests {
         assert_eq!(second.try_recv().unwrap(), queue_miss());
     }
 
+    /// A downward camera ray at the centre of the region.
+    fn down() -> CameraRay {
+        CameraRay {
+            origin: [128.0, 128.0, 50.0],
+            direction: [0.0, 0.0, -1.0],
+            length: 30.0,
+        }
+    }
+
     #[test]
-    fn a_heartbeat_answers_one_camera_ray_and_the_257th_is_a_miss() {
+    fn a_heartbeat_casts_one_camera_ray_and_the_257th_is_a_miss() {
         let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
-        let hit = ScriptedHit {
-            distance_bits: 1.0f32.to_bits(),
-            id: 42,
-            position_bits: [0, 0, 0],
-            normal_bits: [0, 0, 1.0f32.to_bits()],
-        };
-        let too_many = physics.camera_ray(vec![hit; 257]);
-        assert_eq!(too_many.try_recv().unwrap(), queue_miss());
-        let waiting = physics.camera_ray(vec![hit]);
+        physics
+            .add_scene_static(crate::AnalyticKind::Box, [1.0; 3], [128.0, 128.0, 40.0], 42)
+            .expect("box");
+        let waiting = physics.camera_ray(down());
         assert!(waiting.try_recv().is_err());
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         let reply = waiting.recv().expect("answered");
         assert!(reply.hit);
         assert_eq!(reply.id, 42);
-        assert_eq!(reply.depth_bits, 1.0f32.to_bits());
+        assert!((f32::from_bits(reply.depth_bits) - 9.5).abs() < 1e-4);
+        assert_eq!(reply.normal_bits, [0, 0, 1.0f32.to_bits()]);
 
         let mut held = Vec::new();
         for _ in 0..CAMERA_RAY_BACKLOG {
-            let rx = physics.camera_ray(Vec::new());
+            let rx = physics.camera_ray(down());
             assert!(rx.try_recv().is_err());
             held.push(rx);
         }
-        let extra = physics.camera_ray(Vec::new());
+        let extra = physics.camera_ray(down());
         let miss = extra.try_recv().expect("bound miss");
         assert_eq!(miss, queue_miss());
         for rx in &held {
@@ -299,6 +515,139 @@ mod tests {
         for rx in held {
             let miss = rx.recv().expect("teardown miss");
             assert_eq!(miss, queue_miss());
+        }
+    }
+
+    #[test]
+    fn a_ray_with_no_region_scene_misses() {
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let waiting = physics.camera_ray(down());
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        assert_eq!(waiting.recv().expect("answered"), queue_miss());
+    }
+
+    /// Pin9 `RaycastWorld` on the record harness: two static boxes and a
+    /// static sphere over flat terrain, eight rays queued before one simulate.
+    /// The worker casts the same rays against its region scene.
+    #[test]
+    fn camera_rays_cast_live_bodies_as_recorded() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-cast.txt");
+        let value = |key: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .expect(key)
+        };
+        assert_eq!(value("scenario "), "camera-cast");
+        assert_eq!(value("filter_bits "), CAMERA_FILTER_BITS.to_string());
+        let bits = |t: &str| f32::from_bits(u32::from_str_radix(t, 16).expect("bits"));
+        let terrain = bits(value("terrain "));
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![terrain; cells])
+            .expect("terrain");
+        for line in text.lines().filter(|line| line.starts_with("shape ")) {
+            let t: Vec<&str> = line.split(' ').collect();
+            let kind = match t[1] {
+                "box" => crate::AnalyticKind::Box,
+                "sphere" => crate::AnalyticKind::Sphere,
+                other => panic!("shape {other}"),
+            };
+            let local: u32 = t[2].parse().expect("local");
+            physics
+                .add_scene_static(
+                    kind,
+                    [bits(t[4]), bits(t[5]), bits(t[6])],
+                    [bits(t[8]), bits(t[9]), bits(t[10])],
+                    local,
+                )
+                .expect("shape");
+        }
+        let mut waiting = Vec::new();
+        for line in text.lines().filter(|line| line.starts_with("ray ")) {
+            let t: Vec<&str> = line.split(' ').collect();
+            let ray = CameraRay {
+                origin: [bits(t[3]), bits(t[4]), bits(t[5])],
+                direction: [bits(t[7]), bits(t[8]), bits(t[9])],
+                length: bits(t[11]),
+            };
+            let rx = physics.camera_ray(ray);
+            assert!(
+                rx.try_recv().is_err(),
+                "{} answered before the heartbeat",
+                t[1]
+            );
+            waiting.push((t[1].to_owned(), rx));
+        }
+        assert_eq!(waiting.len(), 8);
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let replies: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("reply "))
+            .collect();
+        assert_eq!(replies.len(), waiting.len());
+        for ((name, rx), line) in waiting.into_iter().zip(replies) {
+            let t: Vec<&str> = line.split(' ').collect();
+            assert_eq!(t[1], name, "callback order");
+            let hex = |s: &str| u32::from_str_radix(s, 16).expect("bits");
+            let want = CameraReply {
+                hit: t[3] == "1",
+                position_bits: [hex(t[5]), hex(t[6]), hex(t[7])],
+                id: t[9].parse().expect("id"),
+                depth_bits: hex(t[11]),
+                normal_bits: [hex(t[13]), hex(t[14]), hex(t[15])],
+            };
+            let got = rx.try_recv().expect("answered on the heartbeat");
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// One scripted backend hit. Distances are the backend's, before `from` is added.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    struct ScriptedHit {
+        distance_bits: u32,
+        id: u32,
+        position_bits: [u32; 3],
+        normal_bits: [u32; 3],
+    }
+
+    /// The recorded rays start inside the region, so `from` is zero and the
+    /// depth is the backend distance.
+    fn answer(hits: &[ScriptedHit]) -> CameraReply {
+        closest(hits.iter().map(|hit| CameraHit {
+            depth: f32::from_bits(hit.distance_bits),
+            id: hit.id,
+            position: hit.position_bits.map(f32::from_bits),
+            normal: hit.normal_bits.map(f32::from_bits),
+        }))
+    }
+
+    /// The scripted backend answers each cast with the next list, as
+    /// `RecordingBackend.CameraScripts` does.
+    struct Scripted {
+        queue: std::collections::VecDeque<PendingRay>,
+        scripts: std::collections::VecDeque<Vec<ScriptedHit>>,
+    }
+
+    impl Scripted {
+        fn new() -> Self {
+            Self {
+                queue: std::collections::VecDeque::new(),
+                scripts: std::collections::VecDeque::new(),
+            }
+        }
+
+        fn submit(
+            &mut self,
+            budget_ms: f64,
+            hits: &[ScriptedHit],
+        ) -> std::sync::mpsc::Receiver<CameraReply> {
+            let (tx, rx) = std::sync::mpsc::channel();
+            assert!(submit(&mut self.queue, budget_ms, false, down(), tx));
+            if supports_ray(budget_ms) {
+                self.scripts.push_back(hits.to_vec());
+            }
+            rx
         }
     }
 
@@ -332,21 +681,15 @@ mod tests {
         assert_eq!(case.phases.len(), 1);
         let phase = &case.phases[0];
         assert_eq!(phase.filter, Some(CAMERA_FILTER_BITS));
-        let mut queue = std::collections::VecDeque::new();
-        let mut rxs = Vec::new();
-        for hits in &phase.casts {
-            let (tx, rx) = std::sync::mpsc::channel();
-            assert!(submit(&mut queue, budget_ms, false, hits.clone(), tx));
-            rxs.push(rx);
-        }
-        drain_clock(&mut queue, budget_ms, clock);
-        assert_eq!(queue.len(), phase.queued.expect("queued"));
-        let mut got = Vec::new();
-        for rx in rxs {
-            if let Ok(reply) = rx.try_recv() {
-                got.push(reply);
-            }
-        }
+        let mut scripted = Scripted::new();
+        let rxs: Vec<_> = phase
+            .casts
+            .iter()
+            .map(|hits| scripted.submit(budget_ms, hits))
+            .collect();
+        drain_clock(&mut scripted, budget_ms, clock);
+        assert_eq!(scripted.queue.len(), phase.queued.expect("queued"));
+        let got: Vec<_> = rxs.iter().filter_map(|rx| rx.try_recv().ok()).collect();
         assert_eq!(got, phase.replies);
     }
 
@@ -354,15 +697,14 @@ mod tests {
         assert_eq!(case.phases.len(), 2);
         let first = &case.phases[0];
         assert_eq!(first.filter, Some(CAMERA_FILTER_BITS));
-        let mut queue = std::collections::VecDeque::new();
-        let mut rxs = Vec::new();
-        for hits in &first.casts {
-            let (tx, rx) = std::sync::mpsc::channel();
-            assert!(submit(&mut queue, 1.0, false, hits.clone(), tx));
-            rxs.push(rx);
-        }
-        drain_clock(&mut queue, 1.0, Clock::ExpireFirst);
-        assert_eq!(queue.len(), first.queued.expect("queued"));
+        let mut scripted = Scripted::new();
+        let rxs: Vec<_> = first
+            .casts
+            .iter()
+            .map(|hits| scripted.submit(1.0, hits))
+            .collect();
+        drain_clock(&mut scripted, 1.0, Clock::ExpireFirst);
+        assert_eq!(scripted.queue.len(), first.queued.expect("queued"));
         let first_reply = rxs[0].try_recv().expect("first reply");
         assert_eq!(vec![first_reply], first.replies);
         for rx in rxs.iter().skip(1) {
@@ -371,12 +713,13 @@ mod tests {
 
         let second = &case.phases[1];
         assert_eq!(second.filter, Some(CAMERA_FILTER_BITS));
-        drain_clock(&mut queue, 1.0, Clock::Never);
-        assert_eq!(queue.len(), second.queued.expect("queued"));
-        let mut got = Vec::new();
-        for rx in rxs.into_iter().skip(1) {
-            got.push(rx.try_recv().expect("second reply"));
-        }
+        drain_clock(&mut scripted, 1.0, Clock::Never);
+        assert_eq!(scripted.queue.len(), second.queued.expect("queued"));
+        let got: Vec<_> = rxs
+            .iter()
+            .skip(1)
+            .map(|rx| rx.try_recv().expect("second reply"))
+            .collect();
         assert_eq!(got, second.replies);
     }
 
@@ -384,10 +727,9 @@ mod tests {
         assert!(case.disabled);
         assert_eq!(case.phases.len(), 1);
         let phase = &case.phases[0];
-        let mut queue = std::collections::VecDeque::new();
-        let (tx, rx) = std::sync::mpsc::channel();
-        assert!(submit(&mut queue, 0.0, false, Vec::new(), tx));
-        assert!(queue.is_empty());
+        let mut scripted = Scripted::new();
+        let rx = scripted.submit(0.0, &[]);
+        assert!(scripted.queue.is_empty());
         assert_eq!(phase.queued, Some(0));
         let reply = rx.try_recv().expect("base miss");
         assert_eq!(reply, base_miss());
@@ -397,21 +739,14 @@ mod tests {
     fn replay_teardown(case: &Case) {
         assert_eq!(case.phases.len(), 1);
         let phase = &case.phases[0];
-        let mut queue = std::collections::VecDeque::new();
-        let mut rxs = Vec::new();
-        for hits in &phase.casts {
-            let (tx, rx) = std::sync::mpsc::channel();
-            assert!(submit(
-                &mut queue,
-                DEFAULT_BUDGET_MS,
-                false,
-                hits.clone(),
-                tx
-            ));
-            rxs.push(rx);
-        }
-        teardown(|| queue.pop_front());
-        assert!(queue.is_empty());
+        let mut scripted = Scripted::new();
+        let rxs: Vec<_> = phase
+            .casts
+            .iter()
+            .map(|hits| scripted.submit(DEFAULT_BUDGET_MS, hits))
+            .collect();
+        teardown(|| scripted.queue.pop_front());
+        assert!(scripted.queue.is_empty());
         let got: Vec<_> = rxs
             .into_iter()
             .map(|rx| rx.try_recv().expect("teardown reply"))
@@ -419,12 +754,9 @@ mod tests {
         assert_eq!(got, phase.replies);
     }
 
-    fn drain_clock(
-        queue: &mut std::collections::VecDeque<PendingRay>,
-        budget_ms: f64,
-        clock: Clock,
-    ) {
+    fn drain_clock(scripted: &mut Scripted, budget_ms: f64, clock: Clock) {
         let mut reads = 0u32;
+        let Scripted { queue, scripts } = scripted;
         drain(
             || queue.pop_front(),
             budget_ms,
@@ -436,6 +768,7 @@ mod tests {
                 }
             },
             CLOCK_FREQUENCY,
+            |_| answer(&scripts.pop_front().expect("script")),
         );
     }
 

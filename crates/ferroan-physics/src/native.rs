@@ -13,6 +13,8 @@
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
 //    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799,
 //    GetBodyMass 2520-2523, ApplyForce 2800-2808)
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.RayCasts.cs
+//   (ClosestHits 59-153, RayCastLimited and RayCastBounded 222-341)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (non-push AddForce 2185-2192)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
@@ -31,8 +33,8 @@
 //! here is the same single-precision native: the `double-precision` feature is
 //! not enabled. [`PhysicsSystem`] is the smallest system joltc can create.
 //! [`RegionScene`] is the harness drop and the harness rays: the region layer
-//! matrix, one padded heightfield, the analytic prims, `Update2`, `RayCast`
-//! and `RayCastAll`. [`FlagWorld`] is the same ten-layer matrix, used by the
+//! matrix, one padded heightfield, the analytic prims, `Update2`, `RayCast`,
+//! `RayCastAll` and `RayCastLimited`. [`FlagWorld`] is the same ten-layer matrix, used by the
 //! create-time body step.
 //!
 //! joltc keeps one contact-procs table for the whole process. This module
@@ -94,9 +96,9 @@ use oxijolt_sys::{
     JPH_JobSystem, JPH_JobSystem_Destroy, JPH_JobSystemThreadPool_Create, JPH_MassProperties,
     JPH_Mat4, JPH_MotionProperties_GetLinearDamping, JPH_MotionQuality_Discrete,
     JPH_MotionType_Dynamic, JPH_MotionType_Kinematic, JPH_MotionType_Static,
-    JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer,
-    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
-    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
+    JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3,
+    JPH_ObjectLayer, JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy,
+    JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
     JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
     JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
     JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
@@ -1216,6 +1218,76 @@ impl RegionScene {
         Ok(n)
     }
 
+    /// `RayCastLimited` with `RayCastBudget.None`
+    /// (`JoltPhysicsBackend.RayCasts.cs` 222–224, 234–305, 316–341). A convex
+    /// shape is not solid, so a ray that starts inside a box goes on to what
+    /// lies beyond. The collector keeps the closest `hits.len()` hits, collapses
+    /// coincident hits on one body, and stops Jolt past the furthest kept hit
+    /// once it is full. Past `stop`, the cast is cut short and keeps nothing. Kept hits are sorted by fraction.
+    pub(crate) fn ray_cast_limited(
+        &mut self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        max_distance: f32,
+        stop: CastStop,
+        hits: &mut [SceneRayHit],
+    ) -> Result<LimitedCast, NativeError> {
+        let filter = stop.filter;
+        if hits.is_empty() || hits.len() > RAY_COLLECT_CAP {
+            return Ok(LimitedCast::default());
+        }
+        let Some(ray_dir) = ray_direction(origin, direction, max_distance) else {
+            self.note(format!(
+                "RayCastLimited rejected origin={} dir={} max={:08X} filter={filter:08X}",
+                fmt3(origin),
+                fmt3(direction),
+                max_distance.to_bits()
+            ));
+            return Ok(LimitedCast::default());
+        };
+        self.note(format!(
+            "RayCastLimited origin={} dir={} ray_dir={} max={:08X} filter={filter:08X} want={}",
+            fmt3(origin),
+            fmt3(direction),
+            fmt_vec(ray_dir),
+            max_distance.to_bits(),
+            hits.len()
+        ));
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the filter object is created for this call and destroyed
+        // before it returns. The collector lives on this stack frame. The query
+        // pointer belongs to `system`.
+        // Lifetime: joltc calls `on_ray_limited` only inside `CastRay2`, before
+        // this frame returns, and the filter bits stay on the stack until the
+        // filter is destroyed.
+        // Threading: the physics thread holds `system_lock` across the cast and
+        // the normal reads. The callbacks run on this thread and take no lock.
+        // Bounds: the collector writes at most `hits.len()` (at most
+        // [`RAY_COLLECT_CAP`]) results into its fixed array, and this call
+        // copies at most that many into `hits`.
+        let cast = unsafe {
+            cast_limited(
+                self.system,
+                self.bodies,
+                origin,
+                ray_dir,
+                max_distance,
+                stop,
+                hits,
+            )?
+        };
+        for hit in &mut hits[..cast.kept] {
+            hit.body = self.handles.get(&hit.body).copied().unwrap_or(0);
+        }
+        if cast.cut_short {
+            self.note("RayCastLimited cut short");
+        } else {
+            self.note(format!("RayCastLimited hits={}", cast.kept));
+        }
+        Ok(cast)
+    }
+
     /// One static analytic prim. The cylinder's body rotation is the quarter
     /// turn about X that sends Jolt's Y axis to Z. User data is the local id.
     pub(crate) fn add_analytic_static(
@@ -1881,6 +1953,191 @@ unsafe fn cast_all(
         *output = fill_hit(system, bodies, origin_v, ray_dir, max_distance, result);
     }
     Ok(bucket.count)
+}
+
+/// The layer filter of [`RegionScene::ray_cast_limited`] and when it stops:
+/// `RayCastMaxTestedHits` reported hits, or the clock past the remaining
+/// ray-cast time.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CastStop {
+    pub filter: u32,
+    pub max_tested: u32,
+    pub deadline: std::time::Instant,
+}
+
+/// What [`RegionScene::ray_cast_limited`] kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LimitedCast {
+    /// Hits written to the caller's span, closest first.
+    pub kept: usize,
+    /// `RayCastStatus.CutShort`: nothing is kept.
+    pub cut_short: bool,
+}
+
+/// Jolt's `CastRayCollector` starts at `1 + FLT_EPSILON`. Returning it leaves
+/// the early-out where it was (`JoltPhysicsBackend.RayCasts.cs` 59–60).
+const INITIAL_EARLY_OUT: f32 = 1.0 + f32::EPSILON;
+
+/// `ClosestHits` (`JoltPhysicsBackend.RayCasts.cs` 62–153).
+struct ClosestBucket {
+    origin: [f32; 3],
+    ray_dir: [f32; 3],
+    want: usize,
+    max_tested: u32,
+    tested: u32,
+    deadline: std::time::Instant,
+    cut_short: bool,
+    early_out: f32,
+    kept: [JPH_RayCastResult; RAY_COLLECT_CAP],
+    count: usize,
+}
+
+impl ClosestBucket {
+    fn point(&self, fraction: f32) -> [f32; 3] {
+        std::array::from_fn(|axis| self.origin[axis] + self.ray_dir[axis] * fraction)
+    }
+
+    fn furthest(&self) -> usize {
+        let mut far = 0;
+        for i in 1..self.count {
+            if self.kept[i].fraction > self.kept[far].fraction {
+                far = i;
+            }
+        }
+        far
+    }
+
+    /// `ClosestHits.Add`. Returns the new early-out fraction.
+    fn add(&mut self, result: JPH_RayCastResult) -> f32 {
+        self.tested = self.tested.saturating_add(1);
+        if self.tested > self.max_tested || std::time::Instant::now() > self.deadline {
+            self.cut_short = true;
+            self.early_out = -f32::MAX;
+            return self.early_out;
+        }
+        let point = self.point(result.fraction);
+        for i in 0..self.count {
+            let held = self.kept[i];
+            if held.bodyID != result.bodyID {
+                continue;
+            }
+            let other = self.point(held.fraction);
+            let dx = other[0] - point[0];
+            let dy = other[1] - point[1];
+            let dz = other[2] - point[2];
+            if dx * dx + dy * dy + dz * dz < COINCIDENT_EPSILON_SQ {
+                if result.fraction < held.fraction {
+                    self.kept[i] = result;
+                }
+                return self.early_out;
+            }
+        }
+        if self.count < self.want {
+            self.kept[self.count] = result;
+            self.count += 1;
+        } else {
+            let far = self.furthest();
+            if result.fraction.partial_cmp(&self.kept[far].fraction)
+                != Some(std::cmp::Ordering::Less)
+            {
+                return self.early_out;
+            }
+            self.kept[far] = result;
+        }
+        if self.count == self.want {
+            self.early_out = self.early_out.min(self.kept[self.furthest()].fraction);
+        }
+        self.early_out
+    }
+}
+
+unsafe extern "C" fn on_ray_limited(context: *mut c_void, result: *const JPH_RayCastResult) -> f32 {
+    if context.is_null() || result.is_null() {
+        return -f32::MAX;
+    }
+    // SAFETY:
+    // Ownership: `context` is the `ClosestBucket` on the caller's stack.
+    // Lifetime: `CastRay2` calls this before that frame returns.
+    // Threading: the callback runs on the physics thread inside the cast.
+    // It does not take `system_lock` and it does not allocate.
+    // Bounds: `add` writes only below `want`, which is at most the array length.
+    unsafe {
+        let bucket = &mut *context.cast::<ClosestBucket>();
+        bucket.add(*result)
+    }
+}
+
+unsafe fn cast_limited(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    origin: [f32; 3],
+    ray_dir: JPH_Vec3,
+    max_distance: f32,
+    stop: CastStop,
+    out: &mut [SceneRayHit],
+) -> Result<LimitedCast, NativeError> {
+    let mut bits = stop.filter;
+    let object_filter = open_query_filter(&mut bits)?;
+    let query = JPH_PhysicsSystem_GetNarrowPhaseQuery(system);
+    if query.is_null() {
+        JPH_ObjectLayerFilter_Destroy(object_filter);
+        return Err(NativeError::System);
+    }
+    let origin_v = JPH_Vec3 {
+        x: origin[0],
+        y: origin[1],
+        z: origin[2],
+    };
+    let settings = JPH_RayCastSettings {
+        backFaceModeTriangles: JPH_BackFaceMode_IgnoreBackFaces,
+        backFaceModeConvex: JPH_BackFaceMode_IgnoreBackFaces,
+        treatConvexAsSolid: false,
+    };
+    let mut bucket = ClosestBucket {
+        origin,
+        ray_dir: [ray_dir.x, ray_dir.y, ray_dir.z],
+        want: out.len().min(RAY_COLLECT_CAP),
+        max_tested: stop.max_tested,
+        tested: 0,
+        deadline: stop.deadline,
+        cut_short: false,
+        early_out: INITIAL_EARLY_OUT,
+        kept: [JPH_RayCastResult {
+            bodyID: INVALID_BODY,
+            fraction: 0.0,
+            subShapeID2: 0,
+        }; RAY_COLLECT_CAP],
+        count: 0,
+    };
+    JPH_NarrowPhaseQuery_CastRay2(
+        query,
+        &origin_v,
+        &ray_dir,
+        &settings,
+        Some(on_ray_limited),
+        (&mut bucket as *mut ClosestBucket).cast(),
+        std::ptr::null(),
+        object_filter,
+        std::ptr::null(),
+        std::ptr::null(),
+    );
+    JPH_ObjectLayerFilter_Destroy(object_filter);
+    if bucket.cut_short {
+        return Ok(LimitedCast {
+            kept: 0,
+            cut_short: true,
+        });
+    }
+    let kept = &mut bucket.kept[..bucket.count];
+    // `Span.Sort` with `float.CompareTo`. Fractions from Jolt are finite.
+    kept.sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+    for (output, result) in out.iter_mut().zip(kept.iter()) {
+        *output = fill_hit(system, bodies, origin_v, ray_dir, max_distance, result);
+    }
+    Ok(LimitedCast {
+        kept: bucket.count,
+        cut_short: false,
+    })
 }
 
 unsafe fn open_query_filter(
