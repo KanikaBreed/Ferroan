@@ -602,6 +602,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroan-script-link"
+version = "0.1.0"
+dependencies = [
+ "ferroan-scripting",
+]
+
+[[package]]
 name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
