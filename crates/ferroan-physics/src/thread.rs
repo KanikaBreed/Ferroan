@@ -20,8 +20,10 @@
 //! arrival ray, and body create and remove are requests on this queue. The
 //! frame's heartbeat is not. It has a one-deep path the thread serves first,
 //! so rays waiting on the queue cannot refuse it, as Pin8's `Simulate` always
-//! runs. The stock stepped frame that reads a box pose is P3.64. Avatars stay
-//! on the stand-in until P3.76.
+//! runs. Rays and bodies the frame held for that simulate are drained before
+//! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
+//! and 3107–3118). The stock stepped frame that reads a box pose is P3.64.
+//! Avatars stay on the stand-in until P3.76.
 
 use std::cell::Cell;
 use std::error::Error;
@@ -153,6 +155,24 @@ pub struct RayReply {
     pub hit: bool,
 }
 
+/// Work `Simulate` drains before the step (`JoltScene.cs` 2802–2811).
+///
+/// A ray is answered before the step. A body is inserted before the step
+/// and its reply is the view after that step. This owner does not cast, so
+/// the ray misses. The cast is a later row.
+#[derive(Debug)]
+pub enum HeldWork {
+    /// One script ray waiting for this simulate.
+    Ray(Sender<Result<RayReply, Refusal>>),
+    /// One body waiting to be inserted before this simulate's step.
+    Body {
+        /// The body `StepOwner::insert` stores.
+        placed: crate::body_flags::PlacedBody,
+        /// The view after the step, or the refusal if the table did not take it.
+        reply: Sender<Result<crate::body_flags::StepView, Refusal>>,
+    },
+}
+
 /// A body create or remove answered on the physics thread.
 ///
 /// A create with no descriptor changes nothing. A placed body is stored on
@@ -166,6 +186,8 @@ enum Job {
     Heartbeat {
         frame_seconds: f64,
         hold: Option<Hold>,
+        /// Drained before the step. Empty for a heartbeat with nothing held.
+        held: Vec<HeldWork>,
         reply: Sender<Result<Step, Refusal>>,
     },
     Sample {
@@ -334,7 +356,21 @@ impl Physics {
     /// thread serves first, and take the pose from that reply. The heartbeat
     /// does not use [`REQUEST_QUEUE`]. The sample is not sent first.
     pub fn frame_tick(&self, frame_seconds: f64) -> Result<Pose, Refusal> {
-        let step = self.heartbeat(frame_seconds)?;
+        self.frame_tick_held(frame_seconds, Vec::new())
+            .map_err(|(refusal, _held)| refusal)
+    }
+
+    /// [`Self::frame_tick`] that drains `held` before the step.
+    ///
+    /// A post that does not reach the worker returns `held` so the caller
+    /// can keep it. Once the worker has taken the heartbeat, the ray and
+    /// body replies belong to that simulate.
+    pub fn frame_tick_held(
+        &self,
+        frame_seconds: f64,
+        held: Vec<HeldWork>,
+    ) -> Result<Pose, (Refusal, Vec<HeldWork>)> {
+        let step = self.share.heartbeat_held(frame_seconds, None, held)?;
         Ok(Pose {
             ready: true,
             last_count: step.count,
@@ -637,27 +673,56 @@ fn body_budget(max_bodies: i32) -> u32 {
 
 impl Share {
     fn heartbeat(&self, frame_seconds: f64, hold: Option<Hold>) -> Result<Step, Refusal> {
+        self.heartbeat_held(frame_seconds, hold, Vec::new())
+            .map_err(|(refusal, _held)| refusal)
+    }
+
+    fn heartbeat_held(
+        &self,
+        frame_seconds: f64,
+        hold: Option<Hold>,
+        held: Vec<HeldWork>,
+    ) -> Result<Step, (Refusal, Vec<HeldWork>)> {
+        if held.len() > REQUEST_QUEUE {
+            refuse(
+                PHYSICS_REQUEST_QUEUE,
+                Kind::Hard,
+                REQUEST_QUEUE as u64,
+                held.len() as u64,
+                "physics",
+            );
+            return Err((Refusal::Full, held));
+        }
         let (tx, rx) = mpsc::channel();
-        self.post_heartbeat(Job::Heartbeat {
+        let job = Job::Heartbeat {
             frame_seconds,
             hold,
+            held,
             reply: tx,
-        })?;
+        };
+        if let Err((refusal, job)) = self.post_heartbeat(job) {
+            let held = match job {
+                Job::Heartbeat { held, .. } => held,
+                _ => Vec::new(),
+            };
+            return Err((refusal, held));
+        }
         match rx.recv() {
-            Ok(result) => result,
-            Err(_) => Err(Refusal::Stopped),
+            Ok(Ok(step)) => Ok(step),
+            Ok(Err(refusal)) => Err((refusal, Vec::new())),
+            Err(_) => Err((Refusal::Stopped, Vec::new())),
         }
     }
 
     /// The one-deep heartbeat path. A second heartbeat waits until the thread
     /// takes the one already waiting. It is not [`Refusal::Full`].
-    fn post_heartbeat(&self, job: Job) -> Result<(), Refusal> {
+    fn post_heartbeat(&self, job: Job) -> Result<(), (Refusal, Job)> {
         match self.heartbeats.send(job) {
             Ok(()) => {
                 self.poke();
                 Ok(())
             }
-            Err(_) => Err(Refusal::Stopped),
+            Err(mpsc::SendError(job)) => Err((Refusal::Stopped, job)),
         }
     }
 
@@ -788,11 +853,15 @@ fn dispatch(engine: &mut Engine, job: Job) {
         Job::Heartbeat {
             frame_seconds,
             hold,
+            held,
             reply,
         } => {
             if let Some(hold) = hold {
                 pause(&hold, &engine.stopping);
             }
+            // Rays and new bodies land before the step, as DrainCameraRays
+            // and DrainPendingActivation do. A zero step still drains.
+            let bodies = accept_held(engine, held);
             let step = engine.take_steps(frame_seconds);
             engine.owner.simulate(step.count, engine.step_seconds());
             let dt = engine
@@ -805,6 +874,7 @@ fn dispatch(engine: &mut Engine, job: Job) {
                     .map_err(|_| Refusal::Simulation),
                 _ => Ok(()),
             };
+            reply_held_bodies(engine, bodies);
             let _ = reply.send(result.map(|()| step));
         }
         Job::Sample { reply } => {
@@ -860,6 +930,62 @@ fn dispatch(engine: &mut Engine, job: Job) {
             work();
             let _ = done.send(());
         }
+    }
+}
+
+/// One body accepted before the step. The reply waits for the post-step view.
+struct HeldBody {
+    index: usize,
+    reply: Sender<Result<crate::body_flags::StepView, Refusal>>,
+}
+
+/// Answer every held ray, and insert every held body, before the step.
+///
+/// A ray misses: this owner does not cast. A full table refuses that body
+/// through `physics.max-bodies` and stores nothing. A backend refusal answers
+/// [`Refusal::Stopped`] and stores nothing.
+fn accept_held(engine: &mut Engine, held: Vec<HeldWork>) -> Vec<HeldBody> {
+    let mut accepted = Vec::new();
+    for work in held {
+        match work {
+            HeldWork::Ray(reply) => {
+                let _ = reply.send(Ok(RayReply { hit: false }));
+            }
+            HeldWork::Body { placed, reply } => match engine.owner.insert(placed) {
+                Ok(_) => {
+                    accepted.push(HeldBody {
+                        index: engine.owner.len().saturating_sub(1),
+                        reply,
+                    });
+                }
+                Err(crate::body_flags::InsertError::Full(full)) => {
+                    refuse(
+                        ferroan_diag::PHYSICS_MAX_BODIES,
+                        Kind::Hard,
+                        full.configured,
+                        full.observed,
+                        "physics.bodies",
+                    );
+                    let _ = reply.send(Err(Refusal::Capacity));
+                }
+                Err(crate::body_flags::InsertError::Backend) => {
+                    let _ = reply.send(Err(Refusal::Stopped));
+                }
+            },
+        }
+    }
+    accepted
+}
+
+/// The view after the step. A missing index is [`Refusal::Stopped`].
+fn reply_held_bodies(engine: &Engine, bodies: Vec<HeldBody>) {
+    let views = engine.owner.views();
+    for body in bodies {
+        let result = match views.get(body.index).copied() {
+            Some(view) => Ok(view),
+            None => Err(Refusal::Stopped),
+        };
+        let _ = body.reply.send(result);
     }
 }
 
@@ -1413,6 +1539,111 @@ mod tests {
             cases += 1;
         }
         assert_eq!(cases, 2);
+    }
+
+    fn held_box() -> crate::PlacedBody {
+        crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        }
+    }
+
+    #[test]
+    fn a_held_ray_and_body_run_on_the_step_that_follows() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let (ray_tx, ray_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        let pose = physics
+            .frame_tick_held(
+                1.0 / 11.0,
+                vec![
+                    HeldWork::Ray(ray_tx),
+                    HeldWork::Body {
+                        placed: held_box(),
+                        reply: body_tx,
+                    },
+                ],
+            )
+            .expect("tick");
+        assert!(pose.total_steps >= 1);
+        assert_eq!(ray_rx.recv().expect("ray"), Ok(RayReply { hit: false }));
+        let view = body_rx.recv().expect("body").expect("stored");
+        assert!(view.position[2] < 30.5);
+        assert!(view.awake);
+        assert!(!view.pending);
+    }
+
+    #[test]
+    fn a_zero_step_still_answers_held_work_and_leaves_the_pose() {
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(ini).expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let (ray_tx, ray_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        let pose = physics
+            .frame_tick_held(
+                0.0,
+                vec![
+                    HeldWork::Ray(ray_tx),
+                    HeldWork::Body {
+                        placed: held_box(),
+                        reply: body_tx,
+                    },
+                ],
+            )
+            .expect("tick");
+        assert_eq!(pose.last_count, 0);
+        assert_eq!(pose.total_steps, 0);
+        assert_eq!(ray_rx.recv().expect("ray"), Ok(RayReply { hit: false }));
+        let view = body_rx.recv().expect("body").expect("stored");
+        assert_eq!(view.position[2].to_bits(), 30.5f32.to_bits());
+        assert_eq!(view.position[0].to_bits(), 80.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_held_list_past_the_request_queue_comes_back() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let mut held = Vec::new();
+        let mut waiting = Vec::new();
+        for _ in 0..=REQUEST_QUEUE {
+            let (tx, rx) = mpsc::channel();
+            held.push(HeldWork::Ray(tx));
+            waiting.push(rx);
+        }
+        let (refusal, returned) = physics.frame_tick_held(0.0, held).expect_err("over");
+        assert_eq!(refusal, Refusal::Full);
+        assert_eq!(returned.len(), REQUEST_QUEUE + 1);
+        assert_eq!(waiting[0].try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_post_that_misses_the_worker_returns_the_held_work() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let share = physics.share.clone();
+        drop(physics);
+        let started = Instant::now();
+        loop {
+            let (tx, _rx) = mpsc::channel();
+            match share.heartbeat_held(0.0, None, vec![HeldWork::Ray(tx)]) {
+                Err((Refusal::Stopped, returned)) => {
+                    assert_eq!(returned.len(), 1);
+                    break;
+                }
+                Ok(_) => {}
+                Err((refusal, _)) => panic!("heartbeat returned {refusal}"),
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "worker still taking heartbeats"
+            );
+        }
     }
 
     #[test]

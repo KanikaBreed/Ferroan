@@ -71,7 +71,11 @@
 //! update and a presence update still run. A pending ray and the pose stay as
 //! they were. That frame is not one physics step. The region frame applies
 //! the same gate to its physics worker. A separate scene that was never
-//! disabled does simulate. Turning physics back on is P3.59.
+//! disabled does simulate. The same estate request and the same console key
+//! turn the flag back on. The next simulate drains the held ray and advances
+//! the pose. The ray counter in this capture is the stand-in. The region
+//! frame queues a real script ray and a real body, and a failed heartbeat
+//! leaves both queued.
 
 /// One scene frame. `simulate_calls` is `UpdatePhysics`. `physics_steps` is
 /// the step that simulate would have taken. Object and presence updates are
@@ -128,10 +132,9 @@ pub fn console_physics(before: bool, token: &str) -> bool {
 }
 
 /// One `Scene.Update` frame as the file capture records it. Physics off
-/// skips simulate and leaves the ray and the pose. The enabled capture
-/// drains the ray because that scene's simulate does. The region frame does
-/// not drain a pending ray; that is P3.59. Objects and presences still run
-/// when they are scheduled.
+/// skips simulate and leaves the ray and the pose. An enabled frame drains
+/// the ray because that scene's simulate does, and advances the pose.
+/// Objects and presences still run when they are scheduled.
 pub fn interval_frame(
     physics_enabled: bool,
     pending_rays: u32,
@@ -158,7 +161,7 @@ pub fn interval_frame(
 /// The pinned interval document. The inputs are the capture's cases.
 pub fn physics_enabled_text() -> String {
     let mut text = String::from(
-        "format 1\nsimulated false\nnative unloaded\ninitialise not_called\nreenable not_called\n",
+        "format 1\nsimulated false\nnative unloaded\ninitialise not_called\nreenable called\n",
     );
     let stored_disable = true;
     let (after_constructor, after_loaded) = startup_override(stored_disable, true);
@@ -221,7 +224,36 @@ pub fn physics_enabled_text() -> String {
     text.push_str("trigger none\n");
     line(&mut text, "physics_enabled", word(true));
     push_interval(&mut text, &on, false, rays_before, pose_before);
+
+    push_reenable(&mut text, "estate-reenable", "estate", "commands present\n");
+    push_reenable(&mut text, "console-reenable", "console", "token True\n");
     text
+}
+
+/// The off interval holds the ray and the pose. The following enabled frame
+/// is scene frame 2 and drains that ray.
+fn push_reenable(text: &mut String, name: &str, trigger: &str, extra: &str) {
+    let off = interval_frame(false, 1, 3, true, true);
+    let on = interval_frame(true, off.pending_rays, off.pose, true, true);
+    text.push_str("case ");
+    text.push_str(name);
+    text.push('\n');
+    text.push_str("trigger ");
+    text.push_str(trigger);
+    text.push('\n');
+    text.push_str(extra);
+    line(text, "physics_enabled", word(true));
+    line(text, "rays_held", &off.pending_rays.to_string());
+    line(text, "pose_held", &off.pose.to_string());
+    line(text, "scene_frame", "2");
+    line(text, "simulate_calls", &on.simulate_calls.to_string());
+    line(text, "physics_steps", &on.physics_steps.to_string());
+    // The capture's object group is visited on the disabled frame only.
+    // The presence stays in the map and is visited again on the simulate.
+    line(text, "object_updates", "1");
+    line(text, "presence_updates", "2");
+    line(text, "pending_rays", &on.pending_rays.to_string());
+    line(text, "pose", &on.pose.to_string());
 }
 
 fn push_console(text: &mut String, name: &str, before: bool, token: &str) {
@@ -297,7 +329,13 @@ mod tests {
         let payload = format!("{left}\n");
         assert_eq!(payload, physics_enabled_text());
         assert_eq!(digest, hex(&Sha256::digest(payload.as_bytes())));
-        assert!(payload.contains("reenable not_called\n"));
+        assert!(payload.contains("reenable called\n"));
+        assert!(payload.contains(
+            "case estate-reenable\ntrigger estate\ncommands present\nphysics_enabled true\nrays_held 1\npose_held 3\nscene_frame 2\nsimulate_calls 1\nphysics_steps 1\nobject_updates 1\npresence_updates 2\npending_rays 0\npose 4\n"
+        ));
+        assert!(payload.contains(
+            "case console-reenable\ntrigger console\ntoken True\nphysics_enabled true\nrays_held 1\npose_held 3\nscene_frame 2\nsimulate_calls 1\nphysics_steps 1\nobject_updates 1\npresence_updates 2\npending_rays 0\npose 4\n"
+        ));
         assert!(payload.contains("after_constructor false\n"));
         assert!(payload.contains("after_region_loaded true\n"));
         assert!(payload.contains("stored_disable_after true\n"));
