@@ -1070,6 +1070,8 @@ mod tests {
 
     #[test]
     fn a_configured_body_table_refuses_and_releases() {
+        let _guard = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES);
         let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nMaxBodies = 2\n";
         let config = Config::parse(ini).expect("ini");
         let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
@@ -1090,8 +1092,111 @@ mod tests {
             physics.create_placed(placed).expect_err("third"),
             Refusal::Capacity
         );
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES),
+            before + 1
+        );
         assert!(physics.remove_body().expect("remove").changed);
         assert!(physics.create_placed(placed).expect("after").changed);
         assert_eq!(physics.placed_views().expect("views").len(), 2);
+    }
+
+    fn fixture_line<'a>(body: &'a str, key: &str) -> &'a str {
+        body.lines()
+            .find_map(|row| row.strip_prefix(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    /// Pin9 `CreateAndAddBody` on a table already at `MaxBodies` returns an
+    /// invalid id and counts the failure (`JoltPhysicsBackend.cs` 4573-4582).
+    /// The create-time owner meets the same full table: it refuses through
+    /// `physics.max-bodies`, stores nothing and refuses again on the next call.
+    /// On an open table the body is stored, and removing it before the next
+    /// create keeps the live count at one, as the terrain swap does.
+    #[test]
+    fn the_create_time_table_replays_the_terrain_refusal() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/terrain-refusal.txt");
+        let text = std::fs::read_to_string(path).expect("terrain refusal");
+        assert!(
+            text.lines()
+                .any(|row| row == "source JoltPhysicsBackend.cs 4573-4582")
+        );
+        let _guard = crate::terrain::test_refusal_lock();
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [10.0, 10.0, 10.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        let mut cases = 0u32;
+        for chunk in text.split("\ncase ").skip(1) {
+            let (name, body) = chunk.split_once('\n').expect("case");
+            let max_bodies: u32 = fixture_line(body, "max_bodies ").parse().expect("max");
+            let filled: usize = fixture_line(body, "filled ").parse().expect("filled");
+            let live_before: usize = fixture_line(body, "live_before ").parse().expect("live");
+            assert_eq!(filled, live_before, "{name}");
+            let ini = format!("[Startup]\nphysics = Jolt\n[Jolt]\nMaxBodies = {max_bodies}\n");
+            let config = Config::parse(&ini).expect("ini");
+            let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+            for _ in 0..filled {
+                assert!(
+                    physics.create_placed(placed).expect("fill").changed,
+                    "{name}"
+                );
+            }
+            let base = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES);
+            let first = physics.create_placed(placed);
+            assert_eq!(
+                first.is_err(),
+                fixture_line(body, "missing_first ") == "true",
+                "{name}"
+            );
+            if let Err(refusal) = &first {
+                assert_eq!(*refusal, Refusal::Capacity, "{name}");
+            }
+            let failures_first: u64 = fixture_line(body, "failures_first ")
+                .parse()
+                .expect("first");
+            assert_eq!(
+                crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES) - base,
+                failures_first,
+                "{name}"
+            );
+            let live_first: usize = fixture_line(body, "live_first ").parse().expect("live");
+            assert_eq!(
+                physics.placed_views().expect("views").len(),
+                live_first,
+                "{name}"
+            );
+            if first.is_ok() {
+                assert!(physics.remove_body().expect("swap").changed, "{name}");
+            }
+            let swap = physics.create_placed(placed);
+            assert_eq!(
+                swap.is_err(),
+                fixture_line(body, "missing_swap ") == "true",
+                "{name}"
+            );
+            let failures_swap: u64 = fixture_line(body, "failures_swap ").parse().expect("swap");
+            assert_eq!(
+                crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES) - base,
+                failures_swap,
+                "{name}"
+            );
+            let live_swap: usize = fixture_line(body, "live_swap ").parse().expect("live");
+            assert_eq!(
+                physics.placed_views().expect("views").len(),
+                live_swap,
+                "{name}"
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 2);
     }
 }
