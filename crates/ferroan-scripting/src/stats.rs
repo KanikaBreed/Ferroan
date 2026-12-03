@@ -257,7 +257,7 @@ pub fn script_sim_stats_packet(region: &RegionReport, wire: &ScriptWire) -> Vec<
 ///
 /// `sim_fps` is `StatsReport.sim_fps`. `time_dilation` is
 /// `DilationWindow::time_dilation`, which is what `llGetRegionTimeDilation` reads.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RegionClock {
     /// `LastReportedSimFPS`.
     pub sim_fps: f32,

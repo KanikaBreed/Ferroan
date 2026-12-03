@@ -1100,10 +1100,16 @@ impl ScriptThread {
 
 /// One dispatched default-script event. The elapsed time is read on this
 /// thread around the native call. A source the engine refuses ran no
-/// handler, so it adds neither time nor an event.
+/// handler, so it adds neither time nor an event. `llGetRegionFPS` and
+/// `llGetRegionTimeDilation` inside the run read the pair the last
+/// [`ScriptThread::end_frame`] stored.
 fn timed_run(account: &mut ScriptAccount, source: &[u8], lsl: bool) -> Result<HostSay, ExecError> {
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
     let started = Instant::now();
-    let say = run_script(source, lsl)?;
+    let say = run_script(source, lsl, clock)?;
     let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
     account.note_event(ticks);
     Ok(say)

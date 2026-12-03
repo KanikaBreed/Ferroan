@@ -324,3 +324,37 @@ fn the_region_clock_is_the_last_frame_pair() {
     assert_eq!(thread.region_time_dilation().unwrap(), 0.5);
     assert_eq!(thread.ran_on(), thread.id());
 }
+
+/// A running LSL or SLua script calls `llGetRegionFPS` and
+/// `llGetRegionTimeDilation` and says what they return. The pair is the one
+/// the last frame stored on the script thread (`LSL_Api.cs` 7860–7871). LSL
+/// casts each `LSL_Float` to a string with six decimals.
+#[test]
+fn a_script_says_the_region_clock_it_reads() {
+    let thread = ScriptThread::start().unwrap();
+    thread
+        .end_frame(RegionClock {
+            sim_fps: 54.5,
+            time_dilation: f32::from_bits(0x3f7d_70a4),
+        })
+        .unwrap();
+    let fps = b"default { state_entry() { llSay(0, (string)llGetRegionFPS()); } }";
+    let (said, ran_on) = thread.run_script(fps, true).unwrap();
+    assert_eq!(ran_on, thread.id());
+    assert_eq!(said.message, b"54.500000");
+    let dilation = b"default { state_entry() { llSay(0, (string)llGetRegionTimeDilation()); } }";
+    let (said, _) = thread.run_script(dilation, true).unwrap();
+    assert_eq!(said.message, b"0.990000");
+
+    thread
+        .end_frame(RegionClock {
+            sim_fps: 11.25,
+            time_dilation: 0.5,
+        })
+        .unwrap();
+    let lua = b"ll.Say(0, tostring(ll.GetRegionFPS()) .. ' ' .. tostring(ll.GetRegionTimeDilation()))";
+    let (said, _) = thread.run_script(lua, false).unwrap();
+    assert_eq!(said.message, b"11.25 0.5");
+    let (said, _) = thread.run_script(fps, true).unwrap();
+    assert_eq!(said.message, b"11.250000");
+}
