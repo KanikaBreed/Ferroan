@@ -53,7 +53,9 @@
 //! already waiting, and the source is copied only after the queue accepts it.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
-//! Park and wake are a later row.
+//! The memory account runs on that thread. Ordinary evaluation installs the
+//! memory functions, and the mailbox copies a source only after its one slot
+//! is free. Park and wake are a later row.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -71,7 +73,9 @@ mod thread;
 mod tokenize;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
-pub use executor::{CHUNK_BYTES, ExecError, Executor, HostSay};
+pub use executor::{
+    CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
+};
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
