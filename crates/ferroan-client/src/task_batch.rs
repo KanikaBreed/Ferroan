@@ -214,7 +214,7 @@ impl TaskBatch {
         TaskPackets {
             full: self.full.map(FullPackets::finish).unwrap_or_default(),
             compressed: self.compressed.map(FullPackets::finish).unwrap_or_default(),
-            probes: encode_probes(self.region_handle, &self.probes),
+            probes: encode_probes(self.region_handle, self.time_dilation, &self.probes),
             terse: self.terse,
             materials: self.materials,
             kills: self.kills,
@@ -426,13 +426,17 @@ impl PropertyPackets {
     }
 }
 
-fn encode_probes(handle: u64, probes: &[ProbeRecord]) -> Vec<Vec<u8>> {
+/// Pin9 `LLClientView.cs:5341` samples the dilation once per send pass and
+/// writes it into the cached header at line 5535; a split copies that header
+/// (line 5580), so every probe packet of the pass carries the same word.
+fn encode_probes(handle: u64, time_dilation: f32, probes: &[ProbeRecord]) -> Vec<Vec<u8>> {
+    let dilation = ferroan_types::float_zero_one_to_u16(time_dilation);
     probes
         .chunks(PROBES_PER_PACKET)
         .map(|chunk| {
             let mut message = ObjectUpdateCached::default();
             message.region_data.region_handle = handle;
-            message.region_data.time_dilation = u16::MAX;
+            message.region_data.time_dilation = dilation;
             message.object_data = chunk
                 .iter()
                 .map(
@@ -964,5 +968,66 @@ mod tests {
         assert_eq!(probes.len(), 1);
         let empty = TaskBatch::new(7, 100, 2, 1.0);
         assert!(empty.finish().probes.is_empty());
+    }
+
+    /// One send pass samples the dilation once, and every packet of the
+    /// pass carries the converted word: the full and compressed headers and
+    /// each cached-probe packet, including the one a split opens (Pin9
+    /// `LLClientView.cs:5341,5535,5580`). The 0.75 word comes from the Pin9
+    /// fixture, not from our converter.
+    #[test]
+    fn every_packet_of_a_slow_pass_carries_the_sampled_dilation() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-file/note-dilation/wire.txt");
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines = text.lines().collect::<Vec<_>>();
+        let at = lines
+            .iter()
+            .position(|line| *line == "dilation 3F400000")
+            .unwrap();
+        let word = u16::from_str_radix(lines[at + 1].strip_prefix("wire ").unwrap(), 16).unwrap();
+        assert_eq!(word, 0xBFFF);
+        let mut batch = TaskBatch::new(
+            0x0003_e800_0003_e800,
+            100_000,
+            200,
+            f32::from_bits(0x3F40_0000),
+        );
+        batch.push_full(&ObjectData::default(), None);
+        batch.push_compressed(0x11, &[7, 8, 9], 255);
+        for index in 0..99 {
+            batch.push_probe(index, 1, 1);
+        }
+        let TaskPackets {
+            full,
+            compressed,
+            probes,
+            ..
+        } = batch.finish();
+        assert_eq!((full.len(), compressed.len(), probes.len()), (1, 1, 2));
+        let mut full_wire = vec![0xc0, 0, 0, 0, 1, 0];
+        full_wire.extend(&full[0]);
+        let update = parse_packet(&full_wire)
+            .unwrap()
+            .decode::<ObjectUpdate>()
+            .unwrap();
+        assert_eq!(update.region_data.time_dilation, word);
+        let mut compressed_wire = vec![0xc0, 0, 0, 0, 1, 0];
+        compressed_wire.extend(&compressed[0]);
+        let update = parse_packet(&compressed_wire)
+            .unwrap()
+            .decode::<ObjectUpdateCompressed>()
+            .unwrap();
+        assert_eq!(update.region_data.time_dilation, word);
+        for body in &probes {
+            let mut wire = vec![0x40, 0, 0, 0, 1, 0];
+            wire.extend(body);
+            let update = parse_packet(&wire)
+                .unwrap()
+                .decode::<ObjectUpdateCached>()
+                .unwrap();
+            assert_eq!(update.region_data.time_dilation, word);
+            assert_eq!(update.region_data.region_handle, 0x0003_e800_0003_e800);
+        }
     }
 }
