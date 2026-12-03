@@ -13,6 +13,8 @@
 // body held still, a phantom falling through a static box, and a volume-detect
 // overlap scored without a collision subscription. A second dynamic box, one
 // metre from the first and still inside the detector, makes that score 2.
+// It also writes scene-settings.txt: [Jolt] Gravity 0 and -3.5 on one
+// 45 Hz drop, and a MaxBodies 2 table that holds the terrain and one box.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -143,6 +145,7 @@ static partial class RecordOracle
         manifest.Append("rest\nslope\n");
         manifest.Append("body-flags").Append('\n');
         manifest.Append("scene-rays").Append('\n');
+        manifest.Append("scene-settings").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -163,6 +166,9 @@ static partial class RecordOracle
         string flags = BodyFlagsText();
         RejectMachinePaths(flags, reference);
         File.WriteAllText(Path.Combine(directory, "body-flags.txt"), flags);
+        string settings = SettingsText();
+        RejectMachinePaths(settings, reference);
+        File.WriteAllText(Path.Combine(directory, "scene-settings.txt"), settings);
     }
 
 
