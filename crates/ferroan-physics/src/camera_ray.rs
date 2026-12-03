@@ -534,10 +534,13 @@ mod tests {
         ];
         let wall = crate::ScenePrim {
             local: 42,
-            shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
             position: [128.0, 128.0, 40.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
         };
         // Four metres tall before its rotation, lying along Y after it.
         let Some(log) = crate::analytic_shape(0, 16, no_cuts(), [1.0, 1.0, 4.0]) else {
@@ -545,17 +548,23 @@ mod tests {
         };
         let log = crate::ScenePrim {
             local: 43,
-            shape: log,
+            shape: crate::ScenePrimShape::Analytic(log),
             position: [140.0, 128.0, 40.0],
             rotation: quarter_x,
             sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
         };
         let detector = crate::ScenePrim {
             local: 44,
-            shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
             position: [100.0, 128.0, 40.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             sensor: true,
+            phantom: false,
+            physical: false,
+            convex: false,
         };
         let placed = physics
             .sync_scene_prims(Vec::new(), vec![wall, log, detector])
@@ -591,6 +600,113 @@ mod tests {
         assert!(!cast_once(&physics, down()).hit);
         assert!(!cast_once(&physics, down_at(100.0, 128.0)).hit);
         assert_eq!(cast_once(&physics, down_at(100.0, 140.0)).id, 44);
+    }
+
+    /// A 50 % hollow box: the square hole is 0.5 m across, along Z.
+    fn hollow_box(size: [f32; 3]) -> crate::ProfilePrim {
+        crate::ProfilePrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: 1,
+            path_curve: 16,
+            profile_hollow: 25000,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: 0,
+            path_twist_begin: 0,
+            path_taper_x: 0,
+            path_taper_y: 0,
+            path_skew: 0,
+            path_radius_offset: 0,
+            path_revolutions: 0,
+            size,
+        }
+    }
+
+    /// The review's case, a one-metre hollow box, static and physical: Pin9
+    /// hits its near face at X = 126.5 either way (`JoltScene.cs` 1262–1275
+    /// and 2713–2716). The static box is the mesher's triangle mesh and the
+    /// physical one its convex cells, so a ray down the hole passes through
+    /// both. A CONVEX part is one hull, which closes the hole. A sculpt is its
+    /// bounding box, and so is a hollow part under 0.2 m on every side. The
+    /// physical box is kinematic: the heartbeat does not drop it.
+    #[test]
+    fn hollow_physical_and_sculpt_prims_are_in_the_camera_query() {
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let base = crate::ScenePrim {
+            local: 0,
+            shape: crate::ScenePrimShape::Profile(hollow_box([1.0; 3])),
+            position: [0.0, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+        };
+        let at = |local: u32, x: f32| crate::ScenePrim {
+            local,
+            position: [x, 128.0, 40.0],
+            ..base
+        };
+        let prims = vec![
+            at(61, 110.0),
+            crate::ScenePrim {
+                physical: true,
+                ..at(62, 120.0)
+            },
+            crate::ScenePrim {
+                convex: true,
+                ..at(63, 130.0)
+            },
+            crate::ScenePrim {
+                shape: crate::ScenePrimShape::Bounds { half: [0.5; 3] },
+                ..at(64, 140.0)
+            },
+            crate::ScenePrim {
+                shape: crate::ScenePrimShape::Profile(hollow_box([0.1; 3])),
+                ..at(65, 150.0)
+            },
+        ];
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            5
+        );
+        let down_at = |x: f32| CameraRay {
+            origin: [x, 128.0, 50.0],
+            direction: [0.0, 0.0, -1.0],
+            length: 30.0,
+        };
+        let depth = |reply: &CameraReply| f32::from_bits(reply.depth_bits);
+        for (x, local) in [(110.0, 61), (120.0, 62)] {
+            let side = cast_once(
+                &physics,
+                CameraRay {
+                    origin: [x - 4.0, 128.0, 40.0],
+                    direction: [1.0, 0.0, 0.0],
+                    length: 4.0,
+                },
+            );
+            assert!(side.hit && side.id == local, "{local}: {side:?}");
+            assert!((depth(&side) - 3.5).abs() < 1e-3, "{local}: {side:?}");
+            assert!(!cast_once(&physics, down_at(x)).hit, "{local}: the hole");
+            let wall = cast_once(&physics, down_at(x + 0.4));
+            assert!(wall.hit && wall.id == local, "{local}: {wall:?}");
+            assert!((depth(&wall) - 9.5).abs() < 1e-3, "{local}: {wall:?}");
+        }
+        for (x, local, top) in [(130.0, 63, 9.5), (140.0, 64, 9.5), (150.0, 65, 9.95)] {
+            let closed = cast_once(&physics, down_at(x));
+            assert!(closed.hit && closed.id == local, "{local}: {closed:?}");
+            assert!((depth(&closed) - top).abs() < 1e-3, "{local}: {closed:?}");
+        }
+        for _ in 0..20 {
+            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        }
+        let still = cast_once(&physics, down_at(120.4));
+        assert!((depth(&still) - 9.5).abs() < 1e-3, "{still:?}");
     }
 
     fn no_cuts() -> crate::PrimCuts {
@@ -698,6 +814,144 @@ mod tests {
             let got = rx.try_recv().expect("answered on the heartbeat");
             assert_eq!(got, want, "{name}");
         }
+    }
+
+    /// Pin9 `RaycastWorld` on the record harness with the region's mesher:
+    /// hollow boxes cooked as a static mesh, physical cells and one CONVEX
+    /// hull, a sculpt and a small hollow box as boxes, and a hollow cylinder,
+    /// each cast from the side, down its middle and down its wall. The
+    /// physical box has buoyancy 1 in Pin9 and holds its place, as the
+    /// worker's kinematic body does.
+    #[test]
+    fn camera_rays_cast_mesher_and_physical_prims_as_recorded() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-shapes.txt");
+        let value = |key: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .expect(key)
+        };
+        assert_eq!(value("scenario "), "camera-shapes");
+        let hex = |t: &str| u32::from_str_radix(t, 16).expect("bits");
+        let bits = |t: &str| f32::from_bits(hex(t));
+        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![bits(value("terrain ")); cells])
+            .expect("terrain");
+        let mut prims = Vec::new();
+        for line in text.lines().filter(|line| line.starts_with("shape ")) {
+            let t: Vec<&str> = line.split(' ').collect();
+            let at = |name: &str| t.iter().position(|w| *w == name).expect(name) + 1;
+            let field = |name: &str| t[at(name)];
+            let triple = |name: &str| std::array::from_fn(|i| bits(t[at(name) + i]));
+            let size: [f32; 3] = triple("size");
+            let profile = crate::ProfilePrim {
+                profile_begin: 0,
+                profile_end: 0,
+                path_begin: 0,
+                path_end: 0,
+                profile_curve: field("profile").parse().expect("profile"),
+                path_curve: field("path").parse().expect("path"),
+                profile_hollow: field("hollow").parse().expect("hollow"),
+                path_scale_x: 100,
+                path_scale_y: 100,
+                path_shear_x: 0,
+                path_shear_y: 0,
+                path_twist: 0,
+                path_twist_begin: 0,
+                path_taper_x: 0,
+                path_taper_y: 0,
+                path_skew: 0,
+                path_radius_offset: 0,
+                path_revolutions: 0,
+                size,
+            };
+            let cuts = crate::PrimCuts {
+                profile_hollow: profile.profile_hollow,
+                ..no_cuts()
+            };
+            let shape = if field("sculpt") == "1" {
+                crate::ScenePrimShape::Bounds {
+                    half: size.map(|side| side * 0.5),
+                }
+            } else if let Some(analytic) =
+                crate::analytic_shape(profile.profile_curve & 0x0F, profile.path_curve, cuts, size)
+            {
+                crate::ScenePrimShape::Analytic(analytic)
+            } else {
+                crate::ScenePrimShape::Profile(profile)
+            };
+            prims.push(crate::ScenePrim {
+                local: t[1].parse().expect("local"),
+                shape,
+                position: triple("pos"),
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: field("physical") == "1",
+                convex: field("convex") == "1",
+            });
+        }
+        assert_eq!(prims.len(), 6);
+        assert!(
+            prims
+                .iter()
+                .any(|prim| matches!(prim.shape, crate::ScenePrimShape::Profile(_)))
+        );
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            6
+        );
+        physics.heartbeat(1.0 / 11.0).expect("first heartbeat");
+        let mut waiting = Vec::new();
+        for line in text.lines().filter(|line| line.starts_with("ray ")) {
+            let t: Vec<&str> = line.split(' ').collect();
+            let ray = CameraRay {
+                origin: [bits(t[3]), bits(t[4]), bits(t[5])],
+                direction: [bits(t[7]), bits(t[8]), bits(t[9])],
+                length: bits(t[11]),
+            };
+            waiting.push((t[1].to_owned(), physics.camera_ray(ray)));
+        }
+        assert_eq!(waiting.len(), 18);
+        // The drain stops once the heartbeat's camera budget is spent, which
+        // a loaded test machine can reach before the 18th ray; the rest are
+        // answered on the next heartbeats. The bodies do not move, so the
+        // answers do not depend on which heartbeat casts them.
+        let mut answered: Vec<Option<CameraReply>> = vec![None; waiting.len()];
+        for _ in 0..20 {
+            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+            for ((_, rx), slot) in waiting.iter().zip(answered.iter_mut()) {
+                if slot.is_none() {
+                    *slot = rx.try_recv().ok();
+                }
+            }
+            if answered.iter().all(Option::is_some) {
+                break;
+            }
+        }
+        let replies: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("reply "))
+            .collect();
+        assert_eq!(replies.len(), waiting.len());
+        let mut wrong = Vec::new();
+        for (((name, _), got), line) in waiting.iter().zip(answered).zip(replies) {
+            let t: Vec<&str> = line.split(' ').collect();
+            assert_eq!(t[1], name, "callback order");
+            let want = CameraReply {
+                hit: t[3] == "1",
+                position_bits: [hex(t[5]), hex(t[6]), hex(t[7])],
+                id: t[9].parse().expect("id"),
+                depth_bits: hex(t[11]),
+                normal_bits: [hex(t[13]), hex(t[14]), hex(t[15])],
+            };
+            let got = got.expect("answered within 20 heartbeats");
+            if got != want {
+                wrong.push(format!("{name}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// One scripted backend hit. Distances are the backend's, before `from` is added.

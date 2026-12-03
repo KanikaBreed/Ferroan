@@ -854,7 +854,10 @@ impl Engine {
         Self {
             scene: None,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
-                .ok(),
+                .ok()
+                .map(|settings| {
+                    settings.with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
+                }),
             collision_steps: crate::native::collision_steps_at(
                 loaded.effective_step_rate,
                 loaded.config.collision_steps,

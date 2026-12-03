@@ -77,6 +77,7 @@ const PHYSICS: u32 = 1; // PrimFlags.Physics
 const PHANTOM: u32 = 0x400; // PrimFlags.Phantom
 pub(crate) const VOLUME_DETECT: u32 = 0x4000; // PrimFlags.JointLP2P, read by VolumeDetectActive
 const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
+const PHYS_SHAPE_CONVEX: u8 = 2; // PhysShapeType.convex
 const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
@@ -218,11 +219,12 @@ fn actor_clamps_scale(
     (!phantom || physical || volume) && !attachment && part.shape.path_curve != FLEXIBLE
 }
 
-/// `SceneObjectPart.ApplyPhysics` then `AddPrimShape` for one part, when
-/// `CookPrimShape` builds it as a box, sphere or cylinder (`JoltScene.cs`
-/// 1217–1260). A part that gets no actor has no body. A physical group, and a
-/// mesh, sculpt or any other shape, are not placed yet: the frame does not
-/// own dynamic bodies, and the mesher is its own row.
+/// `SceneObjectPart.ApplyPhysics` then `AddPrimShape` for one part, with
+/// what `CookPrimShape` builds (`JoltScene.cs` 1217–1290). A part that gets
+/// no actor has no body. An uncut box, sphere or cylinder is the analytic
+/// fast path. Any other part made from its own profile and path goes to the
+/// mesher. A mesh or sculpt part is its bounding box: its shape is its
+/// asset's, which the region scene does not hold.
 fn scene_prim(
     part: &ObjectPart,
     root: &ObjectPart,
@@ -231,13 +233,11 @@ fn scene_prim(
     let is_root = part.local_id == root.local_id;
     // `IsAttachmentCheckFull`, as admission reads it.
     let attachment = root.shape.pcode == 9 && root.shape.state != 0;
-    if !actor_clamps_scale(part, is_root, root.flags, attachment, collidable)
-        || root.flags & PHYSICS != 0
-        || crate::xml::extra_sculpt(&part.shape.extra_params).is_some()
-    {
+    if !actor_clamps_scale(part, is_root, root.flags, attachment, collidable) {
         return None;
     }
     let shape = &part.shape;
+    let size = shape.scale;
     let cuts = ferroan_physics::PrimCuts {
         profile_begin: shape.profile_begin,
         profile_end: shape.profile_end,
@@ -253,22 +253,56 @@ fn scene_prim(
         path_shear_x: shape.path_shear_x,
         path_shear_y: shape.path_shear_y,
     };
-    // `ProfileShape` is the low nibble of `ProfileCurve`.
-    let analytic = ferroan_physics::analytic_shape(
-        shape.profile_curve & 0x0F,
-        shape.path_curve,
-        cuts,
-        shape.scale,
-    )?;
+    let cooked = if crate::xml::extra_sculpt(&shape.extra_params).is_some() {
+        ferroan_physics::ScenePrimShape::Bounds {
+            half: size.map(|side| side * 0.5),
+        }
+    } else if let Some(analytic) =
+        // `ProfileShape` is the low nibble of `ProfileCurve`.
+        ferroan_physics::analytic_shape(
+            shape.profile_curve & 0x0F,
+            shape.path_curve,
+            cuts,
+            size,
+        )
+    {
+        ferroan_physics::ScenePrimShape::Analytic(analytic)
+    } else {
+        ferroan_physics::ScenePrimShape::Profile(ferroan_physics::ProfilePrim {
+            profile_begin: shape.profile_begin,
+            profile_end: shape.profile_end,
+            path_begin: shape.path_begin,
+            path_end: shape.path_end,
+            profile_curve: shape.profile_curve,
+            path_curve: shape.path_curve,
+            profile_hollow: shape.profile_hollow,
+            path_scale_x: shape.path_scale_x,
+            path_scale_y: shape.path_scale_y,
+            path_shear_x: shape.path_shear_x,
+            path_shear_y: shape.path_shear_y,
+            path_twist: shape.path_twist,
+            path_twist_begin: shape.path_twist_begin,
+            path_taper_x: shape.path_taper_x,
+            path_taper_y: shape.path_taper_y,
+            path_skew: shape.path_skew,
+            path_radius_offset: shape.path_radius_offset,
+            path_revolutions: shape.path_revolutions,
+            size,
+        })
+    };
     let pose = pose_of(part, root);
     Some(ferroan_physics::ScenePrim {
         local: part.local_id,
-        shape: analytic,
+        shape: cooked,
         position: pose.position,
         rotation: pose.rotation,
         // `AddToPhysics` sets `SetVolumeDetect(1)`. The column and the
         // JointLP2P bit are the same flag after a load.
         sensor: part.volume_detect || part.flags & VOLUME_DETECT != 0,
+        // The group's flags are the root's.
+        phantom: root.flags & PHANTOM != 0,
+        physical: root.flags & PHYSICS != 0,
+        convex: part.physics_shape_type == PHYS_SHAPE_CONVEX,
     })
 }
 
@@ -2724,12 +2758,13 @@ mod backup_tests {
         part
     }
 
-    /// `ApplyPhysics` and the analytic `CookPrimShape` for each part: a box
-    /// child at its world pose, a volume-detect part on the sensor layer, a
-    /// hollow part and a sculpt part left for the mesher, and no body at all
-    /// for a static phantom or a physical group.
+    /// `ApplyPhysics` and `CookPrimShape` for each part: a box child at its
+    /// world pose, a volume-detect part on the sensor layer, a hollow part
+    /// for the mesher, a sculpt part as its bounding box, no body for a
+    /// static phantom, and a physical group's parts marked physical.
     #[test]
     fn restored_parts_make_the_bodies_apply_physics_would() {
+        use ferroan_physics::ScenePrimShape;
         let quarter_z = [
             0.0,
             0.0,
@@ -2745,7 +2780,8 @@ mod backup_tests {
         detector.volume_detect = true;
         let mut hollow = box_part(4, [1.0, 1.0, 1.0]);
         hollow.shape.profile_hollow = 5000;
-        let mut sculpt = box_part(5, [1.0, 1.0, 1.0]);
+        hollow.physics_shape_type = super::PHYS_SHAPE_CONVEX;
+        let mut sculpt = box_part(5, [1.0, 2.0, 4.0]);
         // One extra parameter: sculpt (0x30), 17 bytes, a texture and type 1.
         sculpt.shape.extra_params = [&[1u8, 0x30, 0, 17, 0, 0, 0][..], &[0; 16], &[1]].concat();
         let scene = admit(vec![root.clone(), child, detector, hollow, sculpt]);
@@ -2757,12 +2793,12 @@ mod backup_tests {
             .iter()
             .map(|part| part.local_id)
             .collect();
-        assert_eq!(locals, ids[..3]);
+        assert_eq!(locals, ids);
         assert_eq!(
             prims[0].shape,
-            ferroan_physics::AnalyticShape::Box {
+            ScenePrimShape::Analytic(ferroan_physics::AnalyticShape::Box {
                 half: [0.5, 1.0, 1.5]
-            }
+            })
         );
         assert_eq!(prims[0].position, [10.0, 20.0, 30.0]);
         assert_eq!(prims[0].rotation, quarter_z);
@@ -2771,6 +2807,19 @@ mod backup_tests {
         let [x, y, z] = prims[1].position;
         assert!((x - 10.0).abs() < 1e-5 && (y - 22.0).abs() < 1e-5 && z == 30.0);
         assert!(prims[2].sensor);
+        let ScenePrimShape::Profile(profile) = prims[3].shape else {
+            panic!("the hollow box goes to the mesher: {:?}", prims[3].shape);
+        };
+        assert_eq!(profile.profile_hollow, 5000);
+        assert_eq!(profile.size, [1.0; 3]);
+        assert!(prims[3].convex && !prims[0].convex);
+        assert_eq!(
+            prims[4].shape,
+            ScenePrimShape::Bounds {
+                half: [0.5, 1.0, 2.0]
+            }
+        );
+        assert!(prims.iter().all(|prim| !prim.physical && !prim.phantom));
         assert_eq!(scene.physics_roots(), vec![root_id]);
 
         let mut phantom = root.clone();
@@ -2781,14 +2830,17 @@ mod backup_tests {
                 .physics_prims(scene.groups[0].parts[0].local_id)
                 .is_empty()
         );
-        let mut physical = root;
+        let mut physical = root.clone();
         physical.flags = super::PHYSICS;
         let scene = admit(vec![physical]);
-        assert!(
-            scene
-                .physics_prims(scene.groups[0].parts[0].local_id)
-                .is_empty()
-        );
+        let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
+        assert_eq!(prims.len(), 1);
+        assert!(prims[0].physical && !prims[0].phantom);
+        let mut floating = root;
+        floating.flags = super::PHYSICS | super::PHANTOM;
+        let scene = admit(vec![floating]);
+        let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
+        assert!(prims[0].physical && prims[0].phantom);
     }
 
     /// A deleted group is marked for the frame's next physics sync, and then

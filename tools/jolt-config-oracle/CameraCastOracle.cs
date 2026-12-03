@@ -112,4 +112,122 @@ static partial class RecordOracle
             text.Append(reply).Append('\n');
         return text.ToString().Replace("\r\n", "\n");
     }
+
+    // Restored prims the fast path does not take, with the region's mesher
+    // (Harness.cs 1886-1888). CookPrimShape (JoltScene.cs 1217-1290) sends a
+    // hollow part to CookMeshShapeCore (1546-1700): a static part is the
+    // mesher's triangle mesh, a physical one of shape type PRIM its convex
+    // cells, a CONVEX one a single hull, and a part under 0.2 m on every side
+    // the mesher's eight-corner box. A sculpt whose map was never fetched is
+    // its bounding box. The physical box has buoyancy 1, so it holds its
+    // place. Each part gets a ray from the side, one down its middle and one
+    // down 0.4 m east of it. Two reads must match.
+    static readonly (string Kind, uint Local, Vector3 Size, Vector3 Position, bool Physical, byte ShapeType)[] MesherShapes =
+    {
+        ("hollow-box", 7301u, new Vector3(1f), new Vector3(64.5f, 160.5f, 40f), false, (byte)PhysShapeType.prim),
+        ("hollow-box", 7302u, new Vector3(1f), new Vector3(80.5f, 160.5f, 40f), true, (byte)PhysShapeType.prim),
+        ("hollow-box", 7303u, new Vector3(1f), new Vector3(96.5f, 160.5f, 40f), false, (byte)PhysShapeType.convex),
+        ("sculpt", 7304u, new Vector3(1f), new Vector3(112.5f, 160.5f, 40f), false, (byte)PhysShapeType.prim),
+        ("hollow-box", 7305u, new Vector3(0.1f), new Vector3(128.5f, 160.5f, 40f), false, (byte)PhysShapeType.prim),
+        ("hollow-cylinder", 7306u, new Vector3(1f), new Vector3(144.5f, 160.5f, 40f), false, (byte)PhysShapeType.prim),
+    };
+
+    static PrimitiveBaseShape MesherShape(string kind)
+    {
+        PrimitiveBaseShape pbs = PrimitiveBaseShape.CreateBox();
+        switch (kind)
+        {
+            case "hollow-box":
+                pbs.ProfileHollow = 25000;
+                break;
+            case "hollow-cylinder":
+                pbs.ProfileShape = ProfileShape.Circle;
+                pbs.ProfileHollow = 25000;
+                break;
+            case "sculpt":
+                pbs.SculptEntry = true;
+                pbs.SculptTexture = new UUID("00000000-0000-0000-0000-000000007304");
+                pbs.SculptType = (byte)SculptType.Sphere;
+                break;
+            default:
+                throw new InvalidOperationException("mesher shape " + kind);
+        }
+        return pbs;
+    }
+
+    static string CameraShapesText()
+    {
+        string first = CaptureCameraShapes();
+        string second = CaptureCameraShapes();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("camera shapes recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureCameraShapes()
+    {
+        var text = new StringBuilder("format 1\n");
+        text.Append("scenario camera-shapes\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltScene.cs 1150-1183 1217-1290 1546-1700 2681-2724\n");
+        text.Append("prim JoltPrim.cs 241-262 577-578\n");
+        text.Append("terrain 41C80000\n");
+        var rays = new List<(string Name, Vector3 Origin, Vector3 Direction, float Length)>();
+        foreach (var shape in MesherShapes)
+        {
+            PrimitiveBaseShape pbs = MesherShape(shape.Kind);
+            text.Append($"shape {shape.Local} kind {shape.Kind} profile {pbs.ProfileCurve} path {pbs.PathCurve} hollow {pbs.ProfileHollow} sculpt {(pbs.SculptEntry ? 1 : 0)} physical {(shape.Physical ? 1 : 0)} convex {(shape.ShapeType == (byte)PhysShapeType.convex ? 1 : 0)} size {F(shape.Size.X)} {F(shape.Size.Y)} {F(shape.Size.Z)} pos {F(shape.Position.X)} {F(shape.Position.Y)} {F(shape.Position.Z)}\n");
+            Vector3 at = shape.Position;
+            rays.Add(($"side-{shape.Local}", new Vector3(at.X - 4f, at.Y, at.Z), new Vector3(1f, 0f, 0f), 4f));
+            rays.Add(($"middle-{shape.Local}", new Vector3(at.X, at.Y, 50f), new Vector3(0f, 0f, -1f), 30f));
+            rays.Add(($"wall-{shape.Local}", new Vector3(at.X + 0.4f, at.Y, 50f), new Vector3(0f, 0f, -1f), 30f));
+        }
+        var replies = new List<string>();
+        var actors = new List<(uint Local, PhysicsActor Actor)>();
+        var scenario = new Scenario
+        {
+            Name = "camera-shapes", DefaultDuration = _ => 3f / 11f,
+            World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
+            Setup = run =>
+            {
+                if (run.Mesher == null)
+                    throw new InvalidOperationException("the harness scene has no mesher");
+                foreach (var shape in MesherShapes)
+                {
+                    PrimitiveBaseShape pbs = MesherShape(shape.Kind);
+                    PhysicsActor actor = shape.ShapeType == (byte)PhysShapeType.prim
+                        ? run.AddPart(pbs, shape.Size, shape.Position, Quaternion.Identity, shape.Physical, shape.Local)
+                        : run.AsSimulatorAdds(run.PhysicsScene.AddPrimShape("harness part", pbs, shape.Position, shape.Size,
+                            Quaternion.Identity, shape.Physical, false, shape.ShapeType, shape.Local));
+                    if (shape.Physical)
+                        actor.Buoyancy = 1f;
+                    actors.Add((shape.Local, actor));
+                    run.Actor = actor;
+                }
+                run.ActorSize = new Vector3(1f);
+            },
+            Input = run =>
+            {
+                if (run.Heartbeats != 1) return;
+                foreach (var ray in rays)
+                {
+                    string name = ray.Name;
+                    run.PhysicsScene.RaycastWorld(ray.Origin, ray.Direction, ray.Length, (hit, pos, local, depth, normal) =>
+                        replies.Add($"reply {name} hit {(hit ? 1 : 0)} pos {F(pos.X)} {F(pos.Y)} {F(pos.Z)} id {local} depth {F(depth)} normal {F(normal.X)} {F(normal.Y)} {F(normal.Z)}"));
+                }
+                if (replies.Count != 0)
+                    throw new InvalidOperationException("a camera ray was answered before the next simulate");
+            }
+        };
+        Harness.Run(scenario, new HarnessOptions { RateHz = 11, PhysicsRateHz = 0, Duration = 3f / 11f, WarmUpStep = false });
+        if (replies.Count != rays.Count)
+            throw new InvalidOperationException("camera replies " + replies.Count);
+        foreach (var (local, actor) in actors)
+            text.Append($"actor {local} pos {F(actor.Position.X)} {F(actor.Position.Y)} {F(actor.Position.Z)}\n");
+        foreach (var ray in rays)
+            text.Append($"ray {ray.Name} origin {F(ray.Origin.X)} {F(ray.Origin.Y)} {F(ray.Origin.Z)} dir {F(ray.Direction.X)} {F(ray.Direction.Y)} {F(ray.Direction.Z)} len {F(ray.Length)}\n");
+        foreach (string reply in replies)
+            text.Append(reply).Append('\n');
+        return text.ToString().Replace("\r\n", "\n");
+    }
 }

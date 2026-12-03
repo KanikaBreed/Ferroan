@@ -5463,6 +5463,15 @@ mod tests {
     /// plane, then the reset, as `CameraConstraint` packets.
     #[tokio::test]
     async fn a_restored_wall_constrains_the_viewer_camera_then_resets() {
+        // The review's three walls. Pin9 hits the near face at X = 126.5 for
+        // each: the hollow box through the mesher's triangle mesh, the
+        // physical one through its convex cells (camera-shapes.txt).
+        for variant in ["solid", "hollow", "physical"] {
+            restored_wall_case(variant).await;
+        }
+    }
+
+    async fn restored_wall_case(variant: &str) {
         use ferroan_protocol::msgs::CameraConstraint;
         let agent = Uuid::from_u128(92);
         let mut part = ferroan_scene::blank_part();
@@ -5474,6 +5483,15 @@ mod tests {
         part.shape.path_curve = 16;
         part.shape.path_scale_x = 100;
         part.shape.path_scale_y = 100;
+        match variant {
+            "hollow" => part.shape.profile_hollow = 25000,
+            "physical" => {
+                part.shape.profile_hollow = 25000;
+                // PrimFlags.Physics.
+                part.flags |= 1;
+            }
+            _ => {}
+        }
         let group = ferroan_scene::ObjectGroup {
             from_item_id: Uuid::nil(),
             rez_parameter: None,
@@ -5582,7 +5600,10 @@ mod tests {
                 if let Some(packet) = found {
                     break packet;
                 }
-                assert!(std::time::Instant::now() < deadline, "no {step} plane");
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{variant}: no {step} plane"
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             };
             let mut wire = Vec::new();
@@ -5599,7 +5620,7 @@ mod tests {
                     .map(f32::to_bits)
                     .as_slice(),
                 oracle_plane(step),
-                "{step}"
+                "{variant}: {step}"
             );
         }
     }

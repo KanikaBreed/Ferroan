@@ -19,3 +19,4 @@ toggle
 resize
 pose
 camera-cast
+camera-shapes

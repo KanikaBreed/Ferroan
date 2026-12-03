@@ -419,6 +419,9 @@ pub(crate) struct SceneSettings {
     pub(crate) gravity_z: f32,
     /// At least 1: the terrain's slot.
     pub(crate) max_bodies: u32,
+    /// `[Jolt] TwoSidedMeshCollision`: a triangle mesh adds each triangle's
+    /// reverse (`JoltPhysicsBackend.cs` 1775–1777, `JoltConfig.cs` 439).
+    pub(crate) two_sided_meshes: bool,
 }
 
 impl SceneSettings {
@@ -427,6 +430,7 @@ impl SceneSettings {
     pub(crate) const SHIPPED: Self = Self {
         gravity_z: GRAVITY_Z,
         max_bodies: REGION_MAX_BODIES,
+        two_sided_meshes: false,
     };
 
     /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
@@ -443,7 +447,16 @@ impl SceneSettings {
         Ok(Self {
             gravity_z,
             max_bodies,
+            two_sided_meshes: false,
         })
+    }
+
+    /// The same settings with `TwoSidedMeshCollision` as given.
+    pub(crate) fn with_two_sided_meshes(self, two_sided_meshes: bool) -> Self {
+        Self {
+            two_sided_meshes,
+            ..self
+        }
     }
 
     /// Box slots: the table less the one the terrain holds.
@@ -540,24 +553,91 @@ pub enum AnalyticKind {
     Cylinder,
 }
 
-/// One restored prim in the region scene: `AddPrimShape` for a part
-/// `CookPrimShape` builds as a box, sphere or cylinder (`JoltScene.cs`
-/// 1150–1260). The body is static and its user data is `local`, the part's
-/// local id, so a query hit names the part.
+/// How `CookPrimShape` builds a restored part (`JoltScene.cs` 1217–1290).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ScenePrimShape {
+    /// The uncut box, sphere or cylinder fast path, from
+    /// [`crate::analytic_shape`].
+    Analytic(crate::AnalyticShape),
+    /// A part made from its own profile and path that the fast path does
+    /// not take: the mesher's extrusion, cooked by the part's physics state.
+    Profile(ProfilePrim),
+    /// The bounding box, `size / 2`. A mesh or sculpt part's shape is its
+    /// asset's, which the region scene does not hold, so `CookPrimShape`
+    /// gives it this box until the asset is cooked.
+    Bounds {
+        /// Half the part's size.
+        half: [f32; 3],
+    },
+}
+
+/// The shape fields `Meshmerizer.ExtrudePrimShape` reads, and the size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProfilePrim {
+    /// `ProfileBegin`.
+    pub profile_begin: u16,
+    /// `ProfileEnd`.
+    pub profile_end: u16,
+    /// `PathBegin`.
+    pub path_begin: u16,
+    /// `PathEnd`.
+    pub path_end: u16,
+    /// `ProfileCurve`: `HollowShape` in the high nibble.
+    pub profile_curve: u8,
+    /// `PathCurve`.
+    pub path_curve: u8,
+    /// `ProfileHollow`.
+    pub profile_hollow: u16,
+    /// `PathScaleX`.
+    pub path_scale_x: u8,
+    /// `PathScaleY`.
+    pub path_scale_y: u8,
+    /// `PathShearX`.
+    pub path_shear_x: u8,
+    /// `PathShearY`.
+    pub path_shear_y: u8,
+    /// `PathTwist`.
+    pub path_twist: i8,
+    /// `PathTwistBegin`.
+    pub path_twist_begin: i8,
+    /// `PathTaperX`.
+    pub path_taper_x: i8,
+    /// `PathTaperY`.
+    pub path_taper_y: i8,
+    /// `PathSkew`.
+    pub path_skew: i8,
+    /// `PathRadiusOffset`.
+    pub path_radius_offset: i8,
+    /// `PathRevolutions`.
+    pub path_revolutions: u8,
+    /// The part's size, in metres.
+    pub size: [f32; 3],
+}
+
+/// One restored prim in the region scene: `AddPrimShape` for a part that
+/// `ApplyPhysics` gives an actor (`JoltScene.cs` 1150–1183). Its user data
+/// is `local`, the part's local id, so a query hit names the part.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScenePrim {
     /// The part's scene local id.
     pub local: u32,
-    /// The analytic shape, from [`crate::analytic_shape`].
-    pub shape: crate::AnalyticShape,
+    /// What `CookPrimShape` builds.
+    pub shape: ScenePrimShape,
     /// `AbsolutePosition`.
     pub position: [f32; 3],
     /// `GetWorldRotation()`, XYZW. A cylinder's axis correction is applied
     /// here, before this rotation (`JoltPrim.cs` 237).
     pub rotation: [f32; 4],
     /// `VolumeDetectActive`: the `Sensor` layer, which wins over phantom
-    /// (`JoltPrim.cs` 50–54). Otherwise the `Static` layer.
+    /// (`JoltPrim.cs` 241–245), and a sensor body.
     pub sensor: bool,
+    /// `STATUS_PHANTOM` on a physical group: the `Phantom` layer.
+    pub phantom: bool,
+    /// The group is physical: the `Dynamic` layer, and a hull or cells for a
+    /// mesher shape. The frame owns the pose, so the body is kinematic.
+    pub physical: bool,
+    /// `PRIM_PHYSICS_SHAPE_CONVEX`: one hull for a mesher shape.
+    pub convex: bool,
 }
 
 /// One pose the body interface returns after a heartbeat.
@@ -1022,27 +1102,31 @@ impl RegionScene {
         placed
     }
 
-    /// One static analytic prim, with the part's world rotation. The cooked
-    /// shape is `CookPrimShape`'s, as in [`Self::add_analytic_static`].
+    /// One restored prim at its world pose. An analytic part's cooked shape
+    /// is `CookPrimShape`'s, as in [`Self::add_analytic_static`]. A profile
+    /// part goes through the mesher cook, and the bounding box when that
+    /// gives nothing usable (`JoltScene.cs` 1262–1275).
     fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
         let (kind, size, rotation) = match prim.shape {
-            crate::AnalyticShape::Box { half } => (
-                AnalyticKind::Box,
+            ScenePrimShape::Analytic(crate::AnalyticShape::Box { half })
+            | ScenePrimShape::Bounds { half } => (
+                Some(AnalyticKind::Box),
                 [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0],
                 prim.rotation,
             ),
-            crate::AnalyticShape::Sphere { radius } => {
-                (AnalyticKind::Sphere, [radius * 2.0; 3], prim.rotation)
+            ScenePrimShape::Analytic(crate::AnalyticShape::Sphere { radius }) => {
+                (Some(AnalyticKind::Sphere), [radius * 2.0; 3], prim.rotation)
             }
-            crate::AnalyticShape::Cylinder {
+            ScenePrimShape::Analytic(crate::AnalyticShape::Cylinder {
                 half_height,
                 radius,
                 axis,
-            } => (
-                AnalyticKind::Cylinder,
+            }) => (
+                Some(AnalyticKind::Cylinder),
                 [radius * 2.0, radius * 2.0, half_height * 2.0],
                 crate::analytic::numerics_multiply(axis, prim.rotation),
             ),
+            ScenePrimShape::Profile(profile) => (None, profile.size, prim.rotation),
         };
         if !size.iter().all(|v| v.is_finite() && *v > 0.0)
             || !prim.position.iter().all(|v| v.is_finite())
@@ -1051,20 +1135,56 @@ impl RegionScene {
             return Err(NativeError::Bounds);
         }
         self.admit_body()?;
+        // `JoltPrim.BodyLayer` (`JoltPrim.cs` 241–245).
+        let layer = if prim.sensor {
+            LAYER_SENSOR
+        } else if prim.phantom {
+            LAYER_PHANTOM
+        } else if prim.physical {
+            LAYER_DYNAMIC
+        } else {
+            LAYER_STATIC
+        };
+        // `CookAsHull` and `UseHullList` (`JoltPrim.cs` 253–262). A profile
+        // part is never a mesh asset.
+        let shape_type = if prim.convex { "convex" } else { "prim" };
+        let cook = if crate::cook_select::use_hull_list(prim.physical, shape_type) {
+            ellipsoid::ProfileCook::Cells
+        } else if crate::cook_select::cook_as_hull(prim.physical, shape_type, false, false) {
+            ellipsoid::ProfileCook::Hull
+        } else {
+            ellipsoid::ProfileCook::Mesh {
+                two_sided: self.settings.two_sided_meshes,
+            }
+        };
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the cooked shape and the body id go into `prims` once
         // both exist. A body that is not created leaves the shape owned here,
         // and it is destroyed before this returns. `remove_prim` and `Drop`
         // are the one destroy of a stored entry, body first.
-        // Lifetime: `bodies` lives until `Drop`. The cylinder settings object
-        // is destroyed in `cook_cylinder` before this returns.
+        // Lifetime: `bodies` lives until `Drop`. The cook's settings objects
+        // are destroyed inside the cook before it returns.
         // Threading: the physics thread holds `system_lock`.
         // Bounds: `admit_body` keeps the stored bodies inside the configured
         // `MaxBodies` less the terrain slot. The sizes are finite and
         // positive, so the half extents and the clamped convex radius are too.
+        // A mesher cook checks every triangle index against its point count.
+        // A physical body never gets a triangle mesh, so a kinematic body's
+        // mass properties have a volume.
         let id = unsafe {
-            let (shape, _) = cook_analytic(kind, size)?;
+            let shape = match kind {
+                Some(kind) => cook_analytic(kind, size)?.0,
+                None => {
+                    let ScenePrimShape::Profile(profile) = prim.shape else {
+                        return Err(NativeError::Cook);
+                    };
+                    match ellipsoid::cook_profile(&profile, cook) {
+                        Some(shape) => shape,
+                        None => cook_analytic(AnalyticKind::Box, size)?.0,
+                    }
+                }
+            };
             let added = add_posed_static(
                 self.bodies,
                 shape,
@@ -1082,15 +1202,12 @@ impl RegionScene {
                     },
                     friction: BOX_FRICTION,
                     restitution: BOX_RESTITUTION,
-                    layer: if prim.sensor {
-                        LAYER_SENSOR
-                    } else {
-                        LAYER_STATIC
-                    },
+                    layer,
                     user_data: u64::from(prim.local),
                     // `desc.IsSensor = _isVolumeDetect` (`JoltPrim.cs` 577–578):
                     // rays still see a detector, bodies pass through it.
                     sensor: prim.sensor,
+                    kinematic: prim.physical,
                 },
             );
             match added {
@@ -1106,10 +1223,10 @@ impl RegionScene {
         };
         self.register_handle(id);
         self.note(format!(
-            "CreateBody prim user={:X} pos={} sensor={}",
+            "CreateBody prim user={:X} pos={} layer={layer} kinematic={}",
             prim.local,
             fmt3(prim.position),
-            prim.sensor
+            prim.physical
         ));
         Ok(())
     }
@@ -1572,6 +1689,7 @@ impl RegionScene {
                     layer: LAYER_STATIC,
                     user_data,
                     sensor: false,
+                    kinematic: false,
                 },
             )?
         };
@@ -1886,6 +2004,9 @@ struct PosedStatic {
     /// `BodyDesc.IsSensor`: the body reports contacts but stops nothing
     /// (`JoltPhysicsBackend.cs` 2085).
     sensor: bool,
+    /// A kinematic body instead of a static one: it is on a moving layer and
+    /// nothing but its owner moves it.
+    kinematic: bool,
 }
 
 unsafe fn add_static_body(
@@ -1907,6 +2028,7 @@ unsafe fn add_static_body(
             layer,
             user_data: 0,
             sensor: false,
+            kinematic: false,
         },
     )
 }
@@ -1920,7 +2042,11 @@ unsafe fn add_posed_static(
         shape,
         &pose.position,
         &pose.rotation,
-        JPH_MotionType_Static,
+        if pose.kinematic {
+            JPH_MotionType_Kinematic
+        } else {
+            JPH_MotionType_Static
+        },
         pose.layer,
     );
     if settings.is_null() {
@@ -5311,10 +5437,15 @@ mod tests {
                     &[],
                     &[ScenePrim {
                         local: 9001,
-                        shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+                        shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [0.5; 3],
+                        }),
                         position: [128.0, 128.0, 40.0],
                         rotation: [0.0, 0.0, 0.0, 1.0],
                         sensor,
+                        phantom: false,
+                        physical: false,
+                        convex: false,
                     }],
                 );
                 assert_eq!(placed, 1);
@@ -5366,10 +5497,15 @@ mod tests {
         let bodies = run_scene(|scene| {
             let prim = |local| ScenePrim {
                 local,
-                shape: crate::AnalyticShape::Box { half: [0.5; 3] },
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.5; 3],
+                }),
                 position: [64.5, 64.5, 40.0],
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
             };
             let mut seen = Vec::new();
             for (remove, place) in [(vec![], 7301), (vec![7301], 7302), (vec![], 7302)] {
@@ -5388,7 +5524,11 @@ mod tests {
         });
         assert_eq!(
             bodies,
-            vec![(7301, 0x0100_0000), (7302, 0x0200_0000), (7302, 0x0300_0000)]
+            vec![
+                (7301, 0x0100_0000),
+                (7302, 0x0200_0000),
+                (7302, 0x0300_0000)
+            ]
         );
     }
 }
