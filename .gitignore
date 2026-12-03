@@ -41,5 +41,7 @@ tools/instant-message-oracle/bin/
 tools/instant-message-oracle/obj/
 tools/email-oracle/bin/
 tools/email-oracle/obj/
+tools/script-http-oracle/bin/
+tools/script-http-oracle/obj/
 tools/lsl-default-oracle/bin/
 tools/lsl-default-oracle/obj/
