@@ -556,7 +556,7 @@ pub const SCENARIOS: &[Scenario] = &[
     row(
         "all",
         Flags::Any,
-        Ferroan::Allow(31),
+        Ferroan::Allow(29),
         Bot::All,
         Compare::Finish,
     )
@@ -730,7 +730,7 @@ pub const SCENARIOS: &[Scenario] = &[
     row(
         "edit-transform",
         Flags::Pin8OrFerroan,
-        Ferroan::Allow(29),
+        Ferroan::Allow(30),
         Bot::EditTransform,
         Compare::EditTransform,
     )
@@ -738,7 +738,7 @@ pub const SCENARIOS: &[Scenario] = &[
     row(
         "edit-linkset",
         Flags::Pin8OrFerroan,
-        Ferroan::Allow(30),
+        Ferroan::Allow(31),
         Bot::EditLinkset,
         Compare::EditLinkset,
     )
@@ -1077,7 +1077,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, edit-transform, edit-linkset and all scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, all, edit-transform and edit-linkset scenarios"
         );
     }
 }
