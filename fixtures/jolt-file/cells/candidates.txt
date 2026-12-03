@@ -1,0 +1,180 @@
+format 1
+method CandidateCellCounts
+source PrimHullCells.cs 123-162
+source_coarser PrimHullCells.cs 186-219
+source_profile PrimHullCells.cs 253-333
+source_path PrimHullCells.cs 358-388
+source_points PrimHullCells.cs 393-413
+source_fields PrimHullCells.cs 426-433
+max_cells 64
+fine_sector 30
+fine_span 30
+byte_order little-endian
+cases 6
+case box
+profile_curve 1
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 0
+size 40000000 40400000 40800000
+lod 16
+fine_count 1
+fine_pieces 1
+fine_spans 1
+fine_sector 30
+fine_span 30
+fits true
+counts 1
+build 1
+candidate 0 sector 30 span 30 pieces 1 spans 1 count 1
+spans 0-1
+ring 0,0,00000000 1,1,00000000 2,2,00000000 3,3,00000000 4,4,00000000
+fine_span_at 0-1
+fine_ring 0,0,00000000 1,1,00000000 2,2,00000000 3,3,00000000 4,4,00000000
+fine_pieces_digest 785FFD3BBED91F0D652B89BCE8910A5A5EBB157DC45BA6DE8BDF3FCC2FDA4244
+cell0_points 8
+first BF800001 BFC00006 C0000000
+pieces_digest 1B0893755A71B43A2A0264EC8DC98DFC05FD1CB80F102ECA5B83052E3C397A01
+cells_digest 118527BF396F60C4FDE40429A2C6A87D9EE274612ABA2AD22739073FD69580EF
+case cut-box
+profile_curve 1
+profile_begin 9375
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 0
+size 40000000 40400000 40800000
+lod 16
+fine_count 2
+fine_pieces 2
+fine_spans 1
+fine_sector 30
+fine_span 30
+fits true
+counts 2
+build 1
+candidate 0 sector 30 span 30 pieces 2 spans 1 count 2
+spans 0-1
+ring 0,0,00000000 1,1,00000000 2,2,00000000 3,3,00000000
+fine_span_at 0-1
+fine_ring 0,0,00000000 1,1,00000000 2,2,00000000 3,3,00000000
+fine_pieces_digest 6D12BD7C229EF8F0F27807ECAA3D4AB7616B8D175C62269A77E0C1ADDB43C2F8
+cell0_points 8
+first 00000000 00000000 C0000000
+pieces_digest 99341F3545E512BF200065B4EFC0020194301C24C25078B60CF11C89CC8043CA
+cells_digest F81CB63E6B49EF60C36687CE45CDBBE0172215E73D2F0BE6EB44BEF5D41EA63A
+case box-hollow
+profile_curve 1
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+fine_count 4
+fine_pieces 4
+fine_spans 1
+fine_sector 30
+fine_span 30
+fits true
+counts 4
+build 3
+candidate 0 sector 30 span 30 pieces 4 spans 1 count 4
+candidate 1 sector 180 span 15 pieces 2 spans 1 count 2
+candidate 2 sector 360 span 15 pieces 1 spans 1 count 1
+spans 0-1
+ring 0,0,00000000 9,9,00000000 1,1,00000000 8,8,00000000
+fine_span_at 0-1
+fine_ring 0,0,00000000 9,9,00000000 1,1,00000000 8,8,00000000
+fine_pieces_digest 5AB9617A09C6A7B27C1118960FC4A4A05B3D5E066B4A5DDF924473F98BFC4BA5
+cell0_points 8
+first BF800001 BFC00006 C0000000
+pieces_digest 2A4D3678DA584F168F86469181CA622532E9C60B038CDFB921C4E71BB67530A1
+cells_digest 8F9261A0C481850E32D35625538B639447E6D1D27F800949772D995060D90158
+case circle-square-hollow
+profile_curve 32
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 16
+path_scale_x 100
+path_scale_y 100
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+fine_count 12
+fine_pieces 12
+fine_spans 1
+fine_sector 30
+fine_span 30
+fits true
+counts 12
+build 6
+candidate 0 sector 30 span 30 pieces 12 spans 1 count 12
+candidate 1 sector 60 span 15 pieces 6 spans 1 count 6
+candidate 2 sector 90 span 15 pieces 4 spans 1 count 4
+candidate 3 sector 120 span 15 pieces 3 spans 1 count 3
+candidate 4 sector 180 span 15 pieces 2 spans 1 count 2
+candidate 5 sector 360 span 15 pieces 1 spans 1 count 1
+spans 0-1
+ring 0,0,00000000 17,17,00000000 1,1,00000000 17,16,3EAAAAAB
+fine_span_at 0-1
+fine_ring 0,0,00000000 17,17,00000000 1,1,00000000 17,16,3EAAAAAB
+fine_pieces_digest C0DBD6D2BFA9A2F0834F8C6D59CEE1C96933102F24D71559B819D39936A2B192
+cell0_points 8
+first 3F800000 00000000 C0000000
+pieces_digest 3AABD1DE904A3F26BE1547D50B3E8F5FBE93EFDCC9E257D530543103844AE152
+cells_digest CC28E30C978693E09174D9586E331DF696239CEB49184DDBBC50962B1BBE4F6E
+case torus-hollow
+profile_curve 0
+profile_begin 0
+profile_end 0
+path_begin 0
+path_end 0
+path_curve 32
+path_scale_x 100
+path_scale_y 150
+hollow 27500
+size 40000000 40400000 40800000
+lod 16
+fine_count 144
+fine_pieces 12
+fine_spans 12
+fine_sector 30
+fine_span 30
+fits false
+counts 48 48 48 36 48 24
+build 6
+candidate 0 sector 30 span 90 pieces 12 spans 4 count 48
+candidate 1 sector 60 span 45 pieces 6 spans 8 count 48
+candidate 2 sector 90 span 30 pieces 4 spans 12 count 48
+candidate 3 sector 120 span 30 pieces 3 spans 12 count 36
+candidate 4 sector 180 span 15 pieces 2 spans 24 count 48
+candidate 5 sector 360 span 15 pieces 1 spans 24 count 24
+spans 0-6 6-12 12-18 18-24
+ring 0,0,00000000 25,25,00000000 1,1,00000000 24,24,00000000
+fine_span_at 0-2 2-4 4-6 6-8 8-10 10-12 12-14 14-16 16-18 18-20 20-22 22-24
+fine_ring 0,0,00000000 25,25,00000000 1,1,00000000 24,24,00000000
+fine_pieces_digest DA6E703ACB1BC1E7535501C5B5FB1C4CA2EDFEF3FD74E24DDC3CA3AA5CDD4149
+cell0_points 28
+first BF800000 3F3FFFFF 00000000
+pieces_digest 784BD2B506388F8D7C499F19E7DE355A65938569C39D1B16C3A708A4E0829F07
+cells_digest 17A28F830ACAB311904F9AEAF0B0D3CD48EE297E00620FEFF98DEC5D4D6D963F
+case invalid
+fine_count none
+fits false
+counts
+build 0

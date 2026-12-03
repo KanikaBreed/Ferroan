@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use ferroan_protocol::msgs::SimStats;
 use ferroan_protocol::parse_packet;
 use ferroan_scripting::{
-    FrameTicks, ScriptInputs, ScriptThread, VIEWER_STAT_IDS, script_sim_stats_packet,
+    FrameTicks, RegionClock, ScriptInputs, ScriptThread, VIEWER_STAT_IDS, script_sim_stats_packet,
     script_stat_blocks, script_stats,
 };
 use sha2::{Digest, Sha256};
@@ -207,51 +207,120 @@ fn stat_value(message: &SimStats, id: u32) -> f32 {
         .stat_value
 }
 
+/// The default script's `state_entry` runs on the script thread through the
+/// executor. Nothing here sets a count, a duration or an event.
 #[test]
 fn script_time_moves_between_a_running_script_and_none() {
+    let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
     let mut thread = ScriptThread::start().unwrap();
     let caller = std::thread::current().id();
-    let life = thread.run_lifecycle().unwrap();
-    assert_eq!(life.worker, thread.worker_id());
-    assert_ne!(life.worker, caller);
-    assert_eq!(thread.last_thread(), thread.worker_id());
-    assert_eq!(life.idle.active_scripts, 0.0);
-    assert_eq!(life.idle.script_ms, 0.0);
-    assert_eq!(life.idle.script_eps, 0.0);
-    assert_eq!(life.running.active_scripts, 1.0);
-    assert_ne!(life.running.script_ms, 0.0);
-    assert_ne!(life.running.script_eps, 0.0);
-    assert_eq!(life.idle_again.active_scripts, 0.0);
-    assert_eq!(life.idle_again.script_ms, 0.0);
-    assert_eq!(life.idle_again.script_eps, 0.0);
-    thread.stop().unwrap();
-}
+    let clock = RegionClock {
+        sim_fps: 55.0,
+        time_dilation: 1.0,
+    };
 
-#[test]
-fn two_sub_millisecond_frames_stay_at_zero_milliseconds() {
-    let mut thread = ScriptThread::start().unwrap();
-    thread.set_running(1).unwrap();
-    thread.add_execution(6_000, 10_000_000, 1).unwrap();
-    thread.add_execution(6_000, 10_000_000, 1).unwrap();
-    let wire = thread.report(1.0, 1.0).unwrap();
-    assert_eq!(wire.script_ms.to_bits(), 0);
-    assert_eq!(wire.script_eps.to_bits(), 2.0_f32.to_bits());
-    thread.stop().unwrap();
-}
+    thread.end_frame(clock).unwrap();
+    let idle = thread.report(1.0, 1.0).unwrap();
 
-#[test]
-fn events_are_counted_apart_from_the_frame() {
-    let mut thread = ScriptThread::start().unwrap();
+    let (said_tx, said_rx) = std::sync::mpsc::channel();
     thread
-        .add_execution(1_000_000_000, 1_000_000_000, 0)
+        .rez_script(
+            7,
+            lsl,
+            true,
+            |_say| {},
+            move |result| {
+                let _ = said_tx.send((result.map(|say| say.message), std::thread::current().id()));
+            },
+        )
         .unwrap();
-    let timed = thread.report(1.0, 1.0).unwrap();
-    assert_eq!(timed.script_ms.to_bits(), 1_000.0_f32.to_bits());
-    assert_eq!(timed.script_eps.to_bits(), 0.0_f32.to_bits());
-    thread.add_execution(0, 1, 3).unwrap();
-    let many = thread.report(1.0, 1.0).unwrap();
-    assert_eq!(many.script_ms.to_bits(), 0);
-    assert_eq!(many.script_eps.to_bits(), 3.0_f32.to_bits());
-    assert_eq!(thread.last_thread(), thread.worker_id());
+    let (said, ran_on) = said_rx.recv().unwrap();
+    assert_eq!(said.unwrap(), b"Script running");
+    assert_eq!(ran_on, thread.id());
+    assert_ne!(ran_on, caller);
+    thread.end_frame(clock).unwrap();
+    let running = thread.report(1.0, 1.0).unwrap();
+
+    assert!(thread.derez(7).unwrap());
+    assert!(!thread.derez(7).unwrap());
+    thread.end_frame(clock).unwrap();
+    let idle_again = thread.report(1.0, 1.0).unwrap();
+    assert_eq!(thread.ran_on(), thread.id());
+
+    assert_eq!(idle.active_scripts, 0.0);
+    assert_eq!(idle.script_ms, 0.0);
+    assert_eq!(idle.script_eps, 0.0);
+    assert_eq!(running.active_scripts, 1.0);
+    assert!(running.script_ms > 0.0, "script ms {}", running.script_ms);
+    assert_eq!(running.script_eps, 1.0);
+    assert_eq!(idle_again.active_scripts, 0.0);
+    assert_eq!(idle_again.script_ms, 0.0);
+    assert_eq!(idle_again.script_eps, 0.0);
     thread.stop().unwrap();
+}
+
+/// A rezzed id is counted once, and a refused source is not kept.
+#[test]
+fn a_refused_or_repeated_rez_is_not_counted() {
+    let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+    let thread = ScriptThread::start().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (id, source) in [
+        (1_u64, &lsl[..]),
+        (1, &lsl[..]),
+        (2, &b"default { nope"[..]),
+    ] {
+        let tx = tx.clone();
+        thread
+            .rez_script(
+                id,
+                source,
+                true,
+                |_| {},
+                move |result| {
+                    let _ = tx.send(result.is_ok());
+                },
+            )
+            .unwrap();
+    }
+    let outcomes: Vec<bool> = (0..3).map(|_| rx.recv().unwrap()).collect();
+    assert_eq!(outcomes, [true, false, false]);
+    let wire = thread.report(1.0, 1.0).unwrap();
+    assert_eq!(wire.active_scripts, 1.0);
+    assert_eq!(wire.script_eps, 1.0);
+}
+
+/// `llGetRegionFPS` and `llGetRegionTimeDilation` read the frame's pair on the
+/// script thread, and each follows its own field.
+#[test]
+fn the_region_clock_is_the_last_frame_pair() {
+    let thread = ScriptThread::start().unwrap();
+    thread
+        .end_frame(RegionClock {
+            sim_fps: f32::from_bits(0x4234_0000),
+            time_dilation: f32::from_bits(0x3f7d_70a4),
+        })
+        .unwrap();
+    assert_eq!(thread.region_fps().unwrap().to_bits(), 0x4234_0000);
+    assert_eq!(
+        thread.region_time_dilation().unwrap().to_bits(),
+        0x3f7d_70a4
+    );
+    thread
+        .end_frame(RegionClock {
+            sim_fps: f32::from_bits(0x4234_0000),
+            time_dilation: 0.5,
+        })
+        .unwrap();
+    assert_eq!(thread.region_fps().unwrap().to_bits(), 0x4234_0000);
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.5);
+    thread
+        .end_frame(RegionClock {
+            sim_fps: 11.0,
+            time_dilation: 0.5,
+        })
+        .unwrap();
+    assert_eq!(thread.region_fps().unwrap(), 11.0);
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.5);
+    assert_eq!(thread.ran_on(), thread.id());
 }

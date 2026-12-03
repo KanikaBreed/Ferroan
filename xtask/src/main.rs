@@ -79,8 +79,18 @@
 //! digest is the global name, type and index. It does not start the live
 //! harness and it is not part of `cargo xtask check`.
 //!
+//! `yengine-values generate` rebuilds the MigrateOut value oracle at the pin
+//! and writes `fixtures/yengine-values`. `yengine-values verify` diffs that
+//! fixture. Neither starts the live harness, and neither is part of
+//! `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
+//! does not start the live harness.
+//!
+//! `terrain-member generate` and `verify` rebuild the terrain-member oracle
+//! at the pin. It calls `RAW32.LoadStream` on a generated 75,759,615-byte
+//! buffer and records the channel edge. It does not write that buffer and
 //! does not start the live harness.
 //!
 //! `asset` builds the C# asset oracle and generates or verifies `AssetBase`
@@ -119,6 +129,7 @@ mod arrival_fixtures;
 mod asset_oracle;
 mod assets;
 mod auth;
+mod avatar_live;
 mod caps_fixtures;
 mod ci;
 mod circuit_fixtures;
@@ -135,6 +146,7 @@ mod ferrobot_chat;
 mod fixture_oracle;
 mod form_compare;
 mod fsasset_live;
+mod gate;
 mod grid;
 mod grid_smoke;
 mod grid_state;
@@ -154,6 +166,7 @@ mod oar;
 mod oracle;
 mod oracle_reference;
 mod owner_lookups;
+mod persist;
 mod personal_paths;
 mod pin3_oracle;
 mod ports;
@@ -167,6 +180,7 @@ mod trailing_fixtures;
 mod twice;
 mod xasset_live;
 mod yengine_tokens;
+mod yengine_values;
 
 use std::env;
 use std::ffi::OsString;
@@ -196,6 +210,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
+       cargo xtask compressed-split generate
+       cargo xtask compressed-split verify
        cargo xtask jolt substeps
        cargo xtask jolt substeps-verify
        cargo xtask jolt config
@@ -238,7 +254,9 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore verify
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
+       cargo xtask yengine-values generate|verify   (MigrateOut value fixture)
        cargo xtask load-oar-options generate|verify
+       cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
        cargo xtask regionstore scales-verify
        cargo xtask regionstore cross
@@ -249,9 +267,13 @@ usage: cargo xtask check [--docs-only]
        cargo xtask pin3 generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
+       cargo xtask prim-edit generate|verify
+       cargo xtask prim-flags generate|verify
+       cargo xtask persist generate|verify
        cargo xtask oar-owners generate|verify
        cargo xtask creator-name generate|verify
        cargo xtask oar-parcels generate|verify
+       cargo xtask oar-assets generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -266,6 +288,7 @@ usage: cargo xtask check [--docs-only]
 ";
     const TAIL: &str = "       cargo xtask live compare <service> [--db sqlite|mysql|pgsql]
        cargo xtask live compare region
+       cargo xtask live gate
        cargo xtask live assets [--db sqlite|mysql|pgsql]
        cargo xtask live assets --backend xasset --db mysql|pgsql
        cargo xtask live accounts [--db sqlite|mysql|pgsql]
@@ -311,6 +334,12 @@ fn main() -> ExitCode {
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),
         ["permissions", "verify"] => access_oracle::run("permissions", "PermissionsOracle", false),
+        ["prim-edit", "generate"] => access_oracle::run("prim-edit", "PrimEditOracle", true),
+        ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
+        ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
+        ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["persist", "generate"] => persist::generate(),
+        ["persist", "verify"] => persist::verify(),
         ["oar-owners", "generate"] => access_oracle::run("oar-owners", "OarOwnersOracle", true),
         ["oar-owners", "verify"] => access_oracle::run("oar-owners", "OarOwnersOracle", false),
         ["creator-name", "generate"] => {
@@ -321,6 +350,8 @@ fn main() -> ExitCode {
         }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
+        ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
+        ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
@@ -366,6 +397,18 @@ fn main() -> ExitCode {
             "throttle",
             "ThrottleOracle.csproj",
             &repo_root().join("fixtures/throttle"),
+            "verify",
+        ),
+        ["compressed-split", "generate"] => fixture_oracle::run(
+            "compressed-split",
+            "CompressedSplitOracle.csproj",
+            &repo_root().join("fixtures/compressed-split"),
+            "generate",
+        ),
+        ["compressed-split", "verify"] => fixture_oracle::run(
+            "compressed-split",
+            "CompressedSplitOracle.csproj",
+            &repo_root().join("fixtures/compressed-split"),
             "verify",
         ),
         ["jolt", "substeps"] => jolt::substeps(true),
@@ -428,6 +471,14 @@ fn main() -> ExitCode {
         ["regionstore", "verify"] => regionstore::verify(),
         ["raw32", "verify"] => raw32::verify(),
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
+        ["yengine-values", "generate"] => yengine_values::generate(),
+        ["yengine-values", "verify"] => yengine_values::verify(),
+        ["terrain-member", "generate"] => {
+            access_oracle::run("terrain-member", "TerrainMemberOracle", true)
+        }
+        ["terrain-member", "verify"] => {
+            access_oracle::run("terrain-member", "TerrainMemberOracle", false)
+        }
         ["regionstore", "scales"] => regionstore::scales(true),
         ["regionstore", "scales-verify"] => regionstore::scales(false),
         ["regionstore", "cross"] => regionstore::cross(),
@@ -771,10 +822,16 @@ mod tests {
             "       cargo xtask live run parcel-properties grid --physics basicphysics\n",
             "       cargo xtask live run parcel-properties grid --region ferroan\n",
             "       cargo xtask live parcel-properties-fixtures <capture-dir>\n",
+            "       cargo xtask live run parcel-hide grid --physics basicphysics\n",
+            "       cargo xtask live run parcel-hide grid --region ferroan\n",
             "       cargo xtask live run parcel-empty|parcel-multi|parcel-lone|parcel-legacy grid --physics basicphysics\n",
             "       cargo xtask live run prim-load grid --physics basicphysics\n",
             "       cargo xtask live run store-handoff grid --physics basicphysics\n",
             "       cargo xtask live run prim-capture grid --physics basicphysics\n",
+            "       cargo xtask live run prim-compressed grid --physics basicphysics\n",
+            "       cargo xtask live run prim-compressed grid --region ferroan\n",
+            "       cargo xtask live run prim-probes grid --physics basicphysics\n",
+            "       cargo xtask live run prim-probes grid --region ferroan\n",
             "       cargo xtask live run child-view grid --physics basicphysics\n",
             "       cargo xtask live run child-view grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run child-mirror grid --physics basicphysics\n",
@@ -792,6 +849,10 @@ mod tests {
             "       cargo xtask live run rez-prim grid --physics basicphysics\n",
             "       cargo xtask live run rez-ray grid --region ferroan\n",
             "       cargo xtask live run rez-ray grid --physics basicphysics\n",
+            "       cargo xtask live run edit-transform grid --region ferroan\n",
+            "       cargo xtask live run edit-transform grid --physics basicphysics\n",
+            "       cargo xtask live run edit-linkset grid --region ferroan\n",
+            "       cargo xtask live run edit-linkset grid --physics basicphysics\n",
             "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",

@@ -1,0 +1,4 @@
+--!slua
+-- A new Lua script. The code at the top level runs when the script starts or is reset.
+-- Handlers for events are added with LLEvents:on, for example LLEvents:on("timer", function() end).
+ll.Say(0, "Script running")

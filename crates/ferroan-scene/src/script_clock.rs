@@ -35,11 +35,11 @@
 //!
 //! `llGetRegionFPS` reads `LastReportedSimFPS`. `llGetRegionTimeDilation`
 //! reads `PhysicsScene.TimeDilation`. Those are the stats transform and the
-//! dilation window. The region frame calls [`observe_region_clock`] after
-//! each heartbeat. This module does not compute a second pair.
+//! dilation window. The region frame posts that pair to the script thread
+//! after each tick. This module does not compute a second pair.
 
 use ferroan_physics::{DilationWindow, StatsReport};
-use ferroan_scripting::{RegionClock, ScriptThread, ThreadError};
+use ferroan_scripting::RegionClock;
 
 /// The FPS the reporter stored and the dilation the physics scene stores.
 pub fn region_clock(window: &DilationWindow, report: &StatsReport) -> RegionClock {
@@ -47,14 +47,6 @@ pub fn region_clock(window: &DilationWindow, report: &StatsReport) -> RegionCloc
         sim_fps: report.last_reported_sim_fps,
         time_dilation: window.time_dilation(),
     }
-}
-
-/// Store that pair on the script thread.
-pub fn observe_region_clock(
-    thread: &mut ScriptThread,
-    clock: RegionClock,
-) -> Result<(), ThreadError> {
-    thread.set_region_clock(clock)
 }
 
 #[cfg(test)]

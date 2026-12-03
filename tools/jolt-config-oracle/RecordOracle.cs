@@ -6,6 +6,23 @@
 // Samples keep the harness floats. ToCsv is not the trace.
 // The same run writes analytic-envelope.txt: mass, one ray, and the dynamic
 // free-flight position and velocity after each of the first two heartbeats.
+// It also writes falling.txt: three boxes under the gravity law, before contact.
+// It also writes terrain-refusal.txt: SetTerrain when the body table is full,
+// and the same call when the table still has room.
+// It also writes body-flags.txt: create-time layer, the inert wake, a selected
+// body held still, a phantom falling through a static box, and a volume-detect
+// overlap scored without a collision subscription. A second dynamic box, one
+// metre from the first and still inside the detector, makes that score 2.
+// It also writes scene-settings.txt: [Jolt] Gravity 0 and -3.5 on one
+// 45 Hz drop, and a MaxBodies 2 table that holds the terrain and one box.
+// It also writes targets.txt: one physical box, stepped through a move, a
+// cancel, hover and repel at two heights, a grab, a grab that starts with
+// spin, a hover-only Second Life interval, and a move held until the box rests.
+// It also writes toggle.txt: a live physical recreate, a phantom pass, and
+// volume detect winning over phantom.
+// It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
+// It also writes pose.txt: one position set and one rotation set that make a
+// static support kinematic, and the step that then moves that body.
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -131,6 +148,18 @@ static partial class RecordOracle
         manifest.Append('\n');
         manifest.Append(ScenarioName).Append('\n');
         manifest.Append("analytic-envelope").Append('\n');
+        manifest.Append("falling").Append('\n');
+        manifest.Append("terrain-refusal").Append('\n');
+        manifest.Append("rest\nslope\n");
+        manifest.Append("body-flags").Append('\n');
+        manifest.Append("scene-rays").Append('\n');
+        manifest.Append("scene-settings").Append('\n');
+        manifest.Append("targets").Append('\n');
+        manifest.Append("hover-ground").Append('\n');
+        manifest.Append("hover-ground-east").Append('\n');
+        manifest.Append("toggle").Append('\n');
+        manifest.Append("resize").Append('\n');
+        manifest.Append("pose").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -139,6 +168,1000 @@ static partial class RecordOracle
         string envelope = EnvelopeText();
         RejectMachinePaths(envelope, reference);
         File.WriteAllText(Path.Combine(directory, "analytic-envelope.txt"), envelope);
+        File.WriteAllText(Path.Combine(directory, "scene-rays.txt"), SceneRaysText());
+        File.WriteAllText(Path.Combine(directory, "rest.txt"), RestText());
+        File.WriteAllText(Path.Combine(directory, "slope.txt"), SlopeText());
+        string falling = FallingText();
+        RejectMachinePaths(falling, reference);
+        File.WriteAllText(Path.Combine(directory, "falling.txt"), falling);
+        string refusal = TerrainRefusalText();
+        RejectMachinePaths(refusal, reference);
+        File.WriteAllText(Path.Combine(directory, "terrain-refusal.txt"), refusal);
+        string flags = BodyFlagsText();
+        RejectMachinePaths(flags, reference);
+        File.WriteAllText(Path.Combine(directory, "body-flags.txt"), flags);
+        string settings = SettingsText();
+        RejectMachinePaths(settings, reference);
+        File.WriteAllText(Path.Combine(directory, "scene-settings.txt"), settings);
+        string targets = TargetTrajectoryText();
+        RejectMachinePaths(targets, reference);
+        File.WriteAllText(Path.Combine(directory, "targets.txt"), targets);
+        string hoverGround = HoverGroundText(false);
+        RejectMachinePaths(hoverGround, reference);
+        File.WriteAllText(Path.Combine(directory, "hover-ground.txt"), hoverGround);
+        string hoverEast = HoverGroundText(true);
+        RejectMachinePaths(hoverEast, reference);
+        File.WriteAllText(Path.Combine(directory, "hover-ground-east.txt"), hoverEast);
+        string toggle = ToggleText();
+        RejectMachinePaths(toggle, reference);
+        File.WriteAllText(Path.Combine(directory, "toggle.txt"), toggle);
+        string resize = ResizeText();
+        RejectMachinePaths(resize, reference);
+        File.WriteAllText(Path.Combine(directory, "resize.txt"), resize);
+        string pose = PoseText();
+        RejectMachinePaths(pose, reference);
+        File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
+    }
+
+
+    // Create-time flags on one rate-0 scene (JoltScene.Simulate 2798-2811,
+    // JoltPrim selection 1856-1894, ApplyCollisionLayer 2257-2267).
+    // Ten heartbeats so beat 9 is read before the tenth step. Two reads must match.
+    const float FlagsDuration = 10f / 11f;
+
+    static string TargetTrajectoryText()
+    {
+        string first = CaptureTargetTrajectory();
+        string second = CaptureTargetTrajectory();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("target trajectory differed between two reads");
+        return first;
+    }
+
+    static string CaptureTargetTrajectory()
+    {
+        var phases = new (string Name, int Count, Action<PhysicsActor, PhysicsScene> Apply, string Detail)[]
+        {
+            ("wake", 1, (_, _) => { }, ""),
+            ("move", 2, (actor, _) =>
+            {
+                actor.PIDTau = 0.5f;
+                actor.PIDTarget = new Vector3(130f, 128f, 40f);
+                actor.PIDActive = true;
+            }, F(130f) + " " + F(128f) + " " + F(40f) + " tau " + F(0.5f)),
+            ("cancel", 1, (actor, _) => actor.PIDActive = false, ""),
+            ("hover", 2, (actor, _) => ArmHover(actor, 15f, false), F(15f) + " tau " + F(0.5f) + " repel 0"),
+            ("hover", 2, (actor, _) => ArmHover(actor, 8f, false), F(8f) + " tau " + F(0.5f) + " repel 0"),
+            ("hover", 2, (actor, _) => ArmHover(actor, 30f, true), F(30f) + " tau " + F(0.5f) + " repel 1"),
+            ("hover", 1, (actor, _) => ArmHover(actor, 2f, true), F(2f) + " tau " + F(0.5f) + " repel 1"),
+            ("grab", 2, (actor, _) =>
+            {
+                actor.PIDActive = true;
+                actor.Grabbed = true;
+            }, ""),
+            ("release", 1, (actor, _) => actor.Grabbed = false, ""),
+            ("spin", 3, (actor, _) =>
+            {
+                actor.RotationalVelocity = new Vector3(0f, 0f, 1f);
+                actor.PIDActive = true;
+                actor.Grabbed = true;
+            }, F(0f) + " " + F(0f) + " " + F(1f)),
+            ("mode", 2, (_, scene) => SetBasicForces(scene, "SecondLife"), "SecondLife"),
+            ("cancel", 1, (actor, _) => actor.PIDActive = false, ""),
+            ("hover", 4, (actor, _) => ArmHover(actor, 15f, false), F(15f) + " tau " + F(0.5f) + " repel 0"),
+            ("mode", 1, (_, scene) => SetBasicForces(scene, "InWorldz"), "InWorldz"),
+            ("cancel-hover", 1, (actor, _) => actor.PIDHoverActive = false, ""),
+            // Spin left the body grabbed. Release so the last move is the
+            // InWorldz spring, which stops inside 0.05 m, not the grab drag.
+            ("release", 1, (actor, _) => actor.Grabbed = false, ""),
+            ("move", 90, (actor, _) =>
+            {
+                // Tau 0.2. The approach creeps inside 0.05 m, so the hold runs
+                // until the speed is under the 0.01 m/s settle.
+                // Tau 0.5 is still the first move; that one is cancelled while moving.
+                actor.PIDTau = 0.2f;
+                actor.PIDTarget = new Vector3(130f, 128f, 40f);
+                actor.PIDActive = true;
+            }, F(130f) + " " + F(128f) + " " + F(40f) + " tau " + F(0.2f)),
+            // The settle stays the InWorldz move. These steps are after it.
+            // Water is raised above the flat ground and the hover measures water.
+            ("cancel", 1, (actor, _) => actor.PIDActive = false, ""),
+            ("mode", 1, (_, scene) => SetBasicForces(scene, "SecondLife"), "SecondLife"),
+            ("hover", 2, (actor, scene) =>
+            {
+                scene.SetWaterLevel(30f);
+                actor.PIDHoverType = PIDHoverType.Water;
+                actor.PIDHoverRepel = false;
+                actor.PIDHoverTau = 0.5f;
+                actor.PIDHoverHeight = 2f;
+                actor.PIDHoverActive = true;
+            }, F(2f) + " tau " + F(0.5f) + " repel 0 water " + F(30f)),
+        };
+        int counted = 0;
+        foreach (var phase in phases)
+            counted += phase.Count;
+        if (counted < 1 || counted > 128)
+            throw new InvalidOperationException("target phases were " + counted.ToString(CultureInfo.InvariantCulture));
+
+        PhysicsActor actor = null;
+        float heartbeat = 0f, damping = 0f, maxSpeed = 0f, scriptGravity = 0f, ground = 0f, water = 0f;
+        float startX = 0f, startY = 0f, startZ = 0f, halfX = 0f, halfY = 0f, halfZ = 0f;
+        float gravityX = 0f, gravityY = 0f, gravityZ = 0f;
+        int collisionSteps = 0;
+        var shots = new List<string>();
+        var scenario = new Scenario
+        {
+            Name = "targets",
+            Description = "One physical box under move, hover, repel, grab and the Second Life spring.",
+            DefaultDuration = _ => (counted + 1) / 45f,
+            Setup = run =>
+            {
+                object scene = run.PhysicsScene;
+                object gravity = Member(scene, "DefaultGravity");
+                gravityX = Component(gravity, "X");
+                gravityY = Component(gravity, "Y");
+                gravityZ = Component(gravity, "Z");
+                damping = (float)Member(scene, "PrimLinearDamping");
+                maxSpeed = (float)Member(scene, "BodyMaxLinearSpeed");
+                collisionSteps = (int)Member(scene, "CollisionSteps");
+                water = (float)Member(scene, "WaterLevel");
+                heartbeat = (float)run.Dt;
+                float here = TerrainAt(scene, 128f, 128f);
+                float east = TerrainAt(scene, 132f, 128f);
+                float north = TerrainAt(scene, 128f, 132f);
+                if (here != east || here != north)
+                    throw new InvalidOperationException("target ground is not flat");
+                ground = here;
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                actor = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(128f, 128f, 40f), Quaternion.Identity, true, 7101);
+                if (actor == null)
+                    throw new InvalidOperationException("target prim was not created");
+                run.Actor = actor;
+                startX = actor.Position.X;
+                startY = actor.Position.Y;
+                startZ = actor.Position.Z;
+                halfX = actor.Size.X * 0.5f;
+                halfY = actor.Size.Y * 0.5f;
+                halfZ = actor.Size.Z * 0.5f;
+                scriptGravity = (float)Member(actor, "ScriptGravityFactor");
+            },
+            Input = run =>
+            {
+                if (actor == null)
+                    throw new InvalidOperationException("target prim was not created");
+                int done = run.Heartbeats;
+                if (done > 0 && done <= counted)
+                    shots.Add(FormatShot(actor, done - 1, PhaseName(phases, done - 1)));
+                if (done < counted)
+                    ApplyPhase(phases, actor, run.PhysicsScene, done);
+            },
+        };
+        var options = new HarnessOptions
+        {
+            RateHz = 45,
+            PhysicsRateHz = 0,
+            Duration = (counted + 1) / 45f,
+            WarmUpStep = false,
+        };
+        RunResult result = Harness.Run(scenario, options);
+        if (result.PhysicsRateHz != 0)
+            throw new InvalidOperationException("target physics rate was " + result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture));
+        if (shots.Count != counted)
+            throw new InvalidOperationException("target samples were " + shots.Count.ToString(CultureInfo.InvariantCulture));
+        if (collisionSteps < 1 || collisionSteps > 16)
+            throw new InvalidOperationException("target collision steps were " + collisionSteps.ToString(CultureInfo.InvariantCulture));
+
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel harness\n");
+        text.Append("scenario targets\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPrim.Targets.cs 109-115\n");
+        text.Append("source JoltPrim.Targets.cs 164-170\n");
+        text.Append("source JoltPrim.Targets.cs 264-275\n");
+        text.Append("source JoltPrim.Targets.cs 384-407\n");
+        text.Append("source BasicForcesStepProvider.cs 247-317\n");
+        text.Append("source BasicForcesStepProvider.cs 384-415\n");
+        text.Append("source BasicForcesStepProvider.cs 417-441\n");
+        text.Append("source BasicForcesStepProvider.cs 255-260\n");
+        text.Append("source HalcyonBasicForces.cs 64-68\n");
+        text.Append("source VehicleSpring.cs 69-81\n");
+        text.Append("heartbeat ").Append(F(heartbeat)).Append('\n');
+        text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("gravity ").Append(F(gravityX)).Append(' ').Append(F(gravityY)).Append(' ').Append(F(gravityZ)).Append('\n');
+        text.Append("linear_damping ").Append(F(damping)).Append('\n');
+        text.Append("max_linear_speed ").Append(F(maxSpeed)).Append('\n');
+        text.Append("script_gravity ").Append(F(scriptGravity)).Append('\n');
+        text.Append("ground ").Append(F(ground)).Append('\n');
+        text.Append("water ").Append(F(water)).Append('\n');
+        text.Append("hover_measure Ground\n");
+        text.Append("start ").Append(F(startX)).Append(' ').Append(F(startY)).Append(' ').Append(F(startZ)).Append('\n');
+        text.Append("half ").Append(F(halfX)).Append(' ').Append(F(halfY)).Append(' ').Append(F(halfZ)).Append('\n');
+        text.Append("terrain not_off_grid\n");
+        text.Append("vehicle not_used\n");
+        text.Append("native stepped\n");
+        text.Append("phases ").Append(phases.Length.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        foreach (var phase in phases)
+        {
+            text.Append("phase ").Append(phase.Name);
+            if (phase.Detail.Length > 0)
+                text.Append(' ').Append(phase.Detail);
+            text.Append(" steps ").Append(phase.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+        text.Append("samples ").Append(shots.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        foreach (string shot in shots)
+            text.Append(shot);
+        return text.ToString();
+    }
+
+    // One Second Life ground hover over the harness ramp. CollisionSteps is 1,
+    // so the spring samples the ground once at the body and once a slice ahead.
+    // The two heights differ. The body starts clear of the surface.
+    static string HoverGroundText(bool alongX)
+    {
+        const float slope = 15f;
+        PhysicsActor actor = null;
+        float heartbeat = 0f, damping = 0f, maxSpeed = 0f, scriptGravity = 0f, water = 0f;
+        float gravityX = 0f, gravityY = 0f, gravityZ = 0f;
+        int collisionSteps = 0;
+        float startX = 0f, startY = 0f, startZ = 0f;
+        float velX = 0f, velY = 0f, velZ = 0f;
+        float halfX = 0f, halfY = 0f, halfZ = 0f;
+        float groundNow = 0f, groundNext = 0f;
+        float endX = 0f, endY = 0f, endZ = 0f;
+        float endVx = 0f, endVy = 0f, endVz = 0f;
+        float endWx = 0f, endWy = 0f, endWz = 0f;
+        float endGravity = 0f;
+        const float hoverHeight = 2f;
+        const float hoverTau = 0.5f;
+        bool captured = false;
+        var scenario = new Scenario
+        {
+            Name = alongX ? "hover-ground-east" : "hover-ground",
+            Description = alongX
+                ? "One ground hover over the transposed harness ramp, one collision step."
+                : "One ground hover over the harness ramp, one collision step.",
+            DefaultDuration = _ => 2f / 45f,
+            UsesSlope = true,
+            Slopes = new[] { slope },
+            World = s =>
+            {
+                float[] map = Course.Heightmap(s);
+                if (!alongX)
+                    return (map, Course.Water);
+                var turned = new float[map.Length];
+                for (int row = 0; row < Course.Size; row++)
+                    for (int column = 0; column < Course.Size; column++)
+                        turned[row * Course.Size + column] = map[column * Course.Size + row];
+                return (turned, Course.Water);
+            },
+            Setup = run =>
+            {
+                object scene = run.PhysicsScene;
+                SetBasicForces(run.PhysicsScene, "SecondLife");
+                object gravity = Member(scene, "DefaultGravity");
+                gravityX = Component(gravity, "X");
+                gravityY = Component(gravity, "Y");
+                gravityZ = Component(gravity, "Z");
+                damping = (float)Member(scene, "PrimLinearDamping");
+                maxSpeed = (float)Member(scene, "BodyMaxLinearSpeed");
+                collisionSteps = (int)Member(scene, "CollisionSteps");
+                water = (float)Member(scene, "WaterLevel");
+                heartbeat = (float)run.Dt;
+                float along = 50f;
+                float across = 128f;
+                float x = alongX ? along : across;
+                float y = alongX ? across : along;
+                float ground = TerrainAt(scene, x, y);
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                actor = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(x, y, ground + 8f), Quaternion.Identity, true, 7201);
+                if (actor == null)
+                    throw new InvalidOperationException("hover-ground prim was not created");
+                run.Actor = actor;
+                run.ActorSize = new Vector3(1f, 1f, 1f);
+                actor.Velocity = alongX ? new Vector3(4f, 0f, 0f) : new Vector3(0f, 4f, 0f);
+                actor.PIDHoverType = PIDHoverType.Ground;
+                actor.PIDHoverRepel = false;
+                actor.PIDHoverTau = hoverTau;
+                actor.PIDHoverHeight = hoverHeight;
+                actor.PIDHoverActive = true;
+                scriptGravity = (float)Member(actor, "ScriptGravityFactor");
+                startX = actor.Position.X;
+                startY = actor.Position.Y;
+                startZ = actor.Position.Z;
+                velX = actor.Velocity.X;
+                velY = actor.Velocity.Y;
+                velZ = actor.Velocity.Z;
+                halfX = actor.Size.X * 0.5f;
+                halfY = actor.Size.Y * 0.5f;
+                halfZ = actor.Size.Z * 0.5f;
+                if (collisionSteps < 1)
+                    throw new InvalidOperationException("hover-ground collision steps were " + collisionSteps.ToString(CultureInfo.InvariantCulture));
+                float slice = heartbeat / collisionSteps;
+                groundNow = TerrainAt(scene, startX, startY);
+                groundNext = TerrainAt(scene, startX + velX * slice, startY + velY * slice);
+                if (groundNow == groundNext)
+                    throw new InvalidOperationException("hover ground did not change between the two samples");
+            },
+            Input = run =>
+            {
+                if (captured || actor == null || run.Heartbeats != 1)
+                    return;
+                endX = actor.Position.X;
+                endY = actor.Position.Y;
+                endZ = actor.Position.Z;
+                endVx = actor.Velocity.X;
+                endVy = actor.Velocity.Y;
+                endVz = actor.Velocity.Z;
+                endWx = actor.RotationalVelocity.X;
+                endWy = actor.RotationalVelocity.Y;
+                endWz = actor.RotationalVelocity.Z;
+                endGravity = GravityFactorOf(actor);
+                captured = true;
+            },
+        };
+        var options = new HarnessOptions
+        {
+            RateHz = 45,
+            PhysicsRateHz = 0,
+            Duration = 2f / 45f,
+            SlopeDeg = slope,
+            WarmUpStep = true,
+        };
+        options.Jolt["CollisionSteps"] = "1";
+        options.Jolt["PrimLinearDamping"] = "5";
+        RunResult result = Harness.Run(scenario, options);
+        if (!captured)
+            throw new InvalidOperationException("hover-ground sample was not captured");
+        if (result.PhysicsRateHz != 0)
+            throw new InvalidOperationException("hover-ground physics rate was " + result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture));
+        if (collisionSteps != 1)
+            throw new InvalidOperationException("hover-ground collision steps were " + collisionSteps.ToString(CultureInfo.InvariantCulture));
+        float slopeTan = MathF.Tan(slope * MathF.PI / 180f);
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel harness\n");
+        text.Append("scenario ").Append(alongX ? "hover-ground-east" : "hover-ground").Append('\n');
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltScene.cs 197-209\n");
+        text.Append("source JoltPrim.Targets.cs 366-380\n");
+        text.Append("source BasicForcesStepProvider.cs 417-441\n");
+        text.Append("source Tests/JoltPhysicsHarness/Harness.cs 393-398\n");
+        text.Append("heartbeat ").Append(F(heartbeat)).Append('\n');
+        text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("gravity ").Append(F(gravityX)).Append(' ').Append(F(gravityY)).Append(' ').Append(F(gravityZ)).Append('\n');
+        text.Append("linear_damping ").Append(F(damping)).Append('\n');
+        text.Append("max_linear_speed ").Append(F(maxSpeed)).Append('\n');
+        text.Append("script_gravity ").Append(F(scriptGravity)).Append('\n');
+        text.Append("water ").Append(F(water)).Append('\n');
+        text.Append("level ").Append(F(Course.Ground)).Append('\n');
+        text.Append("bottom_y ").Append(F(Course.RampBottomY)).Append('\n');
+        text.Append("top_y ").Append(F(Course.RampTopY)).Append('\n');
+        text.Append("slope_tan ").Append(F(slopeTan)).Append('\n');
+        text.Append("side ").Append(Course.Size.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        if (alongX)
+            text.Append("axis x\n");
+        text.Append("hover_height ").Append(F(hoverHeight)).Append('\n');
+        text.Append("hover_tau ").Append(F(hoverTau)).Append('\n');
+        text.Append("start ").Append(F(startX)).Append(' ').Append(F(startY)).Append(' ').Append(F(startZ)).Append('\n');
+        text.Append("velocity ").Append(F(velX)).Append(' ').Append(F(velY)).Append(' ').Append(F(velZ)).Append('\n');
+        text.Append("half ").Append(F(halfX)).Append(' ').Append(F(halfY)).Append(' ').Append(F(halfZ)).Append('\n');
+        text.Append("ground_now ").Append(F(groundNow)).Append('\n');
+        text.Append("ground_next ").Append(F(groundNext)).Append('\n');
+        text.Append("sample_position ").Append(F(endX)).Append(' ').Append(F(endY)).Append(' ').Append(F(endZ)).Append('\n');
+        text.Append("sample_velocity ").Append(F(endVx)).Append(' ').Append(F(endVy)).Append(' ').Append(F(endVz)).Append('\n');
+        text.Append("sample_angular ").Append(F(endWx)).Append(' ').Append(F(endWy)).Append(' ').Append(F(endWz)).Append('\n');
+        text.Append("sample_gravity ").Append(F(endGravity)).Append('\n');
+        return text.ToString();
+    }
+
+    static void ArmHover(PhysicsActor actor, float height, bool repel)
+    {
+        actor.PIDHoverType = PIDHoverType.Ground;
+        actor.PIDHoverRepel = repel;
+        actor.PIDHoverTau = 0.5f;
+        actor.PIDHoverHeight = height;
+        actor.PIDHoverActive = true;
+    }
+
+    static void SetBasicForces(PhysicsScene scene, string name)
+    {
+        object config = Member(scene, "_joltConfig");
+        FieldInfo field = config.GetType().GetField("BasicForcesBehaviour")
+            ?? throw new InvalidOperationException("BasicForcesBehaviour is missing");
+        object value = Enum.Parse(field.FieldType, name);
+        field.SetValue(config, value);
+    }
+
+    static float TerrainAt(object scene, float x, float y)
+    {
+        object value = scene.GetType().GetMethod("TerrainHeightAt", Inst)?.Invoke(scene, new object[] { x, y })
+            ?? throw new InvalidOperationException("TerrainHeightAt is missing");
+        return value is float height ? height : throw new InvalidOperationException("TerrainHeightAt is not a float");
+    }
+
+    static string PhaseName((string Name, int Count, Action<PhysicsActor, PhysicsScene> Apply, string Detail)[] phases, int step)
+    {
+        int cursor = 0;
+        foreach (var phase in phases)
+        {
+            if (step < cursor + phase.Count)
+                return phase.Name;
+            cursor += phase.Count;
+        }
+        throw new InvalidOperationException("target step was " + step.ToString(CultureInfo.InvariantCulture));
+    }
+
+    static void ApplyPhase((string Name, int Count, Action<PhysicsActor, PhysicsScene> Apply, string Detail)[] phases, PhysicsActor actor, PhysicsScene scene, int step)
+    {
+        int cursor = 0;
+        foreach (var phase in phases)
+        {
+            if (step == cursor)
+            {
+                phase.Apply(actor, scene);
+                return;
+            }
+            if (step < cursor + phase.Count)
+                return;
+            cursor += phase.Count;
+        }
+    }
+
+    static string FormatShot(PhysicsActor actor, int index, string phase)
+    {
+        var text = new StringBuilder();
+        text.Append("sample ").Append(index.ToString(CultureInfo.InvariantCulture)).Append(" phase ").Append(phase).Append('\n');
+        text.Append("position ").Append(F(actor.Position.X)).Append(' ').Append(F(actor.Position.Y)).Append(' ').Append(F(actor.Position.Z)).Append('\n');
+        text.Append("velocity ").Append(F(actor.Velocity.X)).Append(' ').Append(F(actor.Velocity.Y)).Append(' ').Append(F(actor.Velocity.Z)).Append('\n');
+        text.Append("angular ").Append(F(actor.RotationalVelocity.X)).Append(' ').Append(F(actor.RotationalVelocity.Y)).Append(' ').Append(F(actor.RotationalVelocity.Z)).Append('\n');
+        text.Append("gravity ").Append(F(GravityFactorOf(actor))).Append('\n');
+        AppendPlan(text, actor);
+        return text.ToString();
+    }
+
+    static void AppendPlan(StringBuilder text, PhysicsActor actor)
+    {
+        object plan = actor.GetType().GetField("_basicForces", Inst)?.GetValue(actor);
+        if (plan == null)
+        {
+            text.Append("move 0\nhover 0\ngrab 0\ninworldz 1\n");
+            return;
+        }
+        text.Append("move ").Append(Flag(plan, "Move")).Append('\n');
+        text.Append("hover ").Append(Flag(plan, "Hover")).Append('\n');
+        text.Append("grab ").Append(Flag(plan, "Grab")).Append('\n');
+        text.Append("inworldz ").Append(Flag(plan, "InWorldz")).Append('\n');
+    }
+
+    static string Flag(object target, string name) => Member(target, name) is bool value && value ? "1" : "0";
+
+    // The body record's GravityFactor changes only in SetBodyGravityFactor.
+    // A step listener writes the live factor through the body interface and
+    // leaves that record where LetGo or creation last put it (JoltPhysicsBackend.cs
+    // 2782-2792, StepForceProvider.cs 86-90). The trajectory reads the live factor.
+    static float GravityFactorOf(PhysicsActor actor)
+    {
+        object body = Member(actor, "_body");
+        uint handle = (uint)Member(body, "Value");
+        object backend = Member(actor, "_backend");
+        object table = Member(backend, "_bodies");
+        MethodInfo tryGet = table.GetType().GetMethod("TryGet")
+            ?? throw new InvalidOperationException("TryGet is missing");
+        object[] args = { handle, null };
+        if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+            throw new InvalidOperationException("body record is missing");
+        uint native = (uint)Member(args[1], "NativeBodyId");
+        object iface = Member(backend, "_bodyInterface");
+        MethodInfo get = iface.GetType().GetMethod("GetGravityFactor")
+            ?? throw new InvalidOperationException("GetGravityFactor is missing");
+        ParameterInfo parameter = get.GetParameters().FirstOrDefault()
+            ?? throw new InvalidOperationException("GetGravityFactor has no body");
+        Type bodyId = parameter.ParameterType.IsByRef
+            ? parameter.ParameterType.GetElementType()
+            : parameter.ParameterType;
+        object id = Activator.CreateInstance(bodyId, native)
+            ?? throw new InvalidOperationException("body id was not created");
+        object value = get.Invoke(iface, new[] { id })
+            ?? throw new InvalidOperationException("GetGravityFactor returned nothing");
+        return value is float factor ? factor : throw new InvalidOperationException("GetGravityFactor is not a float");
+    }
+
+    static string BodyFlagsText()
+    {
+        string first = CaptureBodyFlags();
+        string second = CaptureBodyFlags();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("body flags differed between two reads");
+        string leave = LeavingText();
+        return first + leave;
+    }
+
+    // One heartbeat. The second box starts at 37.76 m, touching the detector, and leaves during the six slices.
+    const float LeavingCentre = 37.76f;
+    const float LeavingDuration = 2f / 11f;
+
+    static string LeavingText()
+    {
+        string first = CaptureLeaving();
+        string second = CaptureLeaving();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("leaving contact differed between two reads");
+        return first;
+    }
+
+    static string CaptureBodyFlags()
+    {
+        var snaps = new List<FlagSnap>();
+        var watched = new List<(string Name, PhysicsActor Actor)>();
+        var events = new Dictionary<PhysicsActor, int>();
+        PhysicsActor solidSlab = null;
+        PhysicsActor phantomSlab = null;
+        float gravityX = float.NaN, gravityY = float.NaN, gravityZ = float.NaN;
+        float linearDamping = float.NaN, heartbeat = float.NaN;
+        int collisionSteps = -1;
+
+        void Watch(string name, PhysicsActor actor)
+        {
+            events[actor] = 0;
+            actor.OnCollisionUpdate += _ => events[actor] = events[actor] + 1;
+            watched.Add((name, actor));
+        }
+
+        void Snapshot(int beat)
+        {
+            foreach ((string name, PhysicsActor actor) in watched)
+                snaps.Add(FlagSnap.Read(name, beat, actor, events[actor]));
+        }
+
+        var scenario = new Scenario
+        {
+            Name = "body-flags",
+            Description = "Create-time body flags: stay, fall, phantom through a static box, volume detect, selected.",
+            DefaultDuration = _ => FlagsDuration,
+            Setup = run =>
+            {
+                object scene = run.PhysicsScene;
+                object gravity = Member(scene, "DefaultGravity");
+                gravityX = Component(gravity, "X");
+                gravityY = Component(gravity, "Y");
+                gravityZ = Component(gravity, "Z");
+                linearDamping = (float)Member(scene, "PrimLinearDamping");
+                collisionSteps = (int)Member(scene, "CollisionSteps");
+                heartbeat = (float)run.Dt;
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                PhysicsActor stay = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(40f, 40f, 30f), Quaternion.Identity, false, 5101);
+                PhysicsActor fall = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 40f, 30.5f), Quaternion.Identity, true, 5102);
+                solidSlab = run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(120f, 40f, 27.75f), Quaternion.Identity, false, 5103);
+                PhysicsActor solid = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(120f, 40f, 30f), Quaternion.Identity, true, 5104);
+                phantomSlab = run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(160f, 40f, 27.75f), Quaternion.Identity, false, 5105);
+                PhysicsActor phantom = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(160f, 40f, 30f), Quaternion.Identity, true, 5106);
+                phantom.Phantom = true;
+                PhysicsActor detect = run.AddPart(box, new Vector3(4f, 4f, 4f), new Vector3(40f, 120f, 40f), Quaternion.Identity, false, 5107);
+                detect.Phantom = true;
+                detect.SetVolumeDetect(1);
+                PhysicsActor overlap = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(40f, 120f, 40f), Quaternion.Identity, true, 5108);
+                PhysicsActor overlapB = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(41f, 120f, 40f), Quaternion.Identity, true, 5110);
+                PhysicsActor held = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 120f, 30.5f), Quaternion.Identity, true, 5109);
+                held.Selected = true;
+                Watch("stay", stay);
+                Watch("fall", fall);
+                Watch("slab-solid", solidSlab);
+                Watch("solid", solid);
+                Watch("slab-phantom", phantomSlab);
+                Watch("phantom", phantom);
+                Watch("detect", detect);
+                Watch("overlap", overlap);
+                Watch("overlap-b", overlapB);
+                Watch("held", held);
+                run.Actor = stay;
+                run.ActorSize = stay.Size;
+                Snapshot(0);
+            },
+            Input = run =>
+            {
+                if (run.Heartbeats == 1 || run.Heartbeats == 2 || run.Heartbeats == 9)
+                    Snapshot(run.Heartbeats);
+            },
+        };
+        var options = new HarnessOptions
+        {
+            PhysicsRateHz = 0,
+            Duration = FlagsDuration,
+            WarmUpStep = false,
+        };
+        RunResult result = Harness.Run(scenario, options);
+        if (result.PhysicsRateHz != 0)
+            throw new InvalidOperationException("body flags physics rate was " + result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture));
+        // 10f/11f divided by the 1/11 heartbeat is a hair over 10, so the harness runs 11 frames.
+        // Beat 9 is read on the input before frame 10.
+        if (result.Samples.Count != 11)
+            throw new InvalidOperationException("body flags samples were " + result.Samples.Count.ToString(CultureInfo.InvariantCulture));
+        if (solidSlab == null || phantomSlab == null)
+            throw new InvalidOperationException("body flags slabs were not created");
+        float solidTop = solidSlab.Position.Z + solidSlab.Size.Z * 0.5f;
+        float phantomBottom = phantomSlab.Position.Z - phantomSlab.Size.Z * 0.5f;
+        RequireFlags(snaps, solidTop, phantomBottom);
+
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel harness\n");
+        text.Append("scenario body-flags\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source_scene JoltScene.cs 2798-2819\n");
+        text.Append("source_select JoltPrim.cs 1856-1894\n");
+        text.Append("source_layer JoltPrim.cs 2257-2267\n");
+        text.Append("source_body JoltPrim.cs 241-245\n");
+        text.Append("source_wake JoltPrim.cs 664-668\n");
+        text.Append("source_score JoltScene.cs 3135-3154\n");
+        text.Append("source_pairs JoltScene.cs 3295-3309\n");
+        text.Append("source_count CollisionFrameTracker.cs 113-120\n");
+        text.Append("source_persist JoltPhysicsBackend.cs 1628-1635\n");
+        text.Append("rate_hz 11\n");
+        text.Append("physics_rate_hz 0\n");
+        text.Append("samples ").Append(result.Samples.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("beats 0 1 2 9\n");
+        text.Append("collision_steps ").Append(collisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("gravity ").Append(F(gravityX)).Append(' ').Append(F(gravityY)).Append(' ').Append(F(gravityZ)).Append('\n');
+        text.Append("linear_damping ").Append(F(linearDamping)).Append('\n');
+        text.Append("heartbeat ").Append(F(heartbeat)).Append('\n');
+        text.Append("solid_top ").Append(F(solidTop)).Append('\n');
+        text.Append("phantom_bottom ").Append(F(phantomBottom)).Append('\n');
+        text.Append("subscribed_required 0\n");
+        text.Append("reads 2\n");
+        text.Append('\n');
+        foreach (FlagSnap snap in snaps)
+            text.Append(snap.Line()).Append('\n');
+        return text.ToString();
+    }
+
+    static string CaptureLeaving()
+    {
+        var snaps = new List<FlagSnap>();
+        var events = new Dictionary<PhysicsActor, int>();
+        PhysicsActor detect = null;
+        PhysicsActor overlap = null;
+        PhysicsActor overlapB = null;
+
+        void Watch(PhysicsActor actor)
+        {
+            events[actor] = 0;
+            actor.OnCollisionUpdate += _ => events[actor] = events[actor] + 1;
+        }
+
+        var scenario = new Scenario
+        {
+            Name = "body-flags-leave",
+            Description = "Second box starts at 37.76 m, touching the detector, and leaves during the six collision steps.",
+            DefaultDuration = _ => LeavingDuration,
+            Setup = run =>
+            {
+                PrimitiveBaseShape box = PrimitiveBaseShape.CreateBox();
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(40f, 40f, 30f), Quaternion.Identity, false, 5101);
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 40f, 30.5f), Quaternion.Identity, true, 5102);
+                run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(120f, 40f, 27.75f), Quaternion.Identity, false, 5103);
+                run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(120f, 40f, 30f), Quaternion.Identity, true, 5104);
+                run.AddPart(box, new Vector3(3f, 3f, 0.5f), new Vector3(160f, 40f, 27.75f), Quaternion.Identity, false, 5105);
+                PhysicsActor phantom = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(160f, 40f, 30f), Quaternion.Identity, true, 5106);
+                phantom.Phantom = true;
+                detect = run.AddPart(box, new Vector3(4f, 4f, 4f), new Vector3(40f, 120f, 40f), Quaternion.Identity, false, 5107);
+                detect.Phantom = true;
+                detect.SetVolumeDetect(1);
+                overlap = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(40f, 120f, 40f), Quaternion.Identity, true, 5108);
+                overlapB = run.AddPart(box, new Vector3(0.5f, 0.5f, 0.5f), new Vector3(41f, 120f, LeavingCentre), Quaternion.Identity, true, 5110);
+                PhysicsActor held = run.AddPart(box, new Vector3(1f, 1f, 1f), new Vector3(80f, 120f, 30.5f), Quaternion.Identity, true, 5109);
+                held.Selected = true;
+                Watch(detect);
+                Watch(overlap);
+                Watch(overlapB);
+                run.Actor = detect;
+                run.ActorSize = detect.Size;
+            },
+            Input = run =>
+            {
+                if (run.Heartbeats != 1 || detect == null || overlap == null || overlapB == null)
+                    return;
+                snaps.Add(FlagSnap.Read("leave-detect", 1, detect, events[detect]));
+                snaps.Add(FlagSnap.Read("leave-overlap", 1, overlap, events[overlap]));
+                snaps.Add(FlagSnap.Read("leave-overlap-b", 1, overlapB, events[overlapB]));
+            },
+        };
+        RunResult result = Harness.Run(scenario, new HarnessOptions
+        {
+            PhysicsRateHz = 0,
+            Duration = LeavingDuration,
+            WarmUpStep = false,
+        });
+        if (result.Samples.Count < 2)
+            throw new InvalidOperationException("leaving samples were " + result.Samples.Count.ToString(CultureInfo.InvariantCulture));
+        FlagSnap detectSnap = Need(snaps, "leave-detect", 1);
+        FlagSnap overlapSnap = Need(snaps, "leave-overlap", 1);
+        FlagSnap overlapBSnap = Need(snaps, "leave-overlap-b", 1);
+        if (detectSnap.Score != 2f || overlapSnap.Score != 1f || overlapBSnap.Score != 1f
+            || detectSnap.Events != 0 || overlapSnap.Events != 0 || overlapBSnap.Events != 0)
+            throw new InvalidOperationException(
+                "leaving score " + F(detectSnap.Score) + " " + F(overlapSnap.Score) + " " + F(overlapBSnap.Score)
+                + " events " + detectSnap.Events.ToString(CultureInfo.InvariantCulture));
+        if (MathF.Abs(overlapBSnap.Pos.Z - 37.71276f) > 0.00005f)
+            throw new InvalidOperationException("leaving overlap z " + overlapBSnap.Pos.Z.ToString("R", CultureInfo.InvariantCulture));
+        var text = new StringBuilder();
+        text.Append("leaving 1\n");
+        text.Append("leaving_z ").Append(F(LeavingCentre)).Append('\n');
+        foreach (FlagSnap snap in snaps)
+            text.Append(snap.Line()).Append('\n');
+        return text.ToString();
+    }
+
+    static void RequireFlags(List<FlagSnap> snaps, float solidTop, float phantomBottom)
+    {
+        FlagSnap stay0 = Need(snaps, "stay", 0);
+        FlagSnap stay9 = Need(snaps, "stay", 9);
+        if (stay0.Layer != "Static" || stay0.Motion != "Static" || stay0.Pending || stay0.Awake)
+            throw new InvalidOperationException("static box was not created asleep on Static");
+        if (!Same(stay0.Pos, stay9.Pos) || !Same(stay9.Vel, Vector3.Zero))
+            throw new InvalidOperationException("static box moved");
+
+        FlagSnap fall0 = Need(snaps, "fall", 0);
+        FlagSnap fall1 = Need(snaps, "fall", 1);
+        FlagSnap fall9 = Need(snaps, "fall", 9);
+        if (fall0.Layer != "Dynamic" || fall0.Motion != "Dynamic" || !fall0.Pending || fall0.Awake)
+            throw new InvalidOperationException("physical box was not created inert");
+        if (fall1.Pending || !fall1.Awake || !(fall1.Pos.Z < fall0.Pos.Z) || !(fall9.Pos.Z < fall1.Pos.Z))
+            throw new InvalidOperationException("physical box did not wake and fall " + F(fall0.Pos.Z) + " " + F(fall1.Pos.Z) + " " + F(fall9.Pos.Z));
+
+        FlagSnap phantom0 = Need(snaps, "phantom", 0);
+        FlagSnap phantom9 = Need(snaps, "phantom", 9);
+        FlagSnap solid9 = Need(snaps, "solid", 9);
+        if (phantom0.Layer != "Phantom" || phantom0.Motion != "Dynamic")
+            throw new InvalidOperationException("phantom layer was " + phantom0.Layer + " " + phantom0.Motion);
+        if (!(phantom9.Pos.Z < phantomBottom) || !(solid9.Pos.Z > solidTop))
+            throw new InvalidOperationException(
+                "phantom through static failed phantom " + F(phantom9.Pos.Z)
+                + " bottom " + F(phantomBottom)
+                + " solid " + F(solid9.Pos.Z)
+                + " top " + F(solidTop));
+
+        FlagSnap detect0 = Need(snaps, "detect", 0);
+        FlagSnap detect1 = Need(snaps, "detect", 1);
+        FlagSnap overlap1 = Need(snaps, "overlap", 1);
+        FlagSnap overlapB1 = Need(snaps, "overlap-b", 1);
+        if (detect0.Layer != "Sensor" || !detect0.Volume || detect0.Wants)
+            throw new InvalidOperationException("volume detect was not a sensor");
+        if (detect1.Score != 2f || overlap1.Score != 1f || overlapB1.Score != 1f
+            || detect1.Subscribed || overlap1.Subscribed || overlapB1.Subscribed
+            || detect1.Events != 0 || overlap1.Events != 0 || overlapB1.Events != 0)
+            throw new InvalidOperationException(
+                "sensor score " + F(detect1.Score) + " " + F(overlap1.Score) + " " + F(overlapB1.Score)
+                + " events " + detect1.Events.ToString(CultureInfo.InvariantCulture)
+                + " " + overlap1.Events.ToString(CultureInfo.InvariantCulture)
+                + " " + overlapB1.Events.ToString(CultureInfo.InvariantCulture));
+
+        FlagSnap detect2 = Need(snaps, "detect", 2);
+        FlagSnap overlap2 = Need(snaps, "overlap", 2);
+        FlagSnap overlapB2 = Need(snaps, "overlap-b", 2);
+        if (detect2.Score != 0f || overlap2.Score != 0f || overlapB2.Score != 0f
+            || detect2.Events != 0 || overlap2.Events != 0 || overlapB2.Events != 0)
+            throw new InvalidOperationException(
+                "continuing score " + F(detect2.Score) + " " + F(overlap2.Score) + " " + F(overlapB2.Score));
+        if (MathF.Abs(overlapB2.Pos.Z - 39.82465f) > 0.00005f)
+            throw new InvalidOperationException("continuing overlap z " + overlapB2.Pos.Z.ToString("R", CultureInfo.InvariantCulture));
+
+        FlagSnap held0 = Need(snaps, "held", 0);
+        FlagSnap held1 = Need(snaps, "held", 1);
+        FlagSnap held9 = Need(snaps, "held", 9);
+        if (held0.Layer != "Dynamic" || held0.Motion != "Kinematic" || !held0.Pending || held0.Awake || !held0.Selected)
+            throw new InvalidOperationException("selected box was not held kinematic");
+        if (held1.Pending || held1.Awake || !Same(held0.Pos, held9.Pos) || !Same(held9.Vel, Vector3.Zero))
+            throw new InvalidOperationException("selected box fell");
+    }
+
+    static FlagSnap Need(List<FlagSnap> snaps, string name, int beat)
+    {
+        foreach (FlagSnap snap in snaps)
+            if (snap.Name == name && snap.Beat == beat)
+                return snap;
+        throw new InvalidOperationException(name + " beat " + beat.ToString(CultureInfo.InvariantCulture) + " is missing");
+    }
+
+    static bool Same(Vector3 left, Vector3 right)
+        => left.X == right.X && left.Y == right.Y && left.Z == right.Z;
+
+    sealed class FlagSnap
+    {
+        internal string Name;
+        internal int Beat;
+        internal uint Local;
+        internal bool Physical;
+        internal bool Phantom;
+        internal bool Volume;
+        internal bool Selected;
+        internal string Layer;
+        internal string Motion;
+        internal bool Sensor;
+        internal bool Pending;
+        internal bool Awake;
+        internal bool Subscribed;
+        internal bool Wants;
+        internal float Score;
+        internal int Events;
+        internal Vector3 Pos;
+        internal Vector3 Vel;
+
+        internal static FlagSnap Read(string name, int beat, PhysicsActor actor, int events)
+        {
+            object backend = Member(actor, "_backend");
+            object body = Member(actor, "_body");
+            object table = Member(backend, "_bodies");
+            object raw = Member(body, "Value");
+            if (raw is not uint handle)
+                throw new InvalidOperationException("body handle is not a uint");
+            MethodInfo tryGet = table.GetType().GetMethod("TryGet")
+                ?? throw new InvalidOperationException("TryGet is missing");
+            object[] args = { handle, null };
+            if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+                throw new InvalidOperationException(name + " body record is missing");
+            object record = args[1];
+            MethodInfo awake = backend.GetType().GetMethod("IsBodyAwake")
+                ?? throw new InvalidOperationException("IsBodyAwake is missing");
+            if (awake.Invoke(backend, new[] { body }) is not bool isAwake)
+                throw new InvalidOperationException("IsBodyAwake did not return a bool");
+            return new FlagSnap
+            {
+                Name = name,
+                Beat = beat,
+                Local = Convert.ToUInt32(Member(actor, "LocalID"), CultureInfo.InvariantCulture),
+                Physical = (bool)Member(actor, "_isPhysical"),
+                Phantom = (bool)Member(actor, "_isPhantom"),
+                Volume = (bool)Member(actor, "_isVolumeDetect"),
+                Selected = (bool)Member(actor, "_selected"),
+                Layer = Member(record, "Layer").ToString(),
+                Motion = Member(record, "MotionType").ToString(),
+                Sensor = (bool)Member(actor, "_isVolumeDetect"),
+                Pending = (bool)Member(actor, "_activationPending"),
+                Awake = isAwake,
+                Subscribed = actor.SubscribedEvents(),
+                Wants = (bool)Member(record, "WantsContactEvents"),
+                Score = actor.CollisionScore,
+                Events = events,
+                Pos = actor.Position,
+                Vel = actor.Velocity,
+            };
+        }
+
+        internal string Line()
+        {
+            return string.Join(' ',
+                "state", Name,
+                "beat", Beat.ToString(CultureInfo.InvariantCulture),
+                "local", Local.ToString(CultureInfo.InvariantCulture),
+                "physical", Bit(Physical),
+                "phantom", Bit(Phantom),
+                "volume", Bit(Volume),
+                "selected", Bit(Selected),
+                "layer", Layer,
+                "motion", Motion,
+                "sensor", Bit(Sensor),
+                "pending", Bit(Pending),
+                "awake", Bit(Awake),
+                "subscribed", Bit(Subscribed),
+                "wants", Bit(Wants),
+                "score", F(Score),
+                "events", Events.ToString(CultureInfo.InvariantCulture),
+                "pos", F(Pos.X), F(Pos.Y), F(Pos.Z),
+                "vel", F(Vel.X), F(Vel.Y), F(Vel.Z));
+        }
+
+        static string Bit(bool value) => value ? "1" : "0";
+    }
+
+    // SetTerrain's invalid-id branch (JoltPhysicsBackend.cs 4573-4582).
+    // A full table refuses the first terrain body and a later swap.
+    // An open table stores the body and clears the missing flag.
+    // Two reads must match. The drop files are already written.
+    static string TerrainRefusalText()
+    {
+        string first = CaptureTerrainRefusal();
+        string second = CaptureTerrainRefusal();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("terrain refusal differed between two reads");
+        return first;
+    }
+
+    static string CaptureTerrainRefusal()
+    {
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("source JoltPhysicsBackend.cs 4573-4582\n");
+        text.Append("source_scene JoltScene.cs 3585-3590\n");
+        AppendTerrainCase(text, "filled", 16, 16);
+        AppendTerrainCase(text, "open", 32, 0);
+        return text.ToString();
+    }
+
+    static void AppendTerrainCase(StringBuilder text, string name, int maxBodies, int fill)
+    {
+        PhysicsBackendSettings settings = PhysicsBackendSettings.Default;
+        settings.CollisionSteps = 6;
+        settings.MaxBodies = maxBodies;
+        settings.MaxBodyPairs = 65536;
+        settings.MaxContactConstraints = 16384;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            ShapeId box = backend.CreateBoxShape(new System.Numerics.Vector3(0.5f));
+            for (int i = 0; i < fill; i++)
+            {
+                BodyDesc desc = BodyDesc.Default;
+                desc.Shape = box;
+                desc.Position = new System.Numerics.Vector3(10f + i * 2f, 10f, 10f);
+                if (!backend.CreateBody(desc).IsValid)
+                    throw new InvalidOperationException(name + " fill was refused");
+            }
+            PhysicsCapacityStats before = backend.GetCapacityStats();
+            if (before.BodyCreateFailures != 0 || before.TerrainBodyMissing)
+                throw new InvalidOperationException(name + " started missing terrain");
+            float[] heights = new float[17 * 17];
+            ShapeId field = backend.CreateHeightFieldShape(heights, 17, 17, System.Numerics.Vector3.One);
+            backend.SetTerrain(field, System.Numerics.Vector3.Zero);
+            PhysicsCapacityStats first = backend.GetCapacityStats();
+            backend.SetTerrain(field, System.Numerics.Vector3.Zero);
+            PhysicsCapacityStats swap = backend.GetCapacityStats();
+            text.Append("case ").Append(name).Append('\n');
+            LineCount(text, "max_bodies", maxBodies);
+            LineCount(text, "filled", fill);
+            LineCount(text, "failures_before", before.BodyCreateFailures);
+            text.Append("missing_before ").Append(before.TerrainBodyMissing ? "true" : "false").Append('\n');
+            LineCount(text, "live_before", before.LiveBodyCount);
+            LineCount(text, "failures_first", first.BodyCreateFailures);
+            text.Append("missing_first ").Append(first.TerrainBodyMissing ? "true" : "false").Append('\n');
+            LineCount(text, "live_first", first.LiveBodyCount);
+            LineCount(text, "failures_swap", swap.BodyCreateFailures);
+            text.Append("missing_swap ").Append(swap.TerrainBodyMissing ? "true" : "false").Append('\n');
+            LineCount(text, "live_swap", swap.LiveBodyCount);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    static void LineCount(StringBuilder text, string key, long value)
+    {
+        text.Append(key).Append(' ').Append(value.ToString(CultureInfo.InvariantCulture)).Append('\n');
+    }
+
+    static string SceneRaysText()
+    {
+        var text = new StringBuilder("format 1\n");
+        var diagonal = new System.Numerics.Vector3(1, 2, 3);
+        var displacement = diagonal / diagonal.Length() * 10f;
+        text.AppendLine($"oblique {F(displacement.X)} {F(displacement.Y)} {F(displacement.Z)}");
+        var scenario = new Scenario {
+            Name = "scene-rays", DefaultDuration = _ => 2f / 11f,
+            World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
+            Setup = run => {
+                foreach (var (z, id) in new[] { (40f, 7101u), (36f, 7102u) })
+                    run.Actor = run.AddPart(PrimitiveBaseShape.CreateBox(), new Vector3(1f), new Vector3(64.5f, 64.5f, z), Quaternion.Identity, false, id);
+                run.ActorSize = new Vector3(1f);
+            },
+            Input = run => {
+                if (run.Heartbeats != 1) return;
+                var backend = (IPhysicsBackend)Member(run.PhysicsScene, "_backend");
+                var start = new System.Numerics.Vector3(64.5f, 64.5f, 50f);
+                var dir = -System.Numerics.Vector3.UnitZ;
+                foreach (int length in new[] { 4, 2, 1 }) {
+                    RayHit[] hits = new RayHit[length];
+                    int n = backend.RayCastAll(start, dir, 30f, QueryFilter.Terrain | QueryFilter.Static, hits);
+                    if (n != Math.Min(length, 3)) throw new InvalidOperationException("unexpected scene ray count " + n);
+                    text.AppendLine($"span {length} {n}");
+                    foreach (var hit in hits.Take(n))
+                        text.AppendLine($"hit {hit.Body.Value} {hit.UserData} {F(hit.Distance)} {F(hit.Point.Z)} {F(hit.Normal.Z)}");
+                }
+            }
+        };
+        Harness.Run(scenario, new HarnessOptions { RateHz=11, PhysicsRateHz=0, Duration=2f/11f, WarmUpStep=false });
+        return text.ToString().Replace("\r\n", "\n");
     }
 
     // Mass and one horizontal ray for each analytic shape, on the stock rate-0 harness.

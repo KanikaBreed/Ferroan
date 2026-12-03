@@ -265,13 +265,16 @@ pub struct RegionClock {
     pub time_dilation: f32,
 }
 
-/// The harness count, the script time and the event count.
+/// The held count, the script time and the event count.
 ///
 /// Time and events reset on [`Self::report`], as the reporter resets them
-/// after it reads them. The running count stays until the harness changes it.
+/// after it reads them. The script thread sets the running count from the
+/// scripts it holds before each report.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct ScriptAccount {
+pub(crate) struct ScriptAccount {
     running: i32,
+    /// `Scene.m_scriptExecutionTime`: ticks since the last frame fold.
+    pending_ticks: i64,
     script_time_ms: f32,
     events: i32,
     sim_fps: f32,
@@ -295,6 +298,20 @@ impl ScriptAccount {
     pub fn add_execution(&mut self, ticks: i64, frequency: i64, events: i32) {
         self.script_time_ms += execution_millis(ticks, frequency) as f32;
         self.events = self.events.wrapping_add(events);
+    }
+
+    /// One finished event: `AddScriptEvents(1)` now, and its ticks wait for
+    /// the frame fold, as `Interlocked.Add(ref m_scriptExecutionTime, ticks)`.
+    pub fn note_event(&mut self, ticks: i64) {
+        self.pending_ticks = self.pending_ticks.saturating_add(ticks);
+        self.events = self.events.wrapping_add(1);
+    }
+
+    /// `GetAndResetScriptExecutionTime` once per frame: the ticks since the
+    /// previous frame become whole milliseconds once, then reset.
+    pub fn end_frame(&mut self, frequency: i64) {
+        let ticks = std::mem::take(&mut self.pending_ticks);
+        self.add_execution(ticks, frequency, 0);
     }
 
     /// Store the sim FPS and the time dilation the frame already computed.
@@ -323,5 +340,54 @@ impl ScriptAccount {
         self.script_time_ms = 0.0;
         self.events = 0;
         wire
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ScriptAccount;
+
+    #[test]
+    fn two_sub_millisecond_frames_stay_at_zero_milliseconds() {
+        let mut account = ScriptAccount::new();
+        account.set_running(1);
+        account.add_execution(6_000, 10_000_000, 1);
+        account.add_execution(6_000, 10_000_000, 1);
+        let wire = account.report(1.0, 1.0);
+        assert_eq!(wire.script_ms.to_bits(), 0);
+        assert_eq!(wire.script_eps.to_bits(), 2.0_f32.to_bits());
+    }
+
+    #[test]
+    fn events_are_counted_apart_from_the_frame() {
+        let mut account = ScriptAccount::new();
+        account.add_execution(1_000_000_000, 1_000_000_000, 0);
+        let timed = account.report(1.0, 1.0);
+        assert_eq!(timed.script_ms.to_bits(), 1_000.0_f32.to_bits());
+        assert_eq!(timed.script_eps.to_bits(), 0.0_f32.to_bits());
+        account.add_execution(0, 1, 3);
+        let many = account.report(1.0, 1.0);
+        assert_eq!(many.script_ms.to_bits(), 0);
+        assert_eq!(many.script_eps.to_bits(), 3.0_f32.to_bits());
+    }
+
+    /// Two runs of 0.6 ms in one frame are one millisecond. Two frames of
+    /// 0.6 ms each are none, as `GetAndResetScriptExecutionTime` truncates.
+    #[test]
+    fn runs_in_one_frame_are_summed_before_the_fold() {
+        let mut account = ScriptAccount::new();
+        account.note_event(600_000);
+        account.note_event(600_000);
+        account.end_frame(1_000_000_000);
+        let one = account.report(1.0, 1.0);
+        assert_eq!(one.script_ms, 1.0);
+        assert_eq!(one.script_eps, 2.0);
+        account.note_event(600_000);
+        account.end_frame(1_000_000_000);
+        account.note_event(600_000);
+        account.end_frame(1_000_000_000);
+        let none = account.report(1.0, 1.0);
+        assert_eq!(none.script_ms, 0.0);
+        assert_eq!(none.script_eps, 2.0);
     }
 }

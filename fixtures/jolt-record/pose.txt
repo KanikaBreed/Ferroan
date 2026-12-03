@@ -1,0 +1,46 @@
+format 1
+channel harness
+scenario pose
+baseline det-886e0886-linux-x64
+source_position JoltPrim.cs 1046-1082
+source_note JoltPrim.Kinematic.cs 230-257
+source_step JoltPrim.Kinematic.cs 397-423
+source_wake JoltPrim.cs 1126-1136
+carriers 1
+rate_hz 11
+physics_rate_hz 0
+reads 2
+asleep_beat 60
+collision_steps 6
+gravity_z C11CE80A
+linear_damping 3CA3D70A
+heartbeat 3DBA2E8C
+field_z 41A00000
+asked_x 43003333
+asked_qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19
+
+box asleep handle 16777218 awake 0 px 43000000 py 43000000 pz 41D00000 vx 00000000 vy 00000000 vz 00000000
+support before kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 00000000 qw 3F800000 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 00000000 body_qw 3F800000
+support moved kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 00000000 qw 3F800000 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 00000000 body_qw 3F800000
+support turned kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 00000000 body_qw 3F800000
+support scaled kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3DCCB6F5 qw 3FFFAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 00000000 body_qw 3F800000
+support rejected kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 00000000 body_qw 3F800000
+box woken handle 16777218 awake 0 px 43000000 py 43000000 pz 41D00000 vx 00000000 vy 00000000 vz 00000000
+support stepped kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43003330 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3D4CB6C6 body_qw 3F7FAE19
+box after handle 16777218 awake 1 px 43000740 py 42FFFF99 pz 41D00000 vx 3F089E35 vy BCB600EB vz 30D066E7
+support quiet5 kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43003333 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3D4CB6F5 body_qw 3F7FAE19
+support quiet6 kinematic 0 handle 50331649 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43003333 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3D4CB6F5 body_qw 3F7FAE19
+support doubled kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3DCCB6F5 qw 3FFFAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 00000000 body_qw 3F800000
+support doubledStep kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43003330 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3D4CB6C6 body_qw 3F7FAE19
+box doubledStep handle 16777218 awake 1 px 43000740 py 42FFFF99 pz 41D00000 vx 3F089E35 vy BCB600EB vz 30D066E7
+support shortened kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D383E43 qw 3F661CB0 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 00000000 body_qw 3F800000
+support shortenedStep kinematic 1 handle 33554433 px 43003333 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43003330 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3D4CB6C6 body_qw 3F7FAE19
+box shortenedStep handle 16777218 awake 1 px 43000740 py 42FFFF99 pz 41D00000 vx 3F089E35 vy BCB600EB vz 30D066E7
+support staticYaw kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3D4CB6F5 body_qw 3F7FAE19
+support staticYawStep kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 00000000 qy 00000000 qz 3D4CB6F5 qw 3F7FAE19 body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 00000000 body_qy 00000000 body_qz 3D4CB6F5 body_qw 3F7FAE19
+box staticYawStep handle 16777218 awake 1 px 43000000 py 43000000 pz 41D00000 vx AF5F2390 vy B092B5D0 vz 00000000
+support staticTilt kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 3E974E6D qy 00000000 qz 00000000 qw 3F7490EF body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 3E974E6D body_qy 00000000 body_qz 00000000 body_qw 3F7490EF
+support staticTiltStep kinematic 0 handle 16777217 px 43000000 py 43000000 pz 41C80000 qx 3E974E6D qy 00000000 qz 00000000 qw 3F7490EF body_px 43000000 body_py 43000000 body_pz 41C80000 body_qx 3E974E6D body_qy 00000000 body_qz 00000000 body_qw 3F7490EF
+box staticTiltStep handle 16777218 awake 1 px 42FFFFF6 py 42FFB369 pz 41D16A50 vx BB1460E8 vy BE6A95F0 vz BEF1745C
+dynamic steps 0 pending 0 qz 3DCCB6F5 qw 3FFFAE19
+dynamic steps 1 pending 0 qz 3DCCB6F5 qw 3FFFAE19

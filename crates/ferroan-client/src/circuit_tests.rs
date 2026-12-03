@@ -413,16 +413,21 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::AgentUpdate(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::AgentAnimation(_)
-            | SceneCall::HandshakeReply
+            | SceneCall::HandshakeReply(_)
             | SceneCall::InitialLand
             | SceneCall::ParcelRequest(_)
             | SceneCall::PropertiesFamily { .. }
             | SceneCall::ObjectSelect(_)
             | SceneCall::DeRezDelete(_)
+            | SceneCall::Objects(_)
             | SceneCall::ObjectAdd(_)
             | SceneCall::ObjectName(_)
             | SceneCall::ObjectDescription(_)
-            | SceneCall::ObjectDeselect(_) => Ok(SceneReply::Applied),
+            | SceneCall::ObjectDeselect(_)
+            | SceneCall::MultipleObjectUpdate(_)
+            | SceneCall::PrimAppearance(_)
+            | SceneCall::PrimFlags(_)
+            | SceneCall::PrimPermissions(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -507,115 +512,59 @@ async fn a_task_flood_stays_within_the_viewer_task_rate() {
     );
 }
 
-/// The script thread measures the slice. The viewer reads the datagram the
-/// circuit actually sent, including the region's object capacity and frame rates.
+/// A `SimStats` the region frame puts on the feed leaves through the task
+/// outbox unreliable and plain. Its bytes after the sequence are the pinned
+/// `SendSimStats` datagram (`fixtures/script-stats`, case `one-frame`).
 #[tokio::test(start_paused = true)]
-async fn a_script_lifecycle_is_read_on_the_circuit() {
-    use ferroan_physics::{StatsInputs, report_stats, statistics_fps_factor};
+async fn a_fed_sim_stats_is_the_pinned_datagram() {
     use ferroan_protocol::PacketFlags;
     use ferroan_protocol::msgs::SimStats;
-    use ferroan_scripting::{
-        REGION_OBJECT_CAPACITY, RegionReport, ScriptThread, sim_stats_message,
-    };
 
-    let mut thread = ScriptThread::start().unwrap();
-    let life = thread.run_lifecycle().unwrap();
-    assert_ne!(life.worker, std::thread::current().id());
-    let stats = report_stats(StatsInputs {
-        frames: 1,
-        dilation_sum: 1.0,
-        physics_sum: 1.0,
-        frame_elapsed_seconds: 1.0,
-        update_elapsed_seconds: 1.0,
-        factor: statistics_fps_factor(false, 0.0),
-    });
-    let mut viewer_stats = [0.0; ferroan_scripting::VIEWER_STAT_IDS.len()];
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_TIME_DILATION] = stats.time_dilation;
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_SIM_FPS] = stats.sim_fps;
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_FPS] = stats.physics_fps;
-    viewer_stats[ferroan_scripting::VIEWER_SLOT_PHYSICS_STEP_MS] = stats.physics_step_ms;
-
-    let region = RegionReport {
-        region_x: 0,
-        region_y: 0,
-        region_flags: 0,
-        object_capacity: REGION_OBJECT_CAPACITY,
-        viewer_stats,
+    let literals: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/script-stats/literals.json")).unwrap();
+    let case = literals["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "one-frame")
+        .unwrap();
+    let text = case["packet"].as_str().unwrap();
+    let pinned: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    let message: SimStats = parse_packet(&pinned).unwrap().decode().unwrap();
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::SimStats(Box::new(message)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
     };
-    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    let mut state = State::new(captured_config(), arrival);
     state.peer = Some(peer());
     let blob = ferroan_bot::throttle::initial_throttle_bytes();
     state.throttle.set_throttles(&blob, 1.0);
-    for wire in [life.idle, life.running, life.idle_again] {
-        let mut payload = encode_payload(&sim_stats_message(&region, &wire)).unwrap();
-        payload.reliable = false;
-        state.pending_task.push_back(payload);
-    }
     let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
     release_throttled(&mut state, &io).await;
     let sent = io.sent.lock().unwrap();
-    let stats_packets: Vec<_> = sent
+    let stats: Vec<&Vec<u8>> = sent
         .iter()
-        .filter_map(|bytes| {
-            let packet = parse_packet(bytes).unwrap();
-            (packet.id == SimStats::ID).then_some(packet)
-        })
+        .filter(|bytes| parse_packet(bytes).unwrap().id == SimStats::ID)
         .collect();
-    assert_eq!(stats_packets.len(), 3);
-    let decoded: Vec<SimStats> = stats_packets
-        .iter()
-        .map(|packet| {
-            assert_eq!(packet.flags & PacketFlags::ZEROCODED, 0);
-            assert_eq!(packet.flags & PacketFlags::RELIABLE, 0);
-            packet.decode::<SimStats>().unwrap()
-        })
-        .collect();
-    let wires = [life.idle, life.running, life.idle_again];
-    for (message, wire) in decoded.iter().zip(wires) {
-        assert_eq!(message.region.object_capacity, REGION_OBJECT_CAPACITY);
-        assert_eq!(
-            stat_of(message, 0).to_bits(),
-            region.viewer_stats[0].to_bits()
-        );
-        assert_eq!(
-            stat_of(message, 1).to_bits(),
-            region.viewer_stats[1].to_bits()
-        );
-        assert_eq!(
-            stat_of(message, 2).to_bits(),
-            region.viewer_stats[2].to_bits()
-        );
-        assert_eq!(stat_of(message, 27).to_bits(), 20.0_f32.to_bits());
-        assert_wire(message, wire);
-    }
-    assert_eq!(stat_of(&decoded[0], 15), 0.0);
-    assert_eq!(stat_of(&decoded[1], 15), 1.0);
-    assert_eq!(stat_of(&decoded[2], 15), 0.0);
-    assert_eq!(stat_of(&decoded[0], 10), 0.0);
-    assert_ne!(stat_of(&decoded[1], 10), 0.0);
-    assert_eq!(stat_of(&decoded[2], 10), 0.0);
-    assert_eq!(stat_of(&decoded[0], 31), 0.0);
-    assert_ne!(stat_of(&decoded[1], 31), 0.0);
-    assert_eq!(stat_of(&decoded[2], 31), 0.0);
-    thread.stop().unwrap();
-}
-
-fn stat_of(message: &ferroan_protocol::msgs::SimStats, id: u32) -> f32 {
-    message
-        .stat
-        .iter()
-        .find(|stat| stat.stat_id == id)
-        .unwrap()
-        .stat_value
-}
-
-fn assert_wire(message: &ferroan_protocol::msgs::SimStats, wire: ferroan_scripting::ScriptWire) {
-    assert_eq!(
-        stat_of(message, 15).to_bits(),
-        wire.active_scripts.to_bits()
-    );
-    assert_eq!(stat_of(message, 31).to_bits(), wire.script_eps.to_bits());
-    assert_eq!(stat_of(message, 10).to_bits(), wire.script_ms.to_bits());
+    assert_eq!(stats.len(), 1);
+    let raw = stats[0];
+    assert_eq!(raw[0] & PacketFlags::RELIABLE, 0);
+    assert_eq!(raw[0] & PacketFlags::ZEROCODED, 0);
+    assert_eq!(raw[0], pinned[0]);
+    assert_eq!(raw[5..], pinned[5..]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -744,7 +693,7 @@ impl crate::EntityUpdates for ferroan_scene::terse::ViewerFeed {
 
     fn take_updates(&self, batch: &mut crate::TaskBatch) {
         for block in self.take_terse(batch.budget()) {
-            batch.push_terse(block);
+            batch.push_terse(&block);
         }
     }
 
@@ -810,7 +759,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
         .wait()
         .await
         .unwrap();
-    frame.handshake_reply(expect.agent_id).unwrap();
+    frame.handshake_reply(expect.agent_id, 0x7).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !feed.has_updates() {
             wake.notified().await;
@@ -2233,6 +2182,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 login_scene: None,
                 names: None,
                 throttles: None,
+                seated: None,
             },
         )
         .await
@@ -2372,6 +2322,201 @@ async fn an_agent_animation_is_forwarded_block_by_block() {
     forged.agent_data.session_id = Uuid::from_u128(99);
     let bytes = wire(&forged, 5, &[]);
     assert!(!valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect));
+}
+
+fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::AgentAnimation::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    for &(id, start) in blocks {
+        message
+            .animation_list
+            .push(ferroan_protocol::msgs::agent_animation::AnimationList {
+                anim_id: Uuid::from_u128(id),
+                start_anim: start,
+            });
+    }
+    wire(&message, sequence, &[])
+}
+
+fn posted_animations(seen: &[SceneCall]) -> Vec<(u128, bool)> {
+    let mut posted = Vec::new();
+    for call in seen {
+        match call {
+            SceneCall::AgentAnimation(changes) => {
+                posted.extend(changes.iter().map(|(id, start)| (id.as_u128(), *start)));
+            }
+            other => panic!("expected an animation post, got {other:?}"),
+        }
+    }
+    posted
+}
+
+/// A full `region.scene-inbound` keeps every start and stop, oldest first,
+/// and a later maintenance pass posts them in that order. One free slot
+/// takes only the oldest.
+#[tokio::test]
+async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let room = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (slots, store) = (Arc::clone(&room), Arc::clone(&seen));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if slots.load(Ordering::Relaxed) == 0 {
+            return Err(SceneRefused).into();
+        }
+        slots.fetch_sub(1, Ordering::Relaxed);
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let packets = [
+        (4, &[(7u128, true)][..]),
+        (5, &[(7, false)][..]),
+        (6, &[(8, true)][..]),
+    ];
+    for (sequence, blocks) in packets {
+        let bytes = animation_blocks(&expect, sequence, blocks);
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(state.pending_animations.len(), 3);
+    state.maintain(&io).await.unwrap();
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(state.pending_animations.len(), 3);
+    room.store(1, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    assert_eq!(posted_animations(&seen.lock().unwrap()), vec![(7, true)]);
+    assert_eq!(state.pending_animations.len(), 2);
+    room.store(2, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        posted_animations(&seen.lock().unwrap()),
+        vec![(7, true), (7, false), (8, true)]
+    );
+    assert!(state.pending_animations.is_empty());
+}
+
+/// The 65th refused post reports `region.inbound-retry` and is dropped.
+/// The first 64 stay in order and are posted once the frame takes them.
+#[tokio::test]
+async fn a_full_inbound_retry_queue_reports_and_keeps_the_first_posts() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (refuse, store) = (Arc::clone(&closed), Arc::clone(&seen));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if refuse.load(Ordering::Relaxed) {
+            return Err(SceneRefused).into();
+        }
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let before = limit_hits(REGION_INBOUND_RETRY, "refuse");
+    let io = FakeIo::default();
+    for n in 1..=INBOUND_RETRY_CAP as u32 + 1 {
+        // This test owns the process-wide refusal counter for this limit.
+        if n == INBOUND_RETRY_CAP as u32 + 1 {
+            assert_eq!(state.pending_animations.len(), INBOUND_RETRY_CAP);
+            assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before);
+        }
+        let bytes = animation_blocks(&expect, 3 + n, &[(u128::from(n), true)]);
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.pending_animations.len(), INBOUND_RETRY_CAP);
+    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before + 1);
+    let queued: Vec<u128> = state
+        .pending_animations
+        .iter()
+        .map(|(_, changes)| changes[0].0.as_u128())
+        .collect();
+    assert_eq!(queued, (1..=INBOUND_RETRY_CAP as u128).collect::<Vec<_>>());
+    closed.store(false, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    assert!(state.pending_animations.is_empty());
+    assert_eq!(limit_hits(REGION_INBOUND_RETRY, "refuse"), before + 1);
+    assert_eq!(
+        posted_animations(&seen.lock().unwrap()),
+        (1..=INBOUND_RETRY_CAP as u128)
+            .map(|id| (id, true))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// `HandleRequestMultipleObjects` forwards each `ID` and ignores
+/// `CacheMissType`. Deleting the forward leaves this scene call empty.
+#[tokio::test]
+async fn a_request_multiple_objects_forwards_the_ids() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let mut message = ferroan_protocol::msgs::RequestMultipleObjects::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.object_data = vec![
+        ferroan_protocol::msgs::request_multiple_objects::ObjectData {
+            cache_miss_type: 1,
+            id: 9,
+        },
+        ferroan_protocol::msgs::request_multiple_objects::ObjectData {
+            cache_miss_type: 0,
+            id: 4,
+        },
+    ];
+    let bytes = wire(&message, 4, &[]);
+    let io = FakeIo::default();
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::Objects(ids)] => assert_eq!(ids.as_slice(), &[9, 4]),
+        other => panic!("expected the object request, got {other:?}"),
+    }
 }
 
 #[tokio::test]
@@ -3214,6 +3359,7 @@ struct BlockFeed {
     full: Mutex<Option<ferroan_protocol::msgs::object_update::ObjectData>>,
     blocks: Mutex<Vec<[u8; crate::AVATAR_TERSE_LEN]>>,
     materials: Mutex<Vec<Vec<u8>>>,
+    probes: Mutex<Vec<(u32, u32, u32)>>,
     budgets: Mutex<Vec<i32>>,
     packets: Mutex<Vec<crate::AvatarPacket>>,
 }
@@ -3223,13 +3369,21 @@ impl crate::EntityUpdates for BlockFeed {
         !self.blocks.lock().unwrap().is_empty()
             || self.full.lock().unwrap().is_some()
             || !self.materials.lock().unwrap().is_empty()
+            || !self.probes.lock().unwrap().is_empty()
     }
 
     fn take_updates(&self, batch: &mut crate::TaskBatch) {
         self.budgets.lock().unwrap().push(batch.budget());
+        {
+            let mut probes = self.probes.lock().unwrap();
+            while !probes.is_empty() && batch.accepts(true) {
+                let (id, crc, flags) = probes.remove(0);
+                batch.push_probe(id, crc, flags);
+            }
+        }
         let mut blocks = self.blocks.lock().unwrap();
         while batch.has_room() && !blocks.is_empty() {
-            batch.push_terse(blocks.remove(0));
+            batch.push_terse(&blocks.remove(0));
         }
         if batch.has_room()
             && let Some(full) = self.full.lock().unwrap().take()
@@ -3354,6 +3508,37 @@ async fn a_queued_material_payload_is_reliable_plain_and_follows_full_and_terse(
     assert_eq!(state.pending_task.back().unwrap().bytes, captured);
 }
 
+/// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the
+/// queued payload to `Coding::Zero` or `reliable: false` fails this test.
+#[tokio::test]
+async fn a_queued_probe_payload_is_reliable_and_plain() {
+    let source = Arc::new(BlockFeed::default());
+    source.probes.lock().unwrap().push((9, 6502, 0x1002_093c));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+    let payload = state
+        .pending_task
+        .iter()
+        .find(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).unwrap().0
+                == ferroan_protocol::msgs::ObjectUpdateCached::ID
+        })
+        .expect("probe datagram");
+    assert!(payload.reliable);
+    assert!(payload.coding == Coding::Plain);
+}
+
 /// A circuit whose reliable window is full takes no avatar packets: they stay
 /// in the feed, where its bound applies. Freed room takes only that many.
 #[tokio::test]
@@ -3429,9 +3614,11 @@ async fn avatar_packets_leave_in_order_before_the_terse_blocks() {
     };
     {
         let mut packets = source.packets.lock().unwrap();
-        packets.push(crate::AvatarPacket::Full(
-            other.live_update(0x0003_e800_0003_e800, &live),
-        ));
+        packets.push(crate::AvatarPacket::Full(other.live_update(
+            0x0003_e800_0003_e800,
+            &live,
+            crate::EntityUpdates::time_dilation(source.as_ref()),
+        )));
         packets.push(crate::AvatarPacket::Appearance(other.appearance()));
         packets.push(crate::AvatarPacket::Animation(crate::avatar_animation(
             Uuid::from_u128(1),
@@ -3659,7 +3846,10 @@ async fn a_waiting_terse_block_leaves_reliable_and_zero_coded_on_the_task_bucket
         .decode::<ferroan_protocol::msgs::ImprovedTerseObjectUpdate>()
         .unwrap();
     assert_eq!(message.region_data.region_handle, 0x0003_e800_0003_e800);
-    assert_eq!(message.region_data.time_dilation, 0xffff);
+    assert_eq!(
+        message.region_data.time_dilation,
+        ferroan_types::float_zero_one_to_u16(crate::EntityUpdates::time_dilation(source.as_ref()))
+    );
     assert_eq!(message.object_data.len(), 1);
     assert_eq!(message.object_data[0].data, block.to_vec());
     assert!(message.object_data[0].texture_entry.is_empty());
@@ -3694,6 +3884,7 @@ async fn a_region_handshake_reply_is_forwarded_and_a_refusal_waits() {
     let mut reply = ferroan_protocol::msgs::RegionHandshakeReply::default();
     reply.agent_data.agent_id = expect.agent_id;
     reply.agent_data.session_id = expect.session_id;
+    reply.region_info.flags = 0x5;
     let bytes = wire(&reply, 3, &[]);
     let io = FakeIo::default();
     state
@@ -3711,7 +3902,7 @@ async fn a_region_handshake_reply_is_forwarded_and_a_refusal_waits() {
     state.maintain(&io).await.unwrap();
     let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(seen.len(), 1);
-    assert!(matches!(seen[0], SceneCall::HandshakeReply));
+    assert!(matches!(seen[0], SceneCall::HandshakeReply(0x5)));
 }
 
 /// `DequeueOutgoing` reports the task category empty only below five

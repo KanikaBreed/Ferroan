@@ -6,6 +6,10 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
+//   (TerrainHeightAt 197-209, SetTerrain 3552-3613)
+//   and
+//   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
+//   (SetTerrain invalid body id 4573-4582)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -18,13 +22,18 @@
 //! stored field is `max(width, height) + 1` on a side, so a 256 m region
 //! becomes 257 samples and the far edge is a copy of the last real sample.
 //! A non-square map repeats the last row or column until that square is
-//! full. This is the array the method keeps. It is not the cooked surface
-//! and it is not `TerrainHeightAt`.
+//! full. Ground hover samples this padded field with `TerrainHeightAt`.
 //!
 //! A side past [`REGION_EDGE_M`] is `terrain.edge`. The square is not
 //! reserved. Reservation of an accepted square is fallible.
+//!
+//! `SetTerrain` also owns the first terrain body (`JoltPhysicsBackend.cs`
+//! 4555–4582). A held terrain body is removed before the next one is created.
+//! When the live count is already `MaxBodies`, the create is refused: the
+//! failure count grows by one, the terrain stays missing, and nothing is
+//! stored. That refusal is `physics.max-bodies`.
 
-use ferroan_diag::{Kind, TERRAIN_EDGE};
+use ferroan_diag::{Kind, PHYSICS_MAX_BODIES, TERRAIN_EDGE};
 
 /// `Constants.MaximumRegionSize`. `docs/LIMITS.md` lists this as `terrain.edge`.
 const REGION_EDGE_M: i32 = 4096;
@@ -77,11 +86,193 @@ pub fn pad_heightfield(width: i32, height: i32, samples: &[f32]) -> Option<Vec<f
     Some(field)
 }
 
+/// Ground supplied to a target controller. Clones share the padded region map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroundSpan(Option<std::sync::Arc<Heightfield>>);
+
+#[derive(Debug, PartialEq)]
+struct Heightfield {
+    stride: usize,
+    samples: Vec<f32>,
+}
+
+/// Reason a region map cannot supply hover heights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroundMapError {
+    /// The extent, sample count or allocation failed the region padding checks.
+    InvalidField,
+    /// The region contains a height the spring cannot use.
+    NonFiniteHeight,
+}
+
+impl std::fmt::Display for GroundMapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::InvalidField => "could not pad the supplied region heightmap",
+            Self::NonFiniteHeight => "region heightmap contains a non-finite height",
+        })
+    }
+}
+
+impl std::error::Error for GroundMapError {}
+
+impl GroundSpan {
+    /// Use the constant ground height in the target settings.
+    #[must_use]
+    pub const fn flat() -> Self {
+        Self(None)
+    }
+
+    /// Build a shareable hover surface from the region's row-major heights.
+    pub fn from_heightmap(
+        width: i32,
+        height: i32,
+        heights: &[f32],
+    ) -> Result<Self, GroundMapError> {
+        let samples =
+            pad_heightfield(width, height, heights).ok_or(GroundMapError::InvalidField)?;
+        if !samples.iter().all(|sample| sample.is_finite()) {
+            return Err(GroundMapError::NonFiniteHeight);
+        }
+        // Successful padding bounds both sides by REGION_EDGE_M.
+        let stride = width.max(height) as usize + 1;
+        Ok(Self(Some(std::sync::Arc::new(Heightfield {
+            stride,
+            samples,
+        }))))
+    }
+
+    pub(crate) fn height_at(&self, x: f32, y: f32, flat: f32) -> f32 {
+        let Some(field) = &self.0 else { return flat };
+        let m = field.stride;
+        let edge = m as f32 - 1.001;
+        let x = x.clamp(0.0, edge);
+        let y = y.clamp(0.0, edge);
+        let x0 = x as usize;
+        let y0 = y as usize;
+        let fx = x - x0 as f32;
+        let fy = y - y0 as f32;
+        let i = y0 * m + x0;
+        let f = &field.samples;
+        f[i] * (1.0 - fx) * (1.0 - fy)
+            + f[i + 1] * fx * (1.0 - fy)
+            + f[i + m] * (1.0 - fx) * fy
+            + f[i + m + 1] * fx * fy
+    }
+}
+
+/// The body table `SetTerrain` consults.
+///
+/// `max_bodies` is the configured `MaxBodies`. `live` counts bodies already
+/// stored, none of which is the terrain body until [`TerrainOwner::set_terrain`]
+/// keeps one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerrainOwner {
+    max_bodies: u64,
+    live: u64,
+    failures: u64,
+    missing: bool,
+    held: bool,
+}
+
+impl TerrainOwner {
+    /// A table with `live` other bodies and no terrain body yet.
+    #[must_use]
+    pub fn new(max_bodies: u64, live: u64) -> Self {
+        Self {
+            max_bodies,
+            live,
+            failures: 0,
+            missing: false,
+            held: false,
+        }
+    }
+
+    /// `PhysicsCapacityStats.BodyCreateFailures`.
+    #[must_use]
+    pub fn failures(&self) -> u64 {
+        self.failures
+    }
+
+    /// `PhysicsCapacityStats.TerrainBodyMissing`.
+    #[must_use]
+    pub fn missing(&self) -> bool {
+        self.missing
+    }
+
+    /// Bodies stored after the last call, including a held terrain body.
+    #[must_use]
+    pub fn live(&self) -> u64 {
+        self.live
+    }
+
+    /// True when the table holds the terrain body.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// One `SetTerrain`. Removes a held terrain body, then creates.
+    ///
+    /// Returns whether a terrain body is stored afterwards. A full table
+    /// reports `physics.max-bodies`, increments the failure count, sets the
+    /// terrain missing, and stores nothing.
+    pub fn set_terrain(&mut self) -> bool {
+        if self.held {
+            self.live = self.live.saturating_sub(1);
+            self.held = false;
+        }
+        if self.live >= self.max_bodies {
+            self.failures = self.failures.saturating_add(1);
+            self.missing = true;
+            ferroan_diag::refuse(
+                PHYSICS_MAX_BODIES,
+                Kind::Hard,
+                self.max_bodies,
+                self.live.saturating_add(1),
+                "physics.terrain",
+            );
+            return false;
+        }
+        self.live = self.live.saturating_add(1);
+        self.held = true;
+        self.missing = false;
+        true
+    }
+}
+
+/// Refusals counted for `id` so far, from the process-wide metrics text.
+#[cfg(test)]
+pub(crate) fn test_refusals(id: &str) -> u64 {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// One lock for every test in this crate that counts a refusal it shares
+/// with another module, so the terrain and create-time counts do not race.
+#[cfg(test)]
+pub(crate) fn test_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
 
-    use super::{REGION_EDGE_M, pad_heightfield};
+    use super::{REGION_EDGE_M, TerrainOwner, pad_heightfield};
+
+    #[test]
+    fn hover_interpolates_four_cells_and_repeats_the_rectangular_edge() {
+        let ground = super::GroundSpan::from_heightmap(3, 2, &[0.0, 4.0, 8.0, 8.0, 20.0, 32.0])
+            .expect("region heightmap");
+        assert_eq!(ground.height_at(0.25, 0.5, 0.0), 6.0);
+        assert_eq!(ground.height_at(1.5, 2.0, 0.0), 26.0);
+        assert_eq!(ground.height_at(-1.0, 0.5, 0.0), 4.0);
+    }
 
     #[test]
     fn padded_samples_match_set_terrain() {
@@ -475,15 +666,70 @@ mod tests {
     }
 
     fn limit_hits(id: &str) -> u64 {
-        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
-        ferroan_diag::metrics()
-            .lines()
-            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
-            .unwrap_or(0)
+        super::test_refusals(id)
     }
 
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        super::test_refusal_lock()
+    }
+
+    #[test]
+    fn a_full_body_table_refuses_the_terrain_body() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/terrain-refusal.txt");
+        let text = std::fs::read_to_string(path).expect("terrain refusal");
+        assert!(
+            text.lines()
+                .any(|row| row == "source JoltPhysicsBackend.cs 4573-4582")
+        );
+        let _guard = limits_lock();
+        let before = limit_hits(ferroan_diag::PHYSICS_MAX_BODIES);
+        let mut cases = 0u32;
+        let mut refused = 0u64;
+        for chunk in text.split("\ncase ").skip(1) {
+            let (name, body) = chunk.split_once('\n').expect("case");
+            assert!(name == "filled" || name == "open", "unexpected case {name}");
+            let max_bodies: u64 = line(body, "max_bodies ").parse().expect("max");
+            let live_before: u64 = line(body, "live_before ").parse().expect("live");
+            let mut owner = TerrainOwner::new(max_bodies, live_before);
+            assert_eq!(
+                owner.failures(),
+                line(body, "failures_before ")
+                    .parse::<u64>()
+                    .expect("before")
+            );
+            assert_eq!(owner.missing(), line(body, "missing_before ") == "true");
+            assert!(!owner.held());
+            assert_eq!(owner.live(), live_before);
+            owner.set_terrain();
+            assert_eq!(
+                owner.failures(),
+                line(body, "failures_first ").parse::<u64>().expect("first")
+            );
+            assert_eq!(owner.missing(), line(body, "missing_first ") == "true");
+            assert_eq!(
+                owner.live(),
+                line(body, "live_first ").parse::<u64>().expect("live")
+            );
+            assert_eq!(owner.held(), !owner.missing());
+            owner.set_terrain();
+            assert_eq!(
+                owner.failures(),
+                line(body, "failures_swap ").parse::<u64>().expect("swap")
+            );
+            assert_eq!(owner.missing(), line(body, "missing_swap ") == "true");
+            assert_eq!(
+                owner.live(),
+                line(body, "live_swap ").parse::<u64>().expect("live")
+            );
+            assert_eq!(owner.held(), !owner.missing());
+            refused += owner.failures();
+            cases += 1;
+        }
+        assert_eq!(cases, 2);
+        assert_eq!(
+            limit_hits(ferroan_diag::PHYSICS_MAX_BODIES),
+            before + refused
+        );
     }
 }

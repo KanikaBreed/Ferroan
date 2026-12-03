@@ -11,7 +11,21 @@
 //! field `SetTerrain` stores; `pad_heightfield` replays it. It names the
 //! gravity matrix; `gravity` replays that fixture. The manifest also names
 //! the collision compile; `collision` replays that fixture. The manifest
-//! also names the mesh compile; `mesh` replays that fixture.
+//! also names the mesh compile; `mesh` replays that fixture. It names the
+//! profile-ring compile; `rings` replays that fixture. `straight` is the
+//! uncut box, prism and cylinder. `circular` is the torus, the tube and the
+//! sphere. `hollow` is the hollow box, the cut hollow box, the circle with a
+//! square hole, the square with a circular hole, and the hollow torus. `sweep` is one path-parameter family
+//! at a time: taper, twist, shear and a path cut on the box, then skew,
+//! radius offset, revolutions, twist and shear on the torus. `cells` is the
+//! sector and span candidates for a box, a cut box, a hollow box, a circle
+//! with a square hole and a hollow torus. `sculpt` samples an asymmetric map,
+//! a 64×64 stride, a resized torus, mirror, invert and a missing image. It names the crossing
+//! compile; `crossing` replays that fixture. It names the vehicle compile;
+//! `vehicle_params` replays that fixture. It names the console compile;
+//! `console_cmds` replays that fixture. It names the physics-enabled compile;
+//! `physics_enabled` replays that fixture. `targets` calls
+//! `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover`.
 
 use std::path::PathBuf;
 
@@ -61,6 +75,57 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(
         manifest.contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n")
     );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n")
+    );
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n"));
+    assert!(
+        manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/HalcyonBasicForces.cs\n")
+    );
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs\n"));
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleProperties.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleParamCodes.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleSettings.cs\n")
+    );
+    assert!(
+        manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleLimits.cs\n")
+    );
+    assert!(
+        manifest.contains(
+            "compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/HalcyonVehicleLaws.cs\n"
+        )
+    );
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/CapacityReport.cs\n"));
+    assert!(manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/JoltMetrics.cs\n"));
+    assert!(
+        manifest.contains("compile OpenSim.Region.PhysicsModules.Jolt/SubstepAccumulator.cs\n")
+    );
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs\n")
+    );
+    assert!(manifest.contains("compile OpenSim.Region.Framework/Scenes/Scene.cs\n"));
+    assert!(
+        manifest.contains(
+            "compile OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs\n"
+        )
+    );
+    assert!(manifest.contains(
+        "compile OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs\n"
+    ));
     assert!(manifest.lines().any(|line| line == "note-dilation"));
     assert!(manifest.lines().any(|line| line == "character"));
     assert!(manifest.lines().any(|line| line == "stats"));
@@ -69,6 +134,22 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
     assert!(manifest.lines().any(|line| line == "gravity"));
     assert!(manifest.lines().any(|line| line == "collision"));
     assert!(manifest.lines().any(|line| line == "mesh"));
+    assert!(manifest.lines().any(|line| line == "rings"));
+    assert!(manifest.lines().any(|line| line == "straight"));
+    assert!(manifest.lines().any(|line| line == "circular"));
+    assert!(manifest.lines().any(|line| line == "hollow"));
+    assert!(manifest.lines().any(|line| line == "sweep"));
+    assert!(manifest.lines().any(|line| line == "cells"));
+    assert!(manifest.lines().any(|line| line == "crossing"));
+    assert!(manifest.lines().any(|line| line == "vehicle"));
+    assert!(manifest.lines().any(|line| line == "console"));
+    assert!(manifest.lines().any(|line| line == "physics-enabled"));
+    assert!(manifest.lines().any(|line| line == "sculpt"));
+    assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(
+        manifest
+            .contains("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n")
+    );
 
     let calls = std::fs::read_to_string(root.join("note-dilation/calls.txt")).expect("calls");
     assert_eq!(calls, expected_calls());
@@ -78,6 +159,62 @@ fn note_dilation_fixture_keeps_the_pinned_structure() {
 
     let native = std::fs::read_to_string(root.join("note-dilation/native.txt")).expect("native");
     assert_eq!(native, expected_native());
+
+    let straight = std::fs::read_to_string(root.join("straight/extrude.txt")).expect("straight");
+    assert!(straight.starts_with("format 1\n"), "{straight}");
+    assert!(straight.contains("case box\n"));
+    assert!(straight.contains("case prism\n"));
+    assert!(straight.contains("case cylinder\n"));
+    assert!(straight.contains("path linear\n"));
+    assert!(
+        !straight.contains("/home") && !straight.contains("/mnt") && !straight.contains("/tmp")
+    );
+
+    let circular = std::fs::read_to_string(root.join("circular/extrude.txt")).expect("circular");
+    assert!(circular.starts_with("format 1\n"), "{circular}");
+    assert!(circular.contains("case torus\n"));
+    assert!(circular.contains("case tube\n"));
+    assert!(circular.contains("case sphere\n"));
+    assert!(circular.contains("path circular\n"));
+    assert!(circular.contains("bottom_cap none\n"));
+    assert!(
+        !circular.contains("/home") && !circular.contains("/mnt") && !circular.contains("/tmp")
+    );
+
+    let hollow = std::fs::read_to_string(root.join("hollow/extrude.txt")).expect("hollow");
+    assert!(hollow.starts_with("format 1\n"), "{hollow}");
+    assert!(hollow.contains("case box-hollow\n"));
+    assert!(hollow.contains("case box-cut-hollow\n"));
+    assert!(hollow.contains("case circle-square-hollow\n"));
+    assert!(hollow.contains("case square-circle-hollow\n"));
+    assert!(hollow.contains("case torus-hollow\n"));
+    assert!(hollow.contains("path mixed\n"));
+    assert!(hollow.contains("bottom_cap per-case\n"));
+    assert!(hollow.contains("hollow 27500\n"));
+    assert!(!hollow.contains("/home") && !hollow.contains("/mnt") && !hollow.contains("/tmp"));
+
+    let sweep = std::fs::read_to_string(root.join("sweep/extrude.txt")).expect("sweep");
+    assert!(sweep.starts_with("format 1\n"), "{sweep}");
+    assert!(sweep.contains("case taper-box\n"));
+    assert!(sweep.contains("case twist-box\n"));
+    assert!(sweep.contains("case shear-box\n"));
+    assert!(sweep.contains("case path-cut-box\n"));
+    assert!(sweep.contains("case skew-torus\n"));
+    assert!(sweep.contains("case radius-torus\n"));
+    assert!(sweep.contains("case turn-torus\n"));
+    assert!(sweep.contains("case twist-torus\n"));
+    assert!(sweep.contains("case shear-torus\n"));
+    assert!(sweep.contains("case taper-skew-torus\n"));
+    assert!(sweep.contains("path mixed\n"));
+    assert!(sweep.contains("bottom_cap per-case\n"));
+    assert!(sweep.contains("source_create PrimMesher.cs 1263\n"));
+    assert!(!sweep.contains("/home") && !sweep.contains("/mnt") && !sweep.contains("/tmp"));
+
+    let wire = std::fs::read_to_string(root.join("note-dilation/wire.txt")).expect("wire");
+    assert!(wire.starts_with("format 1\n"), "{wire}");
+    assert!(wire.contains("method FloatZeroOneToushort\n"));
+    assert!(wire.contains("packet RegionData.TimeDilation\n"));
+    assert!(!wire.contains("/home") && !wire.contains("/mnt") && !wire.contains("/tmp"));
 }
 
 fn expected_calls() -> String {

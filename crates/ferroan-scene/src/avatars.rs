@@ -127,6 +127,8 @@ pub enum AvatarPacket {
     Coarse(CoarseLocations),
     /// `SendAlertMessage`. The text is the dialog body.
     Alert(String),
+    /// `SendSimStats`: the reporter's packet, sequence still 0.
+    SimStats(Box<ferroan_protocol::msgs::SimStats>),
 }
 
 /// The packets waiting for one viewer's circuit.

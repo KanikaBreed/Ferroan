@@ -12,11 +12,43 @@ module. The file command calls private `JoltScene.NoteDilationSample`
 (`JoltScene.cs` 2928-2942) by reflection on `new JoltScene()` and reads the
 private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
-`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. A later row
-can add its own fixture in this producer. The producer compiles the Jolt
+`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls
+`TryGetPrimProfileRings` for one cut box and writes `fixtures/jolt-file/rings`.
+It calls the same method for an uncut straight box, an equilateral prism and a
+circle on a straight path, including that circle at high detail, and writes `fixtures/jolt-file/straight`.
+It calls the same method for a torus, a square tube on that hole and
+`CreateSphere`, including that torus at high detail, and writes `fixtures/jolt-file/circular`.
+It calls the same method for a hollow box, that box with `ProfileBegin` 9375,
+a circle with a square hole, a square with a circular hole, and that torus with `ProfileHollow` 27500, and
+writes `fixtures/jolt-file/hollow`.
+It calls the same method for a tapered box, a twisted box, a sheared box, a
+path-cut box, and a torus with skew, radius offset, revolutions, twist or
+shear, including that skewed torus with path taper X +100 and Y −100, and writes `fixtures/jolt-file/sweep`.
+It calls `PrimHullCells.CandidateCellCounts` and the private profile and path
+splits for a box, a cut box, a hollow box, a circle with a square hole and a hollow torus, and writes
+`fixtures/jolt-file/cells`. It does not cook a hull.
+It builds `SculptMap` and `SculptMesh` for an 8×8 plane, that plane inverted and
+mirrored, a 64×64 sphere, a 128×128 torus and a missing image, and writes
+`fixtures/jolt-file/sculpt`. SkiaSharp 4.153.1 samples with nearest filtering.
+Ferroan does not link SkiaSharp. JPEG 2000 is not decoded.
+It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
+`fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
+parameter mutation and writes `fixtures/jolt-file/vehicle`.
+It calls the `jolt` console formatters and the `charframe` handler and writes
+`fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
+It constructs a `Scene`, calls the estate debug handler and the console physics
+key, and runs one `Update` with physics off and one `Update` on a separate scene.
+It writes `fixtures/jolt-file/physics-enabled`. The same capture turns
+physics back on through the estate request and through the console key, and
+the next `Update` drains the held ray.
+It calls `HalcyonBasicForces.MoveToVelocity`, `HeightAbove` and `Hover` and writes
+`fixtures/jolt-file/targets`. It does not start native and it does not sample terrain.
+A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
-Neither command copies those sources, loads joltc, or starts a region. The
+Neither command copies those sources or loads joltc. The physics-enabled capture
+constructs a `Scene` and runs `Update` in process. It does not call
+`JoltScene.Initialise` and it does not start the region server. The
 project references the Jolt project and the Meshing project so each call
 is that module's own method.
 Build output goes under `.scratch/jolt-config-oracle/`. The pin is
@@ -80,7 +112,7 @@ platform-defined. Only `fixtures/jolt-file/character/result.txt` has NaN
 results (capsule rows 21-24, size row 50, buoyancy row 57). The heightfield
 fixture stores a NaN payload as hex bits.
 `fixtures/jolt-file/gravity/matrix.txt` records a passed NaN payload by
-bits. The note-dilation, config and drop replays stay bit-exact.
+bits. The note-dilation, config and drop replays stay bit-exact. `note-dilation/wire.txt` records `Utils.FloatZeroOneToushort` of each stored ratio.
 The default mass bits match `DefaultAvatarMass`. Walk and run leave Z
 unscaled. Flight ignores always-run, for both signs of Z. The latch clears
 when vertical velocity is above 0.5 or the avatar is not supported.
@@ -187,7 +219,10 @@ name is `det-886e0886-linux-x64`, which must equal `BaselineCheck.KeyFor` of
 the loaded build. Any other native prints `SKIPPED` and exits 3, and that
 result does not pass.
 The command clears `JOLT_HARNESS_PHYSICS_RATE` before it builds the harness
-options. It does not patch the pin and it does not start a region.
+options. After the drop and the analytic envelope, it initialises a backend
+with `MaxBodies` 16, fills that table, and calls `SetTerrain` twice. Both
+calls leave the terrain missing. A second backend with room stores the
+terrain body. That text is `terrain-refusal.txt`. It then writes `targets.txt`: one physical box through a move, a cancel that restores gravity, hover and repel at two heights, a grab, a grab that starts with spin, a hover-only Second Life interval, and a move held until the box is at rest. The physics worker runs those collision slices. The same command also runs one harness scene for create-time body flags and writes `body-flags.txt`: a static box, an inert physical box, a phantom falling through a static box, a volume-detect overlap with no collision subscription, the next heartbeat while both boxes remain inside, one heartbeat whose second box starts at 37.76 m and leaves during the step, and a selected physical box. The same command writes `scene-settings.txt` from three harness scenes with `[Jolt]` keys set: a 45 Hz drop under `Gravity = 0` and under `Gravity = -3.5`, and a `MaxBodies = 2` table given terrain and three boxes. The ground height is the recorded flat course. `hover-ground.txt` records one box on a slope: the spring reads the ground under the box and the ground one slice ahead. `hover-ground-east.txt` records that ramp transposed and the box moving east. It does not patch the pin and it does not start a region.
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

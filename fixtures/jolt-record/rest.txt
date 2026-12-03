@@ -1,0 +1,64 @@
+format 1
+channel harness
+scenario rest
+baseline det-886e0886-linux-x64
+source_ground RestingContactAndBounceTests.cs 93-112
+source_platform RestingContactAndBounceTests.cs 62-78
+source_height JoltScene.cs 197-210
+source_pad JoltScene.cs 3552-3614
+source_ray JoltScene.cs 708-720
+lift_s 40E00000
+margin_s 3F800000
+heartbeat 3DBA2E8C
+rate_hz 11
+physics_rate_hz 0
+reads 2
+case ground
+slept_at 400E8BA2E8BA2E8C
+sleep_index 42
+lift_index 77
+wake_index 77
+sleep_sample 41
+active_at_sleep 0
+active_at_wake 1
+asleep_before_deadline 1
+rest_z 41CA0000
+sleep_pos 43000000 43000000 41CA0005
+sleep_vel 00000000 00000000 00000000
+wake_pos 43000000 43000000 41CB5159
+wake_vel 00000000 00000000 4046BB76
+case platform
+slept_at 40111745D1745D17
+sleep_index 47
+lift_index 77
+wake_index 77
+sleep_sample 46
+active_at_sleep 0
+active_at_wake 1
+asleep_before_deadline 1
+rest_z 41E20000
+sleep_pos 43000000 43000000 41E20000
+sleep_vel 00000000 00000000 00000000
+wake_pos 43003643 43000000 41E35154
+wake_vel 407FBA88 00000000 4046BB76
+pad
+region 256
+edge 257
+samples 66049
+formula (x % 7) + 3 * (y % 5)
+sha256 6961BDF2D5CFC974B2ED02766315B6F937678E6FA592FD10998651C848EA6146
+integer_exact 1
+sample 0 0 00000000
+sample 255 0 40400000
+sample 256 0 40400000
+sample 0 255 00000000
+sample 0 256 00000000
+sample 255 255 40400000
+sample 256 256 40400000
+sample 10 20 40400000
+offgrid
+x 41280000
+y 41280000
+bilinear 3F800000
+ray 3D480000
+differ 1

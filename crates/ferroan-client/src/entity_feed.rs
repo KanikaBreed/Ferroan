@@ -81,9 +81,6 @@ const FIRST_BLOCK_AT: usize = 18;
 /// Size byte, block and the empty texture entry.
 const AVATAR_BLOCK_BYTES: usize = 1 + AVATAR_TERSE_LEN + 2;
 
-/// `Utils.FloatZeroOneToushort(1.0)`. The region does not dilate time.
-const TIME_DILATION_FULL: u16 = 0xffff;
-
 /// `SendKillObject` puts at most this many ids in one packet.
 const KILLS_PER_PACKET: usize = 200;
 
@@ -103,6 +100,9 @@ pub enum AvatarPacket {
     /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
     /// `AgentInfo` is omitted, matching the template Pin8 encodes.
     Alert(AlertMessage),
+    /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
+    /// not zero-coded (`LLClientView.cs` 6126–6170).
+    SimStats(Box<ferroan_protocol::msgs::SimStats>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
@@ -225,6 +225,12 @@ pub trait EntityUpdates: Send + Sync {
     fn take_properties(&self, _budget: i32) -> PropertySend {
         PropertySend::default()
     }
+
+    /// `Scene.TimeDilation`. A feed that is not a Jolt scene stays at 1,
+    /// which is also the window's initial value.
+    fn time_dilation(&self) -> f32 {
+        1.0
+    }
 }
 
 /// The feed and the wake an offer notifies.
@@ -244,35 +250,50 @@ impl std::fmt::Debug for EntityFeed {
 /// past `MAXPAYLOAD` starts the next packet. C# keeps the last such block in
 /// the packet without counting it, so the viewer never reads it (TB85); here
 /// it starts a packet like the others (D69).
-pub(crate) fn terse_packets(
+pub(crate) fn terse_packets<T: AsRef<[u8]>>(
     region_handle: u64,
-    blocks: &[[u8; AVATAR_TERSE_LEN]],
+    blocks: &[T],
+    time_dilation: f32,
 ) -> Vec<ImprovedTerseObjectUpdate> {
     let mut packets = Vec::new();
     let mut current: Vec<ObjectData> = Vec::new();
     let mut end = FIRST_BLOCK_AT;
     for block in blocks {
-        end += AVATAR_BLOCK_BYTES;
+        let bytes = block.as_ref();
+        let block_bytes = if bytes.len() == AVATAR_TERSE_LEN {
+            AVATAR_BLOCK_BYTES
+        } else {
+            1 + bytes.len() + 2
+        };
+        end += block_bytes;
         if end >= MAX_PAYLOAD && !current.is_empty() {
-            packets.push(packet(region_handle, std::mem::take(&mut current)));
-            end = FIRST_BLOCK_AT + AVATAR_BLOCK_BYTES;
+            packets.push(packet(
+                region_handle,
+                std::mem::take(&mut current),
+                time_dilation,
+            ));
+            end = FIRST_BLOCK_AT + block_bytes;
         }
         current.push(ObjectData {
-            data: block.to_vec(),
+            data: bytes.to_vec(),
             texture_entry: Vec::new(),
         });
     }
     if !current.is_empty() {
-        packets.push(packet(region_handle, current));
+        packets.push(packet(region_handle, current, time_dilation));
     }
     packets
 }
 
-fn packet(region_handle: u64, object_data: Vec<ObjectData>) -> ImprovedTerseObjectUpdate {
+fn packet(
+    region_handle: u64,
+    object_data: Vec<ObjectData>,
+    time_dilation: f32,
+) -> ImprovedTerseObjectUpdate {
     ImprovedTerseObjectUpdate {
         region_data: RegionData {
             region_handle,
-            time_dilation: TIME_DILATION_FULL,
+            time_dilation: ferroan_types::float_zero_one_to_u16(time_dilation),
         },
         object_data,
         omitted_trailing_blocks: 0,
@@ -442,10 +463,10 @@ mod tests {
     #[test]
     fn eighteen_blocks_fit_one_packet_and_the_nineteenth_starts_another() {
         let blocks: Vec<_> = (0..40).map(block).collect();
-        let packets = terse_packets(7, &blocks[..18]);
+        let packets = terse_packets(7, &blocks[..18], 1.0);
         assert_eq!(packets.len(), 1);
         assert_eq!(packets[0].object_data.len(), 18);
-        let packets = terse_packets(7, &blocks[..19]);
+        let packets = terse_packets(7, &blocks[..19], 1.0);
         assert_eq!(
             packets
                 .iter()
@@ -453,7 +474,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [18, 1]
         );
-        let packets = terse_packets(7, &blocks);
+        let packets = terse_packets(7, &blocks, 1.0);
         assert_eq!(
             packets
                 .iter()
@@ -468,7 +489,51 @@ mod tests {
             .map(|object| u32::from_le_bytes(object.data[0..4].try_into().unwrap()))
             .collect();
         assert_eq!(ids, (0..40).collect::<Vec<_>>());
-        assert!(terse_packets(7, &[]).is_empty());
+        assert!(terse_packets::<[u8; AVATAR_TERSE_LEN]>(7, &[], 1.0).is_empty());
+    }
+
+    /// Each stored ratio's region word is `FloatZeroOneToushort` of that ratio.
+    #[test]
+    fn packet_words_match_the_recorded_dilation() {
+        let text = std::fs::read_to_string(fixture()).expect("wire");
+        assert!(text.starts_with("format 1\n"));
+        assert!(text.contains("method FloatZeroOneToushort\n"));
+        let wire = crate::AvatarWire::standing(uuid::Uuid::from_u128(1), 1, "A", "B");
+        let mut saw_ratio = false;
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            let Some(bits) = line.strip_prefix("dilation ") else {
+                continue;
+            };
+            let word_line = lines.next().unwrap_or_else(|| panic!("wire after {bits}"));
+            let word = word_line
+                .strip_prefix("wire ")
+                .unwrap_or_else(|| panic!("wire {word_line}"));
+            let dilation = f32::from_bits(u32::from_str_radix(bits, 16).expect("dilation"));
+            let encoded = ferroan_types::float_zero_one_to_u16(dilation);
+            assert_eq!(format!("{encoded:04X}"), word, "{bits}");
+            let packets = terse_packets(1, &[block(1)], dilation);
+            assert_eq!(packets[0].region_data.time_dilation, encoded);
+            let update = wire.object_update(1, [0.0; 3], [0.0; 3], dilation);
+            assert_eq!(update.region_data.time_dilation, encoded);
+            saw_ratio = true;
+        }
+        assert!(saw_ratio);
+        for line in text.lines().filter_map(|line| line.strip_prefix("value ")) {
+            let (bits, word) = line.split_once(" wire ").expect("clamp");
+            let dilation = if bits == "nan" {
+                f32::NAN
+            } else {
+                f32::from_bits(u32::from_str_radix(bits, 16).expect("clamp bits"))
+            };
+            let encoded = ferroan_types::float_zero_one_to_u16(dilation);
+            assert_eq!(format!("{encoded:04X}"), word, "{bits}");
+        }
+    }
+
+    fn fixture() -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-file/note-dilation/wire.txt")
     }
 
     /// Pin8 writes an empty `AlertInfo` and has no `AgentInfo` block.

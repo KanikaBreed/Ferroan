@@ -422,6 +422,33 @@ impl ParcelMap {
             parcel.group = group;
         }
     }
+
+    /// West of x=128 is local id 1. East is local id 2. Both use `flags`.
+    pub(crate) fn test_east_west(owner: Uuid, flags: u32) -> Self {
+        let mut map = Self::empty([256, 256]).expect("region");
+        let mut west = Parcel::estate_land(owner, 1);
+        west.flags = flags;
+        west.local_id = 1;
+        west.area = 128 * 256;
+        west.simwide_area = 256 * 256;
+        let mut east = Parcel::estate_land(owner, 1);
+        east.id = Uuid::from_u128(2);
+        east.flags = flags;
+        east.local_id = 2;
+        east.area = 128 * 256;
+        east.simwide_area = 256 * 256;
+        map.parcels.push(west);
+        map.parcels.push(east);
+        let width = map.width;
+        let height = map.cells.len() / width;
+        for y in 0..height {
+            for x in 0..width {
+                map.cells[y * width + x] = if x < width / 2 { 1 } else { 2 };
+            }
+        }
+        map.set_estate(Some(owner), Vec::new(), false);
+        map
+    }
 }
 
 #[cfg(test)]
@@ -463,7 +490,8 @@ fn bitmap_cells(
 }
 
 /// Load just this SQLite region. A missing file or absent store has no parcels.
-/// The generated default exists only in memory (the database write is P2.9a).
+/// When the file has no land row, the generated default still exists only in
+/// this map. `store_default_parcel_if_absent` writes that parcel once.
 /// Its claim time is the unix seconds of this call.
 pub async fn open_parcels(
     connection: Option<&str>,

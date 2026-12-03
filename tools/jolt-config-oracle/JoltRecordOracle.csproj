@@ -31,6 +31,11 @@
     <Compile Remove="RecordingBackend.cs" />
     <Compile Remove="CollisionOracle.cs" />
     <Compile Remove="MeshOracle.cs" />
+    <Compile Remove="RingsOracle.cs" />
+    <Compile Remove="CrossingOracle.cs" />
+    <Compile Remove="VehicleParamsOracle.cs" />
+    <Compile Remove="ConsoleOracle.cs" />
+    <Compile Remove="PhysicsEnabledOracle.cs" />
   </ItemGroup>
 
   <ItemGroup>

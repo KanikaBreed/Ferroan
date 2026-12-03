@@ -1,0 +1,37 @@
+enqueue 7
+ok
+sleep 7 100 none
+ok
+enqueue 8
+ok
+sleep 8 50 timer
+ok
+tick 40
+running
+sleeping 8 50 timer 7 100 none
+tick 50
+running
+sleeping 7 100 none
+tick 100
+running 7
+sleeping
+enqueue 9
+ok
+sleep 9 10 touch
+ok
+tick 10
+running 7
+sleeping
+sleep 3 1 mindelay
+ok
+tick 1
+running 7
+sleeping
+sleep 4 5 none
+ok
+tick 4
+running 7
+sleeping 4 5 none
+tick 5
+running 7 4
+sleeping

@@ -1,13 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// The inter-heartbeat dilation sample in Engine::take_steps follows
-// Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs (NoteHeartbeatGap)
-// at KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
-// Copyright (c) 2026 Legion Builds
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. If a copy of the MPL was not distributed with this
-// file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The physics thread and its request queue.
 //!
@@ -28,8 +20,12 @@
 //! arrival ray, and body create and remove are requests on this queue. The
 //! frame's heartbeat is not. It has a one-deep path the thread serves first,
 //! so rays waiting on the queue cannot refuse it, as Pin8's `Simulate` always
-//! runs. The stock stepped frame that reads a box pose is P3.64. Avatars stay
-//! on the stand-in until P3.76.
+//! runs. Rays and bodies the frame held for that simulate are drained before
+//! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
+//! and 3107–3118). The stock scenario places the drop box and caches the pose
+//! read after the backend step (P3.64). An ordinary region leaves that box
+//! absent. A zero-step reply keeps the cached pose. Avatars stay on the
+//! stand-in until P3.76.
 
 use std::cell::Cell;
 use std::error::Error;
@@ -38,14 +34,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
 use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
 
-use crate::jolt_config::{self, JoltLoad};
-use crate::native::{NativeError, PhysicsSystem};
+use crate::dilation::DilationWindow;
+use crate::jolt_config::{self, BasicForces, JoltLoad};
+use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
+
+/// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
+const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
+/// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
+const STOCK_HALF: [f32; 3] = [0.5, 0.5, 0.5];
 
 /// Waiting requests on the physics thread. Same depth as `region.scene-inbound`.
 pub const REQUEST_QUEUE: usize = 256;
@@ -61,6 +63,25 @@ pub(crate) fn on_physics_thread() -> bool {
 
 fn enter_owner() {
     OWNER.with(|flag| flag.set(true));
+}
+
+/// Sets the physics-thread flag for a test and clears it on drop.
+#[cfg(test)]
+pub(crate) struct OwnerGuard;
+
+#[cfg(test)]
+impl OwnerGuard {
+    pub(crate) fn enter() -> Self {
+        enter_owner();
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for OwnerGuard {
+    fn drop(&mut self) {
+        OWNER.with(|flag| flag.set(false));
+    }
 }
 
 /// The physics thread did not start.
@@ -80,15 +101,21 @@ impl Error for SpawnError {}
 pub enum Refusal {
     /// [`REQUEST_QUEUE`] requests were already waiting. The caller did not wait.
     Full,
+    /// The native simulation could not advance.
+    Simulation,
     /// The thread is gone. The caller did not stay blocked.
     Stopped,
+    /// The body's table is at `physics.max-bodies`. Nothing was stored.
+    Capacity,
 }
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Simulation => "native simulation update failed",
             Self::Full => "physics request queue is full",
             Self::Stopped => "physics thread has stopped",
+            Self::Capacity => "physics body table is full",
         })
     }
 }
@@ -98,8 +125,6 @@ impl Error for Refusal {}
 /// One heartbeat the physics thread has finished.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Step {
-    /// Jolt scene dilation measured at the start of this heartbeat.
-    pub time_dilation: f32,
     /// Physics steps this heartbeat. From [`SubstepAccumulator`] when the
     /// effective rate is above zero, otherwise one step, as `Simulate` does
     /// when `_substeps` is null (`JoltScene.cs` 2795–2833).
@@ -110,9 +135,15 @@ pub struct Step {
     pub effective_rate: f32,
     /// The heartbeat passed to [`jolt_config::load`]. Not `[Startup] FrameTime`.
     pub heartbeat_seconds: f32,
+    /// [`DilationWindow::time_dilation`] after this heartbeat, as bits.
+    pub time_dilation_bits: u32,
+    /// The drop box after this heartbeat, when the stock scenario placed one.
+    /// Absent on an ordinary region.
+    pub stock_box: Option<StockBox>,
 }
 
-/// The pose after the latest heartbeat reply. Empty of bodies until P3.64.
+/// The pose after the latest heartbeat reply. The stock box is absent until
+/// the first reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pose {
     /// A heartbeat has been answered.
@@ -121,6 +152,24 @@ pub struct Pose {
     pub last_count: i32,
     /// [`Step::total_steps`] after that heartbeat.
     pub total_steps: i64,
+    /// [`Step::time_dilation_bits`]. Full dilation until the second heartbeat.
+    pub time_dilation_bits: u32,
+    /// The stock drop box. Absent until a heartbeat has been answered.
+    pub stock_box: Option<StockBox>,
+}
+
+/// The drop box carried on a heartbeat reply.
+///
+/// Position and velocity are the bits read from the body after the backend
+/// step. A later sample returns this same value. A zero-step reply repeats
+/// it. The pre-contact samples are compared with the drop recording. The
+/// engine contact is P3.66.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StockBox {
+    /// World position, as `f32` bits.
+    pub position_bits: [u32; 3],
+    /// Linear velocity, as `f32` bits.
+    pub velocity_bits: [u32; 3],
 }
 
 /// A ray answered on the physics thread.
@@ -133,10 +182,28 @@ pub struct RayReply {
     pub hit: bool,
 }
 
+/// Work `Simulate` drains before the step (`JoltScene.cs` 2802–2811).
+///
+/// A ray is answered before the step. A body is inserted before the step
+/// and its reply is the view after that step. This owner does not cast, so
+/// the ray misses. The cast is a later row.
+#[derive(Debug)]
+pub enum HeldWork {
+    /// One script ray waiting for this simulate.
+    Ray(Sender<Result<RayReply, Refusal>>),
+    /// One body waiting to be inserted before this simulate's step.
+    Body {
+        /// The body `StepOwner::insert` stores.
+        placed: crate::body_flags::PlacedBody,
+        /// The view after the step, or the refusal if the table did not take it.
+        reply: Sender<Result<crate::body_flags::StepView, Refusal>>,
+    },
+}
+
 /// A body create or remove answered on the physics thread.
 ///
-/// No backend exists on this row, so nothing is created or removed. P3.5 owns
-/// the body.
+/// A create with no descriptor changes nothing. A placed body is stored on
+/// the step owner and `changed` is true.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BodyReply {
     pub changed: bool,
@@ -146,6 +213,8 @@ enum Job {
     Heartbeat {
         frame_seconds: f64,
         hold: Option<Hold>,
+        /// Drained before the step. Empty for a heartbeat with nothing held.
+        held: Vec<HeldWork>,
         reply: Sender<Result<Step, Refusal>>,
     },
     Sample {
@@ -158,13 +227,85 @@ enum Job {
         reply: Sender<Result<RayReply, Refusal>>,
     },
     CreateBody {
+        placed: Option<crate::body_flags::PlacedBody>,
         reply: Sender<Result<BodyReply, Refusal>>,
+    },
+    ReadPlaced {
+        reply: Sender<Result<Vec<crate::body_flags::StepView>, Refusal>>,
+    },
+    PlacedGravity {
+        index: usize,
+        reply: Sender<Result<Option<f32>, Refusal>>,
+    },
+    ArmTarget {
+        index: usize,
+        settings: crate::target_body::TargetSettings,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    CommandTarget {
+        index: usize,
+        command: crate::target_body::TargetCommand,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    TargetFlags {
+        index: usize,
+        reply: Sender<Result<crate::target_body::TargetFlags, Refusal>>,
     },
     RemoveBody {
         reply: Sender<Result<BodyReply, Refusal>>,
     },
+    Scene(Box<dyn FnOnce(&mut Engine) + Send>),
     Native {
         reply: Sender<Result<(), NativeError>>,
+    },
+    /// One closure on the physics thread. The drop scene uses it. The closure
+    /// does not outlive the call.
+    #[cfg(test)]
+    Work {
+        work: Box<dyn FnOnce() + Send>,
+        done: Sender<()>,
+    },
+    /// Size, shape, rotation or a linked child, on the step owner.
+    EditBody {
+        index: usize,
+        edit: BodyEdit,
+        reply: Sender<Result<crate::body_flags::ResizeReply, Refusal>>,
+    },
+    /// Collision-shape count of one stored prim.
+    ShapeCount {
+        index: usize,
+        reply: Sender<Result<Option<f32>, Refusal>>,
+    },
+}
+
+/// A resize edit posted to the physics thread.
+#[derive(Clone, Copy, Debug)]
+pub enum BodyEdit {
+    /// `JoltPrim.Size`. Full size, metres.
+    Size([f32; 3]),
+    /// `JoltPrim.Shape` for a uniform sphere at the current size.
+    Sphere,
+    /// Set the world position of a prim.
+    Position([f32; 3]),
+    /// Set the prim orientation, xyzw.
+    Rotation([f32; 4]),
+    /// Independent hold for a physical root.
+    HoldStill(bool),
+    /// One child of this root. The child has no body of its own.
+    Link {
+        /// World position, metres.
+        position: [f32; 3],
+        /// xyzw.
+        rotation: [f32; 4],
+        /// Full size, metres.
+        size: [f32; 3],
+    },
+    /// Resize the `part`th child of this root.
+    LinkedSize {
+        /// Index among this root's children, in link order.
+        part: usize,
+        /// Full size, metres.
+        size: [f32; 3],
     },
 }
 
@@ -219,8 +360,11 @@ struct Share {
 }
 
 struct Engine {
-    dilation: crate::DilationWindow,
-    last_heartbeat: Option<std::time::Instant>,
+    scene: Option<RegionScene>,
+    /// The loaded `[Jolt] Gravity` and `MaxBodies` the scene is created with.
+    /// `None` when the loaded gravity is not finite; the scene is then refused.
+    scene_settings: Option<SceneSettings>,
+    collision_steps: i32,
     accumulator: Option<SubstepAccumulator>,
     total_steps: i64,
     last_count: i32,
@@ -228,6 +372,20 @@ struct Engine {
     effective_rate: f32,
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
+    /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
+    /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
+    dilation: DilationWindow,
+    last_simulate: Option<Instant>,
+    owner: crate::body_flags::StepOwner,
+    /// The drop scenario. Ordinary regions leave this false.
+    stock: bool,
+    /// Index of the drop box in the step owner. Cleared when that body is removed.
+    stock_index: Option<usize>,
+    /// Pose read after the latest backend step. Samples return this value.
+    /// Cleared with the body, so a later occupant of the same index is not the box.
+    stock_cache: Option<StockBox>,
+    /// The drop box was placed and then removed. Later heartbeats do not place another.
+    stock_gone: bool,
 }
 
 /// One region's physics thread.
@@ -241,14 +399,35 @@ pub struct Physics {
 impl Physics {
     /// Starts the thread for the frame. The ini is `[Startup] physics = Jolt`
     /// and the heartbeat is the frame's own period, not a `FrameTime` key.
+    /// An ordinary region does not place the stock drop box.
     pub fn for_frame(heartbeat_seconds: f32) -> Result<Self, SpawnError> {
         let config = Config::parse("[Startup]\nphysics = Jolt\n").map_err(|_| SpawnError)?;
         Self::start(&config, heartbeat_seconds)
     }
 
+    /// The drop scenario. `[Jolt] PhysicsStepRate` is 0, so each heartbeat is
+    /// one backend step of `heartbeat_seconds`. The 1 m box is placed on the
+    /// worker before that step. [`Self::for_frame`] does not call this.
+    pub fn for_stock_drop(heartbeat_seconds: f32) -> Result<Self, SpawnError> {
+        let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+            .map_err(|_| SpawnError)?;
+        Self::open(&config, heartbeat_seconds, true)
+    }
+
     /// Starts the thread. `heartbeat_seconds` is passed to [`jolt_config::load`]
-    /// and is not read from `[Startup] FrameTime`.
+    /// and is not read from `[Startup] FrameTime`. The stock drop box is not
+    /// placed.
     pub fn start(config: &Config, heartbeat_seconds: f32) -> Result<Self, SpawnError> {
+        Self::open(config, heartbeat_seconds, false)
+    }
+
+    /// [`Self::start`] for the drop scenario on a caller-supplied ini.
+    #[cfg(test)]
+    fn start_stock(config: &Config, heartbeat_seconds: f32) -> Result<Self, SpawnError> {
+        Self::open(config, heartbeat_seconds, true)
+    }
+
+    fn open(config: &Config, heartbeat_seconds: f32, stock: bool) -> Result<Self, SpawnError> {
         let loaded = jolt_config::load(config, heartbeat_seconds);
         let (requests_tx, requests_rx) = mpsc::sync_channel(REQUEST_QUEUE);
         let (heartbeats_tx, heartbeats_rx) = mpsc::sync_channel(1);
@@ -262,10 +441,17 @@ impl Physics {
             heartbeat_seconds: loaded.heartbeat_seconds,
             effective_rate: loaded.effective_step_rate,
         };
-        let engine = Engine::from_load(&loaded, stopping);
+
         let thread = std::thread::Builder::new()
             .name("ferroan-physics".to_owned())
-            .spawn(move || run(engine, heartbeats_rx, requests_rx, wake_rx))
+            .spawn(move || {
+                run(
+                    Engine::from_load(&loaded, stopping, stock),
+                    heartbeats_rx,
+                    requests_rx,
+                    wake_rx,
+                )
+            })
             .map_err(|_| SpawnError)?;
         Ok(Self {
             share,
@@ -287,21 +473,28 @@ impl Physics {
     /// thread serves first, and take the pose from that reply. The heartbeat
     /// does not use [`REQUEST_QUEUE`]. The sample is not sent first.
     pub fn frame_tick(&self, frame_seconds: f64) -> Result<Pose, Refusal> {
-        self.frame_tick_with_dilation(frame_seconds)
-            .map(|(pose, _)| pose)
+        self.frame_tick_held(frame_seconds, Vec::new())
+            .map_err(|(refusal, _held)| refusal)
     }
 
-    /// The post-step pose and the same physics scene's current dilation.
-    pub fn frame_tick_with_dilation(&self, frame_seconds: f64) -> Result<(Pose, f32), Refusal> {
-        let step = self.heartbeat(frame_seconds)?;
-        Ok((
-            Pose {
-                ready: true,
-                last_count: step.count,
-                total_steps: step.total_steps,
-            },
-            step.time_dilation,
-        ))
+    /// [`Self::frame_tick`] that drains `held` before the step.
+    ///
+    /// A post that does not reach the worker returns `held` so the caller
+    /// can keep it. Once the worker has taken the heartbeat, the ray and
+    /// body replies belong to that simulate.
+    pub fn frame_tick_held(
+        &self,
+        frame_seconds: f64,
+        held: Vec<HeldWork>,
+    ) -> Result<Pose, (Refusal, Vec<HeldWork>)> {
+        let step = self.share.heartbeat_held(frame_seconds, None, held)?;
+        Ok(Pose {
+            ready: true,
+            last_count: step.count,
+            total_steps: step.total_steps,
+            time_dilation_bits: step.time_dilation_bits,
+            stock_box: step.stock_box,
+        })
     }
 
     /// Post one heartbeat and wait for its step count.
@@ -328,19 +521,229 @@ impl Physics {
         self.share.ray(false)
     }
 
-    /// Body create. Nothing is created on this row.
+    /// Body create with no descriptor. Nothing is stored.
     pub fn create_body(&self) -> Result<BodyReply, Refusal> {
         self.share.body(true)
     }
 
-    /// Body remove. Nothing is removed on this row.
+    /// Store one placed body on the step owner. The next heartbeat steps it.
+    pub fn create_placed(
+        &self,
+        placed: crate::body_flags::PlacedBody,
+    ) -> Result<BodyReply, Refusal> {
+        self.share.create_placed(placed)
+    }
+
+    /// Views of the bodies [`Self::create_placed`] stored, in insert order.
+    pub fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
+        self.share.placed_views()
+    }
+
+    /// Gravity factor of one stored body.
+    pub fn placed_gravity(&self, index: usize) -> Result<Option<f32>, Refusal> {
+        self.share
+            .call(move |reply| Job::PlacedGravity { index, reply })
+    }
+
+    /// Attach the move, hover and grab controller to one stored body.
+    ///
+    /// A missing body or non-finite setting returns false. A refused request
+    /// leaves any existing controller attached.
+    pub fn arm_target(
+        &self,
+        index: usize,
+        settings: crate::target_body::TargetSettings,
+    ) -> Result<bool, Refusal> {
+        self.share.call(move |reply| Job::ArmTarget {
+            index,
+            settings,
+            reply,
+        })
+    }
+
+    /// Store one script request on the controller for `index`.
+    ///
+    /// False means that body has no controller, or the request was not finite.
+    /// A spin grab also writes that angular velocity on the same body.
+    pub fn command_target(
+        &self,
+        index: usize,
+        command: crate::target_body::TargetCommand,
+    ) -> Result<bool, Refusal> {
+        self.share.call(move |reply| Job::CommandTarget {
+            index,
+            command,
+            reply,
+        })
+    }
+
+    /// The controller's plan for `index` after the last heartbeat.
+    pub fn target_flags(&self, index: usize) -> Result<crate::target_body::TargetFlags, Refusal> {
+        self.share
+            .call(move |reply| Job::TargetFlags { index, reply })
+    }
+
+    /// Runs a size, shape or link edit on the physics thread.
+    pub fn edit_body(
+        &self,
+        index: usize,
+        edit: BodyEdit,
+    ) -> Result<crate::body_flags::ResizeReply, Refusal> {
+        self.share.edit_body(index, edit)
+    }
+
+    /// Shapes a stored prim adds. A box or a sphere is 1.
+    pub fn shape_count(&self, index: usize) -> Result<Option<f32>, Refusal> {
+        self.share.shape_count(index)
+    }
+
+    /// Drop the most recently stored body and free its slot.
     pub fn remove_body(&self) -> Result<BodyReply, Refusal> {
         self.share.body(false)
+    }
+
+    /// Install the row-major terrain samples for one 256 m region on the owner thread.
+    pub fn set_scene_terrain(&self, heights: &[f32]) -> Result<(), NativeError> {
+        let cells = crate::native::REGION_METRES.pow(2);
+        if heights.len() != cells {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_HEIGHTS,
+                Kind::Hard,
+                cells as u64,
+                heights.len() as u64,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        if !heights.iter().all(|height| height.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let heights = heights.to_vec();
+        self.with_scene(move |scene| scene.set_height_map(&heights))
+    }
+
+    /// Add a wood box to the same native scene that the frame heartbeat advances.
+    pub fn add_scene_box(
+        &self,
+        half: [f32; 3],
+        position: [f32; 3],
+        dynamic: bool,
+        gravity_factor: f32,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| scene.add_wood_box(half, position, dynamic, gravity_factor))
+    }
+
+    /// Sample dynamic bodies in insertion order after any preceding heartbeat.
+    pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
+        self.with_scene(|scene| {
+            Ok(scene
+                .read_more()?
+                .into_iter()
+                .map(|(pose, _)| pose)
+                .collect())
+        })
+    }
+
+    /// Create a static analytic prim with the local identifier used in query replies.
+    pub fn add_scene_static(
+        &self,
+        kind: crate::AnalyticKind,
+        size: [f32; 3],
+        position: [f32; 3],
+        local: u32,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.add_analytic_static(kind, size, position, u64::from(local))
+        })
+    }
+
+    /// Cast the closest-hit query on this worker's populated region.
+    pub fn scene_ray(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        filter: u32,
+    ) -> Result<Option<crate::SceneRayHit>, NativeError> {
+        self.with_scene(move |scene| scene.ray_cast(origin, direction, length, filter))
+    }
+
+    /// Return at most `limit` distinct hits in increasing distance order.
+    pub fn scene_rays(
+        &self,
+        origin: [f32; 3],
+        direction: [f32; 3],
+        length: f32,
+        filter: u32,
+        limit: usize,
+    ) -> Result<Vec<crate::SceneRayHit>, NativeError> {
+        if limit > crate::native::RAY_COLLECT_CAP {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_RAY_HITS,
+                Kind::Hard,
+                crate::native::RAY_COLLECT_CAP as u64,
+                limit as u64,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
+        self.with_scene(move |scene| {
+            let mut hits = vec![crate::SceneRayHit::default(); limit];
+            let kept = scene.ray_cast_all(origin, direction, length, filter, &mut hits)?;
+            hits.truncate(kept);
+            Ok(hits)
+        })
+    }
+
+    fn with_scene<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut RegionScene) -> Result<T, NativeError> + Send + 'static,
+    ) -> Result<T, NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let result = (|| {
+                    if engine.scene.is_none() {
+                        let settings = engine.scene_settings.ok_or(NativeError::Bounds)?;
+                        engine.scene = Some(RegionScene::new(settings)?);
+                    }
+                    work(engine.scene.as_mut().ok_or(NativeError::System)?)
+                })();
+                let _ = tx.send(result);
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))?
     }
 
     /// Create one [`PhysicsSystem`] on this thread and drop it there.
     pub fn create_and_drop_system(&self) -> Result<(), NativeError> {
         self.share.create_and_drop_system()
+    }
+
+    /// Runs `work` on this physics thread and returns what it returns.
+    #[cfg(test)]
+    pub(crate) fn on_thread<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, Refusal> {
+        let (result_tx, result_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let job = Job::Work {
+            work: Box::new(move || {
+                let _ = result_tx.send(work());
+            }),
+            done: done_tx,
+        };
+        self.share.try_post(job)?;
+        match done_rx.recv() {
+            Ok(()) => {}
+            Err(_) => return Err(Refusal::Stopped),
+        }
+        match result_rx.recv() {
+            Ok(value) => Ok(value),
+            Err(_) => Err(Refusal::Stopped),
+        }
     }
 }
 
@@ -354,10 +757,16 @@ impl Drop for Physics {
 }
 
 impl Engine {
-    fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>) -> Self {
+    fn from_load(loaded: &JoltLoad, stopping: Arc<AtomicBool>, stock: bool) -> Self {
         Self {
-            dilation: crate::DilationWindow::default(),
-            last_heartbeat: None,
+            scene: None,
+            scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
+                .ok(),
+            collision_steps: crate::native::collision_steps_at(
+                loaded.effective_step_rate,
+                loaded.config.collision_steps,
+                loaded.config.physics_step_collision_steps,
+            ),
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
             total_steps: 0,
             last_count: 0,
@@ -365,6 +774,25 @@ impl Engine {
             effective_rate: loaded.effective_step_rate,
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
+            owner: {
+                let mut owner = crate::body_flags::StepOwner::new(
+                    [0.0, 0.0, loaded.config.gravity],
+                    loaded.config.prim_linear_damping,
+                    loaded.heartbeat_seconds,
+                    u32::try_from(loaded.config.collision_steps).unwrap_or(0),
+                    body_budget(loaded.config.max_bodies),
+                );
+                owner.jolt = loaded.config.clone();
+                owner.inworldz_sizes =
+                    loaded.config.basic_forces_behaviour == BasicForces::InWorldz;
+                owner
+            },
+            dilation: DilationWindow::default(),
+            last_simulate: None,
+            stock,
+            stock_index: None,
+            stock_cache: None,
+            stock_gone: false,
         }
     }
 
@@ -373,16 +801,77 @@ impl Engine {
             ready: self.ready,
             last_count: self.last_count,
             total_steps: self.total_steps,
+            time_dilation_bits: self.dilation.time_dilation().to_bits(),
+            stock_box: self.stock_cache,
         }
     }
 
-    fn take_steps(&mut self, frame_seconds: f64) -> Step {
-        let now = std::time::Instant::now();
-        if let Some(last) = self.last_heartbeat.replace(now) {
-            let gap = i64::try_from(now.duration_since(last).as_nanos()).unwrap_or(i64::MAX);
-            self.dilation
-                .note_sample(frame_seconds as f32, gap, 1_000_000_000);
+    /// Places the 1 m drop box once. A failed insert leaves the scenario off
+    /// so a later heartbeat does not retry it.
+    fn place_stock_box(&mut self) {
+        if !self.stock || self.stock_gone || self.stock_index.is_some() {
+            return;
         }
+        let placed = crate::body_flags::PlacedBody {
+            flags: crate::body_flags::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: STOCK_START,
+            half: STOCK_HALF,
+        };
+        match self.owner.insert(placed) {
+            Ok(_) => self.stock_index = Some(self.owner.len().saturating_sub(1)),
+            Err(_) => self.stock = false,
+        }
+    }
+
+    /// Copies the drop box pose into the fixed-size cache. A missing body
+    /// clears the cache. A later body at the same index is not the drop box.
+    fn remember_stock_box(&mut self) {
+        let Some(index) = self.stock_index else {
+            return;
+        };
+        let Some(view) = self.owner.view(index) else {
+            self.stock_index = None;
+            self.stock_cache = None;
+            self.stock_gone = true;
+            return;
+        };
+        self.stock_cache = Some(StockBox {
+            position_bits: view.position.map(f32::to_bits),
+            velocity_bits: view.velocity.map(f32::to_bits),
+        });
+    }
+
+    /// The removed body was the drop box. The cache and the index go with it.
+    fn forget_stock_at(&mut self, index: usize) {
+        if self.stock_index == Some(index) {
+            self.stock_index = None;
+            self.stock_cache = None;
+            self.stock_gone = true;
+        }
+    }
+
+    /// `NoteHeartbeatGap`: the real gap since the previous heartbeat, in
+    /// nanoseconds, over a frequency of one billion. A zero step against a
+    /// positive gap stores dilation 0.
+    fn note_dilation(&mut self, frame_seconds: f64) {
+        let now = Instant::now();
+        if let Some(last) = self.last_simulate {
+            let ticks =
+                i64::try_from(now.saturating_duration_since(last).as_nanos()).unwrap_or(i64::MAX);
+            self.dilation
+                .note_sample(frame_seconds as f32, ticks, 1_000_000_000);
+        }
+        self.last_simulate = Some(now);
+    }
+
+    fn take_steps(&mut self, frame_seconds: f64) -> Step {
+        self.note_dilation(frame_seconds);
         let count = if let Some(accumulator) = self.accumulator.as_mut() {
             accumulator.advance(frame_seconds)
         } else {
@@ -393,38 +882,85 @@ impl Engine {
         self.last_count = count;
         self.ready = true;
         Step {
-            time_dilation: self.dilation.time_dilation(),
             count,
             total_steps: self.total_steps,
             effective_rate: self.effective_rate,
             heartbeat_seconds: self.heartbeat_seconds,
+            time_dilation_bits: self.dilation.time_dilation().to_bits(),
+            stock_box: None,
         }
+    }
+
+    /// The duration of one backend step. A rate of zero uses the heartbeat.
+    fn step_seconds(&self) -> f32 {
+        match self.accumulator.as_ref() {
+            Some(accumulator) => accumulator.step_seconds(),
+            None => self.heartbeat_seconds,
+        }
+    }
+}
+
+/// `MaxBodies`, with zero meaning the Pin9 default of 65536.
+fn body_budget(max_bodies: i32) -> u32 {
+    if max_bodies <= 0 {
+        65_536
+    } else {
+        u32::try_from(max_bodies).unwrap_or(u32::MAX)
     }
 }
 
 impl Share {
     fn heartbeat(&self, frame_seconds: f64, hold: Option<Hold>) -> Result<Step, Refusal> {
+        self.heartbeat_held(frame_seconds, hold, Vec::new())
+            .map_err(|(refusal, _held)| refusal)
+    }
+
+    fn heartbeat_held(
+        &self,
+        frame_seconds: f64,
+        hold: Option<Hold>,
+        held: Vec<HeldWork>,
+    ) -> Result<Step, (Refusal, Vec<HeldWork>)> {
+        if held.len() > REQUEST_QUEUE {
+            refuse(
+                PHYSICS_REQUEST_QUEUE,
+                Kind::Hard,
+                REQUEST_QUEUE as u64,
+                held.len() as u64,
+                "physics",
+            );
+            return Err((Refusal::Full, held));
+        }
         let (tx, rx) = mpsc::channel();
-        self.post_heartbeat(Job::Heartbeat {
+        let job = Job::Heartbeat {
             frame_seconds,
             hold,
+            held,
             reply: tx,
-        })?;
+        };
+        if let Err((refusal, job)) = self.post_heartbeat(job) {
+            let held = match job {
+                Job::Heartbeat { held, .. } => held,
+                _ => Vec::new(),
+            };
+            return Err((refusal, held));
+        }
         match rx.recv() {
-            Ok(result) => result,
-            Err(_) => Err(Refusal::Stopped),
+            Ok(Ok(step)) => Ok(step),
+            Ok(Err(refusal)) => Err((refusal, Vec::new())),
+            Err(_) => Err((Refusal::Stopped, Vec::new())),
         }
     }
 
     /// The one-deep heartbeat path. A second heartbeat waits until the thread
     /// takes the one already waiting. It is not [`Refusal::Full`].
-    fn post_heartbeat(&self, job: Job) -> Result<(), Refusal> {
+    fn post_heartbeat(&self, job: Job) -> Result<(), (Refusal, Job)> {
         match self.heartbeats.send(job) {
             Ok(()) => {
                 self.poke();
                 Ok(())
             }
-            Err(_) => Err(Refusal::Stopped),
+            Err(mpsc::SendError(job)) => Err((Refusal::Stopped, job)),
         }
     }
 
@@ -446,10 +982,36 @@ impl Share {
 
     fn body(&self, create: bool) -> Result<BodyReply, Refusal> {
         if create {
-            self.call(|reply| Job::CreateBody { reply })
+            self.call(|reply| Job::CreateBody {
+                placed: None,
+                reply,
+            })
         } else {
             self.call(|reply| Job::RemoveBody { reply })
         }
+    }
+
+    fn create_placed(&self, placed: crate::body_flags::PlacedBody) -> Result<BodyReply, Refusal> {
+        self.call(|reply| Job::CreateBody {
+            placed: Some(placed),
+            reply,
+        })
+    }
+
+    fn placed_views(&self) -> Result<Vec<crate::body_flags::StepView>, Refusal> {
+        self.call(|reply| Job::ReadPlaced { reply })
+    }
+
+    fn edit_body(
+        &self,
+        index: usize,
+        edit: BodyEdit,
+    ) -> Result<crate::body_flags::ResizeReply, Refusal> {
+        self.call(|reply| Job::EditBody { index, edit, reply })
+    }
+
+    fn shape_count(&self, index: usize) -> Result<Option<f32>, Refusal> {
+        self.call(|reply| Job::ShapeCount { index, reply })
     }
 
     fn create_and_drop_system(&self) -> Result<(), NativeError> {
@@ -541,13 +1103,48 @@ fn dispatch(engine: &mut Engine, job: Job) {
         Job::Heartbeat {
             frame_seconds,
             hold,
+            held,
             reply,
         } => {
             if let Some(hold) = hold {
                 pause(&hold, &engine.stopping);
             }
-            let step = engine.take_steps(frame_seconds);
-            let _ = reply.send(Ok(step));
+            // Rays and new bodies land before the step, as DrainCameraRays
+            // and DrainPendingActivation do. A zero step still drains.
+            // The drop box is placed only for the stock scenario, then read
+            // after the backend step into a fixed-size cache.
+            engine.place_stock_box();
+            let bodies = accept_held(engine, held);
+            let mut step = engine.take_steps(frame_seconds);
+            let owner_dt = engine.step_seconds();
+            if engine.owner.has_target() {
+                if step.count <= 0 {
+                    engine.owner.simulate(0, owner_dt);
+                } else {
+                    let mut pairs = std::collections::BTreeSet::new();
+                    engine.owner.step_supports(owner_dt * step.count as f32);
+                    for _ in 0..step.count {
+                        engine.owner.drive_scene(owner_dt, &mut pairs);
+                    }
+                    engine.owner.publish_scores(&pairs);
+                }
+            } else {
+                engine.owner.simulate(step.count, owner_dt);
+            }
+            let dt = engine
+                .accumulator
+                .as_ref()
+                .map_or(frame_seconds as f32, SubstepAccumulator::step_seconds);
+            let result = match engine.scene.as_mut() {
+                Some(scene) if dt.is_finite() && dt > 0.0 => scene
+                    .advance(step.count, dt, engine.collision_steps)
+                    .map_err(|_| Refusal::Simulation),
+                _ => Ok(()),
+            };
+            engine.remember_stock_box();
+            step.stock_box = engine.stock_cache;
+            reply_held_bodies(engine, bodies);
+            let _ = reply.send(result.map(|()| step));
         }
         Job::Sample { reply } => {
             // The step that was running has already finished: this thread
@@ -558,14 +1155,159 @@ fn dispatch(engine: &mut Engine, job: Job) {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(RayReply { hit: false }));
         }
-        Job::CreateBody { reply } | Job::RemoveBody { reply } => {
+        Job::CreateBody { placed, reply } => {
             debug_assert!(on_physics_thread());
-            let _ = reply.send(Ok(BodyReply { changed: false }));
+            let result = if let Some(placed) = placed {
+                match engine.owner.insert(placed) {
+                    Ok(_) => Ok(BodyReply { changed: true }),
+                    Err(crate::body_flags::InsertError::Full(full)) => {
+                        refuse(
+                            ferroan_diag::PHYSICS_MAX_BODIES,
+                            Kind::Hard,
+                            full.configured,
+                            full.observed,
+                            "physics.bodies",
+                        );
+                        Err(Refusal::Capacity)
+                    }
+                    Err(crate::body_flags::InsertError::Backend) => {
+                        Ok(BodyReply { changed: false })
+                    }
+                }
+            } else {
+                Ok(BodyReply { changed: false })
+            };
+            let _ = reply.send(result);
         }
+        Job::RemoveBody { reply } => {
+            debug_assert!(on_physics_thread());
+            let removed = engine.owner.len();
+            let changed = engine.owner.remove_last();
+            if changed {
+                engine.forget_stock_at(removed.saturating_sub(1));
+            }
+            let _ = reply.send(Ok(BodyReply { changed }));
+        }
+        Job::ReadPlaced { reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.observed_views()));
+        }
+        Job::PlacedGravity { index, reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.gravity_factor(index)));
+        }
+        Job::ArmTarget {
+            index,
+            settings,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let armed = engine.owner.arm_at(index, settings);
+            let _ = reply.send(Ok(armed));
+        }
+        Job::CommandTarget {
+            index,
+            command,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let applied = engine.owner.command_at(index, command);
+            let _ = reply.send(Ok(applied));
+        }
+        Job::TargetFlags { index, reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.target_flags_at(index)));
+        }
+        Job::Scene(work) => work(engine),
         Job::Native { reply } => {
             let result = PhysicsSystem::new().map(drop);
             let _ = reply.send(result);
         }
+        #[cfg(test)]
+        Job::Work { work, done } => {
+            debug_assert!(on_physics_thread());
+            work();
+            let _ = done.send(());
+        }
+        Job::EditBody { index, edit, reply } => {
+            debug_assert!(on_physics_thread());
+            let result = match edit {
+                BodyEdit::Size(size) => engine.owner.set_size(index, size),
+                BodyEdit::Position(position) => engine.owner.set_position(index, position),
+                BodyEdit::Sphere => engine.owner.set_sphere(index),
+                BodyEdit::Rotation(rotation) => engine.owner.set_rotation(index, rotation),
+                BodyEdit::HoldStill(held) => engine.owner.set_held(index, held),
+                BodyEdit::Link {
+                    position,
+                    rotation,
+                    size,
+                } => engine.owner.link_part(index, position, rotation, size),
+                BodyEdit::LinkedSize { part, size } => {
+                    engine.owner.set_linked_size(index, part, size)
+                }
+            };
+            let _ = reply.send(Ok(result));
+        }
+        Job::ShapeCount { index, reply } => {
+            debug_assert!(on_physics_thread());
+            let _ = reply.send(Ok(engine.owner.shape_count(index)));
+        }
+    }
+}
+
+/// One body accepted before the step. The reply waits for the post-step view.
+struct HeldBody {
+    index: usize,
+    reply: Sender<Result<crate::body_flags::StepView, Refusal>>,
+}
+
+/// Answer every held ray, and insert every held body, before the step.
+///
+/// A ray misses: this owner does not cast. A full table refuses that body
+/// through `physics.max-bodies` and stores nothing. A backend refusal answers
+/// [`Refusal::Stopped`] and stores nothing.
+fn accept_held(engine: &mut Engine, held: Vec<HeldWork>) -> Vec<HeldBody> {
+    let mut accepted = Vec::new();
+    for work in held {
+        match work {
+            HeldWork::Ray(reply) => {
+                let _ = reply.send(Ok(RayReply { hit: false }));
+            }
+            HeldWork::Body { placed, reply } => match engine.owner.insert(placed) {
+                Ok(_) => {
+                    accepted.push(HeldBody {
+                        index: engine.owner.len().saturating_sub(1),
+                        reply,
+                    });
+                }
+                Err(crate::body_flags::InsertError::Full(full)) => {
+                    refuse(
+                        ferroan_diag::PHYSICS_MAX_BODIES,
+                        Kind::Hard,
+                        full.configured,
+                        full.observed,
+                        "physics.bodies",
+                    );
+                    let _ = reply.send(Err(Refusal::Capacity));
+                }
+                Err(crate::body_flags::InsertError::Backend) => {
+                    let _ = reply.send(Err(Refusal::Stopped));
+                }
+            },
+        }
+    }
+    accepted
+}
+
+/// The view after the step. A missing index is [`Refusal::Stopped`].
+fn reply_held_bodies(engine: &Engine, bodies: Vec<HeldBody>) {
+    let views = engine.owner.views();
+    for body in bodies {
+        let result = match views.get(body.index).copied() {
+            Some(view) => Ok(view),
+            None => Err(Refusal::Stopped),
+        };
+        let _ = body.reply.send(result);
     }
 }
 
@@ -879,5 +1621,555 @@ mod tests {
         assert_eq!(physics.arrival_ray(), Ok(RayReply { hit: false }));
         assert_eq!(physics.create_body(), Ok(BodyReply { changed: false }));
         assert_eq!(physics.remove_body(), Ok(BodyReply { changed: false }));
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert_eq!(
+            physics.create_placed(placed),
+            Ok(BodyReply { changed: true })
+        );
+        physics.heartbeat(f64::from(0.0909f32)).expect("step");
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert!(views[0].awake);
+        assert!(!views[0].pending);
+        assert!(views[0].position[2] < 30.5);
+        assert_eq!(views[0].events, 0);
+        assert!(!views[0].subscribed);
+    }
+
+    #[test]
+    fn zero_elapsed_steps_do_not_move_the_body() {
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(ini).expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        assert_eq!(physics.effective_rate().to_bits(), 45.0f32.to_bits());
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        physics.create_placed(placed).expect("placed");
+        let born = physics.placed_views().expect("born");
+        let first = physics.heartbeat(0.0).expect("zero");
+        let second = physics.heartbeat(0.0).expect("zero again");
+        let held = physics.placed_views().expect("held");
+        assert_eq!(first.count, 0);
+        assert_eq!(first.total_steps, 0);
+        assert_eq!(second.count, 0);
+        assert_eq!(second.total_steps, 0);
+        assert_eq!(held[0].position[2].to_bits(), born[0].position[2].to_bits());
+        assert_eq!(held[0].position[0].to_bits(), 80.0f32.to_bits());
+        let one = physics.heartbeat(1.0 / 45.0).expect("one");
+        let two = physics.heartbeat(1.0 / 45.0).expect("two");
+        let moved = physics.placed_views().expect("moved");
+        assert_eq!(one.count, 1);
+        assert_eq!(two.count, 1);
+        assert_eq!(two.total_steps, 2);
+        assert!(moved[0].position[2] < held[0].position[2]);
+    }
+
+    /// One heartbeat that owes several fixed steps matches the same steps
+    /// delivered one at a time. N steps of `dt` is not one step of `N * dt`.
+    #[test]
+    fn several_steps_in_one_heartbeat_match_single_steps() {
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(ini).expect("ini");
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        };
+        let burst = Physics::start(&config, 0.0909).expect("burst");
+        burst.create_placed(placed).expect("placed");
+        let owed = burst.heartbeat(f64::from(0.0909f32)).expect("several");
+        assert!(owed.count > 1, "heartbeat owed {}", owed.count);
+        let burst_views = burst.placed_views().expect("burst views");
+        let paced = Physics::start(&config, 0.0909).expect("paced");
+        paced.create_placed(placed).expect("placed");
+        let rate = paced.effective_rate();
+        let step_seconds = f64::from((1.0 / f64::from(rate)) as f32);
+        for _ in 0..owed.count {
+            let one = paced.heartbeat(step_seconds).expect("one");
+            assert_eq!(one.count, 1);
+        }
+        let paced_views = paced.placed_views().expect("paced views");
+        assert_eq!(burst_views.len(), paced_views.len());
+        for (left, right) in burst_views.iter().zip(paced_views.iter()) {
+            for axis in 0..3 {
+                assert_eq!(
+                    left.position[axis].to_bits(),
+                    right.position[axis].to_bits(),
+                    "position {axis}"
+                );
+                assert_eq!(
+                    left.velocity[axis].to_bits(),
+                    right.velocity[axis].to_bits(),
+                    "velocity {axis}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_configured_body_table_refuses_and_releases() {
+        let _guard = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES);
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nMaxBodies = 2\n";
+        let config = Config::parse(ini).expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [4.0, 5.0, 6.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("first").changed);
+        assert!(physics.create_placed(placed).expect("second").changed);
+        assert_eq!(
+            physics.create_placed(placed).expect_err("third"),
+            Refusal::Capacity
+        );
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES),
+            before + 1
+        );
+        assert!(physics.remove_body().expect("remove").changed);
+        assert!(physics.create_placed(placed).expect("after").changed);
+        assert_eq!(physics.placed_views().expect("views").len(), 2);
+    }
+
+    fn fixture_line<'a>(body: &'a str, key: &str) -> &'a str {
+        body.lines()
+            .find_map(|row| row.strip_prefix(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    /// Pin9 `CreateAndAddBody` on a table already at `MaxBodies` returns an
+    /// invalid id and counts the failure (`JoltPhysicsBackend.cs` 4573-4582).
+    /// The create-time owner meets the same full table: it refuses through
+    /// `physics.max-bodies`, stores nothing and refuses again on the next call.
+    /// On an open table the body is stored, and removing it before the next
+    /// create keeps the live count at one, as the terrain swap does.
+    #[test]
+    fn the_create_time_table_replays_the_terrain_refusal() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/terrain-refusal.txt");
+        let text = std::fs::read_to_string(path).expect("terrain refusal");
+        assert!(
+            text.lines()
+                .any(|row| row == "source JoltPhysicsBackend.cs 4573-4582")
+        );
+        let _guard = crate::terrain::test_refusal_lock();
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [10.0, 10.0, 10.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        let mut cases = 0u32;
+        for chunk in text.split("\ncase ").skip(1) {
+            let (name, body) = chunk.split_once('\n').expect("case");
+            let max_bodies: u32 = fixture_line(body, "max_bodies ").parse().expect("max");
+            let filled: usize = fixture_line(body, "filled ").parse().expect("filled");
+            let live_before: usize = fixture_line(body, "live_before ").parse().expect("live");
+            assert_eq!(filled, live_before, "{name}");
+            let ini = format!("[Startup]\nphysics = Jolt\n[Jolt]\nMaxBodies = {max_bodies}\n");
+            let config = Config::parse(&ini).expect("ini");
+            let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+            for _ in 0..filled {
+                assert!(
+                    physics.create_placed(placed).expect("fill").changed,
+                    "{name}"
+                );
+            }
+            let base = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES);
+            let first = physics.create_placed(placed);
+            assert_eq!(
+                first.is_err(),
+                fixture_line(body, "missing_first ") == "true",
+                "{name}"
+            );
+            if let Err(refusal) = &first {
+                assert_eq!(*refusal, Refusal::Capacity, "{name}");
+            }
+            let failures_first: u64 = fixture_line(body, "failures_first ")
+                .parse()
+                .expect("first");
+            assert_eq!(
+                crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES) - base,
+                failures_first,
+                "{name}"
+            );
+            let live_first: usize = fixture_line(body, "live_first ").parse().expect("live");
+            assert_eq!(
+                physics.placed_views().expect("views").len(),
+                live_first,
+                "{name}"
+            );
+            if first.is_ok() {
+                assert!(physics.remove_body().expect("swap").changed, "{name}");
+            }
+            let swap = physics.create_placed(placed);
+            assert_eq!(
+                swap.is_err(),
+                fixture_line(body, "missing_swap ") == "true",
+                "{name}"
+            );
+            let failures_swap: u64 = fixture_line(body, "failures_swap ").parse().expect("swap");
+            assert_eq!(
+                crate::terrain::test_refusals(ferroan_diag::PHYSICS_MAX_BODIES) - base,
+                failures_swap,
+                "{name}"
+            );
+            let live_swap: usize = fixture_line(body, "live_swap ").parse().expect("live");
+            assert_eq!(
+                physics.placed_views().expect("views").len(),
+                live_swap,
+                "{name}"
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 2);
+    }
+
+    fn held_box() -> crate::PlacedBody {
+        crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [80.0, 40.0, 30.5],
+            half: [0.5, 0.5, 0.5],
+        }
+    }
+
+    #[test]
+    fn a_held_ray_and_body_run_on_the_step_that_follows() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let (ray_tx, ray_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        let pose = physics
+            .frame_tick_held(
+                1.0 / 11.0,
+                vec![
+                    HeldWork::Ray(ray_tx),
+                    HeldWork::Body {
+                        placed: held_box(),
+                        reply: body_tx,
+                    },
+                ],
+            )
+            .expect("tick");
+        assert!(pose.total_steps >= 1);
+        assert_eq!(ray_rx.recv().expect("ray"), Ok(RayReply { hit: false }));
+        let view = body_rx.recv().expect("body").expect("stored");
+        assert!(view.position[2] < 30.5);
+        assert!(view.awake);
+        assert!(!view.pending);
+    }
+
+    #[test]
+    fn a_zero_step_still_answers_held_work_and_leaves_the_pose() {
+        let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(ini).expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let (ray_tx, ray_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        let pose = physics
+            .frame_tick_held(
+                0.0,
+                vec![
+                    HeldWork::Ray(ray_tx),
+                    HeldWork::Body {
+                        placed: held_box(),
+                        reply: body_tx,
+                    },
+                ],
+            )
+            .expect("tick");
+        assert_eq!(pose.last_count, 0);
+        assert_eq!(pose.total_steps, 0);
+        assert_eq!(ray_rx.recv().expect("ray"), Ok(RayReply { hit: false }));
+        let view = body_rx.recv().expect("body").expect("stored");
+        assert_eq!(view.position[2].to_bits(), 30.5f32.to_bits());
+        assert_eq!(view.position[0].to_bits(), 80.0f32.to_bits());
+    }
+
+    #[test]
+    fn a_held_list_past_the_request_queue_comes_back() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let mut held = Vec::new();
+        let mut waiting = Vec::new();
+        for _ in 0..=REQUEST_QUEUE {
+            let (tx, rx) = mpsc::channel();
+            held.push(HeldWork::Ray(tx));
+            waiting.push(rx);
+        }
+        let (refusal, returned) = physics.frame_tick_held(0.0, held).expect_err("over");
+        assert_eq!(refusal, Refusal::Full);
+        assert_eq!(returned.len(), REQUEST_QUEUE + 1);
+        assert_eq!(waiting[0].try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_post_that_misses_the_worker_returns_the_held_work() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let share = physics.share.clone();
+        drop(physics);
+        let started = Instant::now();
+        loop {
+            let (tx, _rx) = mpsc::channel();
+            match share.heartbeat_held(0.0, None, vec![HeldWork::Ray(tx)]) {
+                Err((Refusal::Stopped, returned)) => {
+                    assert_eq!(returned.len(), 1);
+                    break;
+                }
+                Ok(_) => {}
+                Err((refusal, _)) => panic!("heartbeat returned {refusal}"),
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "worker still taking heartbeats"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_heartbeat_is_full_dilation_and_a_later_zero_step_is_not() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(0.0).expect("first");
+        assert_eq!(first.time_dilation_bits, 1.0f32.to_bits());
+        std::thread::sleep(Duration::from_millis(20));
+        let second = physics.frame_tick(0.0).expect("second");
+        assert_eq!(second.time_dilation_bits, 0.0f32.to_bits());
+    }
+
+    /// An ordinary region never places the drop box.
+    #[test]
+    fn an_ordinary_region_omits_the_stock_box() {
+        let physics = Physics::for_frame(1.0 / 11.0).expect("thread");
+        let held = physics.frame_tick(0.0).expect("zero");
+        assert!(held.ready);
+        assert!(held.stock_box.is_none());
+        let stepped = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(stepped.stock_box.is_none());
+        assert!(physics.sample().expect("sample").stock_box.is_none());
+        assert!(physics.placed_views().expect("views").is_empty());
+    }
+
+    /// A heartbeat that takes no backend step leaves the placed box where it
+    /// was. The next sample is that same cached pose.
+    #[test]
+    fn a_zero_step_reply_keeps_the_stock_box() {
+        let text = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";
+        let config = Config::parse(text).expect("ini");
+        let physics = Physics::start_stock(&config, 1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(0.0).expect("first");
+        assert_eq!(first.last_count, 0);
+        assert_eq!(first.total_steps, 0);
+        let box_at_rest = first.stock_box.expect("placed");
+        assert_eq!(box_at_rest.position_bits, STOCK_START.map(f32::to_bits));
+        assert_eq!(box_at_rest.velocity_bits, [0; 3]);
+        let second = physics.frame_tick(0.0).expect("second");
+        assert_eq!(second.last_count, 0);
+        assert_eq!(second.total_steps, 0);
+        assert_eq!(second.stock_box, Some(box_at_rest));
+        assert_eq!(
+            physics.sample().expect("sample").stock_box,
+            Some(box_at_rest)
+        );
+    }
+
+    /// Removing the drop box clears the cache. An empty table does not keep
+    /// the old pose, and a static body that reuses the index is not that box.
+    #[test]
+    fn removing_the_stock_box_clears_the_cached_pose() {
+        let physics = Physics::for_stock_drop(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(first.stock_box.is_some());
+        assert!(physics.remove_body().expect("remove").changed);
+        let empty = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("empty");
+        assert!(empty.stock_box.is_none());
+        assert!(physics.placed_views().expect("empty views").is_empty());
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [14.0, 31.0, 42.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("insert").changed);
+        let reused = physics
+            .frame_tick(f64::from(1.0f32 / 11.0))
+            .expect("reused");
+        assert!(reused.stock_box.is_none());
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].position[0].to_bits(), 14.0f32.to_bits());
+        assert_eq!(views[0].position[1].to_bits(), 31.0f32.to_bits());
+        assert_eq!(views[0].position[2].to_bits(), 42.0f32.to_bits());
+    }
+
+    /// The replacement reuses the index before another heartbeat. The empty
+    /// heartbeat is not what clears the cache: removal already did.
+    #[test]
+    fn replacing_the_stock_box_before_the_next_heartbeat_is_not_that_box() {
+        let physics = Physics::for_stock_drop(1.0 / 11.0).expect("thread");
+        let first = physics.frame_tick(f64::from(1.0f32 / 11.0)).expect("step");
+        assert!(first.stock_box.is_some());
+        assert!(physics.remove_body().expect("remove").changed);
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: false,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [14.0, 31.0, 42.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert!(physics.create_placed(placed).expect("insert").changed);
+        assert!(physics.sample().expect("sample").stock_box.is_none());
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].position[0].to_bits(), 14.0f32.to_bits());
+        assert_eq!(views[0].position[1].to_bits(), 31.0f32.to_bits());
+        assert_eq!(views[0].position[2].to_bits(), 42.0f32.to_bits());
+        let reused = physics
+            .frame_tick(f64::from(1.0f32 / 11.0))
+            .expect("reused");
+        assert!(reused.stock_box.is_none());
+    }
+
+    /// Samples before `land-start` are the pose read after the backend step.
+    /// The pose is empty before the first reply. The contact sample is not
+    /// continued free flight.
+    #[test]
+    fn the_stock_frame_reads_the_drop_box_after_the_reply() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/drop");
+        let samples = std::fs::read_to_string(root.join("samples.txt")).expect("samples");
+        let events = std::fs::read_to_string(root.join("events.txt")).expect("events");
+        let config = std::fs::read_to_string(root.join("config.txt")).expect("config");
+        let provenance = std::fs::read_to_string(root.join("provenance.txt")).expect("provenance");
+        assert_eq!(drop_header(&config, "Gravity "), "C11CE80A");
+        assert_eq!(drop_header(&config, "PrimLinearDamping "), "3CA3D70A");
+        assert_eq!(drop_header(&config, "CollisionSteps "), "6");
+        let heartbeat = f32::from_bits(
+            u32::from_str_radix(drop_header(&provenance, "simulate_dt_f32 "), 16).expect("dt"),
+        );
+        assert_eq!(heartbeat.to_bits(), 0x3DBA_2E8C);
+        let contact = events
+            .lines()
+            .find(|line| line.contains("phase=land-start"))
+            .map(|line| drop_token(line, "i").parse::<u32>().expect("index"))
+            .expect("land-start");
+        assert_eq!(contact, 11);
+        let physics = Physics::for_stock_drop(heartbeat).expect("thread");
+        let before = physics.sample().expect("before");
+        assert!(!before.ready);
+        assert!(before.stock_box.is_none());
+        for index in 0..contact {
+            let pose = physics.frame_tick(f64::from(heartbeat)).expect("tick");
+            assert!(pose.ready);
+            let body = pose.stock_box.expect("box");
+            let sampled = physics
+                .sample()
+                .expect("sample")
+                .stock_box
+                .expect("sampled");
+            assert_eq!(sampled, body);
+            let line = samples
+                .lines()
+                .find(|line| line.starts_with(&format!("i={index} ")))
+                .unwrap_or_else(|| panic!("sample {index}"));
+            assert_eq!(
+                body.position_bits,
+                [
+                    drop_bits(line, "px"),
+                    drop_bits(line, "py"),
+                    drop_bits(line, "pz"),
+                ],
+                "sample {index} position"
+            );
+            assert_eq!(
+                body.velocity_bits,
+                [
+                    drop_bits(line, "vx"),
+                    drop_bits(line, "vy"),
+                    drop_bits(line, "vz"),
+                ],
+                "sample {index} velocity"
+            );
+            assert_eq!(drop_token(line, "touching"), "0");
+        }
+        let landed = physics.frame_tick(f64::from(heartbeat)).expect("contact");
+        let landed_box = landed.stock_box.expect("landed box");
+        let contact_line = samples
+            .lines()
+            .find(|line| line.starts_with("i=11 "))
+            .expect("contact sample");
+        assert_ne!(
+            landed_box.velocity_bits[2],
+            drop_bits(contact_line, "vz"),
+            "contact is not free flight"
+        );
+    }
+
+    fn drop_header<'a>(text: &'a str, key: &str) -> &'a str {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .trim()
+    }
+
+    fn drop_token<'a>(line: &'a str, key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    fn drop_bits(line: &str, key: &str) -> u32 {
+        u32::from_str_radix(drop_token(line, key), 16).expect("hex")
     }
 }

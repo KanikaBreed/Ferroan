@@ -69,6 +69,7 @@
 //! An OAR load reads the control file and the region a path belongs to ([`oar`]).
 //! Estate settings and access lists are [`write_estate`]. Linking one region
 //! is [`link_region`].
+//! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
 //! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
@@ -84,6 +85,7 @@ mod bits;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
+mod compressed_update;
 mod culling;
 pub mod entity_queue;
 mod environment;
@@ -98,11 +100,15 @@ mod motion;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
+mod object_change;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
 pub mod parcels;
 mod payloads;
+mod persist;
+mod prim_appearance;
+mod prim_flags;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -149,8 +155,10 @@ pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
     ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarReport, OarSource,
-    SimulatorRegion, load_oar, load_oar_with, parse_load_oar,
+    OarTerrain, SimulatorRegion, load_oar, load_oar_terrain, load_oar_terrain_baked, load_oar_with,
+    parse_load_oar,
 };
+pub use object_change::PrimEdit;
 pub use objects::{
     InventoryItem, MAX_LINKSET_PRIMS, MAX_REGION_OBJECTS, ObjectGroup, ObjectPart, ObjectRaw,
     ObjectShape, ObjectStoreKind, load_objects, load_objects_limited, omv_uuid, open_objects,
@@ -159,16 +167,25 @@ pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
     ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle,
 };
+pub use persist::{
+    BACKUP_COPY_TICKS, BackupBatch, BackupFacts, BackupPolicy, DEFAULT_BACKUP_FRAMES,
+    DEFAULT_MAX_SECONDS, DEFAULT_MIN_SECONDS, DefaultParcel, MAX_BACKUP_FRAMES, QueuedBackup,
+    TICKS_PER_SECOND, backup_copy_crc, backup_interval, column_dump, periodic_due, persist_window,
+    persists, remove_group, save_groups, stamp_backup_copy, store_default_parcel_if_absent,
+};
+pub use prim_appearance::{AppearanceEdit, ShapeFields};
+pub use prim_flags::{ExtraPhysics, PrimFlagEdit};
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
 pub use rez::RezRequest;
-pub use script_clock::{observe_region_clock, region_clock};
+pub use script_clock::region_clock;
 pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
     store_loaded_baked_terrain,
 };
 pub use walk::AVATAR_SIZE_Z;
+pub use xml::blank_part;
 pub use xml::{
     from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
     to_original_xml, to_xml2,

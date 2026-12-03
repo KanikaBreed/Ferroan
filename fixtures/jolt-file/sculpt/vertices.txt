@@ -1,0 +1,148 @@
+format 1
+method SculptMap
+source SculptMap.cs 46-129
+source SculptMesh.cs 275-440
+source Meshmerizer.cs 669-735
+source JoltScene.cs 1608-1613
+lod 32
+sampling SKSamplingOptions.Default
+filter nearest
+mipmap none
+cubic false
+pattern x*17+y*3 y*13+40 x*5+y*7+9
+byte_order little-endian
+cases 11
+case small-plane
+width 8
+height 8
+kind plane
+mirror false
+invert false
+vertex_count 81
+face_count 128
+first BF800000 BF83C3C4 BFEDEDEE
+edge 8 BD888880 BF83C3C4 BFA7A7A8
+edge_prev BD888880 BF83C3C4 BFA7A7A8
+face 0 9 10
+digest 332452DE77ABC14F362D49EDE78586D95FAE767FC9CFA0EF3F89B67AAB3589B5
+case small-invert
+width 8
+height 8
+kind plane
+mirror false
+invert true
+vertex_count 81
+face_count 128
+first BF800000 BF83C3C4 BFEDEDEE
+edge 8 BD888880 BF83C3C4 BFA7A7A8
+edge_prev BD888880 BF83C3C4 BFA7A7A8
+face 0 10 9
+digest 4F92D805BC86CEC83678980D7727D057EEE5D7413F565E252377ACE3F56A39E2
+case small-mirror
+width 8
+height 8
+kind plane
+mirror true
+invert false
+vertex_count 81
+face_count 128
+first 3F800000 BF83C3C4 BFEDEDEE
+edge 8 3D888880 BF83C3C4 BFA7A7A8
+edge_prev 3D888880 BF83C3C4 BFA7A7A8
+face 0 10 9
+digest F84C9EA5E82DFF90770B6031FB12EA3399ADA0DB87A329990BEC91EFABC51969
+case stride-sphere
+width 64
+height 64
+kind sphere
+mirror false
+invert false
+vertex_count 1089
+face_count 2048
+first BF3FBFC0 BF83C3C4 3F26A6A8
+edge 32 BF3FBFC0 BF83C3C4 3F26A6A8
+edge_prev BF3FBFC0 BF83C3C4 3F26A6A8
+face 0 33 34
+digest 178C3E145E8BFF17C70A32D164E7866324D0BD231DBBFBCB82C79B84D9C286C0
+case resize-torus
+width 128
+height 128
+kind torus
+mirror false
+invert false
+vertex_count 1122
+face_count 2112
+first BE868686 BF83C3C4 BC008000
+edge 32 BE868686 BF83C3C4 BC008000
+edge_prev BF078787 BF83C3C4 BE28A8A0
+face 0 33 34
+digest B9BE47704434F9869898508F7B2861E0CF7FAA8C2502D20BAF97A5A52FF50ABA
+case resize-plane
+width 256
+height 256
+kind plane
+mirror false
+invert false
+vertex_count 1089
+face_count 2048
+first BF57D7D8 BF606060 BFD5D5D6
+edge 32 3F21A1A4 BF606060 BFFDFDFE
+edge_prev 3DC8C8D0 BF606060 3FDBDBDE
+face 0 33 34
+digest BB294F9BF37627E0991730338442B5CBED67995747EBD03272FB0476893B046D
+case fraction-plane
+width 257
+height 257
+kind plane
+mirror false
+invert false
+vertex_count 1089
+face_count 2048
+first BF2FAFB0 BF393938 BFBDBDBE
+edge 32 3F49C9CC BF393938 BFE5E5E6
+edge_prev 3E828284 BF393938 3FF3F3F6
+face 0 33 34
+digest 466A35995E18A7EE87AA73091AC602AFA52548CBFFF32E5CDB06F1092CAD4449
+case scale-wide
+width 326
+height 148
+kind plane
+mirror false
+invert false
+vertex_count 779
+face_count 1440
+first BF35B5B6 BF606060 BFCBCBCC
+edge 32 BF139393 BF606060 BFC1C1C2
+edge_prev 3EBABABC BF606060 3FEFEFF2
+face 0 41 42
+digest 13D9080FA736C364F6C7FAF617983A1BD03FA7D8923371C0A50D2611442B5ADD
+case scale-tall
+width 148
+height 326
+kind plane
+mirror false
+invert false
+vertex_count 779
+face_count 1440
+first BF51D1D2 BF393938 BFC7C7C8
+edge 32 BF51D1D2 3F000001 BF0E8E8E
+edge_prev 3DF8F900 3F000001 BF979797
+face 0 19 20
+digest BC1B720C283AE7CCD509266B04BE601070D2448D2E6CA309227A96B6DAA79143
+case scale-strip
+width 934
+height 48
+kind plane
+mirror false
+invert false
+vertex_count 819
+face_count 1392
+first BF35B5B6 BF606060 BFCBCBCC
+edge 32 BF35B5B6 BF606060 BFCBCBCC
+edge_prev 3E6CECF0 BF606060 3FE5E5E8
+face 0 117 118
+digest D946A156C6B32BCE29295C6BEC683EFDB5FBAD6111869792BA5C6330A9B17B49
+case missing
+mesh null
+kind bbox(fallback)
+half 3F800000 3FC00000 40000000

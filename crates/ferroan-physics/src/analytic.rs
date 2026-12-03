@@ -148,7 +148,7 @@ fn prim_has_no_cuts(cuts: PrimCuts) -> bool {
 }
 
 /// `JoltScene.Approx` (`JoltScene.cs` 2230–2231).
-fn approx(a: f32, b: f32) -> bool {
+pub(crate) fn approx(a: f32, b: f32) -> bool {
     let scale = 1f32.max(a.abs().max(b.abs()));
     (a - b).abs() <= 1e-4f32 * scale
 }
@@ -839,6 +839,87 @@ mod tests {
             flights += 1;
         }
         assert_eq!(flights, 6);
+    }
+
+    /// The harness `drop`: a 1 m box released at `(128, 128, 30.5)` over flat
+    /// ground at 25 m. Samples before the first `land-start` are free flight.
+    #[test]
+    fn stock_drop_pre_contact_matches_free_flight() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/jolt-record/drop");
+        let samples = std::fs::read_to_string(root.join("samples.txt")).expect("samples");
+        let events = std::fs::read_to_string(root.join("events.txt")).expect("events");
+        let config = std::fs::read_to_string(root.join("config.txt")).expect("config");
+        let provenance = std::fs::read_to_string(root.join("provenance.txt")).expect("provenance");
+        let gravity_z = bits1(header(&config, "Gravity "));
+        let damping = bits1(header(&config, "PrimLinearDamping "));
+        let heartbeat = bits1(header(&provenance, "simulate_dt_f32 "));
+        let collision_steps: u32 = header(&config, "CollisionSteps ").parse().expect("steps");
+        assert_eq!(collision_steps, 6);
+        assert_eq!(header(&provenance, "heartbeat "), "1/11");
+        let contact = events
+            .lines()
+            .find(|line| line.contains("phase=land-start"))
+            .map(|line| token(line, "i").parse::<u32>().expect("index"))
+            .expect("land-start");
+        assert_eq!(contact, 11);
+        let start = [128.0f32, 128.0, 30.5];
+        let gravity = [0.0, 0.0, gravity_z];
+        let mut seen = 0u32;
+        for line in samples.lines().filter(|line| line.starts_with("i=")) {
+            let index: u32 = token(line, "i").parse().expect("index");
+            if index >= contact {
+                break;
+            }
+            let position = [
+                bits1(token(line, "px")),
+                bits1(token(line, "py")),
+                bits1(token(line, "pz")),
+            ];
+            let velocity = [
+                bits1(token(line, "vx")),
+                bits1(token(line, "vy")),
+                bits1(token(line, "vz")),
+            ];
+            let flight = free_flight(
+                start,
+                [0.0; 3],
+                gravity,
+                damping,
+                heartbeat,
+                collision_steps,
+                index + 1,
+            );
+            assert_eq!(flight.position, position, "sample {index} position");
+            assert_eq!(flight.velocity, velocity, "sample {index} velocity");
+            assert_eq!(token(line, "touching"), "0");
+            seen += 1;
+        }
+        assert_eq!(seen, contact);
+        let contact_line = samples
+            .lines()
+            .find(|line| line.starts_with("i=11 "))
+            .expect("contact sample");
+        let contacted = free_flight(
+            start,
+            [0.0; 3],
+            gravity,
+            damping,
+            heartbeat,
+            collision_steps,
+            contact + 1,
+        );
+        assert_ne!(
+            contacted.velocity[0].to_bits(),
+            bits1(token(contact_line, "vx")).to_bits()
+        );
+    }
+
+    fn token<'a>(line: &'a str, key: &str) -> &'a str {
+        let prefix = format!("{key}=");
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("missing {key}"))
     }
 
     fn shape_for(name: &str, size: [f32; 3]) -> Option<AnalyticShape> {

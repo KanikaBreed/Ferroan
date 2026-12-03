@@ -1,0 +1,62 @@
+format 1
+channel harness
+scenario resize
+baseline det-886e0886-linux-x64
+source_limits HalcyonPhysicalLimits.cs 63-101
+source_size JoltPrim.cs 338-363
+source_count JoltPrim.cs 269-277
+source_cost SceneObjectPart.cs 1882-1903
+source_guard NonFiniteGuard.cs 53
+rate_hz 11
+physics_rate_hz 0
+reads 2
+collision_steps 6
+gravity_z C11CE80A
+linear_damping 3CA3D70A
+heartbeat 3DBA2E8C
+field_z 41200000
+check unit x 3F800000 y 3F800000 z 3F800000 verdict Ok
+check flat x 3C03126F y 3C03126F z 3F800000 verdict TooSmall
+check one-small x 3C1374BC y 3C03126F z 3F800000 verdict Ok
+check one-long x 43808000 y 3F800000 z 3F800000 verdict TooLarge
+check two-long x 43010000 y 43010000 z 3F800000 verdict TooLarge
+check at-cap x 43000000 y 43000000 z 3F800000 verdict Ok
+check cube x 42C80000 y 42C80000 z 42C80000 verdict Ok
+
+mass box1 41200000
+cost prim 3F800000
+cost actor 3F800000
+cost none 00000000
+mass box2 42A00000
+mass sphere 42278D36
+nan sx 40000000 sy 40000000 sz 40000000
+mass ellipsoid 4122D276
+shape ellipsoid hulls(prim x12)
+cost ellipsoid 41400000
+volume ellipsoid 3F8241F8
+shape staticEllipsoid mesh(mesher)
+shape staticSphere sphere
+mass remadeSphere 42278D36
+actor small step 0 held 1 physical 1 motion Kinematic handle 16777218 sx 3C03126F sy 3C03126F sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+actor wide step 0 held 1 physical 1 motion Kinematic handle 16777219 sx 43010000 sy 43010000 sz 3F800000 px 43340000 py 43340000 pz 41A00000 vx 00000000 vy 00000000 vz 00000000
+actor turned step 0 held 1 physical 1 motion Kinematic handle 16777220 sx 42C80000 sy 42C80000 sz 42C80000 px 43000000 py 42200000 pz 42F00000 vx 00000000 vy 00000000 vz 00000000
+selected fitting Kinematic
+independent fitting Kinematic
+include px 43000000 py 42200000 pz 42F00000 sx 42C80000 sy 42C80000 sz 42C80000 qx 00000000 qy 00000000 qz 3EC3EF16 qw 3F6C835E ex 430D6BDC ey 430D6BDD ez 42C80000 verdict TooLarge
+link alone root Ok
+link alone child Ok
+link combined TooLarge
+link child qx 00000000 qy 00000000 qz 3F3504F3 qw 3F3504F3 sx 43020000 sy 41200000 sz 41200000
+link actor root step 0 held 1 physical 1 motion Kinematic handle 16777221 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+actor small step 1 held 1 physical 1 motion Kinematic handle 16777218 sx 3C03126F sy 3C03126F sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+link actor root step 1 held 1 physical 1 motion Kinematic handle 33554438 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+turned afterStep Kinematic
+actor small step 2 held 0 physical 1 motion Dynamic handle 16777218 sx 3F800000 sy 3F800000 sz 3F800000 px 42200000 py 42A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+link actor root step 2 held 0 physical 1 motion Dynamic handle 33554438 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 43480000 vx 00000000 vy 00000000 vz 00000000
+actor small step 3 held 0 physical 1 motion Dynamic handle 16777218 sx 3F800000 sy 3F800000 sz 3F800000 px 42200000 py 42A00000 pz 4347F3E9 vx 00000000 vy 00000000 vz BF63FC4E
+link actor root step 3 held 0 physical 1 motion Dynamic handle 33554440 sx 43020000 sy 41200000 sz 41200000 px 41A00000 py 41A00000 pz 4347F3E9 vx 00000000 vy 00000000 vz BF63FC4E
+fallingLink resized Dynamic held 0
+hold fitting Kinematic linear 00000000 00000000 00000000 angular 00000000 00000000 00000000
+hold recreated Kinematic linear 00000000 00000000 00000000 angular 00000000 00000000 00000000
+hold released Dynamic linear 3F800000 C0000000 40400000 angular BE800000 3F000000 3F400000
+hold releasedWhileStatic Dynamic linear 00000000 00000000 00000000 angular 00000000 00000000 00000000

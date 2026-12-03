@@ -5,23 +5,30 @@
 //! capture in `fixtures/avatars/avatars.cap`: full `ObjectUpdate`,
 //! `AvatarAppearance`, `KillObject` and the minimap's `CoarseLocationUpdate`;
 //! and the `UUIDNameReply` packets against `fixtures/avatars/names.cap`.
-//! The capture does not record which viewer a datagram went to, so each kind
-//! is compared per avatar, and each minimap list by its `You` index. The live
-//! run is redacted the way the fixture was before the bytes are compared;
-//! the names are checked on the raw run.
+//! The capture does not record which viewer a datagram went to. Login
+//! appearances are tied to the `UseCircuitCode` that opened that login.
+//! Other kinds are compared per avatar, and each minimap list by its `You`
+//! index. The live run is redacted the way the fixture was before the bytes
+//! are compared; the names are checked on the raw run.
 
+use std::io::Read;
 use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 use ferroan_bot::scenario::UNKNOWN_NAME_ID;
 use ferroan_capture::{Kind, Record, redact_records};
 use ferroan_protocol::msgs::{
-    AvatarAppearance, CoarseLocationUpdate, KillObject, ObjectUpdate, UUIDNameReply,
+    AvatarAppearance, CoarseLocationUpdate, KillObject, ObjectUpdate, UUIDNameReply, UseCircuitCode,
 };
 use ferroan_protocol::{IncomingPacket, Msg, PacketFlags, Writer, parse_packet, str_field};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 /// `PCode.Avatar`.
 const PCODE_AVATAR: u8 = 47;
+/// `ferroan_capture` file magic. The crate keeps the constant private.
+const CAPTURE_MAGIC: &[u8] = b"FERROCAP1";
 /// Collision plane and Z inside the 76-byte avatar block.
 const PLANE: std::ops::Range<usize> = 0..16;
 const Z: std::ops::Range<usize> = 24..28;
@@ -237,13 +244,276 @@ fn body<M: Msg>(message: &M) -> Vec<u8> {
     writer.buf
 }
 
-/// A redacted update with the local id and Z masked. Z differs for two
-/// reasons: the Ferroan home store has no terrain row, and C#'s landing ray
-/// cast stacks the second avatar on the first, which the stand-in does not. Ferroan's block must
-/// carry the unit-W plane; C#'s plane is masked with it, because physics
-/// sets one once the avatar lands.
+/// `docs/LIMITS.md` `capture.file-bytes`.
+const CAPTURE_LIMIT: u64 = 64 * 1024 * 1024;
+
+fn read_limited(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!("could not read {}: {error}", path.display()));
+        }
+    };
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!(
+            "{} exceeds {} ({limit} bytes)",
+            path.display(),
+            ferroan_diag::CAPTURE_FILE_BYTES
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+fn read_capture_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_limited(path, CAPTURE_LIMIT)
+}
+
+/// Wait until the estate owner's `AvatarAppearance` is on disk. The caller
+/// starts the relog after this. The association with that login is the
+/// `UseCircuitCode` that opened it, not a byte offset.
+pub(crate) fn wait_for_owner_appearance(path: &Path, owner: Uuid) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(bytes) = read_capture_file(path)? {
+            let found = owner_appearances(&bytes, owner)?;
+            if found.is_some_and(|messages| !messages.is_empty()) {
+                return Ok(());
+            }
+        }
+        if started.elapsed() > Duration::from_secs(8) {
+            return Err(
+                "the first login wrote no AvatarAppearance for the estate owner".to_string(),
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Digest of the estate owner's first `AvatarAppearance`.
+pub(crate) fn login_appearance_line(path: &Path, owner: Uuid) -> Result<String, String> {
+    let bytes =
+        read_capture_file(path)?.ok_or_else(|| format!("could not read {}", path.display()))?;
+    let records =
+        ferroan_capture::read_complete_prefix(&bytes).map_err(|error| error.to_string())?;
+    let all = owner_from_records(&records, owner)?;
+    if all.is_empty() {
+        return Err("the region sent no AvatarAppearance for the estate owner".to_string());
+    }
+    Ok(format!(
+        "appearance: {} AvatarAppearance for {owner} {}",
+        all.len(),
+        appearance_digest(&all[0])
+    ))
+}
+
+/// The C# login's recorded `AvatarAppearance` body.
+pub(crate) fn read_recorded_body(path: &Path) -> Result<Vec<u8>, String> {
+    match read_limited(path, CAPTURE_LIMIT) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(
+            "missing the C# login appearance body; run cargo xtask live run login grid first"
+                .to_string(),
+        ),
+        Err(error) => Err(error),
+    }
+}
+
+/// Raw `AvatarAppearance` bodies, one per login circuit opened by the owner.
+///
+/// A non-resent `UseCircuitCode` whose agent id is the owner opens the next
+/// login. A non-resent `AvatarAppearance` for the owner belongs to the circuit
+/// that is open, and its visual parameters have to be `stored`. The body is
+/// the zero-decoded bytes after the message number. Every body on a circuit
+/// matches, and the circuits match each other.
+pub(crate) fn prove_owner_appearance(
+    path: &Path,
+    owner: Uuid,
+    stored: &[u8],
+    circuits: usize,
+) -> Result<Vec<Vec<u8>>, String> {
+    let bytes =
+        read_capture_file(path)?.ok_or_else(|| format!("could not read {}", path.display()))?;
+    let records =
+        ferroan_capture::read_complete_prefix(&bytes).map_err(|error| error.to_string())?;
+    appearance_bodies(&records, owner, stored, circuits)
+}
+
+fn appearance_bodies(
+    records: &[Record],
+    owner: Uuid,
+    stored: &[u8],
+    circuits: usize,
+) -> Result<Vec<Vec<u8>>, String> {
+    let mut grouped: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut current: Option<usize> = None;
+    for record in records {
+        if record.kind != Kind::UdpIn && record.kind != Kind::UdpOut {
+            continue;
+        }
+        let Ok(packet) = parse_packet(&record.bytes) else {
+            continue;
+        };
+        if packet.flags & PacketFlags::RESENT != 0 {
+            continue;
+        }
+        if record.kind == Kind::UdpIn && packet.id == UseCircuitCode::ID {
+            let message = packet
+                .decode::<UseCircuitCode>()
+                .map_err(|_| "a UseCircuitCode did not decode".to_string())?;
+            if message.circuit_code.id == owner {
+                grouped.push(Vec::new());
+                current = Some(grouped.len() - 1);
+            }
+        } else if record.kind == Kind::UdpOut && packet.id == AvatarAppearance::ID {
+            let message = packet
+                .decode::<AvatarAppearance>()
+                .map_err(|_| "an AvatarAppearance did not decode".to_string())?;
+            if message.sender.id != owner {
+                continue;
+            }
+            let Some(index) = current else {
+                return Err(
+                    "AvatarAppearance arrived before UseCircuitCode opened the login".to_string(),
+                );
+            };
+            let params: Vec<u8> = message
+                .visual_param
+                .iter()
+                .map(|param| param.param_value)
+                .collect();
+            if params.as_slice() != stored {
+                return Err(
+                    "AvatarAppearance visual parameters are not the stored appearance".to_string(),
+                );
+            }
+            grouped[index].push(packet.body);
+        }
+    }
+    if grouped.len() != circuits {
+        return Err(format!(
+            "expected {circuits} login circuits, saw {}",
+            grouped.len()
+        ));
+    }
+    let mut bodies = Vec::new();
+    for (index, group) in grouped.iter().enumerate() {
+        let Some(first) = group.first() else {
+            return Err(format!(
+                "login circuit {} sent no AvatarAppearance for the estate owner",
+                index + 1
+            ));
+        };
+        if group.iter().any(|body| body != first) {
+            return Err(format!(
+                "login circuit {} sent differing AvatarAppearance bodies",
+                index + 1
+            ));
+        }
+        bodies.push(first.clone());
+    }
+    if bodies.windows(2).any(|pair| pair[0] != pair[1]) {
+        return Err("AvatarAppearance bodies differ across logins".to_string());
+    }
+    Ok(bodies)
+}
+
+fn owner_appearances(bytes: &[u8], owner: Uuid) -> Result<Option<Vec<AvatarAppearance>>, String> {
+    if bytes.len() < CAPTURE_MAGIC.len() {
+        return Ok(None);
+    }
+    if &bytes[..CAPTURE_MAGIC.len()] != CAPTURE_MAGIC {
+        return Err("capture magic is not FERROCAP1".to_string());
+    }
+    let records =
+        ferroan_capture::read_complete_prefix(bytes).map_err(|error| error.to_string())?;
+    Ok(Some(owner_from_records(&records, owner)?))
+}
+
+fn owner_from_records(
+    records: &[ferroan_capture::Record],
+    owner: Uuid,
+) -> Result<Vec<AvatarAppearance>, String> {
+    let mut found = Vec::new();
+    for packet in outgoing(records) {
+        if packet.id != AvatarAppearance::ID {
+            continue;
+        }
+        let message = packet
+            .decode::<AvatarAppearance>()
+            .map_err(|_| "an AvatarAppearance did not decode".to_string())?;
+        if message.sender.id == owner {
+            found.push(message);
+        }
+    }
+    Ok(found)
+}
+
+fn appearance_digest(message: &AvatarAppearance) -> String {
+    let encoded = body(message);
+    let hash = Sha256::digest(&encoded);
+    let hover = match message.appearance_hover.first() {
+        Some(block) => format!("{}", block.hover_height.z),
+        None => "none".to_string(),
+    };
+    let cof = match message.appearance_data.first() {
+        Some(block) => block.cof_version.to_string(),
+        None => "none".to_string(),
+    };
+    format!(
+        "sha256={hash:x} texture={} params={} hover={hover} appearance_data={} cof={cof} attachments={}",
+        message.object_data.texture_entry.len(),
+        message.visual_param.len(),
+        message.appearance_data.len(),
+        message.attachment_block.len()
+    )
+}
+
+/// End of the last complete record. A short tail stays in the first login.
+pub(crate) fn complete_end(bytes: &[u8]) -> Result<usize, String> {
+    if bytes.len() < CAPTURE_MAGIC.len() || &bytes[..CAPTURE_MAGIC.len()] != CAPTURE_MAGIC {
+        return Err("capture magic is not FERROCAP1".to_string());
+    }
+    let mut index = CAPTURE_MAGIC.len();
+    while bytes.len().saturating_sub(index) >= 13 {
+        let mut len_buf = [0u8; 4];
+        len_buf.copy_from_slice(&bytes[index + 9..index + 13]);
+        let len = u32::from_le_bytes(len_buf) as usize;
+        if len > ferroan_http::MAX_QUERY_BYTES {
+            return Err(format!(
+                "capture record exceeds http.query-bytes ({} bytes)",
+                ferroan_http::MAX_QUERY_BYTES
+            ));
+        }
+        let Some(end) = index
+            .checked_add(13)
+            .and_then(|start| start.checked_add(len))
+        else {
+            return Err("capture record length overflows".to_string());
+        };
+        if end > bytes.len() {
+            break;
+        }
+        index = end;
+    }
+    Ok(index)
+}
+
+/// A redacted update with the local id, Z and the time dilation masked. Z
+/// differs for two reasons: the Ferroan home store has no terrain row, and
+/// C#'s landing ray cast stacks the second avatar on the first, which the
+/// stand-in does not. Ferroan's block must carry the unit-W plane; C#'s plane
+/// is masked with it, because physics sets one once the avatar lands. The
+/// region word is `Scene.TimeDilation`, the physics scene's: the Ferroan
+/// region writes the Jolt window (`JoltScene.NoteDilationSample`), which drops
+/// below 1 whenever a heartbeat runs late, so it is a timing value.
 fn masked_full(update: &ObjectUpdate) -> ObjectUpdate {
     let mut update = update.clone();
+    update.region_data.time_dilation = u16::MAX;
     let block = &mut update.object_data[0];
     block.id = 0;
     if block.object_data.len() == 76 {
@@ -390,7 +660,7 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
             }
             if body(&masked_full(&redacted.message)) != reference_body {
                 return Err(
-                    "an avatar ObjectUpdate differs from the C# capture past the local id and Z"
+                    "an avatar ObjectUpdate differs from the C# capture past the local id, Z and the time dilation"
                         .into(),
                 );
             }
@@ -482,7 +752,7 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
         chat,
     )?;
     Ok(format!(
-        "{minimap}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; Z and the collision plane are folded (absolute Z: the home store has no terrain row; relative Z: C#'s landing ray cast stacks the newcomer on the other avatar and the stand-in has none; plane: the stand-in sets none); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture); AvatarAnimation is compared by the animations scenario",
+        "{minimap}\navatar bytes: {} full ObjectUpdate, {} AvatarAppearance and {} KillObject match the C# capture with local ids masked, and {names} UUIDNameReply (each bot's name, and the unknown id's cached miss) match fixtures/avatars/names.cap byte for byte; Z, the collision plane and the region's time dilation are folded (absolute Z: the home store has no terrain row; relative Z: C#'s landing ray cast stacks the newcomer on the other avatar and the stand-in has none; plane: the stand-in sets none; time dilation: the Jolt window's ratio follows heartbeat timing); known differences: C# can also send the kill to the leaving viewer after its LogoutReply (TB87, racing the circuit close; {} kill(s) in the C# capture); AvatarAnimation is compared by the animations scenario",
         ferroan.fulls.len(),
         ferroan.appearances.len(),
         kills.len(),
@@ -493,6 +763,20 @@ pub(super) fn compare_avatars(directory: &Path) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fixture_owner_avatar_appearance_has_a_digest() {
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let line = login_appearance_line(
+            &crate::repo_root().join("fixtures/avatars/avatars.cap"),
+            owner,
+        )
+        .unwrap();
+        assert!(line.contains(&owner.to_string()));
+        assert!(line.contains("sha256="));
+        assert!(line.contains("texture="));
+        assert!(line.starts_with("appearance:"));
+    }
 
     /// The committed C# run: both bots' full updates and appearances, the
     /// kill of the second bot, and the minimap lists around its walk.
@@ -782,5 +1066,102 @@ mod tests {
         assert!(compare_names(&csharp, &other_unknown, &redact(&other_unknown), agents).is_err());
         let missing = live(&good[..2]);
         assert!(compare_names(&csharp, &missing, &redact(&missing), agents).is_err());
+    }
+
+    fn datagram<M: Msg>(message: &M) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ferroan_protocol::build_packet(message, 1, true, false, &[], &mut bytes);
+        bytes
+    }
+
+    fn owner_appearance(owner: Uuid, params: &[u8]) -> AvatarAppearance {
+        use ferroan_protocol::msgs::avatar_appearance::{
+            AppearanceHover, ObjectData, Sender, VisualParam,
+        };
+        AvatarAppearance {
+            sender: Sender {
+                id: owner,
+                is_trial: false,
+            },
+            object_data: ObjectData {
+                texture_entry: vec![1, 2, 3, 4],
+            },
+            visual_param: params
+                .iter()
+                .map(|param_value| VisualParam {
+                    param_value: *param_value,
+                })
+                .collect(),
+            appearance_data: Vec::new(),
+            appearance_hover: vec![AppearanceHover {
+                hover_height: [0.0, 0.0, 0.0].into(),
+            }],
+            attachment_block: Vec::new(),
+            omitted_trailing_blocks: 1,
+        }
+    }
+
+    fn open_circuit(owner: Uuid) -> UseCircuitCode {
+        let mut message = UseCircuitCode::default();
+        message.circuit_code.id = owner;
+        message
+    }
+
+    fn record(kind: Kind, bytes: Vec<u8>) -> Record {
+        Record {
+            kind,
+            time_ms: 0,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn login_circuits_must_carry_the_stored_appearance() {
+        let owner = Uuid::parse_str(crate::live::ESTATE_OWNER).unwrap();
+        let stored = crate::avatar_live::stored_visual_params();
+        let default = ferroan_types::DEFAULT_VISUAL_PARAMS;
+        let open = record(Kind::UdpIn, datagram(&open_circuit(owner)));
+        let appear = record(Kind::UdpOut, datagram(&owner_appearance(owner, &stored)));
+        let bodies = appearance_bodies(
+            &[open.clone(), appear.clone(), open.clone(), appear.clone()],
+            owner,
+            &stored,
+            2,
+        )
+        .unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0], bodies[1]);
+
+        let wrong = record(Kind::UdpOut, datagram(&owner_appearance(owner, default)));
+        assert!(
+            appearance_bodies(&[open.clone(), wrong], owner, &stored, 1)
+                .unwrap_err()
+                .contains("stored appearance")
+        );
+
+        let mut altered = owner_appearance(owner, &stored);
+        altered.object_data.texture_entry = vec![9, 9, 9, 9];
+        let altered = record(Kind::UdpOut, datagram(&altered));
+        assert!(
+            appearance_bodies(&[open.clone(), appear, open, altered], owner, &stored, 2,)
+                .unwrap_err()
+                .contains("differ across logins")
+        );
+
+        let early = record(Kind::UdpOut, datagram(&owner_appearance(owner, &stored)));
+        assert!(
+            appearance_bodies(&[early], owner, &stored, 1)
+                .unwrap_err()
+                .contains("before UseCircuitCode")
+        );
+    }
+
+    #[test]
+    fn a_capture_over_the_cap_is_refused() {
+        let path = std::env::temp_dir().join(format!("ferroan-capture-cap-{}", std::process::id()));
+        std::fs::write(&path, b"12345").unwrap();
+        let error = read_limited(&path, 4).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(error.contains(ferroan_diag::CAPTURE_FILE_BYTES));
     }
 }

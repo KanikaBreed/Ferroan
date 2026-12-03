@@ -170,8 +170,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q84 | P2.3d: `UUIDNameRequest` answered with `UUIDNameReply`, so Ferrobot's `nearby` no longer waits about 10 s for names | DONE (this PR) |
 | Q49 | P2.3b1: the animation state machine | DONE (this PR) |
 | Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (this PR) |
-| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | READY after Q50 |
-| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | READY after Q50 |
+| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | DONE (this PR) |
+| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (this PR) |
 | Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | READY after Q379, Q69, Q211, Q212 and Q80b |
 | Q51 | P2.3c1: wearables, then the cached-texture query, and the two-stage `UploadBakedTexture` beside wearables (D38). The three parts stay on this id | READY after Q18a |
 | Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | READY after Q51 and Q48 |
@@ -225,14 +225,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | DONE (this PR) |
 | Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | READY after Q68 |
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
-| Q210 | P2.8b21: texture, shape, extra params, click action and material | READY after Q69 |
-| Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | READY after Q210 |
+| Q210 | P2.8b21: texture, shape, extra params, click action and material | DONE (this PR) |
+| Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | DONE (this PR) |
 | Q71 | P2.8c: link and unlink, then duplicate, `link: pass`. Both parts stay on this id | READY after Q211 |
 | Q72 | P2.8d: take and delete to trash, `take: pass` | BLOCKED (split into Q212–Q213) |
 | Q212 | P2.8d1: take and take-copy. Take and delete use different permission checks | READY after Q68 |
 | Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | READY after Q212 and Q74 |
 | Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | READY after Q212 and Q58 |
-| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup | READY after Q211 |
+| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. | IN PROGRESS until Q74b |
 | Q75 | P2.9b: persistence on MySQL and PostgreSQL | READY after Q74 and Q55 |
 | Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (this PR) |
 | Q214 | P2.0e4.1: OAR control file and region path. The path lookup is `ArchiveReadRequest.cs` 460, the skip is 461, and `LoadControlFile` begins at 1298 | DONE (this PR) |
@@ -249,7 +249,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q220 | P2.0e4.6a: OAR parcels in memory | DONE (this PR) |
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
 | Q222 | P2.0e4.7: OAR region, environment and estate settings | READY after Q225, Q226 and Q227 |
-| Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | READY after Q218 |
+| Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | DONE (this PR) |
 | Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | READY after Q74 |
 | Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (this PR) |
@@ -307,7 +307,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q27b2 | P1.4b2: typed appearance codec, both directions against Pin8 | DONE (this PR) |
 | Q27c | P1.4c: the baked-texture cache, `GET` and `POST /bakes/<id>` | DONE (this PR) |
 | Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (this PR) |
-| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | READY after Q27d |
+| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (this PR) |
 | Q28 | P1.5: inventory and the library | READY after Q27 (issue #68) |
 | Q29 | P1.6: grid service | READY after Q28 (issue #69) |
 | Q30 | P1.7: map tiles | READY after Q29 (issue #70) |
@@ -346,23 +346,23 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q109b | P3.13a2: Marker after the bind | READY after Q145 |
 | Q110 | P3.11a: Mesh-asset decode | DONE (this PR) |
 | Q111 | P3.2a: Padded heightfield samples | DONE (this PR) |
-| Q183 | P3.63: Free fall until first contact | READY after Q111 and Q177 |
+| Q183 | P3.63: Free fall until first contact | DONE (this PR) |
 | Q112 | P3.2b: Box at rest on terrain | READY after Q183 |
 | Q113 | P3.2d: Slope and hill | READY after Q111 and Q183 |
 | Q114 | P3.2e: Runtime terrain and water | READY after Q112 and Q389 |
 | Q115 | P3.3: Physics thread and the request queue | DONE (this PR) |
-| Q184 | P3.64: Stock stepped frame reads the box pose | READY after Q115 and Q183 |
+| Q184 | P3.64: Stock stepped frame reads the box pose | DONE (this PR) |
 | Q116 | P3.3b: Dilation window and stats transform | DONE (this PR) |
-| Q194 | P3.74: Wired terse dilation field | READY after Q116 and Q115 |
+| Q194 | P3.74: Wired terse dilation field | DONE (this PR) |
 | Q117 | P3.4: Analytic box, sphere and cylinder | DONE (this PR) |
-| Q118 | P3.5: Create-time body flags | READY after Q117 |
+| Q118 | P3.5: Create-time body flags | DONE (this PR) |
 | Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
 | Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118, Q183 and Q392 |
 | Q120 | P3.6: Gravity command matrix | DONE (this PR) |
-| Q185 | P3.65: Three falling boxes | READY after Q120 and Q118 |
-| Q121 | P3.40: Live physical, phantom and volume-detect toggle | READY after Q118 |
-| Q122 | P3.41: Resize and reshape, uncut | READY after Q117 and Q118 |
-| Q123 | P3.42: Set position and rotation of a physical body | READY after Q118 |
+| Q185 | P3.65: Three falling boxes | DONE (this PR) |
+| Q121 | P3.40: Live physical, phantom and volume-detect toggle | DONE (this PR) |
+| Q122 | P3.41: Resize and reshape, uncut | DONE (this PR) |
+| Q123 | P3.42: Set position and rotation of a physical body | DONE (this PR) |
 | Q124 | P3.43: Grab | READY after Q118 and Q393 |
 | Q125 | P3.44: Angular lock | READY after Q126 |
 | Q126 | P3.45: Impulse and push | READY after Q118 and Q393 |
@@ -384,7 +384,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q136 | P3.40b: Toggle that re-cooks a cut prim | READY after Q121 and Q191 |
 | Q137 | P3.41b: Resize and reshape a cut prim | READY after Q122 and Q191 |
 | Q138 | P3.51: Physics shape type | READY after Q134, Q191 and Q142 |
-| Q139 | P3.10a: Sculpt vertices | READY after Q132 |
+| Q139 | P3.10a: Sculpt vertices | DONE (this PR) |
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
 | Q141 | P3.11b: Hull-list and triangle selection | READY after Q110 |
 | Q193 | P3.73: Shared mesh cache and asynchronous cook | READY after Q141 and Q117 |
@@ -428,9 +428,9 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q198 | P3.78: Explicit sit target | READY after Q173 and Q147 |
 | Q199 | P3.79: Stand, failure and the wide-top sit | READY after Q198 |
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
-| Q175 | P3.27: `jolt` console commands | READY after Q100a |
+| Q175 | P3.27: `jolt` console commands | DONE (this PR) |
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
-| Q178 | P3.58: `PhysicsEnabled` off | READY after Q115 |
+| Q178 | P3.58: `PhysicsEnabled` off | DONE (this PR) |
 | Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |
 | Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 and Q392 |
 | Q181 | P3.61: Compound hull-count threshold | READY after Q142 |

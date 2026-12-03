@@ -1,6 +1,6 @@
 [package]
 name = "ferroan-regex"
-description = "The part of the .NET pattern parser that accepts a pattern, records its groups, or raises the same parse error"
+description = "The part of the .NET regular-expression engine that parses a pattern, matches it, replaces matches, stops a timed match at 250 ms, and raises the same errors"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,0 +1,3537 @@
+{
+  "revision": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "estateOwner": "00000000-0000-0000-0000-000000000002",
+  "stranger": "00000000-0000-0000-0000-000000000099",
+  "objectXml": "\u003CSceneObjectGroup\u003E\u003CRootPart\u003E\u003CSceneObjectPart xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CAllowedDrop\u003Efalse\u003C/AllowedDrop\u003E\u003CCreatorID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/CreatorID\u003E\u003CFolderID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000001001\u003C/UUID\u003E\u003C/FolderID\u003E\u003CInventorySerial\u003E0\u003C/InventorySerial\u003E\u003CUUID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000001001\u003C/UUID\u003E\u003C/UUID\u003E\u003CLocalId\u003E0\u003C/LocalId\u003E\u003CName\u003Eboxed\u003C/Name\u003E\u003CMaterial\u003E3\u003C/Material\u003E\u003CPassTouches\u003Efalse\u003C/PassTouches\u003E\u003CPassCollisions\u003Efalse\u003C/PassCollisions\u003E\u003CRegionHandle\u003E0\u003C/RegionHandle\u003E\u003CScriptAccessPin\u003E0\u003C/ScriptAccessPin\u003E\u003CGroupPosition\u003E\u003CX\u003E64\u003C/X\u003E\u003CY\u003E64\u003C/Y\u003E\u003CZ\u003E22\u003C/Z\u003E\u003C/GroupPosition\u003E\u003COffsetPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/OffsetPosition\u003E\u003CRotationOffset\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003CW\u003E1\u003C/W\u003E\u003C/RotationOffset\u003E\u003CVelocity\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Velocity\u003E\u003CAngularVelocity\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/AngularVelocity\u003E\u003CAcceleration\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Acceleration\u003E\u003CDescription /\u003E\u003CColor\u003E\u003CR\u003E0\u003C/R\u003E\u003CG\u003E0\u003C/G\u003E\u003CB\u003E0\u003C/B\u003E\u003CA\u003E255\u003C/A\u003E\u003C/Color\u003E\u003CText /\u003E\u003CSitName /\u003E\u003CTouchName /\u003E\u003CLinkNum\u003E0\u003C/LinkNum\u003E\u003CClickAction\u003E0\u003C/ClickAction\u003E\u003CShape\u003E\u003CProfileCurve\u003E1\u003C/ProfileCurve\u003E\u003CTextureEntry\u003EiVVnRyTLQ\u002B2SC0fK7RVGXwAAAAAAAAAAgD8AAACAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\u003C/TextureEntry\u003E\u003CExtraParams\u003EAA==\u003C/ExtraParams\u003E\u003CPathBegin\u003E0\u003C/PathBegin\u003E\u003CPathCurve\u003E16\u003C/PathCurve\u003E\u003CPathEnd\u003E0\u003C/PathEnd\u003E\u003CPathRadiusOffset\u003E0\u003C/PathRadiusOffset\u003E\u003CPathRevolutions\u003E0\u003C/PathRevolutions\u003E\u003CPathScaleX\u003E100\u003C/PathScaleX\u003E\u003CPathScaleY\u003E100\u003C/PathScaleY\u003E\u003CPathShearX\u003E0\u003C/PathShearX\u003E\u003CPathShearY\u003E0\u003C/PathShearY\u003E\u003CPathSkew\u003E0\u003C/PathSkew\u003E\u003CPathTaperX\u003E0\u003C/PathTaperX\u003E\u003CPathTaperY\u003E0\u003C/PathTaperY\u003E\u003CPathTwist\u003E0\u003C/PathTwist\u003E\u003CPathTwistBegin\u003E0\u003C/PathTwistBegin\u003E\u003CPCode\u003E9\u003C/PCode\u003E\u003CProfileBegin\u003E0\u003C/ProfileBegin\u003E\u003CProfileEnd\u003E0\u003C/ProfileEnd\u003E\u003CProfileHollow\u003E0\u003C/ProfileHollow\u003E\u003CState\u003E0\u003C/State\u003E\u003CLastAttachPoint\u003E0\u003C/LastAttachPoint\u003E\u003CProfileShape\u003ESquare\u003C/ProfileShape\u003E\u003CHollowShape\u003ESame\u003C/HollowShape\u003E\u003CSculptTexture\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E\u003C/SculptTexture\u003E\u003CSculptType\u003E0\u003C/SculptType\u003E\u003CFlexiSoftness\u003E0\u003C/FlexiSoftness\u003E\u003CFlexiTension\u003E0\u003C/FlexiTension\u003E\u003CFlexiDrag\u003E0\u003C/FlexiDrag\u003E\u003CFlexiGravity\u003E0\u003C/FlexiGravity\u003E\u003CFlexiWind\u003E0\u003C/FlexiWind\u003E\u003CFlexiForceX\u003E0\u003C/FlexiForceX\u003E\u003CFlexiForceY\u003E0\u003C/FlexiForceY\u003E\u003CFlexiForceZ\u003E0\u003C/FlexiForceZ\u003E\u003CLightColorR\u003E0\u003C/LightColorR\u003E\u003CLightColorG\u003E0\u003C/LightColorG\u003E\u003CLightColorB\u003E0\u003C/LightColorB\u003E\u003CLightColorA\u003E1\u003C/LightColorA\u003E\u003CLightRadius\u003E0\u003C/LightRadius\u003E\u003CLightCutoff\u003E0\u003C/LightCutoff\u003E\u003CLightFalloff\u003E0\u003C/LightFalloff\u003E\u003CLightIntensity\u003E1\u003C/LightIntensity\u003E\u003CFlexiEntry\u003Efalse\u003C/FlexiEntry\u003E\u003CLightEntry\u003Efalse\u003C/LightEntry\u003E\u003CSculptEntry\u003Efalse\u003C/SculptEntry\u003E\u003C/Shape\u003E\u003CScale\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Scale\u003E\u003CSitTargetOrientation\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003CW\u003E1\u003C/W\u003E\u003C/SitTargetOrientation\u003E\u003CSitTargetPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/SitTargetPosition\u003E\u003CSitTargetPositionLL\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/SitTargetPositionLL\u003E\u003CSitTargetOrientationLL\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003CW\u003E1\u003C/W\u003E\u003C/SitTargetOrientationLL\u003E\u003CParentID\u003E0\u003C/ParentID\u003E\u003CCreationDate\u003E1700000000\u003C/CreationDate\u003E\u003CCategory\u003E0\u003C/Category\u003E\u003CSalePrice\u003E0\u003C/SalePrice\u003E\u003CObjectSaleType\u003E0\u003C/ObjectSaleType\u003E\u003COwnershipCost\u003E0\u003C/OwnershipCost\u003E\u003CGroupID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/GroupID\u003E\u003COwnerID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/OwnerID\u003E\u003CLastOwnerID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/LastOwnerID\u003E\u003CRezzerID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/RezzerID\u003E\u003CBaseMask\u003E647168\u003C/BaseMask\u003E\u003COwnerMask\u003E647168\u003C/OwnerMask\u003E\u003CGroupMask\u003E0\u003C/GroupMask\u003E\u003CEveryoneMask\u003E0\u003C/EveryoneMask\u003E\u003CNextOwnerMask\u003E532480\u003C/NextOwnerMask\u003E\u003CFlags\u003ENone\u003C/Flags\u003E\u003CCollisionSound\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E\u003C/CollisionSound\u003E\u003CCollisionSoundVolume\u003E0\u003C/CollisionSoundVolume\u003E\u003CAttachedPos\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/AttachedPos\u003E\u003CTextureAnimation\u003E\u003C/TextureAnimation\u003E\u003CParticleSystem\u003E\u003C/ParticleSystem\u003E\u003CPayPrice0\u003E-2\u003C/PayPrice0\u003E\u003CPayPrice1\u003E-2\u003C/PayPrice1\u003E\u003CPayPrice2\u003E-2\u003C/PayPrice2\u003E\u003CPayPrice3\u003E-2\u003C/PayPrice3\u003E\u003CPayPrice4\u003E-2\u003C/PayPrice4\u003E\u003CBuoyancy\u003E0\u003C/Buoyancy\u003E\u003CForce\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Force\u003E\u003CTorque\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Torque\u003E\u003CVolumeDetectActive\u003Efalse\u003C/VolumeDetectActive\u003E\u003CPhysicsShapeType\u003E0\u003C/PhysicsShapeType\u003E\u003CCameraEyeOffset\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/CameraEyeOffset\u003E\u003CCameraAtOffset\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/CameraAtOffset\u003E\u003CSoundID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E\u003C/SoundID\u003E\u003CSoundGain\u003E0\u003C/SoundGain\u003E\u003CSoundFlags\u003E0\u003C/SoundFlags\u003E\u003CSoundRadius\u003E0\u003C/SoundRadius\u003E\u003CSoundQueueing\u003Efalse\u003C/SoundQueueing\u003E\u003CAllowUnsit\u003Etrue\u003C/AllowUnsit\u003E\u003CScriptedSitOnly\u003Efalse\u003C/ScriptedSitOnly\u003E\u003C/SceneObjectPart\u003E\u003C/RootPart\u003E\u003COtherParts /\u003E\u003C/SceneObjectGroup\u003E",
+  "coalescedXml": "\u003CCoalescedObject x=\u00220\u0022 y=\u00220\u0022 z=\u00220\u0022\u003E\u003CSceneObjectGroup offsetx=\u00220\u0022 offsety=\u00220\u0022 offsetz=\u00220\u0022\u003E\u003CSceneObjectGroup\u003E\u003CRootPart\u003E\u003CSceneObjectPart xmlns:xsi=\u0022http://www.w3.org/2001/XMLSchema-instance\u0022 xmlns:xsd=\u0022http://www.w3.org/2001/XMLSchema\u0022\u003E\u003CAllowedDrop\u003Efalse\u003C/AllowedDrop\u003E\u003CCreatorID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/CreatorID\u003E\u003CFolderID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000001001\u003C/UUID\u003E\u003C/FolderID\u003E\u003CInventorySerial\u003E0\u003C/InventorySerial\u003E\u003CUUID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000001001\u003C/UUID\u003E\u003C/UUID\u003E\u003CLocalId\u003E0\u003C/LocalId\u003E\u003CName\u003Eboxed\u003C/Name\u003E\u003CMaterial\u003E3\u003C/Material\u003E\u003CPassTouches\u003Efalse\u003C/PassTouches\u003E\u003CPassCollisions\u003Efalse\u003C/PassCollisions\u003E\u003CRegionHandle\u003E0\u003C/RegionHandle\u003E\u003CScriptAccessPin\u003E0\u003C/ScriptAccessPin\u003E\u003CGroupPosition\u003E\u003CX\u003E64\u003C/X\u003E\u003CY\u003E64\u003C/Y\u003E\u003CZ\u003E22\u003C/Z\u003E\u003C/GroupPosition\u003E\u003COffsetPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/OffsetPosition\u003E\u003CRotationOffset\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003CW\u003E1\u003C/W\u003E\u003C/RotationOffset\u003E\u003CVelocity\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Velocity\u003E\u003CAngularVelocity\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/AngularVelocity\u003E\u003CAcceleration\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Acceleration\u003E\u003CDescription /\u003E\u003CColor\u003E\u003CR\u003E0\u003C/R\u003E\u003CG\u003E0\u003C/G\u003E\u003CB\u003E0\u003C/B\u003E\u003CA\u003E255\u003C/A\u003E\u003C/Color\u003E\u003CText /\u003E\u003CSitName /\u003E\u003CTouchName /\u003E\u003CLinkNum\u003E0\u003C/LinkNum\u003E\u003CClickAction\u003E0\u003C/ClickAction\u003E\u003CShape\u003E\u003CProfileCurve\u003E1\u003C/ProfileCurve\u003E\u003CTextureEntry\u003EiVVnRyTLQ\u002B2SC0fK7RVGXwAAAAAAAAAAgD8AAACAPwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==\u003C/TextureEntry\u003E\u003CExtraParams\u003EAA==\u003C/ExtraParams\u003E\u003CPathBegin\u003E0\u003C/PathBegin\u003E\u003CPathCurve\u003E16\u003C/PathCurve\u003E\u003CPathEnd\u003E0\u003C/PathEnd\u003E\u003CPathRadiusOffset\u003E0\u003C/PathRadiusOffset\u003E\u003CPathRevolutions\u003E0\u003C/PathRevolutions\u003E\u003CPathScaleX\u003E100\u003C/PathScaleX\u003E\u003CPathScaleY\u003E100\u003C/PathScaleY\u003E\u003CPathShearX\u003E0\u003C/PathShearX\u003E\u003CPathShearY\u003E0\u003C/PathShearY\u003E\u003CPathSkew\u003E0\u003C/PathSkew\u003E\u003CPathTaperX\u003E0\u003C/PathTaperX\u003E\u003CPathTaperY\u003E0\u003C/PathTaperY\u003E\u003CPathTwist\u003E0\u003C/PathTwist\u003E\u003CPathTwistBegin\u003E0\u003C/PathTwistBegin\u003E\u003CPCode\u003E9\u003C/PCode\u003E\u003CProfileBegin\u003E0\u003C/ProfileBegin\u003E\u003CProfileEnd\u003E0\u003C/ProfileEnd\u003E\u003CProfileHollow\u003E0\u003C/ProfileHollow\u003E\u003CState\u003E0\u003C/State\u003E\u003CLastAttachPoint\u003E0\u003C/LastAttachPoint\u003E\u003CProfileShape\u003ESquare\u003C/ProfileShape\u003E\u003CHollowShape\u003ESame\u003C/HollowShape\u003E\u003CSculptTexture\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E\u003C/SculptTexture\u003E\u003CSculptType\u003E0\u003C/SculptType\u003E\u003CFlexiSoftness\u003E0\u003C/FlexiSoftness\u003E\u003CFlexiTension\u003E0\u003C/FlexiTension\u003E\u003CFlexiDrag\u003E0\u003C/FlexiDrag\u003E\u003CFlexiGravity\u003E0\u003C/FlexiGravity\u003E\u003CFlexiWind\u003E0\u003C/FlexiWind\u003E\u003CFlexiForceX\u003E0\u003C/FlexiForceX\u003E\u003CFlexiForceY\u003E0\u003C/FlexiForceY\u003E\u003CFlexiForceZ\u003E0\u003C/FlexiForceZ\u003E\u003CLightColorR\u003E0\u003C/LightColorR\u003E\u003CLightColorG\u003E0\u003C/LightColorG\u003E\u003CLightColorB\u003E0\u003C/LightColorB\u003E\u003CLightColorA\u003E1\u003C/LightColorA\u003E\u003CLightRadius\u003E0\u003C/LightRadius\u003E\u003CLightCutoff\u003E0\u003C/LightCutoff\u003E\u003CLightFalloff\u003E0\u003C/LightFalloff\u003E\u003CLightIntensity\u003E1\u003C/LightIntensity\u003E\u003CFlexiEntry\u003Efalse\u003C/FlexiEntry\u003E\u003CLightEntry\u003Efalse\u003C/LightEntry\u003E\u003CSculptEntry\u003Efalse\u003C/SculptEntry\u003E\u003C/Shape\u003E\u003CScale\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Scale\u003E\u003CSitTargetOrientation\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003CW\u003E1\u003C/W\u003E\u003C/SitTargetOrientation\u003E\u003CSitTargetPosition\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/SitTargetPosition\u003E\u003CSitTargetPositionLL\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/SitTargetPositionLL\u003E\u003CSitTargetOrientationLL\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003CW\u003E1\u003C/W\u003E\u003C/SitTargetOrientationLL\u003E\u003CParentID\u003E0\u003C/ParentID\u003E\u003CCreationDate\u003E1700000000\u003C/CreationDate\u003E\u003CCategory\u003E0\u003C/Category\u003E\u003CSalePrice\u003E0\u003C/SalePrice\u003E\u003CObjectSaleType\u003E0\u003C/ObjectSaleType\u003E\u003COwnershipCost\u003E0\u003C/OwnershipCost\u003E\u003CGroupID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/GroupID\u003E\u003COwnerID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/OwnerID\u003E\u003CLastOwnerID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/LastOwnerID\u003E\u003CRezzerID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000099\u003C/UUID\u003E\u003C/RezzerID\u003E\u003CBaseMask\u003E647168\u003C/BaseMask\u003E\u003COwnerMask\u003E647168\u003C/OwnerMask\u003E\u003CGroupMask\u003E0\u003C/GroupMask\u003E\u003CEveryoneMask\u003E0\u003C/EveryoneMask\u003E\u003CNextOwnerMask\u003E532480\u003C/NextOwnerMask\u003E\u003CFlags\u003ENone\u003C/Flags\u003E\u003CCollisionSound\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E\u003C/CollisionSound\u003E\u003CCollisionSoundVolume\u003E0\u003C/CollisionSoundVolume\u003E\u003CAttachedPos\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/AttachedPos\u003E\u003CTextureAnimation\u003E\u003C/TextureAnimation\u003E\u003CParticleSystem\u003E\u003C/ParticleSystem\u003E\u003CPayPrice0\u003E-2\u003C/PayPrice0\u003E\u003CPayPrice1\u003E-2\u003C/PayPrice1\u003E\u003CPayPrice2\u003E-2\u003C/PayPrice2\u003E\u003CPayPrice3\u003E-2\u003C/PayPrice3\u003E\u003CPayPrice4\u003E-2\u003C/PayPrice4\u003E\u003CBuoyancy\u003E0\u003C/Buoyancy\u003E\u003CForce\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Force\u003E\u003CTorque\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/Torque\u003E\u003CVolumeDetectActive\u003Efalse\u003C/VolumeDetectActive\u003E\u003CPhysicsShapeType\u003E0\u003C/PhysicsShapeType\u003E\u003CCameraEyeOffset\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/CameraEyeOffset\u003E\u003CCameraAtOffset\u003E\u003CX\u003E0\u003C/X\u003E\u003CY\u003E0\u003C/Y\u003E\u003CZ\u003E0\u003C/Z\u003E\u003C/CameraAtOffset\u003E\u003CSoundID\u003E\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E\u003C/SoundID\u003E\u003CSoundGain\u003E0\u003C/SoundGain\u003E\u003CSoundFlags\u003E0\u003C/SoundFlags\u003E\u003CSoundRadius\u003E0\u003C/SoundRadius\u003E\u003CSoundQueueing\u003Efalse\u003C/SoundQueueing\u003E\u003CAllowUnsit\u003Etrue\u003C/AllowUnsit\u003E\u003CScriptedSitOnly\u003Efalse\u003C/ScriptedSitOnly\u003E\u003C/SceneObjectPart\u003E\u003C/RootPart\u003E\u003COtherParts /\u003E\u003C/SceneObjectGroup\u003E\u003C/SceneObjectGroup\u003E\u003C/CoalescedObject\u003E",
+  "cases": [
+    {
+      "name": "existence-reply",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "scripted",
+      "scripted": [
+        [
+          false,
+          true,
+          false
+        ]
+      ],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1_texture.jp2",
+          "text": "texture-1",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2_notecard.txt",
+          "text": "note-2",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/abc_texture.jp2",
+          "text": "short",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4_unknown.bin",
+          "text": "nope",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzz5_texture.jp2",
+          "text": "bad-id",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1x_texture.jp2",
+          "text": "trailing-unit",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 2,
+      "failed": 4,
+      "skipped": 1,
+      "batches": [
+        7
+      ],
+      "existCalls": [
+        [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+          "type": 0,
+          "sha256": "8b9a18dc10d9c0b2a2203d9761650add94e993ec851af58c0b0fedcc0220e542",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "forced-cache",
+      "mode": "forced-cache",
+      "forceCache": true,
+      "cacheAvailable": true,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1_texture.jp2",
+          "text": "texture-1",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2_notecard.txt",
+          "text": "note-2",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/abc_texture.jp2",
+          "text": "short",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4_unknown.bin",
+          "text": "nope",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzz5_texture.jp2",
+          "text": "bad-id",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1x_texture.jp2",
+          "text": "trailing-unit",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 3,
+      "failed": 4,
+      "skipped": 0,
+      "batches": [
+        7
+      ],
+      "existCalls": [],
+      "stored": [
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+          "type": 0,
+          "sha256": "8b9a18dc10d9c0b2a2203d9761650add94e993ec851af58c0b0fedcc0220e542",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": true,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2",
+          "type": 7,
+          "sha256": "813ea37e5c7cb6e3ef16319b9ec096f639d2423117f770b08b7529f27bda788c",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": true,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": true,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "existence-null",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "null",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1_texture.jp2",
+          "text": "one",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2_sound.ogg",
+          "text": "two",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 2,
+      "skipped": 0,
+      "batches": [
+        2
+      ],
+      "existCalls": [
+        [
+          "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+          "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "existence-short",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "empty",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1_texture.jp2",
+          "text": "one",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2_sound.ogg",
+          "text": "two",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 2,
+      "skipped": 0,
+      "batches": [
+        2
+      ],
+      "existCalls": [
+        [
+          "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1",
+          "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "broken-object",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7_object.xml",
+          "text": "\u003Cnot-xml",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "trailing-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            0,
+            0
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "embedded-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [],
+          "embed": "after-name"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-trailing-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            0,
+            0
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaac",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "empty-coalesced",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8_object.xml",
+          "text": "\u003CCoalescedObject\u003E\u003C/CoalescedObject\u003E",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "batch-33",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000000_texture.jp2",
+          "text": "A",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000001_texture.jp2",
+          "text": "B",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000002_texture.jp2",
+          "text": "C",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000003_texture.jp2",
+          "text": "D",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000004_texture.jp2",
+          "text": "E",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000005_texture.jp2",
+          "text": "F",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000006_texture.jp2",
+          "text": "G",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000007_texture.jp2",
+          "text": "H",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000008_texture.jp2",
+          "text": "I",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000009_texture.jp2",
+          "text": "J",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000a_texture.jp2",
+          "text": "K",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000b_texture.jp2",
+          "text": "L",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000c_texture.jp2",
+          "text": "M",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000d_texture.jp2",
+          "text": "N",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000e_texture.jp2",
+          "text": "O",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000000f_texture.jp2",
+          "text": "P",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000010_texture.jp2",
+          "text": "Q",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000011_texture.jp2",
+          "text": "R",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000012_texture.jp2",
+          "text": "S",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000013_texture.jp2",
+          "text": "T",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000014_texture.jp2",
+          "text": "U",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000015_texture.jp2",
+          "text": "V",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000016_texture.jp2",
+          "text": "W",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000017_texture.jp2",
+          "text": "X",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000018_texture.jp2",
+          "text": "Y",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000019_texture.jp2",
+          "text": "Z",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001a_texture.jp2",
+          "text": "A",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001b_texture.jp2",
+          "text": "B",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001c_texture.jp2",
+          "text": "C",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001d_texture.jp2",
+          "text": "D",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001e_texture.jp2",
+          "text": "E",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-00000000001f_texture.jp2",
+          "text": "F",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        },
+        {
+          "path": "assets/cccccccc-cccc-4ccc-8ccc-000000000020_texture.jp2",
+          "text": "G",
+          "object": false,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 33,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        32,
+        1
+      ],
+      "existCalls": [
+        [
+          "cccccccc-cccc-4ccc-8ccc-000000000000",
+          "cccccccc-cccc-4ccc-8ccc-000000000001",
+          "cccccccc-cccc-4ccc-8ccc-000000000002",
+          "cccccccc-cccc-4ccc-8ccc-000000000003",
+          "cccccccc-cccc-4ccc-8ccc-000000000004",
+          "cccccccc-cccc-4ccc-8ccc-000000000005",
+          "cccccccc-cccc-4ccc-8ccc-000000000006",
+          "cccccccc-cccc-4ccc-8ccc-000000000007",
+          "cccccccc-cccc-4ccc-8ccc-000000000008",
+          "cccccccc-cccc-4ccc-8ccc-000000000009",
+          "cccccccc-cccc-4ccc-8ccc-00000000000a",
+          "cccccccc-cccc-4ccc-8ccc-00000000000b",
+          "cccccccc-cccc-4ccc-8ccc-00000000000c",
+          "cccccccc-cccc-4ccc-8ccc-00000000000d",
+          "cccccccc-cccc-4ccc-8ccc-00000000000e",
+          "cccccccc-cccc-4ccc-8ccc-00000000000f",
+          "cccccccc-cccc-4ccc-8ccc-000000000010",
+          "cccccccc-cccc-4ccc-8ccc-000000000011",
+          "cccccccc-cccc-4ccc-8ccc-000000000012",
+          "cccccccc-cccc-4ccc-8ccc-000000000013",
+          "cccccccc-cccc-4ccc-8ccc-000000000014",
+          "cccccccc-cccc-4ccc-8ccc-000000000015",
+          "cccccccc-cccc-4ccc-8ccc-000000000016",
+          "cccccccc-cccc-4ccc-8ccc-000000000017",
+          "cccccccc-cccc-4ccc-8ccc-000000000018",
+          "cccccccc-cccc-4ccc-8ccc-000000000019",
+          "cccccccc-cccc-4ccc-8ccc-00000000001a",
+          "cccccccc-cccc-4ccc-8ccc-00000000001b",
+          "cccccccc-cccc-4ccc-8ccc-00000000001c",
+          "cccccccc-cccc-4ccc-8ccc-00000000001d",
+          "cccccccc-cccc-4ccc-8ccc-00000000001e",
+          "cccccccc-cccc-4ccc-8ccc-00000000001f"
+        ],
+        [
+          "cccccccc-cccc-4ccc-8ccc-000000000020"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000000",
+          "type": 0,
+          "sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000001",
+          "type": 0,
+          "sha256": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000002",
+          "type": 0,
+          "sha256": "6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000003",
+          "type": 0,
+          "sha256": "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000004",
+          "type": 0,
+          "sha256": "a9f51566bd6705f7ea6ad54bb9deb449f795582d6529a0e22207b8981233ec58",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000005",
+          "type": 0,
+          "sha256": "f67ab10ad4e4c53121b6a5fe4da9c10ddee905b978d3788d2723d7bfacbe28a9",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000006",
+          "type": 0,
+          "sha256": "333e0a1e27815d0ceee55c473fe3dc93d56c63e3bee2b3b4aee8eed6d70191a3",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000007",
+          "type": 0,
+          "sha256": "44bd7ae60f478fae1061e11a7739f4b94d1daf917982d33b6fc8a01a63f89c21",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000008",
+          "type": 0,
+          "sha256": "a83dd0ccbffe39d071cc317ddf6e97f5c6b1c87af91919271f9fa140b0508c6c",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000009",
+          "type": 0,
+          "sha256": "6da43b944e494e885e69af021f93c6d9331c78aa228084711429160a5bbd15b5",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000000a",
+          "type": 0,
+          "sha256": "86be9a55762d316a3026c2836d044f5fc76e34da10e1b45feee5f18be7edb177",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000000b",
+          "type": 0,
+          "sha256": "72dfcfb0c470ac255cde83fb8fe38de8a128188e03ea5ba5b2a93adbea1062fa",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000000c",
+          "type": 0,
+          "sha256": "08f271887ce94707da822d5263bae19d5519cb3614e0daedc4c7ce5dab7473f1",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000000d",
+          "type": 0,
+          "sha256": "8ce86a6ae65d3692e7305e2c58ac62eebd97d3d943e093f577da25c36988246b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000000e",
+          "type": 0,
+          "sha256": "c4694f2e93d5c4e7d51f9c5deb75e6cc8be5e1114178c6a45b6fc2c566a0aa8c",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000000f",
+          "type": 0,
+          "sha256": "5c62e091b8c0565f1bafad0dad5934276143ae2ccef7a5381e8ada5b1a8d26d2",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000010",
+          "type": 0,
+          "sha256": "4ae81572f06e1b88fd5ced7a1a000945432e83e1551e6f721ee9c00b8cc33260",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000011",
+          "type": 0,
+          "sha256": "8c2574892063f995fdf756bce07f46c1a5193e54cd52837ed91e32008ccf41ac",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000012",
+          "type": 0,
+          "sha256": "8de0b3c47f112c59745f717a626932264c422a7563954872e237b223af4ad643",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000013",
+          "type": 0,
+          "sha256": "e632b7095b0bf32c260fa4c539e9fd7b852d0de454e9be26f24d0d6f91d069d3",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000014",
+          "type": 0,
+          "sha256": "a25513c7e0f6eaa80a3337ee18081b9e2ed09e00af8531c8f7bb2542764027e7",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000015",
+          "type": 0,
+          "sha256": "de5a6f78116eca62d7fc5ce159d23ae6b889b365a1739ad2cf36f925a140d0cc",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000016",
+          "type": 0,
+          "sha256": "fcb5f40df9be6bae66c1d77a6c15968866a9e6cbd7314ca432b019d17392f6f4",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000017",
+          "type": 0,
+          "sha256": "4b68ab3847feda7d6c62c1fbcbeebfa35eab7351ed5e78f4ddadea5df64b8015",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000018",
+          "type": 0,
+          "sha256": "18f5384d58bcb1bba0bcd9e6a6781d1a6ac2cc280c330ecbab6cb7931b721552",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000019",
+          "type": 0,
+          "sha256": "bbeebd879e1dff6918546dc0c179fdde505f2a21591c9a9c96e36b054ec5af83",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000001a",
+          "type": 0,
+          "sha256": "559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000001b",
+          "type": 0,
+          "sha256": "df7e70e5021544f4834bbee64a9e3789febc4be81470df629cad6ddb03320a5c",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000001c",
+          "type": 0,
+          "sha256": "6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000001d",
+          "type": 0,
+          "sha256": "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000001e",
+          "type": 0,
+          "sha256": "a9f51566bd6705f7ea6ad54bb9deb449f795582d6529a0e22207b8981233ec58",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-00000000001f",
+          "type": 0,
+          "sha256": "f67ab10ad4e4c53121b6a5fe4da9c10ddee905b978d3788d2723d7bfacbe28a9",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        },
+        {
+          "id": "cccccccc-cccc-4ccc-8ccc-000000000020",
+          "type": 0,
+          "sha256": "333e0a1e27815d0ceee55c473fe3dc93d56c63e3bee2b3b4aee8eed6d70191a3",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "",
+          "creatorPart": "",
+          "lastOwnerId": "",
+          "groupId": ""
+        }
+      ]
+    },
+    {
+      "name": "object-none",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000001_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000001"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000001",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-none",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000002_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000002"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000002",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000003_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            0,
+            0
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000003"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000003",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000004_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            0,
+            0
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000004"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000004",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-space-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000005_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            32,
+            0,
+            0
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000005"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-space-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000006_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            32,
+            0,
+            0
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000006"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-nuls",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000007_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            0,
+            0,
+            0
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000007"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000007",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-nuls",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000008_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            0,
+            0,
+            0
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000008"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000008",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-comment",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000009_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            99,
+            45,
+            45,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000009"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000009",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-comment",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000000a_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            99,
+            45,
+            45,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000000a"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000000a",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-pi",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000000b_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            63,
+            112,
+            105,
+            63,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000000b"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000000b",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-pi",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000000c_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            63,
+            112,
+            105,
+            63,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000000c"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000000c",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-text",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000000d_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            106,
+            117,
+            110,
+            107
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000000d"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000000d",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-text",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000000e_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            106,
+            117,
+            110,
+            107
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000000e"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000000e",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-second-root",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000000f_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000000f"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000000f",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-second-root",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000010_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000010"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000010",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-bom",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000011_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            239,
+            187,
+            191
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000011"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000011",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-bom",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000012_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            239,
+            187,
+            191
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000012"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000012",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-comment-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000013_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            99,
+            45,
+            45,
+            62,
+            0,
+            0
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000013"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000013",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-comment-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000014_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            99,
+            45,
+            45,
+            62,
+            0,
+            0
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000014"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000014",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-pi-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000015_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            63,
+            112,
+            105,
+            63,
+            62,
+            0,
+            0
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000015"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000015",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-pi-nul",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000016_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            63,
+            112,
+            105,
+            63,
+            62,
+            0,
+            0
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000016"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000016",
+          "type": 6,
+          "sha256": "b73e0a9fc1779f9a71e7a2356c17f58cc7973ec88856cf6db670852c1dc21f26",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-xml-decl",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000017_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            63,
+            120,
+            109,
+            108,
+            32,
+            118,
+            101,
+            114,
+            115,
+            105,
+            111,
+            110,
+            61,
+            34,
+            49,
+            46,
+            48,
+            34,
+            63,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000017"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-xml-decl",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000018_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            63,
+            120,
+            109,
+            108,
+            32,
+            118,
+            101,
+            114,
+            115,
+            105,
+            111,
+            110,
+            61,
+            34,
+            49,
+            46,
+            48,
+            34,
+            63,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000018"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-unclosed",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000019_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            111,
+            112,
+            101,
+            110,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000019"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-unclosed",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001a_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            111,
+            112,
+            101,
+            110,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001a"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-bad-comment",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001b_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            32,
+            97,
+            45,
+            45,
+            98,
+            32,
+            45,
+            45,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001b"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-bad-comment",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001c_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            33,
+            45,
+            45,
+            32,
+            97,
+            45,
+            45,
+            98,
+            32,
+            45,
+            45,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001c"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-dup-attr",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001d_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            32,
+            97,
+            61,
+            34,
+            49,
+            34,
+            32,
+            97,
+            61,
+            34,
+            50,
+            34,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001d"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-dup-attr",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001e_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            32,
+            97,
+            61,
+            34,
+            49,
+            34,
+            32,
+            97,
+            61,
+            34,
+            50,
+            34,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001e"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-empty-pi",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000001f_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            63,
+            63,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000001f"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-empty-pi",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000020_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            63,
+            63,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000020"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-cdata",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000021_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            33,
+            91,
+            67,
+            68,
+            65,
+            84,
+            65,
+            91,
+            104,
+            101,
+            108,
+            108,
+            111,
+            93,
+            93,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000021"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000021",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-cdata",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000022_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            33,
+            91,
+            67,
+            68,
+            65,
+            84,
+            65,
+            91,
+            104,
+            101,
+            108,
+            108,
+            111,
+            93,
+            93,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000022"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000022",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-dup-ns-ref",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000023_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            58,
+            97,
+            61,
+            34,
+            117,
+            114,
+            110,
+            58,
+            110,
+            34,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            58,
+            98,
+            61,
+            34,
+            117,
+            114,
+            110,
+            38,
+            35,
+            120,
+            51,
+            97,
+            59,
+            110,
+            34,
+            32,
+            97,
+            58,
+            113,
+            61,
+            34,
+            49,
+            34,
+            32,
+            98,
+            58,
+            113,
+            61,
+            34,
+            50,
+            34,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000023"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-dup-ns-ref",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000024_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            58,
+            97,
+            61,
+            34,
+            117,
+            114,
+            110,
+            58,
+            110,
+            34,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            58,
+            98,
+            61,
+            34,
+            117,
+            114,
+            110,
+            38,
+            35,
+            120,
+            51,
+            97,
+            59,
+            110,
+            34,
+            32,
+            97,
+            58,
+            113,
+            61,
+            34,
+            49,
+            34,
+            32,
+            98,
+            58,
+            113,
+            61,
+            34,
+            50,
+            34,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000024"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-cdata-close",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000025_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            62,
+            93,
+            93,
+            62,
+            60,
+            47,
+            120,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000025"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-cdata-close",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000026_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            62,
+            93,
+            93,
+            62,
+            60,
+            47,
+            120,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000026"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "object-xmlns-xml-ref",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000027_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            58,
+            120,
+            109,
+            108,
+            61,
+            34,
+            104,
+            116,
+            116,
+            112,
+            58,
+            47,
+            47,
+            119,
+            119,
+            119,
+            46,
+            119,
+            51,
+            46,
+            111,
+            114,
+            103,
+            47,
+            88,
+            77,
+            76,
+            47,
+            49,
+            57,
+            57,
+            56,
+            47,
+            110,
+            97,
+            109,
+            101,
+            115,
+            112,
+            97,
+            99,
+            38,
+            35,
+            49,
+            48,
+            49,
+            59,
+            34,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000027"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000027",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-xmlns-xml-ref",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000028_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            58,
+            120,
+            109,
+            108,
+            61,
+            34,
+            104,
+            116,
+            116,
+            112,
+            58,
+            47,
+            47,
+            119,
+            119,
+            119,
+            46,
+            119,
+            51,
+            46,
+            111,
+            114,
+            103,
+            47,
+            88,
+            77,
+            76,
+            47,
+            49,
+            57,
+            57,
+            56,
+            47,
+            110,
+            97,
+            109,
+            101,
+            115,
+            112,
+            97,
+            99,
+            38,
+            35,
+            49,
+            48,
+            49,
+            59,
+            34,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000028"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000028",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-text-escape",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-000000000029_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            62,
+            38,
+            97,
+            109,
+            112,
+            59,
+            60,
+            47,
+            120,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-000000000029"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-000000000029",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-text-escape",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000002a_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            62,
+            38,
+            97,
+            109,
+            112,
+            59,
+            60,
+            47,
+            120,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000002a"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000002a",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-attr-ref",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000002b_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            32,
+            97,
+            61,
+            34,
+            38,
+            35,
+            54,
+            53,
+            59,
+            34,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000002b"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000002b",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "coalesced-attr-ref",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000002c_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            32,
+            97,
+            61,
+            34,
+            38,
+            35,
+            54,
+            53,
+            59,
+            34,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 1,
+      "failed": 0,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000002c"
+        ]
+      ],
+      "stored": [
+        {
+          "id": "eeeeeeee-eeee-4eee-8eee-00000000002c",
+          "type": 6,
+          "sha256": "091ec71cb5b5862241c4afa5d9d356b54a1dc48804b334c71c0098d5ff1d4a6b",
+          "name": "",
+          "creatorId": "00000000-0000-0000-0000-000000000000",
+          "cached": false,
+          "ownerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "creatorPart": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "lastOwnerId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000002\u003C/UUID\u003E",
+          "groupId": "\u003CUUID\u003E00000000-0000-0000-0000-000000000000\u003C/UUID\u003E"
+        }
+      ]
+    },
+    {
+      "name": "object-xmlns-reserved",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000002d_object.xml",
+          "text": "",
+          "object": true,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            61,
+            34,
+            104,
+            116,
+            116,
+            112,
+            58,
+            47,
+            47,
+            119,
+            119,
+            119,
+            46,
+            119,
+            51,
+            46,
+            111,
+            114,
+            103,
+            47,
+            50,
+            48,
+            48,
+            48,
+            47,
+            120,
+            109,
+            108,
+            110,
+            115,
+            47,
+            34,
+            47,
+            62
+          ],
+          "embed": ""
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000002d"
+        ]
+      ],
+      "stored": []
+    },
+    {
+      "name": "coalesced-xmlns-reserved",
+      "mode": "existence-reply",
+      "forceCache": false,
+      "cacheAvailable": false,
+      "reply": "missing",
+      "scripted": [],
+      "files": [
+        {
+          "path": "assets/eeeeeeee-eeee-4eee-8eee-00000000002e_object.xml",
+          "text": "",
+          "object": false,
+          "suffix": [
+            60,
+            120,
+            32,
+            120,
+            109,
+            108,
+            110,
+            115,
+            61,
+            34,
+            104,
+            116,
+            116,
+            112,
+            58,
+            47,
+            47,
+            119,
+            119,
+            119,
+            46,
+            119,
+            51,
+            46,
+            111,
+            114,
+            103,
+            47,
+            50,
+            48,
+            48,
+            48,
+            47,
+            120,
+            109,
+            108,
+            110,
+            115,
+            47,
+            34,
+            47,
+            62
+          ],
+          "embed": "coalesced"
+        }
+      ],
+      "successful": 0,
+      "failed": 1,
+      "skipped": 0,
+      "batches": [
+        1
+      ],
+      "existCalls": [
+        [
+          "eeeeeeee-eeee-4eee-8eee-00000000002e"
+        ]
+      ],
+      "stored": []
+    }
+  ]
+}

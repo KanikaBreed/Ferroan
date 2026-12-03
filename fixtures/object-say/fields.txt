@@ -1,0 +1,9 @@
+pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+metaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+source_type 2
+chat_type 1
+audible 1
+max_bytes 1024
+other_channel 0
+over 1025 61
+split 1023 61 é

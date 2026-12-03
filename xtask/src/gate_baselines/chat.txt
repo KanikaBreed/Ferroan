@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:9067-9073
+scenario: chat
+observe: chat: pass, including DEBUG_CHANNEL type 6
+member: chat
+fixture: fixtures/captures/chat-debug.cap
+literal: ferroan harness debug

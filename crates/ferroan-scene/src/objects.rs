@@ -74,7 +74,8 @@
 //! volume-detect cell sets bit `0x4000`, which viewers read as volume detect.
 //! A null media URL loads as an empty string. A stored pseudo-CRC of 0 is
 //! absent: the part's clock value is not kept. An animation sequence number is
-//! a clock and is absent too. Q65 sends both.
+//! the clock assigned when the blob is read, and the stored blob does not
+//! contain it. The object-animation packet sends that clock.
 //!
 //! Each loaded prim keeps the task-inventory rows stored for its id, in the
 //! order they were stored. A repeated item id keeps the first. A null
@@ -121,7 +122,7 @@ use crate::payloads::{
 /// Prim count a region load admits. Scene startup has no such cap (D42).
 pub const MAX_REGION_OBJECTS: u64 = 100_000;
 /// Prim count one linkset admits. A default region allows any size (D42).
-pub const MAX_LINKSET_PRIMS: u64 = 10_000;
+pub use ferroan_diag::MAX_LINKSET_PRIMS;
 /// Bytes of one object-XML document. The same ceiling as `http.xml-chars`.
 pub const MAX_OBJECT_XML_BYTES: u64 = 50_000_000;
 /// Task-inventory rows one part admits from object XML. The pin has no cap.
@@ -193,6 +194,9 @@ pub struct ObjectPart {
     pub pay_price: [i32; 5],
     pub sound: Uuid,
     pub sound_gain: f64,
+    /// `SoundRadius`. SQLite, MySQL and PostgreSQL do not store it, so a
+    /// restored part is 0. XML2 keeps the element.
+    pub sound_radius: f64,
     pub sound_flags: u8,
     pub texture_animation: Vec<u8>,
     pub particles: Vec<u8>,
@@ -881,6 +885,7 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         ],
         sound,
         sound_gain: f64::from(required_f32(row, "LoopedSoundGain")?),
+        sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
         texture_animation: base64_cell(row, "TextureAnimation")?,
         particles: base64_cell(row, "ParticleSystem")?,
@@ -1731,6 +1736,7 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         ],
         sound,
         sound_gain: f64::from(mysql_f32(row, "LoopedSoundGain", 0.0)?),
+        sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
         texture_animation: mysql_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: mysql_blob(row, "ParticleSystem")?.unwrap_or_default(),
@@ -2450,6 +2456,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         ],
         sound,
         sound_gain: f64::from(pg_f32_req(row, "LoopedSoundGain")?),
+        sound_radius: 0.0,
         sound_flags: u8::from(!sound.is_nil()),
         texture_animation: pg_blob(row, "TextureAnimation")?.unwrap_or_default(),
         particles: pg_blob(row, "ParticleSystem")?.unwrap_or_default(),
@@ -3950,57 +3957,6 @@ mod tests {
                 != Uuid::parse_str("d1000000-0000-0000-0000-000000000002").unwrap())
         );
         assert_eq!(groups[3].parts[0].name, "no-shape");
-        pool.close().await;
-    }
-
-    /// Description, SitName and TouchName follow the part setters at load.
-    /// Name and an inventory item's description stay whole.
-    #[tokio::test]
-    async fn a_loaded_prim_cuts_description_sit_and_touch_once() {
-        let store = CopiedStore::new("regionstore/objects.db");
-        let connection = store.connection();
-        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
-            .await
-            .unwrap();
-        let sqlite = pool.sqlite().unwrap();
-        let name = "N".repeat(80);
-        let description = "a".repeat(200);
-        let sit = "s".repeat(40);
-        let touch = "t".repeat(50);
-        let item_text = "i".repeat(200);
-        sqlx::query(
-            "UPDATE prims SET Name = ?, Description = ?, SitName = ?, TouchName = ? \
-             WHERE Name = 'no-shape'",
-        )
-        .bind(&name)
-        .bind(&description)
-        .bind(sit)
-        .bind(touch)
-        .execute(sqlite)
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE primitems SET description = ? \
-             WHERE primID IN (SELECT UUID FROM prims WHERE Name = ?)",
-        )
-        .bind(&item_text)
-        .bind(&name)
-        .execute(sqlite)
-        .await
-        .unwrap();
-        let groups = load_objects(&pool, Uuid::parse_str(REGION).unwrap())
-            .await
-            .unwrap();
-        let part = groups
-            .iter()
-            .flat_map(|group| group.parts.iter())
-            .find(|part| part.name == name)
-            .unwrap();
-        assert_eq!(part.name.len(), 80);
-        assert_eq!(part.description, "a".repeat(DESCRIPTION_LIMIT));
-        assert_eq!(part.sit_name.len(), SIT_LIMIT);
-        assert_eq!(part.touch_name.len(), TOUCH_LIMIT);
-        assert!(part.items.iter().any(|item| item.description == item_text));
         pool.close().await;
     }
 

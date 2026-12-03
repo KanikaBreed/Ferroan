@@ -11,6 +11,13 @@
 // JoltPrim.Buoyancy, VehicleType and HalcyonBasicForces.LegacyBuoyancy and
 // records the gravity factor, then calls DispatchContacts and records the
 // actor sets, then decodes mesh assets through CreateMeshFromPrimMesher,
+// then calls TryGetPrimProfileRings for one cut box,
+// then calls CrossingFailure and LeaveOutOfBounds,
+// then calls VehicleController type, preset and parameter mutation,
+// then calls the jolt console formatters and the charframe handler,
+// then runs one physics-off interval and one enabled frame,
+// then calls HalcyonBasicForces.MoveToVelocity, HeightAbove and Hover,
+// then records FloatZeroOneToushort of each stored dilation,
 // before the final native proof. The physics scene is
 // constructed and never initialised, so
 // JoltNative stays unloaded and Foundation.Init is not called.
@@ -78,7 +85,20 @@ static class FileOracle
             || first.Heightfield != second.Heightfield
             || first.Gravity != second.Gravity
             || first.Collision != second.Collision
-            || first.Mesh != second.Mesh)
+            || first.Mesh != second.Mesh
+            || first.Rings != second.Rings
+            || first.Straight != second.Straight
+            || first.Circular != second.Circular
+            || first.Hollow != second.Hollow
+            || first.Sweep != second.Sweep
+            || first.Cells != second.Cells
+            || first.Crossing != second.Crossing
+            || first.Vehicle != second.Vehicle
+            || first.Console != second.Console
+            || first.PhysicsEnabled != second.PhysicsEnabled
+            || first.Sculpt != second.Sculpt
+            || first.Targets != second.Targets
+            || first.Wire != second.Wire)
             throw new InvalidOperationException(CaseId + " differed between two reads");
         RejectMachinePaths(first.Calls, reference);
         RejectMachinePaths(first.Result, reference);
@@ -91,6 +111,19 @@ static class FileOracle
         RejectMachinePaths(first.Gravity, reference);
         RejectMachinePaths(first.Collision, reference);
         RejectMachinePaths(first.Mesh, reference);
+        RejectMachinePaths(first.Rings, reference);
+        RejectMachinePaths(first.Straight, reference);
+        RejectMachinePaths(first.Circular, reference);
+        RejectMachinePaths(first.Hollow, reference);
+        RejectMachinePaths(first.Sweep, reference);
+        RejectMachinePaths(first.Cells, reference);
+        RejectMachinePaths(first.Crossing, reference);
+        RejectMachinePaths(first.Vehicle, reference);
+        RejectMachinePaths(first.Console, reference);
+        RejectMachinePaths(first.PhysicsEnabled, reference);
+        RejectMachinePaths(first.Sculpt, reference);
+        RejectMachinePaths(first.Targets, reference);
+        RejectMachinePaths(first.Wire, reference);
 
         var manifest = new StringBuilder();
         manifest.Append(FormatLine).Append('\n');
@@ -103,6 +136,25 @@ static class FileOracle
         manifest.Append("compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMap.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/SculptMesh.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/HalcyonBasicForces.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/PrimHullCells.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleController.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleProperties.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleParamCodes.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleSettings.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/VehicleLimits.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Vehicles/HalcyonVehicleLaws.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/CapacityReport.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltMetrics.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/SubstepAccumulator.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Backend/IPhysicsBackend.cs\n");
+        manifest.Append("compile OpenSim.Region.Framework/Scenes/Scene.cs\n");
+        manifest.Append("compile OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs\n");
+        manifest.Append("compile OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs\n");
         manifest.Append('\n');
         manifest.Append(CaseId).Append('\n');
         manifest.Append("character\n");
@@ -112,12 +164,25 @@ static class FileOracle
         manifest.Append("gravity\n");
         manifest.Append("collision\n");
         manifest.Append("mesh\n");
+        manifest.Append("rings\n");
+        manifest.Append("straight\n");
+        manifest.Append("circular\n");
+        manifest.Append("hollow\n");
+        manifest.Append("sweep\n");
+        manifest.Append("cells\n");
+        manifest.Append("crossing\n");
+        manifest.Append("vehicle\n");
+        manifest.Append("console\n");
+        manifest.Append("physics-enabled\n");
+        manifest.Append("sculpt\n");
+        manifest.Append("targets\n");
 
         string caseDir = Path.Combine(directory, CaseId);
         Directory.CreateDirectory(caseDir);
         File.WriteAllText(Path.Combine(caseDir, "calls.txt"), first.Calls);
         File.WriteAllText(Path.Combine(caseDir, "result.txt"), first.Result);
         File.WriteAllText(Path.Combine(caseDir, "native.txt"), first.Native);
+        File.WriteAllText(Path.Combine(caseDir, "wire.txt"), first.Wire);
         string characterDir = Path.Combine(directory, "character");
         Directory.CreateDirectory(characterDir);
         File.WriteAllText(Path.Combine(characterDir, "calls.txt"), first.CharacterCalls);
@@ -140,6 +205,42 @@ static class FileOracle
         string meshDir = Path.Combine(directory, "mesh");
         Directory.CreateDirectory(meshDir);
         File.WriteAllText(Path.Combine(meshDir, "decode.txt"), first.Mesh);
+        string ringsDir = Path.Combine(directory, "rings");
+        Directory.CreateDirectory(ringsDir);
+        File.WriteAllText(Path.Combine(ringsDir, "cut-box.txt"), first.Rings);
+        string straightDir = Path.Combine(directory, "straight");
+        Directory.CreateDirectory(straightDir);
+        File.WriteAllText(Path.Combine(straightDir, "extrude.txt"), first.Straight);
+        string circularDir = Path.Combine(directory, "circular");
+        Directory.CreateDirectory(circularDir);
+        File.WriteAllText(Path.Combine(circularDir, "extrude.txt"), first.Circular);
+        string hollowDir = Path.Combine(directory, "hollow");
+        Directory.CreateDirectory(hollowDir);
+        File.WriteAllText(Path.Combine(hollowDir, "extrude.txt"), first.Hollow);
+        string sweepDir = Path.Combine(directory, "sweep");
+        Directory.CreateDirectory(sweepDir);
+        File.WriteAllText(Path.Combine(sweepDir, "extrude.txt"), first.Sweep);
+        string cellsDir = Path.Combine(directory, "cells");
+        Directory.CreateDirectory(cellsDir);
+        File.WriteAllText(Path.Combine(cellsDir, "candidates.txt"), first.Cells);
+        string crossingDir = Path.Combine(directory, "crossing");
+        Directory.CreateDirectory(crossingDir);
+        File.WriteAllText(Path.Combine(crossingDir, "edge.txt"), first.Crossing);
+        string vehicleDir = Path.Combine(directory, "vehicle");
+        Directory.CreateDirectory(vehicleDir);
+        File.WriteAllText(Path.Combine(vehicleDir, "params.txt"), first.Vehicle);
+        string consoleDir = Path.Combine(directory, "console");
+        Directory.CreateDirectory(consoleDir);
+        File.WriteAllText(Path.Combine(consoleDir, "commands.txt"), first.Console);
+        string enabledDir = Path.Combine(directory, "physics-enabled");
+        Directory.CreateDirectory(enabledDir);
+        File.WriteAllText(Path.Combine(enabledDir, "interval.txt"), first.PhysicsEnabled);
+        string sculptDir = Path.Combine(directory, "sculpt");
+        Directory.CreateDirectory(sculptDir);
+        File.WriteAllText(Path.Combine(sculptDir, "vertices.txt"), first.Sculpt);
+        string targetsDir = Path.Combine(directory, "targets");
+        Directory.CreateDirectory(targetsDir);
+        File.WriteAllText(Path.Combine(targetsDir, "step.txt"), first.Targets);
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
     }
 
@@ -177,8 +278,14 @@ static class FileOracle
             throw new InvalidOperationException("dilation windows differ");
         result.Append("window ").Append(window.ToString(CultureInfo.InvariantCulture)).Append('\n');
 
-        AppendScene(result, "A", sceneA, method, sceneACalls);
-        AppendScene(result, "B", sceneB, method, sceneBCalls);
+        var wire = new StringBuilder();
+        wire.Append(FormatLine).Append('\n');
+        wire.Append("method FloatZeroOneToushort\n");
+        wire.Append("source OpenMetaverse.Types/UtilsConversions.cs\n");
+        wire.Append("packet RegionData.TimeDilation\n");
+        AppendScene(result, wire, "A", sceneA, method, sceneACalls);
+        AppendScene(result, wire, "B", sceneB, method, sceneBCalls);
+        AppendWireClamp(wire);
         result.Append("property_matches_field true\n");
         CharacterOracle.Texts character = CharacterOracle.Capture();
         string stats = StatsText();
@@ -187,10 +294,22 @@ static class FileOracle
         string gravity = GravityText();
         string collision = CollisionOracle.Capture();
         string mesh = MeshOracle.Capture();
+        string rings = RingsOracle.Capture();
+        string straight = RingsOracle.CaptureStraight();
+        string circular = RingsOracle.CaptureCircular();
+        string hollow = RingsOracle.CaptureHollow();
+        string sweep = RingsOracle.CaptureSweep();
+        string cells = RingsOracle.CaptureCells();
+        string crossing = CrossingOracle.Capture();
+        string vehicle = VehicleParamsOracle.Capture();
+        string console = ConsoleOracle.Capture();
+        string physicsEnabled = PhysicsEnabledOracle.Capture();
+        string sculpt = SculptOracle.Capture();
+        string targets = TargetsOracle.Capture();
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh);
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, sculpt, targets, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -442,20 +561,20 @@ static class FileOracle
             calls.Append("call ").Append(FloatBits(call.TimeStep)).Append(' ').Append(call.Gap).Append('\n');
     }
 
-    static void AppendScene(StringBuilder result, string scene, JoltScene host, MethodInfo method, Call[] script)
+    static void AppendScene(StringBuilder result, StringBuilder wire, string scene, JoltScene host, MethodInfo method, Call[] script)
     {
         result.Append('\n');
         result.Append("scene ").Append(scene).Append('\n');
-        AppendSample(result, host, "before", null);
+        AppendSample(result, wire, scene, host, "before", null);
         for (int i = 0; i < script.Length; i++)
         {
             Call call = script[i];
             Invoke(method, host, call);
-            AppendSample(result, host, i.ToString(CultureInfo.InvariantCulture), call);
+            AppendSample(result, wire, scene, host, i.ToString(CultureInfo.InvariantCulture), call);
         }
     }
 
-    static void AppendSample(StringBuilder result, JoltScene host, string label, Call call)
+    static void AppendSample(StringBuilder result, StringBuilder wire, string scene, JoltScene host, string label, Call call)
     {
         FieldInfo stepsField = PrivateField("_dilationStepSeconds");
         FieldInfo gapsField = PrivateField("_dilationGapSeconds");
@@ -476,6 +595,9 @@ static class FileOracle
         result.Append("count ").Append(count.ToString(CultureInfo.InvariantCulture)).Append('\n');
         result.Append("next ").Append(next.ToString(CultureInfo.InvariantCulture)).Append('\n');
         result.Append("dilation ").Append(FloatBits(stored)).Append('\n');
+        wire.Append("sample ").Append(scene).Append(' ').Append(label).Append('\n');
+        wire.Append("dilation ").Append(FloatBits(stored)).Append('\n');
+        wire.Append("wire ").Append(WireWord(stored)).Append('\n');
         for (int i = 0; i < steps.Length; i++)
             result.Append("step ").Append(i.ToString(CultureInfo.InvariantCulture)).Append(' ').Append(StepText(steps[i])).Append('\n');
         for (int i = 0; i < gaps.Length; i++)
@@ -616,6 +738,26 @@ static class FileOracle
         return BitConverter.SingleToInt32Bits(value).ToString("X8", CultureInfo.InvariantCulture);
     }
 
+    static void AppendWireClamp(StringBuilder wire)
+    {
+        wire.Append("clamp\n");
+        AppendWireValue(wire, -1f);
+        AppendWireValue(wire, 0f);
+        AppendWireValue(wire, 1f);
+        AppendWireValue(wire, 2f);
+        wire.Append("value nan wire ").Append(WireWord(float.NaN)).Append('\n');
+    }
+
+    static void AppendWireValue(StringBuilder wire, float value)
+    {
+        wire.Append("value ").Append(FloatBits(value)).Append(" wire ").Append(WireWord(value)).Append('\n');
+    }
+
+    static string WireWord(float value)
+    {
+        return OpenMetaverse.Utils.FloatZeroOneToushort(value).ToString("X4", CultureInfo.InvariantCulture);
+    }
+
     static string DoubleBits(double value)
     {
         return BitConverter.DoubleToInt64Bits(value).ToString("X16", CultureInfo.InvariantCulture);
@@ -675,7 +817,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Wire);
 
     static string AnalyticText(string directory)
     {

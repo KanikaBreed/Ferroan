@@ -108,16 +108,23 @@
 //! not the expected element fails the row; a record whose fields do not read
 //! is absent. A vehicle record that omits one of the six camera and motor-limit
 //! numbers receives that vehicle type's number. Its other numbers stay zero
-//! unless the record contains them. An animation sequence number is a clock and
-//! is not kept. Linkset text that is blank or neither record form is absent.
+//! unless the record contains them. An animation sequence number is the clock
+//! `DeSerializeAnimations` assigns and is not written back into the stored
+//! blob. Linkset text that is blank or neither record form is absent.
 //! Media whose type is not `sl`, or whose list is empty, is absent. A materials
 //! override with no entries is present and empty; a null cell, a count above
 //! 128, a zero-length entry, or an old asset prefix leaves it absent.
+
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use ferroan_llsd::xml::Element;
 use ferroan_llsd::{Llsd, Map, from_xml, from_xml_element};
 use serde_json::Value;
 use uuid::Uuid;
+
+/// `SceneObjectPart.m_animationSequenceNumber`. The first value is a masked
+/// timestamp, and each later animation takes the next positive count.
+static OBJECT_ANIMATION_SEQUENCE: AtomicI32 = AtomicI32::new(i32::MIN);
 
 const KFM_MAX_FRAMES: i32 = 1 << 20;
 const KFM_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -215,6 +222,41 @@ pub struct PhysicsInertia {
 pub struct ObjectAnimation {
     pub id: Uuid,
     pub name: String,
+    /// `NextObjectAnimationSequenceNumber` at load. The stored blob has no sequence.
+    pub sequence: i32,
+}
+
+/// `SceneObjectPart.NextObjectAnimationSequenceNumber`.
+pub(crate) fn next_object_animation_sequence() -> i32 {
+    loop {
+        let current = OBJECT_ANIMATION_SEQUENCE.load(Ordering::Relaxed);
+        let base = if current == i32::MIN {
+            animation_sequence_seed(0x5f_ffaf)
+        } else {
+            current
+        };
+        let next = base.wrapping_add(1);
+        if OBJECT_ANIMATION_SEQUENCE
+            .compare_exchange(current, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            continue;
+        }
+        if next > 0 {
+            return next;
+        }
+        let reset = animation_sequence_seed(0xaf_ff5f).wrapping_add(1);
+        OBJECT_ANIMATION_SEQUENCE.store(reset.max(1), Ordering::Relaxed);
+        return reset.max(1);
+    }
+}
+
+fn animation_sequence_seed(mask: i64) -> i32 {
+    let ticks = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| i64::try_from(elapsed.as_nanos()).unwrap_or(1))
+        .unwrap_or(1);
+    i32::try_from(ticks & mask).unwrap_or(1)
 }
 
 /// `entries` is `None` when the record's list itself is null.
@@ -446,7 +488,11 @@ pub(crate) fn parse_animations(data: &[u8]) -> Option<Vec<ObjectAnimation>> {
             break;
         }
         pos = end;
-        animations.push(ObjectAnimation { id, name });
+        animations.push(ObjectAnimation {
+            id,
+            name,
+            sequence: next_object_animation_sequence(),
+        });
     }
     Some(animations)
 }

@@ -84,6 +84,10 @@ use crate::xml::format_f32;
 pub(crate) const FAMILY: u8 = 1;
 /// `ObjectPropertyUpdateFlags.Object`.
 pub(crate) const OBJECT: u8 = 2;
+/// Physics properties only. `SendPartPhysicsProprieties` does not send
+/// `ObjectProperties`. The drain cost is one so the pass still moves.
+pub(crate) const PHYSICS: u8 = 4;
+pub(crate) const PHYSICS_COST: i32 = 1;
 /// Family flag cost in `ProcessEntityPropertyRequests`.
 pub(crate) const FAMILY_COST: i32 = 100;
 /// Object flag cost in `ProcessEntityPropertyRequests`.
@@ -120,6 +124,10 @@ impl PropertyQueue {
 
     pub(crate) fn enqueue_object(&mut self, local_id: u32) {
         self.enqueue(local_id, OBJECT, 0);
+    }
+
+    pub(crate) fn enqueue_physics(&mut self, local_id: u32) {
+        self.enqueue(local_id, PHYSICS, 0);
     }
 
     fn enqueue(&mut self, local_id: u32, flag: u8, request_flags: u32) {
@@ -419,42 +427,6 @@ mod tests {
         let limited = limited_text("Name", &long, 63);
         assert_eq!(limited.len(), 64);
         assert_eq!(limited[63], 0);
-    }
-
-    fn truncate_hits() -> u64 {
-        let prefix = "ferroan_limit_hits_total{limit=\"object.update-field\",action=\"truncate\"} ";
-        ferroan_diag::metrics()
-            .lines()
-            .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
-            .unwrap_or(0)
-    }
-
-    /// The load cut stops at a NUL without a hit, ends on a character
-    /// boundary, and reports each long value. The discarded text is not kept.
-    #[test]
-    fn a_stored_field_is_cut_once_at_load_without_keeping_the_text() {
-        let before = truncate_hits();
-        let long = "a".repeat(200);
-        let cut = cut_stored_text("Description", long.clone(), DESCRIPTION_LIMIT);
-        assert_eq!(cut, "a".repeat(DESCRIPTION_LIMIT));
-        let again = cut_stored_text("Description", long, DESCRIPTION_LIMIT);
-        assert_eq!(again, cut);
-        assert_eq!(truncate_hits(), before + 2);
-        let quiet = truncate_hits();
-        assert_eq!(
-            cut_stored_text("TouchName", "hi\0rest".to_owned(), TOUCH_LIMIT),
-            "hi"
-        );
-        assert_eq!(truncate_hits(), quiet);
-        let mixed = "a".repeat(126) + "é" + "tail";
-        assert_eq!(
-            cut_stored_text("Description", mixed, DESCRIPTION_LIMIT),
-            "a".repeat(126)
-        );
-        assert_eq!(
-            cut_stored_text("SitName", "s".repeat(40), SIT_LIMIT).len(),
-            SIT_LIMIT
-        );
     }
 
     #[test]

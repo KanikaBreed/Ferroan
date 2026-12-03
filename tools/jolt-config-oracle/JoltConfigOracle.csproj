@@ -26,18 +26,34 @@
 
   <ItemGroup>
     <!-- The harness recorder is a second project in this directory. It must not enter the no-native build. -->
-    <Compile Remove="RecordOracle.cs" />
+    <Compile Remove="RecordOracle.cs;RestOracle.cs;SlopeOracle.cs;FallingOracle.cs;SettingsOracle.cs" />
     <Compile Remove="RecordProgram.cs" />
+    <Compile Remove="ToggleOracle.cs" />
+    <Compile Remove="ResizeOracle.cs" />
+    <Compile Remove="PoseOracle.cs" />
+    <!-- The estate handler and the console physics key. Compiled from the pin. Not copied. -->
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs" Link="pin/EstateManagementModule.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementCommands.cs" Link="pin/EstateManagementCommands.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/TelehubManager.cs" Link="pin/TelehubManager.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/World/Estate/EstateTerrainXferHandler.cs" Link="pin/EstateTerrainXferHandler.cs" />
+    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/World/SceneCommands/SceneCommandsModule.cs" Link="pin/SceneCommandsModule.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <!-- SculptMap draws with SkiaSharp 4.153.1. Linux native assets are a separate package. -->
+    <PackageReference Include="SkiaSharp" Version="4.153.1" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.153.1" />
     <!-- Calls the pinned module. FromConfig does not load joltc. Do not copy JoltConfig.cs. -->
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt/OpenSim.Region.PhysicsModules.Jolt.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Meshing/OpenSim.Region.PhysicsModules.Meshing.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.Jolt.Vehicles/OpenSim.Region.PhysicsModules.Jolt.Vehicles.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
     </ProjectReference>

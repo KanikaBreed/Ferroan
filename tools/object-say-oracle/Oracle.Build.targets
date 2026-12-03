@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    Building LindenUDP from outside the pin does not flow Framework's
+    Microsoft.Extensions.Logging compile asset. The pin already restored
+    10.0.13; reference those assemblies for this project only.
+  -->
+  <ItemGroup Condition="'$(MSBuildProjectName)' == 'OpenSim.Region.ClientStack.LindenUDP'">
+    <Reference Include="Microsoft.Extensions.Logging.Abstractions">
+      <HintPath>$(NuGetPackageRoot)microsoft.extensions.logging.abstractions/10.0.13/lib/net10.0/Microsoft.Extensions.Logging.Abstractions.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Microsoft.Extensions.Logging">
+      <HintPath>$(NuGetPackageRoot)microsoft.extensions.logging/10.0.13/lib/net10.0/Microsoft.Extensions.Logging.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

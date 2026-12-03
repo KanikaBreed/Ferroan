@@ -190,6 +190,96 @@ fn drop_recording_keeps_the_pinned_structure() {
     );
 
     assert!(manifest.lines().any(|line| line == "analytic-envelope"));
+    assert!(manifest.lines().any(|line| line == "falling"));
+    assert!(manifest.lines().any(|line| line == "toggle"));
+    assert!(manifest.lines().any(|line| line == "resize"));
+    assert!(manifest.lines().any(|line| line == "pose"));
+    let falling = std::fs::read_to_string(root.join("falling.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!falling.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&falling, "format "), "1");
+    assert_eq!(value(&falling, "scenario "), "falling");
+    assert!(falling.contains("box full step 2 "));
+    assert!(falling.contains("box half step 2 "));
+    assert!(falling.contains("box seam step 2 "));
+    assert!(manifest.lines().any(|line| line == "body-flags"));
+    assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(manifest.lines().any(|line| line == "hover-ground"));
+    assert!(manifest.lines().any(|line| line == "hover-ground-east"));
+    let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!toggle.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&toggle, "format "), "1");
+    assert_eq!(value(&toggle, "scenario "), "toggle");
+    assert!(toggle.contains("phase born "));
+    assert!(toggle.contains("phase static "));
+    assert!(toggle.contains("phase dynamic "));
+    assert!(toggle.contains("phase phantom "));
+    assert!(toggle.contains("phase through "));
+    assert!(toggle.contains("phase sensor "));
+    let resize = std::fs::read_to_string(root.join("resize.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!resize.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&resize, "format "), "1");
+    assert_eq!(value(&resize, "scenario "), "resize");
+    assert!(resize.contains("mass box1 "));
+    assert!(resize.contains("mass sphere "));
+    assert!(resize.contains("actor small step 3 "));
+    assert!(resize.contains("include "));
+    let pose = std::fs::read_to_string(root.join("pose.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!pose.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&pose, "format "), "1");
+    assert_eq!(value(&pose, "scenario "), "pose");
+    assert!(pose.contains("support before "));
+    assert!(pose.contains("support moved "));
+    assert!(pose.contains("support turned "));
+    assert!(pose.contains("support rejected "));
+    assert!(pose.contains("support stepped "));
+    assert!(pose.contains("carriers 1\n"));
+    assert!(pose.contains("box asleep "));
+    assert!(pose.contains("box woken "));
+    assert!(pose.contains("box after "));
+    let flags = std::fs::read_to_string(root.join("body-flags.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!flags.contains(banned), "{banned}");
+    }
+    assert_eq!(value(&flags, "format "), "1");
+    assert_eq!(value(&flags, "scenario "), "body-flags");
+    assert!(flags.contains("state stay beat 0 "));
+    assert!(flags.contains("state fall beat 9 "));
+    assert!(flags.contains("state phantom beat 9 "));
+    assert!(flags.contains("state detect beat 1 "));
+    assert!(flags.contains("state detect beat 2 "));
+    assert!(flags.contains("state leave-overlap-b beat 1 "));
+    assert!(flags.contains("source_persist JoltPhysicsBackend.cs 1628-1635\n"));
+    assert!(flags.contains("leaving_z "));
+    assert!(flags.contains("state held beat 9 "));
+    assert!(manifest.lines().any(|line| line == "terrain-refusal"));
+    let targets = std::fs::read_to_string(root.join("targets.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!targets.contains(banned), "{banned}");
+    }
+    assert!(targets.len() < 65_536);
+    assert_eq!(value(&targets, "format "), "1");
+    assert_eq!(value(&targets, "channel "), "harness");
+    assert_eq!(value(&targets, "scenario "), "targets");
+    assert_eq!(value(&targets, "collision_steps "), "6");
+    assert!(targets.contains("terrain not_off_grid\n"));
+    assert!(targets.contains("vehicle not_used\n"));
+    assert!(targets.contains("native stepped\n"));
+    assert!(targets.contains("phase cancel steps 1\n"));
+    assert!(targets.contains("phase mode SecondLife steps 2\n"));
+    assert!(targets.contains("phase spin 00000000 00000000 3F800000 steps 3\n"));
+    assert!(targets.contains("phase move 43020000 43000000 42200000 tau 3E4CCCCD steps 90\n"));
+    assert_eq!(value(&targets, "water "), "41A00000");
+    assert_eq!(value(&targets, "phases "), "20");
+    assert!(targets.contains("phase hover 40000000 tau 3F000000 repel 0 water 41F00000 steps 2\n"));
+    assert_eq!(value(&targets, "samples "), "121");
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");

@@ -85,13 +85,18 @@ pub enum Bot {
     ObjectCullingEdge,
     RezPrim,
     RezRay,
+    EditTransform,
+    EditLinkset,
     Stored(Stored),
+    /// Cached probes, then one `RequestMultipleObjects` for those local ids.
+    Probes,
     Avatars,
     Animations,
     ChildView,
     ParcelTiming,
     ParcelProperties,
     ParcelOverlay,
+    ParcelHide,
     Limits,
     Report,
     Ferrobot,
@@ -114,6 +119,8 @@ pub enum Compare {
     ObjectCross,
     SeatedCross,
     PrimCapture,
+    PrimCompressed,
+    PrimProbes,
     PrimArrival,
     MaterialOverride,
     ObjectProperties,
@@ -121,6 +128,8 @@ pub enum Compare {
     ObjectCullingEdge,
     RezPrim,
     RezRay,
+    EditTransform,
+    EditLinkset,
     Report,
     Ferrobot,
     /// Ferroan prints the proxy report. C# finishes the capture.
@@ -130,6 +139,10 @@ pub enum Compare {
     /// A Ferroan run compares the walker's `AvatarAnimation` bytes with the
     /// C# capture in `fixtures/animations/`. A C# run finishes the capture.
     Animations,
+    /// A Ferroan run compares the two avatars' full updates, appearances,
+    /// kills and `AvatarAnimation` with the C# capture in
+    /// `fixtures/parcel-hide/`. A C# run finishes the capture.
+    ParcelHide,
     Chat,
     Teleport,
     Neighbour,
@@ -137,9 +150,9 @@ pub enum Compare {
     /// Walk, texture, inventory, assets and caps use this.
     Region,
     /// A C# run finishes the capture, as [`Compare::Region`] does on C#.
-    /// Build, `all`, store-handoff, prim-load and the parcel overlays use
-    /// this. Those rows deny the Ferroan region. Child-view uses it too, and
-    /// its home region may be Ferroan.
+    /// Build and `all` accept a Ferroan target. A Ferroan finish with no
+    /// child observation does not inherit the login compare. Store-handoff,
+    /// prim-load and the parcel overlays still deny it. Child-view uses it too.
     Finish,
 }
 
@@ -150,6 +163,8 @@ pub enum Seed {
     Multi,
     Lone,
     Legacy,
+    /// West half visible, east half `SeeAVs` off. `fixtures/regionstore/hide.sql`.
+    Hide,
 }
 
 /// Region-store fixture the home or neighbour region opens.
@@ -210,6 +225,11 @@ pub struct Scenario {
     pub settle_second: bool,
     pub observe_login: bool,
     pub groups_always: bool,
+    /// Write `SupportViewerObjectsCache = true` and wait for compressed blocks.
+    pub viewer_cache: bool,
+    /// `RegionHandshakeReply` bit 1 (value 2). Set on every row except the
+    /// probe capture, which clears it. This is not a captured Firestorm mask.
+    pub cache_empty: bool,
 }
 
 const fn row(
@@ -247,6 +267,8 @@ const fn row(
         settle_second: false,
         observe_login: false,
         groups_always: false,
+        viewer_cache: false,
+        cache_empty: true,
     }
 }
 
@@ -311,6 +333,14 @@ impl Scenario {
         self.groups_always = true;
         self
     }
+    const fn viewer_cache(mut self) -> Self {
+        self.viewer_cache = true;
+        self
+    }
+    const fn cache_filled(mut self) -> Self {
+        self.cache_empty = false;
+        self
+    }
     const fn seed(mut self, seed: Seed) -> Self {
         self.seed = Some(seed);
         self
@@ -362,6 +392,11 @@ const HELP_PARCEL_PROPERTIES: &str = concat!(
 
 const HELP_PARCELS: &str = "       cargo xtask live run parcel-empty|parcel-multi|parcel-lone|parcel-legacy grid --physics basicphysics\n";
 
+const HELP_PARCEL_HIDE: &str = concat!(
+    "       cargo xtask live run parcel-hide grid --physics basicphysics\n",
+    "       cargo xtask live run parcel-hide grid --region ferroan\n",
+);
+
 const HELP_PRIM_LOAD: &str = "       cargo xtask live run prim-load grid --physics basicphysics\n";
 
 const HELP_STORE_HANDOFF: &str =
@@ -369,6 +404,16 @@ const HELP_STORE_HANDOFF: &str =
 
 const HELP_PRIM_CAPTURE: &str =
     "       cargo xtask live run prim-capture grid --physics basicphysics\n";
+
+const HELP_PRIM_COMPRESSED: &str = concat!(
+    "       cargo xtask live run prim-compressed grid --physics basicphysics\n",
+    "       cargo xtask live run prim-compressed grid --region ferroan\n",
+);
+
+const HELP_PRIM_PROBES: &str = concat!(
+    "       cargo xtask live run prim-probes grid --physics basicphysics\n",
+    "       cargo xtask live run prim-probes grid --region ferroan\n",
+);
 
 const HELP_CHILD_VIEW: &str = concat!(
     "       cargo xtask live run child-view grid --physics basicphysics\n",
@@ -411,6 +456,16 @@ const HELP_REZ_PRIM: &str = concat!(
 const HELP_REZ_RAY: &str = concat!(
     "       cargo xtask live run rez-ray grid --region ferroan\n",
     "       cargo xtask live run rez-ray grid --physics basicphysics\n",
+);
+
+const HELP_EDIT_TRANSFORM: &str = concat!(
+    "       cargo xtask live run edit-transform grid --region ferroan\n",
+    "       cargo xtask live run edit-transform grid --physics basicphysics\n",
+);
+
+const HELP_EDIT_LINKSET: &str = concat!(
+    "       cargo xtask live run edit-linkset grid --region ferroan\n",
+    "       cargo xtask live run edit-linkset grid --physics basicphysics\n",
 );
 
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
@@ -480,7 +535,7 @@ pub const SCENARIOS: &[Scenario] = &[
     row(
         "build",
         Flags::Any,
-        Ferroan::Deny,
+        Ferroan::Allow(28),
         Bot::Build,
         Compare::Finish,
     )
@@ -527,10 +582,16 @@ pub const SCENARIOS: &[Scenario] = &[
     .inventory_probe()
     .standalone()
     .help(160, HELP_ASSETS),
-    row("all", Flags::Any, Ferroan::Deny, Bot::All, Compare::Finish)
-        .sequence(Sequence::Append(&["neighbour"]))
-        .standalone()
-        .help(110, HELP_ALL),
+    row(
+        "all",
+        Flags::Any,
+        Ferroan::Allow(29),
+        Bot::All,
+        Compare::Finish,
+    )
+    .sequence(Sequence::Append(&["neighbour"]))
+    .standalone()
+    .help(113, HELP_ALL),
     row(
         "caps",
         Flags::Any,
@@ -602,6 +663,16 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .settle_second(),
     row(
+        "parcel-hide",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(24),
+        Bot::ParcelHide,
+        Compare::ParcelHide,
+    )
+    .seed(Seed::Hide)
+    .settle_second()
+    .help(35, HELP_PARCEL_HIDE),
+    row(
         "neighbour",
         Flags::Any,
         Ferroan::Allow(14),
@@ -631,6 +702,27 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .home(Store::Prim)
     .help(70, HELP_PRIM_CAPTURE),
+    row(
+        "prim-compressed",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(28),
+        Bot::Stored(Stored::Capture),
+        Compare::PrimCompressed,
+    )
+    .home(Store::Prim)
+    .viewer_cache()
+    .help(75, HELP_PRIM_COMPRESSED),
+    row(
+        "prim-probes",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(29),
+        Bot::Probes,
+        Compare::PrimProbes,
+    )
+    .home(Store::Prim)
+    .viewer_cache()
+    .cache_filled()
+    .help(76, HELP_PRIM_PROBES),
     row(
         "prim-arrival",
         Flags::Pin8OrFerroan,
@@ -685,6 +777,23 @@ pub const SCENARIOS: &[Scenario] = &[
         Compare::RezPrim,
     )
     .help(108, HELP_REZ_PRIM),
+    row(
+        "edit-transform",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(30),
+        Bot::EditTransform,
+        Compare::EditTransform,
+    )
+    .help(111, HELP_EDIT_TRANSFORM),
+    row(
+        "edit-linkset",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(31),
+        Bot::EditLinkset,
+        Compare::EditLinkset,
+    )
+    .home(Store::Prim)
+    .help(112, HELP_EDIT_LINKSET),
     row(
         "rez-ray",
         Flags::Pin8OrFerroan,
@@ -1018,7 +1127,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, object-culling, object-culling-edge, rez-prim and rez-ray scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform and edit-linkset scenarios"
         );
     }
 }

@@ -1,0 +1,6 @@
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:5467-5513
+pin9: Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs:8134-8134
+scenario: compressed-update
+observe: both complete packet bodies, their counts, and their pending zeros
+member: packet-bodies
+member: pending-zeros

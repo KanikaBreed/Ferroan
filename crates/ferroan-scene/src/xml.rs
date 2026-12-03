@@ -95,7 +95,9 @@
 #[path = "xml_float.rs"]
 mod xml_float;
 
+use ferroan_diag::{EXTRA_BYTES, Kind};
 use ferroan_llsd::{Llsd, Map, to_xml_string};
+use ferroan_types::{MAX_EXTRA_BYTES, WireError};
 use uuid::Uuid;
 
 use crate::objects::{InventoryItem, ObjectGroup, ObjectPart, ObjectShape};
@@ -108,15 +110,22 @@ use xml_float::format_f64;
 
 #[path = "xml_read.rs"]
 mod xml_read;
+pub use xml_read::blank_part;
 
 #[path = "coalesced.rs"]
 mod coalesced;
-pub use coalesced::{from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml};
+pub use coalesced::{
+    first_stored_group, from_coalesced_xml, from_coalesced_xml_data, to_coalesced_xml,
+};
 
 #[cfg(test)]
 pub(crate) use xml_read::blank_item;
-pub(crate) use xml_read::blank_part;
 pub use xml_read::{from_original_xml, from_xml2};
+
+/// `ExternalRepresentation.SanitizeXml`, shared with an OAR object-asset rewrite.
+pub(crate) fn sanitize_object_xml(xml: &str) -> String {
+    xml_read::sanitize_xml(xml)
+}
 
 /// XML2: the form a crossing sends. No script state.
 pub fn to_xml2(group: &ObjectGroup) -> String {
@@ -290,7 +299,7 @@ fn write_part(out: &mut Out, part: &ObjectPart, root: &ObjectPart) {
     out.uuid("SoundID", part.sound);
     out.elem("SoundGain", &format_f64(part.sound_gain));
     out.display("SoundFlags", part.sound_flags);
-    out.elem("SoundRadius", "0");
+    out.elem("SoundRadius", &format_f64(part.sound_radius));
     out.bool("SoundQueueing", false);
     if let Some(anims) = &part.animations {
         let bytes = animation_bytes(anims);
@@ -929,6 +938,110 @@ pub(crate) fn shape_update_entries(data: &[u8]) -> (bool, bool) {
         parse_extras(&mut extras, data);
     }
     (extras.mesh_flags.is_some(), extras.probe.is_some())
+}
+
+/// Sculpt type when `SculptEntry` is set. A mesh written as type `0x60` is
+/// still this entry. Absent means the geometric side count.
+pub(crate) fn extra_sculpt(data: &[u8]) -> Option<u8> {
+    let mut extras = Extras::blank();
+    if data.first().is_some_and(|count| *count != 0) {
+        parse_extras(&mut extras, data);
+    }
+    extras.sculpt.then_some(extras.sculpt_type)
+}
+
+/// `ReadInUpdateExtraParam`, then `ExtraParamsToBytes`. A short probe or
+/// materials payload leaves the previous entry. A short mesh-flags payload
+/// stores flags zero. Either blob past `extra.bytes` is refused.
+pub(crate) fn apply_extra_param(
+    existing: &[u8],
+    kind: u16,
+    in_use: bool,
+    data: &[u8],
+) -> Result<Vec<u8>, WireError> {
+    if existing.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(existing.len()));
+    }
+    if data.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(data.len()));
+    }
+    let mut extras = Extras::blank();
+    if existing.len() > 1 && existing.first().is_some_and(|count| *count != 0) {
+        parse_extras(&mut extras, existing);
+    }
+    match kind {
+        0x10 => {
+            if in_use {
+                read_flexi(&mut extras, data, 0);
+            } else {
+                extras.flexi = false;
+            }
+        }
+        0x20 => {
+            if in_use {
+                read_light(&mut extras, data, 0);
+            } else {
+                extras.light_on = false;
+            }
+        }
+        0x30 | 0x60 => {
+            if in_use {
+                read_sculpt(&mut extras, data, 0);
+            } else {
+                extras.sculpt = false;
+            }
+        }
+        0x40 => {
+            if in_use {
+                read_projection(&mut extras, data, 0);
+            } else {
+                extras.projection = None;
+            }
+        }
+        0x70 => {
+            if in_use {
+                extras.mesh_flags = Some(le_u32(data, 0).unwrap_or(0));
+            } else {
+                extras.mesh_flags = None;
+            }
+        }
+        0x90 => {
+            if in_use {
+                read_probe(&mut extras, data, 0);
+            } else {
+                extras.probe = None;
+            }
+        }
+        0x80 => {
+            if in_use {
+                if data.len() > 17 {
+                    read_material_entries(&mut extras, data, 0, data.len() as i32);
+                }
+            } else {
+                extras.materials.clear();
+            }
+        }
+        _ => {}
+    }
+    let encoded = encode_extras(&extras);
+    if encoded.len() > MAX_EXTRA_BYTES {
+        return Err(extra_limit(encoded.len()));
+    }
+    Ok(encoded)
+}
+
+fn extra_limit(got: usize) -> WireError {
+    ferroan_diag::refuse(
+        EXTRA_BYTES,
+        Kind::Hard,
+        MAX_EXTRA_BYTES as u64,
+        got as u64,
+        "prim appearance",
+    );
+    WireError::Limit {
+        limit: MAX_EXTRA_BYTES,
+        got,
+    }
 }
 
 fn decode_extras(data: &[u8]) -> Extras {

@@ -8,8 +8,21 @@
 //! reads `[Jolt]` and warns once when `[Startup] physics` is not `Jolt`.
 //! P3.1 binds Jolt through `oxijolt-sys` from this crate only. P3.2a pads the
 //! heightfield samples the way `SetTerrain` does, before the native cook.
+//! P3.63 compares the stock drop's pre-contact samples with free flight until
+//! the first land-start. A terrain body the backend cannot allocate is counted
+//! and leaves the terrain missing.
+//!
+//! P3.5 creates a body asleep. A physical body wakes on the next simulate
+//! unless it is selected, and a selected body stays kinematic. Volume detect
+//! is the sensor layer. A phantom touches terrain only. The step reads pose,
+//! activation and raw contact from the backend. Zero elapsed steps leave the
+//! body where it was. The live set stops at `physics.max-bodies`.
 //! P3.3 runs the heartbeat on a physics thread. The frame posts one heartbeat
-//! and reads the pose after the reply. P3.3b replays the dilation window and
+//! and reads the pose after the reply. P3.3c steps the harness drop on a
+//! region scene: both stored drop fixtures match bit for bit. P3.3d casts the
+//! off-grid rest ray and the three analytic rays on that scene, bit for bit.
+//! P3.3b replays
+//! the dilation window and
 //! the stats
 //! transform. A successful simulate contributes 1, and `SimPhysicsStepMs`
 //! stays 20. P3.4 chooses an analytic box, sphere or cylinder. The dimensions
@@ -20,6 +33,47 @@
 //! A successful contact is delivered or held, and a sound is the absolute
 //! speed past 0.2 m/s. P3.11a decodes a mesh asset. Triangles come from the
 //! old physics shape, then `physics_mesh`, then medium LOD, then high LOD.
+//! P3.7a extrudes one cut box's profile and path rings and its indexed
+//! triangles. P3.7b extrudes the uncut straight box, prism and cylinder.
+//! P3.68 extrudes a torus, a square tube on that hole, and the sphere.
+//! P3.69 extrudes a hollow box, that box opened by the cut, a circle with a
+//! square hole, a square with a circular hole, and a hollow torus. P3.70 sweeps path scale, shear, twist,
+//! taper, skew, radius offset and revolutions on that same extrusion.
+//! Vertices and triangles stop at `physics.prim-points`.
+//! P3.10a samples a sculpt map: an asymmetric image, a 64×64 stride, a map that
+//! must resize, poles, mirror, invert and the repeated edge pixel. A missing
+//! image stays a box. JPEG 2000 is P3.10b. Nothing is cooked.
+//! P3.9 splits a swept profile into candidate sectors and spans, including a
+//! circle with a square hole. A fine
+//! split past 64 cells is coarsened. Materialising a split past
+//! `physics.prim-cells` is refused. The cook is P3.71.
+//! P3.56 clamps a failed crossing to the interior, lifts Z by 0.2 m, zeros
+//! linear velocity and unparks. Out of bounds clamps Z and zeros both
+//! velocities. A crossing that succeeds is Phase 4.
+//! P3.19 stores a vehicle type, its documented and legacy presets, and script
+//! parameter changes for both behaviour modes. The clamps, the per-axis times,
+//! and flag add and remove are the stored result. No body is stepped. The
+//! replay is P3.20a.
+//! P3.27 records the twelve `jolt` command names, capacity text and metrics
+//! text from fixed counts. Process RSS and the process thread count are
+//! masked. `charframe` keeps a step window. Body queries are later rows. No
+//! command is added to the Ferroan console.
+//! P3.58 records an interval with physics disabled. The constructor reads the
+//! stored flag, then `RegionLoaded` sets `PhysicsEnabled` true. The estate
+//! debug request and the console physics key change it later. `UpdatePhysics`
+//! does not run. Scheduled object updates and presence updates still run.
+//! Pending rays and the pose stay as they were. That frame is not one physics
+//! step. P3.59 turns the flag back on through the same estate request and the
+//! same console key. The next simulate answers a queued script ray and inserts
+//! a queued body before the step, then advances the pose. A failed heartbeat
+//! leaves both queued.
+//! P3.47 steps a move-to-target, a hover and a ground repel from the pose at
+//! the start of the step. A cancelled repel leaves the velocity it was given.
+//! Settling at the hover height turns gravity off. An off-grid height is the
+//! supplied ground, not a terrain sample. The same laws run on one physical
+//! body: a move, a cancel that restores gravity, hover and repel at two
+//! heights, a grab that suppresses hover, and a switch to the Second Life
+//! spring. This is not vehicle hover.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -27,21 +81,40 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod analytic;
+mod body_flags;
 mod character;
 mod collision;
+mod console_cmds;
+mod crossing;
 mod dilation;
+mod falling;
 mod gravity;
+mod hull_cells;
 mod jolt_config;
+mod live_flags;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
+mod physical_limits;
+mod physics_enabled;
+#[cfg(test)]
+mod pose;
+mod prim_rings;
+mod sculpt;
 mod substep;
+mod target_body;
+mod targets;
 mod terrain;
 mod thread;
+mod vehicle_params;
 
 pub use analytic::{
     AnalyticShape, Flight, PrimCuts, RayHit, analytic_mass, analytic_ray, analytic_shape,
     free_flight,
+};
+pub use body_flags::{
+    BodyLayer, BodyMotion, CreatedBody, FlagBody, InsertError, PlacedBody, ResizeReply, StepOwner,
+    StepView, TableFull, Wake, activate_pending, create_body,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,
@@ -55,25 +128,65 @@ pub use collision::{
     Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
     MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
 };
+pub use console_cmds::{
+    JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,
+    RegionMetric, jolt_console_text, metrics_report,
+};
+pub use crossing::{
+    BoundsPrim, CrossingError, EdgePrim, RegionAway, Unpark, crossing_failure, leave_out_of_bounds,
+};
 pub use dilation::{
     DILATION_WINDOW, DilationWindow, PHYSICS_STEP_MS, StatsInputs, StatsReport, accumulate_frame,
     report_stats, statistics_fps_factor,
 };
+pub use falling::falling_sample_matches;
 pub use gravity::{
     GravityActor, GravityScale, GravityWrite, legacy_buoyancy, script_gravity_factor, set_buoyancy,
     set_linked_buoyancy, set_vehicle_type,
+};
+pub use hull_cells::{
+    CellCandidate, MAX_CELLS, RingPoint, build_candidates, candidate_cell_counts, fine_candidate,
+    materialize_cells,
 };
 pub use jolt_config::{
     BasicForces, JoltConfig, JoltLoad, MaterialCombine, VehicleBehaviour, VehiclePresetSet, load,
     startup_physics_warning,
 };
+pub use live_flags::{
+    collision_layer, layer_change_keeps_body, phantom_fall_matches, physical_toggle_recreates,
+};
 pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
-    JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem,
+    AnalyticKind, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError,
+    PhysicsSystem, SceneBodyState, SceneRayHit,
+};
+pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
+pub use physics_enabled::{
+    Interval, console_physics, estate_physics, estate_scripts, interval_frame,
+    physics_enabled_text, startup_override,
+};
+pub use prim_rings::{
+    CircularPrim, CutBox, PrimRings, StraightPrim, circular_rings, cut_box_rings, straight_rings,
+};
+pub use sculpt::{
+    SCULPT_LOD, SculptImage, SculptKind, SculptMesh, missing_sculpt_box, sculpt_from_type_byte,
+    sculpt_mesh,
 };
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
-pub use terrain::pad_heightfield;
-pub use thread::{BodyReply, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step};
+pub use target_body::{
+    TargetCommand, TargetDrive, TargetFlags, TargetPose, TargetSettings, TargetWrite,
+};
+pub use targets::{
+    AT_HOVER_HEIGHT_TOLERANCE, HOVER_DAMPING_MULTIPLIER, HoverMeasure, HoverStep,
+    MIN_HOVER_DAMPING_VELOCITY, SCRIPT_HOVER_DAMPING, STEP_SECONDS, height_above, hover,
+    move_to_velocity,
+};
+pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield};
+pub use thread::{
+    BodyEdit, BodyReply, HeldWork, Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError,
+    Step, StockBox,
+};
+pub use vehicle_params::{VehicleLimits, VehicleParams};
 
 #[cfg(test)]
 mod character_oracle;

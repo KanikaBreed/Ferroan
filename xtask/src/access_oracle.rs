@@ -100,11 +100,12 @@ fn git(directory: &Path, args: &[&str]) -> Result<String, String> {
 
 /// `NBGV_SetCloudBuildVersionVars=false` skips the target that appends to
 /// `GITHUB_ENV`. Removing the variable is not enough while `GITHUB_ACTIONS` is set.
-fn build_properties() -> [&'static str; 4] {
+fn build_properties() -> [&'static str; 5] {
     [
         "-p:UseArtifactsOutput=true",
         "-p:GeneratePackageOnBuild=false",
         "-p:ContinuousIntegrationBuild=true",
+        "-p:UseSharedCompilation=false",
         crate::dotnet_ci::CLOUD_BUILD_VERSION_VARS_OFF,
     ]
 }
@@ -141,13 +142,20 @@ fn dotnet(
     if no_build {
         command.arg("--no-build");
     }
+    if action == "build" {
+        // One MSBuild node, as in raw32: with parallel nodes two builds of OpenSim.Region.CoreModules
+        // wrote the same `deps.json` under the artifacts layout and the load-oar-options build failed
+        // with MSB4018 ("being used by another process").
+        command.arg("-m:1");
+    }
     if !program_args.is_empty() {
         command.arg("--");
         command.args(program_args);
     }
     let shown = project.strip_prefix(root).unwrap_or(project).display();
     if program_args.is_empty() {
-        println!("$ dotnet {action} -c Release {shown}");
+        let nodes = if action == "build" { " -m:1" } else { "" };
+        println!("$ dotnet {action} -c Release{nodes} {shown}");
     } else {
         println!(
             "$ dotnet {action} -c Release {shown} -- {}",

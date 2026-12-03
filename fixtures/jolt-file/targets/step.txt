@@ -1,0 +1,93 @@
+format 1
+method MoveToVelocity
+method Hover
+method HeightAbove
+source HalcyonBasicForces.cs 115-119
+source HalcyonBasicForces.cs 183-235
+header HalcyonBasicForces.cs 1-33
+header BasicForcesStepProvider.cs 1-39
+native not_called
+terrain not_sampled
+vehicle not_used
+cases 9
+case move-approach
+kind move
+distance 40800000 00000000 3F800000
+tau 3F000000
+step 3C75C28F
+velocity 41000000 00000000 40000000
+case move-region
+kind move
+distance 40800000 00000000 3F800000
+tau 3F000000
+step 3CB60B61
+velocity 40FE2434 00000000 3FFE2434
+case move-cancel
+kind move
+distance 00000000 00000000 00000000
+tau 3F000000
+step 3C75C28F
+velocity 00000000 00000000 00000000
+case hover-low
+kind hover
+height_above 41200000
+height 41400000
+tau 3F000000
+repel false
+vz 00000000
+step 3CB60B61
+velocity 3D75C28F
+gravity_off true
+acts true
+case hover-high
+kind hover
+height_above 41600000
+height 41400000
+tau 3F000000
+repel false
+vz 3E4CCCCD
+step 3CB60B61
+velocity BDC6C96E
+gravity_off true
+acts true
+case hover-settle
+kind hover
+height_above 41400000
+height 41400000
+tau 3F000000
+repel false
+vz 3E4CCCCD
+step 3CB60B61
+velocity 3E43C38C
+gravity_off true
+acts true
+case repel-low
+kind hover
+height_above 41200000
+height 41400000
+tau 3F000000
+repel true
+vz BE99999A
+step 3CB60B61
+velocity 3DCFD2B4
+gravity_off true
+acts true
+case repel-cancel
+kind hover
+height_above 41600000
+height 41400000
+tau 3F000000
+repel true
+vz 3E4CCCCD
+step 3CB60B61
+velocity 3E4CCCCD
+gravity_off false
+acts false
+case height-offgrid
+kind height
+hover_type Ground
+z 41AA0000
+ground 41A20000
+water 41980000
+height_above 3F800000
+digest 661B0F5B808733514986ED3B15B7E6D304ABBEA9DB5EB74A4627358A8514F052
