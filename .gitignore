@@ -27,6 +27,8 @@ tools/raw32-oracle/bin/
 tools/raw32-oracle/obj/
 tools/yengine-tokens-oracle/bin/
 tools/yengine-tokens-oracle/obj/
+tools/yengine-values-oracle/bin/
+tools/yengine-values-oracle/obj/
 tools/regex-oracle/bin/
 tools/regex-oracle/obj/
 tools/format-oracle/bin/
