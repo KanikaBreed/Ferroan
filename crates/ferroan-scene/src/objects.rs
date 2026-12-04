@@ -62,7 +62,8 @@
 //! each once, are attached in that order and then keep the stored number. A
 //! null stored number counts as 0. Any other group keeps table order, and one
 //! warning names it. A row that cannot be built is skipped, and so is a child
-//! whose stored root row could not be built. A linkset with no stored root (no
+//! whose stored root row could not be built, matched by the stored group text,
+//! not the parsed id (Pin10). A linkset with no stored root (no
 //! row has its group id) loads with its first part in link order as the root
 //! under its own id, and its parts are numbered from that root, not by their
 //! stored numbers (OpenSim-NGC #580, TB78). A null or zero group id leaves that
@@ -520,18 +521,20 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
     let (order, restore) = child_order(&rows);
     let mut groups = Vec::new();
     let mut index: HashMap<Uuid, usize> = HashMap::new();
-    // Group ids whose root row is stored but could not be built. Their
-    // linksets have a stored root, so no other part is made the root.
-    let mut unreadable_roots: HashSet<Uuid> = HashSet::new();
+    // The stored group text of roots that are stored but could not be built.
+    // Their linksets have a stored root, so no other part is made the root.
+    // Pin10 keeps the text, not the parsed id: a child whose group id is
+    // spelled another way (another case) misses this set and is made the root
+    // of its own linkset (`SQLiteSimulationData.cs` 668–669 and 723–744 at
+    // 7dbaf74dd6).
+    let mut unreadable_roots: HashSet<String> = HashSet::new();
     for row in &mut rows {
         if row.uuid_text != row.group_text {
             continue;
         }
         let Some(part) = row.part.take() else {
             log::warn!("prim {} could not be built and was skipped", row.uuid_text);
-            if let Some(group_id) = parse_uuid(&row.group_text) {
-                unreadable_roots.insert(group_id);
-            }
+            unreadable_roots.insert(row.group_text.clone());
             continue;
         };
         if index.contains_key(&part.uuid) {
@@ -563,7 +566,7 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
             continue;
         }
         let Some(&slot) = index.get(&group_id) else {
-            if unreadable_roots.contains(&group_id) {
+            if unreadable_roots.contains(&row.group_text) {
                 log::warn!(
                     "prim {} was left out: the root of its linkset {group_id} could not be loaded",
                     row.uuid_text
@@ -1608,7 +1611,12 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Ve
                 );
                 continue;
             }
+            // Pin10 registers the promoted linkset under the stored group id
+            // and under the new root's own id, so a later part that names that
+            // root as its group joins it and keeps its stored link number
+            // (`MySQLSimulationData.cs` 405–416 and 425–430 at 7dbaf74dd6).
             index.insert(row.group, groups.len());
+            index.entry(row.uuid).or_insert(groups.len());
             groups.push(rootless_group(
                 &mut rootless,
                 row.group,
@@ -4278,6 +4286,78 @@ mod tests {
         pool.close().await;
     }
 
+    /// A copy of the object fixture after `unreadable-root.sql`.
+    async fn unreadable_root_store() -> CopiedStore {
+        let store = CopiedStore::new("regionstore/objects.db");
+        let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../../fixtures/regionstore/unreadable-root.sql"
+        ))
+        .execute(pool.sqlite().unwrap())
+        .await
+        .unwrap();
+        pool.close().await;
+        store
+    }
+
+    fn unreadable_root_dump() -> Value {
+        let text =
+            std::fs::read_to_string(fixture_dir().join("objects-unreadable-root.json")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[tokio::test]
+    async fn regionstore_unreadable_root_matches_the_pin10_dump() {
+        // Pin10 keeps an unreadable root by its stored text
+        // (`SQLiteSimulationData.cs` 668–669 and 723–744 at 7dbaf74dd6). A
+        // child whose group id differs only in case misses it.
+        let dump = unreadable_root_dump();
+        assert_eq!(dump["pin"], "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
+        let store = unreadable_root_store().await;
+        let groups = open_objects(
+            &store.connection(),
+            Uuid::parse_str(REGION).unwrap(),
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        expect_groups(&groups, &dump);
+        let numbered: Vec<(&str, i32)> = groups
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .map(|part| (part.name.as_str(), part.link_num))
+            .collect();
+        assert_eq!(numbered, vec![("child-three", 1), ("child-two", 2)]);
+    }
+
+    #[tokio::test]
+    async fn regionstore_oracle_unreadable_root_matches_the_committed_dump() {
+        if std::env::var("FERROAN_REGIONSTORE").ok().as_deref() != Some("1") {
+            eprintln!("regionstore unreadable-root oracle reload skipped");
+            return;
+        }
+        let dll = std::env::var("FERROAN_REGIONSTORE_ORACLE").unwrap();
+        let dump = unreadable_root_dump();
+        let pin = dump["pin"].as_str().unwrap();
+        let store = unreadable_root_store().await;
+        let path = ferroan_db::sqlite_filename(&store.connection()).unwrap();
+        let output = Command::new("dotnet")
+            .arg(&dll)
+            .args(["load", &path.display().to_string(), REGION, pin])
+            .env("MSBUILDDISABLENODEREUSE", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let fresh: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(fresh, dump);
+    }
+
     #[tokio::test]
     async fn regionstore_limits_refuse_a_smaller_cap() {
         let store = CopiedStore::new("regionstore/objects.db");
@@ -4413,14 +4493,20 @@ mod tests {
             }
         }
         // The orphan's group has no stored root, so it loads as its own root
-        // under its own id (OpenSim-NGC #580).
+        // under its own id (OpenSim-NGC #580). Pin10 also registers that
+        // linkset under the orphan's id, so `orphan-follower`, which names the
+        // orphan as its group, joins it and keeps its stored link number 5.
         let orphan = Uuid::parse_str("99999999-9999-9999-9999-999999999992").unwrap();
         let orphan_group = groups
             .iter()
             .find(|group| group.parts[0].uuid == orphan)
             .unwrap();
-        assert_eq!(orphan_group.parts.len(), 1);
-        assert_eq!(orphan_group.parts[0].link_num, 0);
+        let numbered: Vec<(&str, i32)> = orphan_group
+            .parts
+            .iter()
+            .map(|part| (part.name.as_str(), part.link_num))
+            .collect();
+        assert_eq!(numbered, vec![("orphan", 1), ("orphan-follower", 5)]);
         assert!(!ids.contains(&Uuid::parse_str("ffffffff-ffff-ffff-ffff-fffffffffff1").unwrap()));
         let showcase_group = groups
             .iter()

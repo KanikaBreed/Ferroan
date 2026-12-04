@@ -30,6 +30,8 @@ const XML_DUMP: &str = "fixtures/regionstore/objects-xml.json";
 const XML_READ_DUMP: &str = "fixtures/regionstore/objects-xml-read.json";
 const MYSQL_DUMP: &str = "fixtures/regionstore/objects-mysql.json";
 const POSTGRES_DUMP: &str = "fixtures/regionstore/objects-postgres.json";
+const UNREADABLE_ROOT_SQL: &str = "fixtures/regionstore/unreadable-root.sql";
+const UNREADABLE_ROOT_DUMP: &str = "fixtures/regionstore/objects-unreadable-root.json";
 const REGION: &str = "11111111-1111-1111-1111-111111111111";
 const SCALE_FIXTURE: &str = "fixtures/prim-scale/pin8-scales.txt";
 struct RegionstoreRun {
@@ -110,6 +112,79 @@ pub fn prim_seed() -> ExitCode {
 
 pub fn verify() -> ExitCode {
     dispatch(false)
+}
+
+/// Write `objects-unreadable-root.json`: the pin's load of a copy of the
+/// object fixture after `unreadable-root.sql`. `verify` reloads it through the
+/// oracle and through Ferroan.
+pub fn unreadable_root() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let pinned = match revision_in_use(&root) {
+        Ok(pin) => pin,
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let scratch = root.join(".scratch/regionstore-oracle/unreadable-root");
+    let db = scratch.join("objects.db");
+    let prepared = fs::create_dir_all(&scratch)
+        .map_err(|error| error.to_string())
+        .and_then(|()| {
+            fs::copy(root.join(FIXTURE), &db)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        })
+        .and_then(|()| apply_sql(&db, &root.join(UNREADABLE_ROOT_SQL)));
+    if let Err(error) = prepared {
+        eprintln!("{LABEL}: {error}");
+        return ExitCode::FAILURE;
+    }
+    let db_arg = db.display().to_string();
+    let Some(json) = oracle_stdout(&dll, &["load", &db_arg, REGION, &pinned]) else {
+        return ExitCode::FAILURE;
+    };
+    if let Err(error) = fs::write(root.join(UNREADABLE_ROOT_DUMP), json) {
+        eprintln!("{LABEL}: could not write {UNREADABLE_ROOT_DUMP}: {error}");
+        return ExitCode::FAILURE;
+    }
+    println!("{LABEL}: wrote {UNREADABLE_ROOT_DUMP}");
+    ExitCode::SUCCESS
+}
+
+/// Leave a differing oracle dump under `.scratch/regionstore-oracle`, so a
+/// reviewed regeneration is a copy.
+fn keep_fresh(root: &Path, name: &str, fresh: &str) {
+    let path = root.join(".scratch/regionstore-oracle").join(name);
+    match fs::write(&path, fresh) {
+        Ok(()) => eprintln!("{LABEL}: the fresh dump is {}", path.display()),
+        Err(error) => eprintln!("{LABEL}: could not write {}: {error}", path.display()),
+    }
+}
+
+fn apply_sql(db: &Path, script: &Path) -> Result<(), String> {
+    use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
+    let sql =
+        fs::read_to_string(script).map_err(|error| format!("{}: {error}", script.display()))?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(async {
+            let mut conn =
+                SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(db))
+                    .await
+                    .map_err(|error| error.to_string())?;
+            sqlx::raw_sql(&sql)
+                .execute(&mut conn)
+                .await
+                .map_err(|error| format!("{}: {error}", script.display()))?;
+            conn.close().await.map_err(|error| error.to_string())
+        })
 }
 
 /// Write `fixtures/prim-scale/pin8-scales.txt`, or check it against a fresh run.
@@ -614,6 +689,7 @@ fn postgres_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) ->
             "{LABEL}: PostgreSQL oracle dump differs from {}",
             POSTGRES_DUMP
         );
+        keep_fresh(root, "objects-postgres.fresh.json", &fresh);
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: PostgreSQL oracle dump matches {POSTGRES_DUMP}");
@@ -686,6 +762,7 @@ fn mysql_cross(root: &Path, dll: &Path, pin: &str, ports: &RegionstoreRun) -> Ex
     };
     if fresh != committed {
         eprintln!("{LABEL}: MySQL oracle dump differs from {}", MYSQL_DUMP);
+        keep_fresh(root, "objects-mysql.fresh.json", &fresh);
         return ExitCode::FAILURE;
     }
     println!("{LABEL}: MySQL oracle dump matches {MYSQL_DUMP}");
