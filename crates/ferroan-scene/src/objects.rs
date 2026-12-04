@@ -63,7 +63,8 @@
 //! null stored number counts as 0. Any other group keeps table order, and one
 //! warning names it. A row that cannot be built is skipped, and so is a child
 //! whose stored root row could not be built, matched by the stored group text,
-//! not the parsed id (Pin10). A linkset with no stored root (no
+//! not the parsed id (Pin10). Rows that cannot be built are bounded by
+//! `region.unreadable-prims`. A linkset with no stored root (no
 //! row has its group id) loads with its first part in link order as the root
 //! under its own id, and its parts are numbered from that root, not by their
 //! stored numbers (OpenSim-NGC #580, TB78). A null or zero group id leaves that
@@ -108,7 +109,9 @@
 use std::collections::{HashMap, HashSet};
 
 use ferroan_db::{Backend, Pool};
-use ferroan_diag::{Kind, OBJECT_TASK_ITEMS, REGION_LINKSET_PRIMS, REGION_OBJECTS, refuse};
+use ferroan_diag::{
+    Kind, OBJECT_TASK_ITEMS, REGION_LINKSET_PRIMS, REGION_OBJECTS, REGION_UNREADABLE_PRIMS, refuse,
+};
 use futures_util::TryStreamExt;
 use sqlx::Row;
 use sqlx::mysql::MySqlRow;
@@ -392,6 +395,7 @@ pub async fn load_objects_limited(
     let mut items = stream_items(sqlite, &region_text, max_objects).await?;
     let mut rows = Vec::new();
     let mut kept = 0u64;
+    let mut unreadable = 0u64;
     let mut prims = sqlx::query(PRIM_SQL).bind(&region_text).fetch(sqlite);
     while let Some(row) = prims
         .try_next()
@@ -402,7 +406,9 @@ pub async fn load_objects_limited(
             continue;
         };
         // A row that fails to build still occupies a link number. Only a built part counts.
-        if prim.part.is_some() {
+        if prim.part.is_none() {
+            note_unreadable(&mut unreadable, max_objects)?;
+        } else {
             kept += 1;
             if kept > max_objects {
                 refuse(
@@ -488,6 +494,28 @@ fn note_region_items(count: &mut u64, max_objects: u64) -> Result<(), ObjectErro
         );
         return Err(ObjectError::TaskItems {
             configured,
+            observed: *count,
+        });
+    }
+    Ok(())
+}
+
+/// Prim rows that could not be built. The SQLite load keeps each such row
+/// for its link number and root test, and the MySQL load keeps the group id of
+/// each unreadable root. Neither counts toward `region.objects`, so they have
+/// their own budget of the same size.
+fn note_unreadable(count: &mut u64, max_objects: u64) -> Result<(), ObjectError> {
+    *count += 1;
+    if *count > max_objects {
+        refuse(
+            REGION_UNREADABLE_PRIMS,
+            Kind::Hard,
+            max_objects,
+            *count,
+            "region-store",
+        );
+        return Err(ObjectError::Unreadable {
+            configured: max_objects,
             observed: *count,
         });
     }
@@ -1473,6 +1501,7 @@ async fn load_mysql(
     let mut built = Vec::new();
     let mut unreadable_roots = HashSet::new();
     let mut kept = 0u64;
+    let mut unreadable = 0u64;
     let mut prims = sqlx::query(MYSQL_PRIM_SQL).bind(&region_text).fetch(mysql);
     while let Some(row) = prims
         .try_next()
@@ -1506,6 +1535,7 @@ async fn load_mysql(
             }
             Err(()) => {
                 log::warn!("prim {label} could not be built and was skipped");
+                note_unreadable(&mut unreadable, max_objects)?;
                 if parse_uuid(&label) == Some(group) {
                     unreadable_roots.insert(group);
                 }
@@ -4383,6 +4413,45 @@ mod tests {
             other => panic!("linkset cap: {other:?}"),
         }
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn regionstore_unreadable_rows_are_bounded() {
+        // Rows that cannot be built do not count toward `region.objects`, but
+        // the load keeps them; `region.unreadable-prims` bounds them.
+        let store = CopiedStore::new("regionstore/objects.db");
+        let connection = store.connection();
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        sqlx::query("UPDATE prims SET pseudocrc = NULL")
+            .execute(pool.sqlite().unwrap())
+            .await
+            .unwrap();
+        let region = Uuid::parse_str(REGION).unwrap();
+        match load_objects_limited(&pool, region, 2, MAX_LINKSET_PRIMS).await {
+            Err(ObjectError::Unreadable {
+                configured: 2,
+                observed: 3,
+            }) => {}
+            other => panic!("unreadable cap: {other:?}"),
+        }
+        let groups = load_objects(&pool, region).await.unwrap();
+        assert!(groups.is_empty());
+        pool.close().await;
+    }
+
+    #[test]
+    fn unreadable_rows_refuse_past_the_cap() {
+        let mut count = 0;
+        assert!(note_unreadable(&mut count, 1).is_ok());
+        match note_unreadable(&mut count, 1) {
+            Err(ObjectError::Unreadable {
+                configured: 1,
+                observed: 2,
+            }) => {}
+            other => panic!("unreadable cap: {other:?}"),
+        }
     }
 
     #[tokio::test]
