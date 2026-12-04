@@ -6,7 +6,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
-const string WantPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+string WantPin = ReferencePins.Revision("OpenSim-Tranquillity");
 string[] Overflow = { "ON_REZ", "STATE_ENTRY", "STATE_EXIT", "TIMER" };
 
 var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;

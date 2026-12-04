@@ -42,4 +42,8 @@
       <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false;DirectoryBuildTargetsPath=$(MSBuildThisFileDirectory)Oracle.Build.targets</AdditionalProperties>
     </ProjectReference>
   </ItemGroup>
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
 </Project>

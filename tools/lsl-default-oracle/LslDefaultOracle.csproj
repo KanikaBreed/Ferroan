@@ -19,4 +19,8 @@
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/Constants.cs" />
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/DefaultLuaScript.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
 </Project>

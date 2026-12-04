@@ -14,8 +14,8 @@ using OpenMetaverse;
 using OpenSim.Region.ClientStack.LindenUDP;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 
-const string WantPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
-const string WantMeta = "a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b";
+string WantPin = ReferencePins.Revision("OpenSim-Tranquillity");
+string WantMeta = ReferencePins.Revision("libopenmetaverse");
 
 var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
 if (!description.Contains("10.0.14", StringComparison.Ordinal))
