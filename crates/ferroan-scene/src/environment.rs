@@ -1019,7 +1019,7 @@ mod tests {
             String::from_utf8_lossy(&seeded.stderr)
         );
         let dump = oracle(&dll, &["reopen-load", backend, &target.ado, &region, pin]);
-        assert!(dump["pin"].as_str().unwrap().starts_with("41f18f983b"));
+        assert!(dump["pin"].as_str().unwrap().starts_with("7dbaf74dd6"));
         assert_eq!(dump["region"].as_str(), Some(region.as_str()));
 
         let SettingsSource::Row(Some(settings)) =

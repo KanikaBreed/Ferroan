@@ -10,7 +10,7 @@ using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
 using OpenMetaverse;
 
-const string Pin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+const string Pin = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 const int Bytes = 75_759_615;
 
 if (args.Length != 4 || (args[0] != "generate" && args[0] != "verify") || args[2] != "--revision")

@@ -267,7 +267,10 @@ impl Dotnet<'_> {
             .arg("--verbosity")
             .arg("minimal")
             .arg(format!("-p:FerroanRef={}", self.reference.display()))
-            .arg(format!("-p:FerroanTranquillity={}", self.checkout.display()))
+            .arg(format!(
+                "-p:FerroanTranquillity={}",
+                self.checkout.display()
+            ))
             .arg("-p:UseArtifactsOutput=true")
             .arg(format!("-p:ArtifactsPath={}", self.artifacts.display()))
             .arg("-p:GeneratePackageOnBuild=false")

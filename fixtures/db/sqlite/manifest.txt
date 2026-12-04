@@ -1,5 +1,5 @@
 format 1
-revision 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 AgentPrefs 2 AgentPrefs.db
 AssetStore 6 AssetStore.db
 AuthStore 2 AuthStore.db
@@ -8,6 +8,7 @@ EstateStore 13 EstateStore.db
 FriendsStore 2 FriendsStore.db
 GridUserStore 1 GridUserStore.db
 HGTravelStore 2 HGTravelStore.db
+IM_Store 1 IM_Store.db
 MuteListStore 1 MuteListStore.db
 RegionStore 48 RegionStore.db
 TrustedGrid 1 TrustedGrid.db

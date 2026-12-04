@@ -897,7 +897,7 @@ mod tests {
         let document: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             document["revision"].as_str(),
-            Some("41f18f983bb2bfc82e033fed410d361ba57d5aa4")
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a")
         );
         let cases = document["cases"].as_array().unwrap();
         let bot = ferroan_bot::throttle::initial_throttle_bytes();
@@ -989,7 +989,7 @@ mod tests {
     /// SHA-256 of `fixtures/throttle/child.json` with `digest` still empty, as
     /// the throttle oracle writes it. A hand edit of the scale table fails here.
     const CHILD_SCALE_DIGEST: &str =
-        "087091bd26ea579ffb73d708746d54f90ce8590d4ff2683984fbf0a97971846e";
+        "a4e2042d11cfda98640bbdb68a035ed660e09111c1859d77498c13e73c6ee240";
 
     #[test]
     fn child_scale_matches_the_csharp_oracle() {
@@ -1000,7 +1000,7 @@ mod tests {
         let document: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(
             document["revision"].as_str(),
-            Some("41f18f983bb2bfc82e033fed410d361ba57d5aa4")
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a")
         );
         assert_eq!(document["digest"].as_str(), Some(CHILD_SCALE_DIGEST));
         let packed_viewer = decode_hex(document["packed_viewer"].as_str().unwrap());
