@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.ScriptStatsOracle</RootNamespace>
+    <AssemblyName>ScriptStatsOracle</AssemblyName>
+    <Description>ActiveScripts, ScriptMS and ScriptEps from the Pin9 reporter formulas.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <!-- Static graph restore drops ProjectReference items on this external tree. -->
+    <RestoreUseStaticGraphEvaluation>false</RestoreUseStaticGraphEvaluation>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/OpenSim.Framework.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.Framework/OpenSim.Region.Framework.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ClientStack.LindenUDP/OpenSim.Region.ClientStack.LindenUDP.csproj">
+      <Private>true</Private>
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false;DirectoryBuildTargetsPath=$(MSBuildThisFileDirectory)Oracle.Build.targets</AdditionalProperties>
+    </ProjectReference>
+  </ItemGroup>
+</Project>

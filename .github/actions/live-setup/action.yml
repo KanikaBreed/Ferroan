@@ -50,6 +50,69 @@ runs:
         if [ -d "$HOME/.cargo/bin" ]; then
           printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         fi
+    - name: Install CMake and Ninja on a runner that has none
+      shell: bash
+      run: |
+        # xtask links ferroan-scene, which links ferroan-scripting, whose
+        # build script compiles the pinned SLua engine with CMake and g++.
+        # So CMake must be on PATH before the first `cargo xtask`, and this
+        # step cannot be an xtask task. GitHub-hosted images ship CMake and
+        # Ninja; a self-hosted runner user may have neither and no root.
+        # Install pinned, checksum-verified releases for the runner user in
+        # the tool cache, which a self-hosted runner keeps between jobs.
+        set -euo pipefail
+        cmake_version=3.31.11
+        cmake_sha256=d815c10cf54e8e122088b3bb25ea6b4010fb96b7ad6e1ad3fdef75be3d996b0b
+        ninja_version=1.13.2
+        ninja_sha256=5749cbc4e668273514150a80e387a957f933c6ed3f5f11e03fb30955e2bbead6
+        tools="${RUNNER_TOOL_CACHE:-$HOME/.cache}/ferroan-build-tools"
+        fetch() {
+          curl --proto '=https' --tlsv1.2 -sSfL -o "$2" "$1"
+          if ! printf '%s  %s\n' "$3" "$2" | sha256sum -c --quiet -; then
+            echo "::error::checksum mismatch for $1"
+            exit 1
+          fi
+        }
+        if command -v cmake >/dev/null 2>&1; then
+          echo "cmake present"
+        else
+          dir="$tools/cmake-$cmake_version"
+          if [ ! -x "$dir/bin/cmake" ]; then
+            mkdir -p "$tools"
+            tmp="$(mktemp -d "$tools/.tmp.XXXXXX")"
+            fetch "https://github.com/Kitware/CMake/releases/download/v$cmake_version/cmake-$cmake_version-linux-x86_64.tar.gz" \
+              "$tmp/cmake.tar.gz" "$cmake_sha256"
+            mkdir "$tmp/tree"
+            tar -xzf "$tmp/cmake.tar.gz" -C "$tmp/tree" --strip-components=1
+            rm -rf "$dir"
+            mv "$tmp/tree" "$dir"
+            rm -rf "$tmp"
+          fi
+          printf '%s\n' "$dir/bin" >> "$GITHUB_PATH"
+          export PATH="$dir/bin:$PATH"
+        fi
+        if command -v ninja >/dev/null 2>&1; then
+          echo "ninja present"
+        else
+          dir="$tools/ninja-$ninja_version"
+          if [ ! -x "$dir/ninja" ]; then
+            mkdir -p "$tools"
+            tmp="$(mktemp -d "$tools/.tmp.XXXXXX")"
+            fetch "https://github.com/ninja-build/ninja/releases/download/v$ninja_version/ninja-linux.zip" \
+              "$tmp/ninja.zip" "$ninja_sha256"
+            mkdir "$tmp/tree"
+            (cd "$tmp/tree" && cmake -E tar xf "$tmp/ninja.zip")
+            chmod +x "$tmp/tree/ninja"
+            rm -rf "$dir"
+            mv "$tmp/tree" "$dir"
+            rm -rf "$tmp"
+          fi
+          printf '%s\n' "$dir" >> "$GITHUB_PATH"
+        fi
+        if ! command -v g++ >/dev/null 2>&1; then
+          echo "::error::g++ is not on PATH; ferroan-scripting compiles the SLua engine with it"
+          exit 1
+        fi
     - name: Set up Rust
       shell: bash
       run: |

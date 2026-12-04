@@ -60,7 +60,10 @@
 //! oldest first.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
-//! is free.
+//! is free. The script stats account runs there too:
+//! [`ScriptThread::rez_script`] times the default script's `state_entry` and
+//! keeps it counted, and [`ScriptThread::report`] writes `ActiveScripts`,
+//! `ScriptMS` and `ScriptEps`.
 //! Unsafe is allowed only in the executor module.
 
 #![deny(unsafe_code)]
@@ -74,22 +77,32 @@ mod executor;
 mod number;
 mod object;
 mod slots;
+mod stats;
 mod thread;
 mod tokenize;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair,
-    QUANTA_RESUMES, QuantaRun,
+    QUANTA_RESUMES, QuantaRun, admit_source_len,
 };
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use slots::{GlobalArray, assign_global_slots};
+pub use stats::{
+    FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
+    STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
+    VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_UPDATES,
+    VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_PHYSICS_FPS,
+    VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
+    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM, VIEWER_STAT_IDS,
+    script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
+};
 pub use thread::{
-    RUN_QUEUE, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, THREAD_NAME,
-    ThreadError, Wake,
+    REZZED, RUN_QUEUE, RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping,
+    StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

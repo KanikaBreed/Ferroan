@@ -2,6 +2,11 @@
 # Compiler tag is rust-toolchain.toml's channel. The toolchain file is not
 # copied: it would download clippy and rustfmt, which this build does not run.
 FROM rust:1.100.0-bookworm AS build
+# ferroan-scripting's build script compiles the pinned SLua engine with CMake
+# (D151); the rust image has the C++ compiler and curl but not CMake or Ninja.
+RUN apt-get update \
+ && apt-get install --yes --no-install-recommends cmake ninja-build \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates

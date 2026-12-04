@@ -1,0 +1,422 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::PathBuf;
+
+use ferroan_protocol::msgs::SimStats;
+use ferroan_protocol::parse_packet;
+use ferroan_scripting::{
+    FrameTicks, RegionClock, ScriptInputs, ScriptThread, VIEWER_STAT_IDS, script_sim_stats_packet,
+    script_stat_blocks, script_stats,
+};
+use sha2::{Digest, Sha256};
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/script-stats")
+        .join(name)
+}
+
+fn bits(text: &str) -> f32 {
+    f32::from_bits(u32::from_str_radix(text, 16).unwrap())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0xf) as usize] as char);
+    }
+    out
+}
+
+fn inputs(case: &serde_json::Value) -> ScriptInputs {
+    let frames = case["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| FrameTicks {
+            ticks: frame["ticks"].as_i64().unwrap(),
+            frequency: frame["frequency"].as_i64().unwrap(),
+        })
+        .collect();
+    ScriptInputs {
+        active: case["active"].as_i64().unwrap().try_into().unwrap(),
+        frames,
+        per_frame_factor: bits(case["per_frame_bits"].as_str().unwrap()),
+        events: case["events"].as_i64().unwrap().try_into().unwrap(),
+        update_time_factor: bits(case["update_bits"].as_str().unwrap()),
+    }
+}
+
+/// The oracle's `new Scene(new RegionInfo())`: factor 1, one
+/// `AddFrameStats(1, 1, 0, 0, 0, 0, 0, scriptMs)` per case frame, and a forced
+/// frame window (one second unless specified). The update window is `1 / update_factor`.
+fn short_scene(case: &serde_json::Value) -> (ferroan_scripting::RegionReport, f32) {
+    use ferroan_physics::{StatsInputs, report_stats, statistics_fps_factor};
+    use ferroan_scripting::{REGION_OBJECT_CAPACITY, RegionInputs, RegionReport};
+
+    let frames = u32::try_from(case["frames"].as_array().unwrap().len()).unwrap();
+    let update = bits(case["update_bits"].as_str().unwrap());
+    let stats = report_stats(StatsInputs {
+        frames,
+        dilation_sum: frames as f32,
+        physics_sum: frames as f32,
+        frame_elapsed_seconds: (case["frame_ms"].as_f64().unwrap_or(1000.0) / 1000.0) as f32,
+        update_elapsed_seconds: 1.0 / update,
+        factor: statistics_fps_factor(false, 0.0),
+    });
+    let field = |name: &str| {
+        case[name]
+            .as_u64()
+            .map(|value| u32::try_from(value).unwrap())
+    };
+    let region = RegionReport::from_inputs(&RegionInputs {
+        region_x: field("region_x").unwrap_or(0),
+        region_y: field("region_y").unwrap_or(0),
+        object_capacity: field("object_capacity").unwrap_or(REGION_OBJECT_CAPACITY),
+        root_agents: field("root_agents").unwrap_or(0).try_into().unwrap(),
+        child_agents: field("child_agents").unwrap_or(0).try_into().unwrap(),
+        time_dilation: stats.time_dilation,
+        sim_fps: stats.sim_fps,
+        physics_fps: stats.physics_fps,
+        physics_step_ms: stats.physics_step_ms,
+        agent_updates: case["agent_updates"]
+            .as_i64()
+            .unwrap_or(0)
+            .try_into()
+            .unwrap(),
+        update_time_factor: update,
+        active_prims: field("physical_prims").unwrap_or(0).try_into().unwrap(),
+        ..RegionInputs::default()
+    });
+
+    (region, stats.last_reported_sim_fps)
+}
+
+fn canonical(cases: &[serde_json::Value]) -> String {
+    let mut out = String::new();
+    out.push_str("ids active=15 eps=31 ms=10 slots active=19 eps=28 ms=37\n");
+    for case in cases {
+        let wire = script_stats(&inputs(case));
+        let block = script_stat_blocks(&wire);
+        let packet = script_sim_stats_packet(&short_scene(case).0, &wire);
+        out.push_str(&format!(
+            "{} active={:08x} ms={:08x} eps={:08x} block={} packet={}\n",
+            case["name"].as_str().unwrap(),
+            wire.active_scripts.to_bits(),
+            wire.script_ms.to_bits(),
+            wire.script_eps.to_bits(),
+            hex(&block),
+            hex(&packet),
+        ));
+    }
+    out
+}
+
+#[test]
+fn script_stats_match_dotnet_digest_and_literals() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(&std::fs::read_to_string(fixture("cases.json")).unwrap()).unwrap();
+    let text = canonical(&cases);
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    let recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("digest.json")).unwrap()).unwrap();
+    assert_eq!(recorded["runtime"], "10.0.14");
+    assert_eq!(recorded["pin"], "41f18f983bb2bfc82e033fed410d361ba57d5aa4");
+    assert_eq!(recorded["cases"], cases.len());
+    assert_eq!(digest, recorded["digest"].as_str().unwrap());
+
+    let literals: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("literals.json")).unwrap()).unwrap();
+    assert_eq!(literals["order"], "active,eps,ms");
+    let rows = literals["cases"].as_array().unwrap();
+    assert_eq!(rows.len(), cases.len());
+    for (case, row) in cases.iter().zip(rows) {
+        let wire = script_stats(&inputs(case));
+        assert_eq!(row["name"], case["name"]);
+        assert_eq!(
+            row["active"].as_str().unwrap(),
+            format!("{:08x}", wire.active_scripts.to_bits())
+        );
+        assert_eq!(
+            row["script_ms"].as_str().unwrap(),
+            format!("{:08x}", wire.script_ms.to_bits())
+        );
+        assert_eq!(
+            row["script_eps"].as_str().unwrap(),
+            format!("{:08x}", wire.script_eps.to_bits())
+        );
+        assert_eq!(
+            row["block"].as_str().unwrap(),
+            hex(&script_stat_blocks(&wire))
+        );
+        let (region, raw_fps) = short_scene(case);
+        assert_eq!(
+            row["last_reported_sim_fps"],
+            format!("{:08x}", raw_fps.to_bits())
+        );
+        let emitted = script_sim_stats_packet(&region, &wire);
+        assert_eq!(
+            hex(&emitted),
+            row["packet"].as_str().unwrap(),
+            "{} packet",
+            case["name"].as_str().unwrap()
+        );
+        let packet = decode_packet(&hex(&emitted));
+        assert_eq!(packet.flags & 0x80, 0, "SendSimStats does not zerocode");
+        assert_eq!(packet.sequence, 0);
+        let message = packet.decode::<SimStats>().unwrap();
+        assert_eq!(message.region.object_capacity, region.object_capacity);
+        assert_eq!(message.region.region_x, region.region_x);
+        assert_eq!(message.region.region_y, region.region_y);
+        assert_eq!(message.region.region_flags, 0);
+        assert_eq!(stat_value(&message, 13), region.viewer_stats[4]);
+        assert_eq!(stat_value(&message, 14), region.viewer_stats[5]);
+        assert_eq!(message.stat.len(), VIEWER_STAT_IDS.len());
+        assert_eq!(
+            stat_value(&message, 0).to_bits(),
+            region.viewer_stats[0].to_bits()
+        );
+        assert_eq!(
+            stat_value(&message, 1).to_bits(),
+            region.viewer_stats[1].to_bits()
+        );
+        assert_eq!(
+            stat_value(&message, 2).to_bits(),
+            region.viewer_stats[2].to_bits()
+        );
+        assert_eq!(
+            stat_value(&message, 15).to_bits(),
+            wire.active_scripts.to_bits()
+        );
+        assert_eq!(
+            stat_value(&message, 31).to_bits(),
+            wire.script_eps.to_bits()
+        );
+        assert_eq!(stat_value(&message, 10).to_bits(), wire.script_ms.to_bits());
+        assert_eq!(stat_value(&message, 27).to_bits(), 20.0_f32.to_bits());
+    }
+}
+
+fn decode_packet(text: &str) -> ferroan_protocol::IncomingPacket {
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    parse_packet(&bytes).unwrap()
+}
+
+fn stat_value(message: &SimStats, id: u32) -> f32 {
+    message
+        .stat
+        .iter()
+        .find(|stat| stat.stat_id == id)
+        .unwrap()
+        .stat_value
+}
+
+/// A `state_entry` that loops before it says, so its run takes well over one
+/// millisecond on any host. The fold keeps whole milliseconds per frame, as
+/// `GetAndResetScriptExecutionTime` does, so the default script alone (about
+/// half a millisecond) reports zero on a fast host.
+const BUSY_LSL: &[u8] = b"default
+{
+    state_entry()
+    {
+        integer i;
+        integer n = 0;
+        for (i = 0; i < 2000000; ++i) n += i;
+        llSay(0, \"Script running\");
+    }
+}
+";
+
+/// A `state_entry` runs on the script thread through the executor. Nothing
+/// here sets a count, a duration or an event.
+#[test]
+fn script_time_moves_between_a_running_script_and_none() {
+    let lsl = BUSY_LSL;
+    let mut thread = ScriptThread::start().unwrap();
+    let caller = std::thread::current().id();
+    let clock = RegionClock {
+        sim_fps: 55.0,
+        time_dilation: 1.0,
+    };
+
+    thread.end_frame(clock).unwrap();
+    let idle = thread.report(1.0, 1.0).unwrap();
+
+    let (said_tx, said_rx) = std::sync::mpsc::channel();
+    let wall = std::time::Instant::now();
+    thread
+        .rez_script(
+            7,
+            lsl,
+            true,
+            |_say| {},
+            move |result| {
+                let _ = said_tx.send((result.map(|say| say.message), std::thread::current().id()));
+            },
+        )
+        .unwrap();
+    let (said, ran_on) = said_rx.recv().unwrap();
+    let wall_ms = wall.elapsed().as_millis() as f32;
+    assert_eq!(said.unwrap(), b"Script running");
+    assert_eq!(ran_on, thread.id());
+    assert_ne!(ran_on, caller);
+    thread.end_frame(clock).unwrap();
+    let running = thread.report(1.0, 1.0).unwrap();
+
+    assert!(thread.derez(7).unwrap());
+    assert!(!thread.derez(7).unwrap());
+    thread.end_frame(clock).unwrap();
+    let idle_again = thread.report(1.0, 1.0).unwrap();
+    assert_eq!(thread.ran_on(), thread.id());
+
+    assert_eq!(idle.active_scripts, 0.0);
+    assert_eq!(idle.script_ms, 0.0);
+    assert_eq!(idle.script_eps, 0.0);
+    assert_eq!(running.active_scripts, 1.0);
+    assert!(running.script_ms >= 1.0, "script ms {}", running.script_ms);
+    assert_eq!(running.script_ms.fract(), 0.0, "whole milliseconds");
+    assert!(
+        running.script_ms <= wall_ms,
+        "script ms {} within the caller's {} ms",
+        running.script_ms,
+        wall_ms
+    );
+    assert_eq!(running.script_eps, 1.0);
+    assert_eq!(idle_again.active_scripts, 0.0);
+    assert_eq!(idle_again.script_ms, 0.0);
+    assert_eq!(idle_again.script_eps, 0.0);
+    thread.stop().unwrap();
+}
+
+/// A rezzed id is counted once, and a refused source is not kept.
+#[test]
+fn a_refused_or_repeated_rez_is_not_counted() {
+    let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+    let thread = ScriptThread::start().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    for (id, source) in [
+        (1_u64, &lsl[..]),
+        (1, &lsl[..]),
+        (2, &b"default { nope"[..]),
+    ] {
+        let tx = tx.clone();
+        thread
+            .rez_script(
+                id,
+                source,
+                true,
+                |_| {},
+                move |result| {
+                    let _ = tx.send(result.is_ok());
+                },
+            )
+            .unwrap();
+    }
+    let outcomes: Vec<bool> = (0..3).map(|_| rx.recv().unwrap()).collect();
+    assert_eq!(outcomes, [true, false, false]);
+    let wire = thread.report(1.0, 1.0).unwrap();
+    assert_eq!(wire.active_scripts, 1.0);
+    assert_eq!(wire.script_eps, 1.0);
+}
+
+/// `llGetRegionFPS` and `llGetRegionTimeDilation` read the frame's pair on the
+/// script thread, and each follows its own field.
+#[test]
+fn the_region_clock_is_the_last_frame_pair() {
+    let thread = ScriptThread::start().unwrap();
+    thread
+        .end_frame(RegionClock {
+            sim_fps: f32::from_bits(0x4234_0000),
+            time_dilation: f32::from_bits(0x3f7d_70a4),
+        })
+        .unwrap();
+    assert_eq!(thread.region_fps().unwrap().to_bits(), 0x4234_0000);
+    assert_eq!(
+        thread.region_time_dilation().unwrap().to_bits(),
+        0x3f7d_70a4
+    );
+    thread
+        .end_frame(RegionClock {
+            sim_fps: f32::from_bits(0x4234_0000),
+            time_dilation: 0.5,
+        })
+        .unwrap();
+    assert_eq!(thread.region_fps().unwrap().to_bits(), 0x4234_0000);
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.5);
+    thread
+        .end_frame(RegionClock {
+            sim_fps: 11.0,
+            time_dilation: 0.5,
+        })
+        .unwrap();
+    assert_eq!(thread.region_fps().unwrap(), 11.0);
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.5);
+    assert_eq!(thread.ran_on(), thread.id());
+}
+
+/// A running LSL or SLua script calls `llGetRegionFPS` and
+/// `llGetRegionTimeDilation` and says what they return. The pair is the one
+/// the last frame stored on the script thread (`LSL_Api.cs` 7860–7871). LSL
+/// casts each `LSL_Float` to a string with six decimals.
+#[test]
+fn a_script_says_the_region_clock_it_reads() {
+    let thread = ScriptThread::start().unwrap();
+    thread
+        .end_frame(RegionClock {
+            sim_fps: 54.5,
+            time_dilation: f32::from_bits(0x3f7d_70a4),
+        })
+        .unwrap();
+    let fps = b"default { state_entry() { llSay(0, (string)llGetRegionFPS()); } }";
+    let (said, ran_on) = thread.run_script(fps, true).unwrap();
+    assert_eq!(ran_on, thread.id());
+    assert_eq!(said.message, b"54.500000");
+    let dilation = b"default { state_entry() { llSay(0, (string)llGetRegionTimeDilation()); } }";
+    let (said, _) = thread.run_script(dilation, true).unwrap();
+    assert_eq!(said.message, b"0.990000");
+
+    thread
+        .end_frame(RegionClock {
+            sim_fps: 11.25,
+            time_dilation: 0.5,
+        })
+        .unwrap();
+    let lua =
+        b"ll.Say(0, tostring(ll.GetRegionFPS()) .. ' ' .. tostring(ll.GetRegionTimeDilation()))";
+    let (said, _) = thread.run_script(lua, false).unwrap();
+    assert_eq!(said.message, b"11.25 0.5");
+    let (said, _) = thread.run_script(fps, true).unwrap();
+    assert_eq!(said.message, b"11.250000");
+}
+
+/// The reporter owns the FPS a script reads (`SimStatsReporter.cs` 340–341,
+/// `LSL_Api.cs` 7869–7871). A region frame that read 55 before a zero-FPS
+/// report closed, and reaches the script thread after it, stores only its
+/// dilation, so the script still reads the report's zero.
+#[test]
+fn a_late_frame_does_not_restore_an_older_fps() {
+    let thread = ScriptThread::start().unwrap();
+    thread.report_interval(1.0, 1.0, 54.99997, |_| {}).unwrap();
+    thread.report_interval(1.0, 1.0 / 3.0, 0.0, |_| {}).unwrap();
+    thread.end_scene_frame(0.75).unwrap();
+    let fps = b"default { state_entry() { llSay(0, (string)llGetRegionFPS()); } }";
+    let (said, _) = thread.run_script(fps, true).unwrap();
+    assert_eq!(said.message, b"0.000000");
+    assert_eq!(thread.region_fps().unwrap(), 0.0);
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.75);
+
+    thread
+        .report_interval(1.0, 1.0 / 3.0, 11.25, |_| {})
+        .unwrap();
+    let (said, _) = thread.run_script(fps, true).unwrap();
+    assert_eq!(said.message, b"11.250000");
+    assert_eq!(thread.region_time_dilation().unwrap(), 0.75);
+}

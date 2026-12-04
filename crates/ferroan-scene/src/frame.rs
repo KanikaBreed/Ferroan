@@ -26,6 +26,16 @@
 //! successful simulate answers that ray and inserts that body before the step
 //! (`JoltScene.cs` 2802–2811). A failed heartbeat leaves both queued. The pose
 //! is not written onto avatars. The stand-in still steps them.
+//!
+//! Each tick also ends a script frame ([`FrameScriptClock`]): the frame's
+//! physics dilation and the reporter's latest unrounded sim FPS are posted to
+//! the script thread, which folds the script time measured since the last
+//! tick. The tick adds one frame to the reporter's shared sums and leaves the
+//! scene part of the next report there. The reporter's own timer
+//! (`crate::sim_stats`) closes an interval every three seconds, also while
+//! the frame is stalled, and publishes one `SimStats` to every root viewer's
+//! feed (`Scene.SendSimStatsPackets`, `Scene.cs` 2118–2123). The script
+//! thread fills `ActiveScripts`, `ScriptMS` and `ScriptEps` into that report.
 //! A cached position read must not call `Physics::sample`: that call waits
 //! for the step, as `TryGetBodyState` does.
 //!
@@ -54,7 +64,7 @@
 //! HTTP stays off this thread.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -63,13 +73,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_CHILD_NOTICES, REGION_SCENE_INBOUND,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, hit, refuse,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_physics::{
     HeldWork, Physics, PlacedBody, Pose, REQUEST_QUEUE, RayReply, Refusal, StepView,
-    console_physics,
+    console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
+use ferroan_scripting::{ExecError, HostSay, RegionClock, RezError, ScriptThread};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -89,6 +100,7 @@ use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, P
 use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::rez::{self, RezRequest, clean_string};
+use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::StoredScene;
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -830,6 +842,36 @@ enum Request {
         ids: Vec<u32>,
         reply: oneshot::Sender<()>,
     },
+    /// `RegionInfo.RegionLocX` and `RegionLocY` for the stats report.
+    RegionLocation {
+        location: [u32; 2],
+        reply: oneshot::Sender<()>,
+    },
+    /// The pair the last frame posted to the script thread.
+    ScriptClock {
+        reply: oneshot::Sender<RegionClock>,
+    },
+    /// Rez a default script on the script thread. The reply is its say.
+    /// The ticket holds one `script.rez-requests` slot until the frame
+    /// hands the rez on.
+    RezScript {
+        id: u64,
+        source: Vec<u8>,
+        lsl: bool,
+        reply: oneshot::Sender<Result<HostSay, RezError>>,
+        _ticket: RezTicket,
+    },
+    /// Stop counting a rezzed script. The reply is whether it was counted.
+    DerezScript {
+        id: u64,
+        reply: oneshot::Sender<bool>,
+    },
+    /// Hold the frame so the next heartbeat's gap is this long. Tests only.
+    #[cfg(test)]
+    Stall {
+        duration: Duration,
+        reply: oneshot::Sender<()>,
+    },
     Wake,
     Stop,
     /// Tests hold the rez follow-up so a drain can see the first block alone.
@@ -1054,6 +1096,69 @@ struct Scene {
     _backup_hold: Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>,
     /// Set by the shutdown backup so a later tick does not queue an older batch.
     backup_stopped: bool,
+    /// The reporter's frame sums and the script thread they reach.
+    script_clock: FrameScriptClock,
+}
+
+/// Default-script rezzes the frame has accepted and not yet handed to the
+/// script thread (`script.rez-requests`). The request channel itself has no
+/// cap, so this bounds the sources it holds.
+pub const REZ_REQUESTS: usize = 64;
+
+/// One `script.rez-requests` slot. Dropping it, when the frame has handled
+/// the request or the channel is gone, frees the slot.
+struct RezTicket(Arc<AtomicUsize>);
+
+impl RezTicket {
+    /// Take a slot, or refuse and report when [`REZ_REQUESTS`] are waiting.
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < REZ_REQUESTS {
+            return Some(Self(Arc::clone(waiting)));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            SCRIPT_REZ_REQUESTS,
+            Kind::Hard,
+            REZ_REQUESTS as u64,
+            held as u64 + 1,
+            "script rez",
+        );
+        None
+    }
+}
+
+impl Drop for RezTicket {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The script thread, the stats reporter's shared sums, and its timer.
+/// `llGetRegionFPS` reads the unrounded FPS of the last closed interval, and
+/// `llGetRegionTimeDilation` reads the physics dilation of the last frame.
+/// The frame does not compute a second dilation.
+struct FrameScriptClock {
+    /// The reporter's timer. It holds its own handle on the script thread.
+    reporter: Option<Reporter>,
+    thread: Option<Arc<ScriptThread>>,
+    stats: Arc<Mutex<StatsShared>>,
+    /// `RegionInfo.RegionLocX` and `RegionLocY`, installed by the region.
+    location: [u32; 2],
+}
+
+impl FrameScriptClock {
+    fn idle() -> Self {
+        Self {
+            reporter: None,
+            thread: None,
+            stats: Arc::new(Mutex::new(StatsShared::new(
+                statistics_fps_factor(true, FRAME_TIME),
+                Instant::now(),
+            ))),
+            location: [0, 0],
+        }
+    }
 }
 
 /// Owns the heightmap and the login presences on `ferroan-scene`.
@@ -1076,6 +1181,8 @@ pub struct TerrainFrame {
     time_dilation: Arc<AtomicU32>,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
+    /// Rez requests sent and not yet handed to the script thread.
+    rez_waiting: Arc<AtomicUsize>,
 }
 
 impl TerrainFrame {
@@ -1257,6 +1364,7 @@ impl TerrainFrame {
             backup_tx: backup_tx.clone(),
             _backup_hold: None,
             backup_stopped: false,
+            script_clock: FrameScriptClock::idle(),
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
         clock_ms(Instant::now());
@@ -1290,6 +1398,7 @@ impl TerrainFrame {
             time_dilation,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
+            rez_waiting: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -1398,6 +1507,14 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::FlySlow { fly_slow, reply })?;
         Ok(answer)
+    }
+
+    /// `Scene.PhysicalPrims`: `[Startup] physical_prim`, default true
+    /// (`Scene.cs` 1010), as `RegionConfig` checked it. Off, a flag edit
+    /// that sets physics leaves the active part count alone. The region
+    /// calls this once at startup, before logins.
+    pub fn set_physical_prims(&self, enabled: bool) {
+        self.objects.set_physical_prims(enabled);
     }
 
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
@@ -1801,6 +1918,71 @@ impl TerrainFrame {
     /// inbound slot, no answer.
     pub fn set_always_run(&self, agent: Uuid, always_run: bool) -> Result<(), TerrainError> {
         self.push(Inbound::AlwaysRun { agent, always_run })
+    }
+
+    /// `RegionInfo.RegionLocX` and `RegionLocY`, in region units, for the
+    /// `SimStats` region block. A fresh frame reports 0 and 0.
+    pub fn set_region_location(&self, location: [u32; 2]) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionLocation { location, reply })?;
+        Ok(answer)
+    }
+
+    /// The sim FPS and dilation the last frame posted to the script thread.
+    pub fn script_clock(&self) -> Result<Pending<RegionClock>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptClock { reply })?;
+        Ok(answer)
+    }
+
+    /// Rez one default script on the region's script thread. Its
+    /// `state_entry` runs there, and `ActiveScripts` counts `id` until
+    /// [`Self::derez_script`]. The frame does not wait for the script. The
+    /// answer is the say the script made, or why it was not kept.
+    ///
+    /// A source over `script.chunk-bytes`, or a rez while
+    /// [`REZ_REQUESTS`] are already waiting for the frame, is answered at
+    /// once with [`ExecError::Chunk`] or [`ExecError::Backlog`]. Neither
+    /// copies the source. A refusal from the script thread's own queue
+    /// reaches the answer too.
+    pub fn rez_script(
+        &self,
+        id: u64,
+        source: &[u8],
+        lsl: bool,
+    ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(Err(RezError::Exec(error)));
+            return Ok(answer);
+        }
+        let Some(ticket) = RezTicket::take(&self.rez_waiting) else {
+            let _ = reply.send(Err(RezError::Exec(ExecError::Backlog)));
+            return Ok(answer);
+        };
+        self.request(Request::RezScript {
+            id,
+            source: source.to_vec(),
+            lsl,
+            reply,
+            _ticket: ticket,
+        })?;
+        Ok(answer)
+    }
+
+    /// Stop counting `id`. False when it was not rezzed.
+    pub fn derez_script(&self, id: u64) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DerezScript { id, reply })?;
+        Ok(answer)
+    }
+
+    /// Block the frame thread. The next heartbeat measures the gap this leaves.
+    #[cfg(test)]
+    pub fn stall(&self, duration: Duration) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Stall { duration, reply })?;
+        Ok(answer)
     }
 
     /// One object say on channel 0. The caller blocks until the frame returns
@@ -2594,6 +2776,72 @@ fn answer(
         }
         Request::Objects { agent, ids, reply } => {
             scene.request_objects(agent, &ids);
+            let _ = reply.send(());
+        }
+        Request::RegionLocation { location, reply } => {
+            scene.script_clock.location = location;
+            let _ = reply.send(());
+        }
+        Request::ScriptClock { reply } => {
+            let clock = match scene.script_clock.thread.as_ref() {
+                Some(thread) => RegionClock {
+                    sim_fps: thread.region_fps().unwrap_or(0.0),
+                    time_dilation: thread.region_time_dilation().unwrap_or(0.0),
+                },
+                None => RegionClock {
+                    sim_fps: 0.0,
+                    time_dilation: 0.0,
+                },
+            };
+            let _ = reply.send(clock);
+        }
+        Request::RezScript {
+            id,
+            source,
+            lsl,
+            reply,
+            _ticket,
+        } => match scene.script_clock.thread.as_ref() {
+            Some(thread) => {
+                // The script thread's completion answers a rez it admitted.
+                // A refused admission drops that completion, so the frame
+                // keeps a second hold on the reply and answers with the
+                // refusal itself.
+                let held = Arc::new(Mutex::new(Some(reply)));
+                let done = Arc::clone(&held);
+                let sent = thread.rez_script(
+                    id,
+                    &source,
+                    lsl,
+                    |_say| {},
+                    move |result| {
+                        if let Some(reply) = take_reply(&done) {
+                            let _ = reply.send(result);
+                        }
+                    },
+                );
+                if let Err(error) = sent {
+                    log::warn!("ferroan-scene: rez script {id}: {error}");
+                    if let Some(reply) = take_reply(&held) {
+                        let _ = reply.send(Err(RezError::Exec(error)));
+                    }
+                }
+            }
+            None => {
+                let _ = reply.send(Err(RezError::Exec(ExecError::Open)));
+            }
+        },
+        Request::DerezScript { id, reply } => {
+            let removed = scene
+                .script_clock
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.derez(id).unwrap_or(false));
+            let _ = reply.send(removed);
+        }
+        #[cfg(test)]
+        Request::Stall { duration, reply } => {
+            std::thread::sleep(duration.min(Duration::from_secs(2)));
             let _ = reply.send(());
         }
         Request::Wake => {}
@@ -3466,6 +3714,29 @@ fn run(
     // `ApplyPhysics` for each restored group as it joins the scene, before
     // the first viewer can attach.
     sync_prim_bodies(&physics, &mut scene, true);
+    // `[Startup] Normalized55FPS` defaults to true (`Scene.cs` 1148).
+    let normalized = frame_physics
+        .config
+        .get("Startup", "Normalized55FPS")
+        .is_none_or(|raw| !raw.trim().eq_ignore_ascii_case("false"));
+    let factor = statistics_fps_factor(normalized, FRAME_TIME);
+    *crate::sim_stats::lock(&scene.script_clock.stats) = StatsShared::new(factor, Instant::now());
+    match ScriptThread::start() {
+        Ok(thread) => {
+            let thread = Arc::new(thread);
+            // The reporter's own timer (`SimStatsReporter.cs` 185–189).
+            match Reporter::start(
+                Arc::clone(&scene.script_clock.stats),
+                Arc::clone(&thread),
+                STATS_INTERVAL,
+            ) {
+                Ok(reporter) => scene.script_clock.reporter = Some(reporter),
+                Err(error) => log::error!("ferroan-scene: sim stats reporter: {error}"),
+            }
+            scene.script_clock.thread = Some(thread);
+        }
+        Err(error) => log::error!("ferroan-scene: script thread: {error}"),
+    }
     if ready.send(()).is_err() {
         return;
     }
@@ -3508,6 +3779,7 @@ fn run(
             // is still a miss here, so no reply waits on a paused region.
             deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_ref(), frames);
+            note_script_frame(&mut scene);
             next = next_tick(next, now);
             continue;
         }
@@ -3542,6 +3814,35 @@ fn run(
         hand_to_physics(&physics, &mut scene);
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
+    }
+}
+
+/// The one rez answer, whichever of the frame or the script thread sends it.
+fn take_reply<T>(slot: &Mutex<Option<oneshot::Sender<T>>>) -> Option<oneshot::Sender<T>> {
+    slot.lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .take()
+}
+
+/// End one script frame: `AddFrameStats` on the reporter's shared sums, and
+/// the scene part its next report reads. The stored physics dilation
+/// (`Scene.TimeDilation`) goes to the script thread without waiting for it.
+/// The reporter's own timer publishes the report and alone sets the FPS
+/// `llGetRegionFPS` reads (`LSL_Api.cs` 7869–7871), so a frame that queues
+/// after a newer report cannot restore an older FPS.
+fn note_script_frame(scene: &mut Scene) {
+    let dilation = f32::from_bits(scene.time_dilation.load(Ordering::Acquire));
+    let live = scene.live_stats();
+    {
+        let mut stats = crate::sim_stats::lock(&scene.script_clock.stats);
+        stats.add_frame(Instant::now(), dilation);
+        stats.set_live(live);
+    }
+    let Some(thread) = scene.script_clock.thread.as_ref() else {
+        return;
+    };
+    if let Err(error) = thread.end_scene_frame(dilation) {
+        log::error!("ferroan-scene: script frame: {error}");
     }
 }
 
@@ -3657,12 +3958,19 @@ fn update_presences(scene: &mut Scene) {
     for agent in initial {
         scene.send_initial_data(agent);
     }
+    let mut recipients = 0_usize;
     for (avatar_agent, local_id) in due {
         for (viewer_agent, viewer) in &scene.viewers {
-            // `SendTerseUpdateToAgent` returns when the avatar is hidden.
-            if scene.hides_from(avatar_agent, *viewer_agent) {
+            // `SendTerseUpdateToAgent` returns for a client that is not
+            // active (C# has none before `UseCircuitCode`) and when the
+            // avatar is hidden, and otherwise counts one agent update
+            // (`ScenePresence.cs` 4189–4206).
+            if !viewer.link.circuit_open.load(Ordering::Acquire)
+                || scene.hides_from(avatar_agent, *viewer_agent)
+            {
                 continue;
             }
+            recipients = recipients.saturating_add(1);
             let looker = PriorityViewer {
                 agent_id: *viewer_agent,
                 position: scene
@@ -3676,6 +3984,7 @@ fn update_presences(scene: &mut Scene) {
             viewer.link.feed.offer_terse(priority, local_id);
         }
     }
+    scene.count_agent_updates(recipients);
     consider_culling(scene);
 }
 
@@ -3792,6 +4101,50 @@ impl Scene {
             .collect();
         order.sort_by_key(|(_, local_id)| *local_id);
         order
+    }
+
+    /// The scene part of the next stats report: `RecalculateStats`' root and
+    /// child counts, every part, the physical parts, the region words, and
+    /// the open root viewers `ForEachRootClient` reaches.
+    fn live_stats(&self) -> LiveScene {
+        let (mut root_agents, mut child_agents) = (0_i32, 0_i32);
+        for avatar in self.presences.values() {
+            if avatar.body.is_child() {
+                child_agents = child_agents.saturating_add(1);
+            } else {
+                root_agents = root_agents.saturating_add(1);
+            }
+        }
+        let feeds = self
+            .viewers
+            .iter()
+            .filter(|(agent, viewer)| {
+                self.is_root(agent) && viewer.link.circuit_open.load(Ordering::Acquire)
+            })
+            .map(|(_, viewer)| Arc::clone(&viewer.link.feed))
+            .collect();
+        LiveScene {
+            region_x: self.script_clock.location[0],
+            region_y: self.script_clock.location[1],
+            region_flags: self.parcel_region.region_flags,
+            // `(uint)m_objectCapacity`.
+            object_capacity: self.parcel_region.object_capacity as u32,
+            root_agents,
+            child_agents,
+            total_prims: i32::try_from(self.objects.live_prim_count()).unwrap_or(i32::MAX),
+            active_prims: i32::try_from(self.objects.physical_part_count()).unwrap_or(i32::MAX),
+            feeds,
+        }
+    }
+
+    /// `StatsReporter.AddAgentUpdates`: avatar update recipients, which the
+    /// next report scales by its interval.
+    fn count_agent_updates(&self, recipients: usize) {
+        if recipients == 0 {
+            return;
+        }
+        crate::sim_stats::lock(&self.script_clock.stats)
+            .add_agent_updates(i32::try_from(recipients).unwrap_or(i32::MAX));
     }
 
     fn is_root(&self, agent: &Uuid) -> bool {
@@ -3990,11 +4343,17 @@ impl Scene {
 
     /// `SendViewTo`: the full update, the appearance and the animation pack.
     /// Worn attachments are not on the avatar, so that send is omitted
-    /// (`ScenePresence.cs` 7644–7649).
+    /// (`ScenePresence.cs` 7644–7649). `SendAttachmentsToAgentNF` still
+    /// begins with `SendTerseUpdateToAgentNF`, which counts one agent update
+    /// for an active client even when no attachment follows (6058–6060,
+    /// 4209–4218).
     fn send_view_to(&self, subject: Uuid, viewer: Uuid) {
         let Some(full) = self.full_of(subject) else {
             return;
         };
+        if self.is_open(&viewer) {
+            self.count_agent_updates(1);
+        }
         let animations = self.animations_of(subject).unwrap_or_default();
         let look = Arc::clone(&full.look);
         self.send(&viewer, AvatarPacket::Full(full));
@@ -4171,6 +4530,10 @@ impl Scene {
                 self.kill_hidden(agent, *other);
             }
         }
+        // `SendInitialAvatarDataToAllAgents` counts every presence it sends
+        // the full update to, a hidden one and this avatar's own included
+        // (`ScenePresence.cs` 4465–4491). The circuit sends the own one.
+        self.count_agent_updates(others.len().saturating_add(1));
         for other in &others {
             if self.hides_from(agent, *other) {
                 continue;
@@ -4257,6 +4620,7 @@ impl Scene {
         if again && let Some(viewer) = self.viewers.get(&agent) {
             viewer.link.feed.request_land_pass();
         }
+        let mut shown = 0_usize;
         for (other, _) in self.viewer_order() {
             if other == agent || !self.is_root(&other) {
                 continue;
@@ -4270,6 +4634,14 @@ impl Scene {
                 self.kill_hidden(other, agent);
                 continue;
             }
+            // `SendAttachmentsToAgentNF` begins with `SendTerseUpdateToAgentNF`,
+            // one agent update for an active client even with no attachment
+            // (`ScenePresence.cs` 6058–6060, 4209–4218), then `count++`
+            // after the hide test (4417–4438).
+            if self.is_open(&agent) {
+                shown = shown.saturating_add(1);
+            }
+            shown = shown.saturating_add(1);
             self.send(&agent, AvatarPacket::Appearance { agent: other, look });
             if let Some(animations) = self.animations_of(other) {
                 self.send(
@@ -4281,6 +4653,7 @@ impl Scene {
                 );
             }
         }
+        self.count_agent_updates(shown);
         // Culling on: `CheckGroupsInView` and stamp now (`ScenePresence.cs`
         // 4349–4357). Culling off offers every part and stores now + 15 s
         // (4387–4391). The tick subtract wraps that future stamp, so the
@@ -5405,6 +5778,7 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            script_clock: FrameScriptClock::idle(),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -6214,6 +6588,48 @@ mod tests {
         assert!(index + 1 >= ticks, "saw only {} ticks", index + 1);
     }
 
+    /// A source past `script.chunk-bytes` and a rez past
+    /// `script.rez-requests` are answered at once with the refusal, and
+    /// neither reaches the frame. A rez the frame took frees its slot.
+    #[test]
+    fn a_long_or_backlogged_rez_is_refused_before_the_frame() {
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
+        let refused = frame.rez_script(1, &long, true).unwrap().blocking_wait();
+        assert!(matches!(
+            refused.unwrap(),
+            Err(RezError::Exec(ExecError::Chunk))
+        ));
+        assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 0);
+
+        // Hold the frame so accepted rezzes wait in its request channel.
+        let stalled = frame.stall(Duration::from_millis(400)).unwrap();
+        let waiting: Vec<_> = (1..=3)
+            .map(|id| frame.rez_script(id, lsl, true).unwrap())
+            .collect();
+        assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 3);
+        frame
+            .rez_waiting
+            .fetch_add(REZ_REQUESTS - 3, Ordering::AcqRel);
+        let full = frame.rez_script(99, lsl, true).unwrap().blocking_wait();
+        assert!(matches!(
+            full.unwrap(),
+            Err(RezError::Exec(ExecError::Backlog))
+        ));
+        frame
+            .rez_waiting
+            .fetch_sub(REZ_REQUESTS - 3, Ordering::AcqRel);
+        stalled.blocking_wait().unwrap();
+        for answer in waiting {
+            assert_eq!(
+                answer.blocking_wait().unwrap().unwrap().message,
+                b"Script running"
+            );
+        }
+        assert_eq!(frame.rez_waiting.load(Ordering::Acquire), 0);
+    }
+
     #[test]
     fn a_zero_step_rate_takes_one_step_on_each_frame_tick() {
         let config = ferroan_config::Config::parse(
@@ -6797,10 +7213,12 @@ mod tests {
                 AvatarPacket::Appearance { agent, .. } => Some(('A', agent.as_u128())),
                 AvatarPacket::Animations { agent, .. } => Some(('M', agent.as_u128())),
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
-                // The frame thread's clock decides when a minimap list falls.
+                // The frame thread's clock decides when a minimap list or a
+                // stats report falls.
                 AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
-                | AvatarPacket::Alert(_) => None,
+                | AvatarPacket::Alert(_)
+                | AvatarPacket::SimStats(_) => None,
             })
             .collect()
     }
@@ -7094,6 +7512,7 @@ mod tests {
             pending_rays: 0,
             held_answered_pose: None,
             time_dilation: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            script_clock: FrameScriptClock::idle(),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -8201,6 +8620,69 @@ mod tests {
 
     fn cell(scene: &Scene, agent: Uuid) -> [u8; 3] {
         crate::coarse::location(scene.presences[&agent].pose.position)
+    }
+
+    /// The avatar updates the next stats report scales (`m_agentUpdates`).
+    fn agent_updates(scene: &Scene) -> i32 {
+        crate::sim_stats::lock(&scene.script_clock.stats)
+            .close(std::time::Instant::now())
+            .agent_updates
+    }
+
+    /// `AddAgentUpdates` at each avatar update send: an arrival counts every
+    /// open viewer it reaches and its own (`SendInitialAvatarDataToAllAgents`),
+    /// `SendInitialData` counts two for each other root it shows (the terse
+    /// update `SendAttachmentsToAgentNF` begins with, then `count++` in
+    /// `SendOtherAgentsAvatarFullToMe`), and a due terse update counts each
+    /// open viewer it is offered to (`SendTerseUpdateToAgent`). A report
+    /// takes the count and starts again from zero.
+    #[test]
+    fn avatar_update_sends_count_their_recipients() {
+        let mut scene = bare_scene();
+        let first = Uuid::from_u128(70);
+        let second = Uuid::from_u128(71);
+        let _ = open_viewer(&mut scene, first, true);
+        let _ = open_viewer(&mut scene, second, true);
+        assert_eq!(agent_updates(&scene), 0);
+        arrive_in(&mut scene, first, [128.0, 128.0, 25.0]);
+        assert_eq!(agent_updates(&scene), 2, "the other viewer and its own");
+        assert_eq!(agent_updates(&scene), 0, "the report reset it");
+        arrive_in(&mut scene, second, [120.0, 128.0, 25.0]);
+        assert_eq!(agent_updates(&scene), 2);
+        arm_initial(&mut scene, second);
+        assert_eq!(
+            agent_updates(&scene),
+            2,
+            "the other root shown: its attachment terse update and count++"
+        );
+        // The newcomer's first tested frame owes a terse update: both
+        // viewers, its own included. A still avatar then owes none.
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 2);
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 0);
+        scene.presences.get_mut(&second).unwrap().pose.position = [100.0, 128.0, 25.0];
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 2);
+    }
+
+    /// `SendTerseUpdateToAgent` returns before `AddAgentUpdates` for a client
+    /// that is not active (`ScenePresence.cs` 4189–4206): a moving avatar
+    /// counts its own open viewer, not a circuit still waiting to open.
+    #[test]
+    fn a_terse_update_skips_a_viewer_not_yet_open() {
+        let mut scene = bare_scene();
+        let moving = Uuid::from_u128(80);
+        let waiting = Uuid::from_u128(81);
+        let _ = open_viewer(&mut scene, moving, true);
+        let (feed, _open) = open_viewer(&mut scene, waiting, false);
+        arrive_in(&mut scene, moving, [128.0, 128.0, 25.0]);
+        arm_initial(&mut scene, moving);
+        let _ = agent_updates(&scene);
+        scene.presences.get_mut(&moving).unwrap().pose.position = [100.0, 128.0, 25.0];
+        update_presences(&mut scene);
+        assert_eq!(agent_updates(&scene), 1, "its own viewer only");
+        assert!(feed.take_terse(i32::MAX).is_empty());
     }
 
     /// C# has no presence for a viewer before its `UseCircuitCode`: an

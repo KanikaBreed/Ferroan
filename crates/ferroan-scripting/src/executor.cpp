@@ -239,6 +239,10 @@ struct SayRecord {
     std::thread::id owner;
     int32_t channel = 0;
     std::string message;
+    // `World.StatsReporter.LastReportedSimFPS` and `World.TimeDilation` as
+    // the script thread last stored them (LSL_Api.cs 7860-7871).
+    float sim_fps = 0.0f;
+    float time_dilation = 0.0f;
 };
 
 int ll_say(lua_State *L) {
@@ -277,17 +281,48 @@ int ll_say(lua_State *L) {
     return 0;
 }
 
+// `llGetRegionFPS` and `llGetRegionTimeDilation` return `LSL_Float`, the
+// float the region stored widened to double. `luaSL_pushfloat` narrows to
+// float before the push (llsl.h 111), so the stored value is pushed exactly.
+// A run off the owning thread reads nothing and returns 0.
+float region_value(lua_State *L, bool fps) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0.0f;
+    }
+    auto *record = static_cast<SayRecord *>(script->getHostContext());
+    if (record == nullptr || std::this_thread::get_id() != record->owner) {
+        return 0.0f;
+    }
+    return fps ? record->sim_fps : record->time_dilation;
+}
+
+int ll_get_region_fps(lua_State *L) {
+    luaSL_pushfloat(L, region_value(L, true));
+    return 1;
+}
+
+int ll_get_region_time_dilation(lua_State *L) {
+    luaSL_pushfloat(L, region_value(L, false));
+    return 1;
+}
+
 void register_say(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
         lua_pushcfunction(L, ll_say, "Say");
         lua_rawsetfield(L, -2, "Say");
+        lua_pushcfunction(L, ll_get_region_fps, "GetRegionFPS");
+        lua_rawsetfield(L, -2, "GetRegionFPS");
+        lua_pushcfunction(L, ll_get_region_time_dilation, "GetRegionTimeDilation");
+        lua_rawsetfield(L, -2, "GetRegionTimeDilation");
     }
     lua_pop(L, 1);
 }
 
 // A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
-// and SLua `ll.GetMemoryLimit` work beside `Say`.
+// and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
+// `GetRegionTimeDilation`.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
@@ -311,8 +346,9 @@ void init_builtins() {
     });
 }
 
-int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *channel, uint8_t *message,
-                 size_t message_cap, size_t *message_len, char *err, size_t err_cap) {
+int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
+                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len, char *err,
+                 size_t err_cap) {
     Luau::BytecodeHeader header;
     size_t bytecode_start = 0;
     if (!Luau::readBytecodeHeader(asset, asset_len, header, bytecode_start)) {
@@ -326,6 +362,8 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, int32_t *chan
 
     SayRecord record;
     record.owner = std::this_thread::get_id();
+    record.sim_fps = sim_fps;
+    record.time_dilation = time_dilation;
     HostCallbacks callbacks;
     callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
     callbacks.populateEnvironment = populate_say;
@@ -656,9 +694,9 @@ std::shared_ptr<Script> start_script(Image &image, char *err, size_t err_cap) {
 
 } // namespace
 
-extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl, int32_t *channel,
-                                           uint8_t *message, size_t message_cap, size_t *message_len, char *err,
-                                           size_t err_cap) {
+extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl, float sim_fps,
+                                           float time_dilation, int32_t *channel, uint8_t *message,
+                                           size_t message_cap, size_t *message_len, char *err, size_t err_cap) {
     if (channel == nullptr || message_len == nullptr) {
         write_cstr(err, err_cap, "missing say record");
         return 1;
@@ -687,11 +725,12 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
                 write_err(err, err_cap, asset.bytes, out_len);
                 return 1;
             }
-            return run_compiled(asset.bytes, out_len, true, channel, message, message_cap, message_len, err, err_cap);
+            return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message, message_cap,
+                                message_len, err, err_cap);
         }
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
-        return run_compiled(asset.data(), asset.size(), false, channel, message, message_cap, message_len, err,
-                            err_cap);
+        return run_compiled(asset.data(), asset.size(), false, sim_fps, time_dilation, channel, message,
+                            message_cap, message_len, err, err_cap);
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
         return 1;

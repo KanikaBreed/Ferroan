@@ -179,6 +179,38 @@ fn parcel_region(
     )
 }
 
+/// The region values the frame's parcel elements and `SimStats` report
+/// read: the estate flags, `RegionInfo.ObjectCapacity`, and `RegionLocX` and
+/// `RegionLocY` (`SimStatsReporter.cs` 185 and 405–409).
+async fn install_region_values(
+    frame: &TerrainFrame,
+    config: &RegionConfig,
+    settings: Option<&ferroan_scene::RegionSettings>,
+    estate: Option<&ferroan_scene::EstateAccess>,
+) {
+    let installed = parcel_region(config, settings, estate);
+    match frame.set_parcel_region(installed) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: parcel region values were not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: parcel region values were not installed: {error}");
+        }
+    }
+    match frame.set_region_location(config.location) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: region location was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: region location was not installed: {error}");
+        }
+    }
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -331,19 +363,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let staff = simulation.staff_gate();
             map.set_administrator(Arc::new(move |agent| staff.is_administrator(agent)));
         }
-        let installed = parcel_region(&config, region_settings.as_deref(), stored_estate.as_ref());
-        match frame.set_parcel_region(installed) {
-            Ok(pending) => {
-                if let Err(error) = pending.wait().await {
-                    tracing::warn!(
-                        "ferroan-region: parcel region values were not installed: {error}"
-                    );
-                }
-            }
-            Err(error) => {
-                tracing::warn!("ferroan-region: parcel region values were not installed: {error}");
-            }
-        }
+        install_region_values(
+            frame,
+            &config,
+            region_settings.as_deref(),
+            stored_estate.as_ref(),
+        )
+        .await;
         if let Some(settings) = region_settings.as_deref() {
             let narrow = settings.water_height as f32;
             let height = if narrow.is_finite() { narrow } else { 0.0 };
@@ -828,6 +854,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         config.server.clone(),
     )
     .map_err(|error| RunError::Terrain(error.to_string()))?;
+    frame.set_physical_prims(config.physical_prims);
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -2047,6 +2074,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                     out.push(ferroan_client::AvatarPacket::Alert(
                         ferroan_client::alert_message(&text),
                     ));
+                }
+                ferroan_scene::AvatarPacket::SimStats(stats) => {
+                    out.push(ferroan_client::AvatarPacket::SimStats(stats));
                 }
             }
         }
@@ -3924,6 +3954,127 @@ mod tests {
         update.agent_data.far = 128.0;
         update.agent_data.control_flags = 1;
         send(socket, &update, sequence).await;
+    }
+
+    /// The next `SimStats` the viewer's socket receives, decoded, with the raw
+    /// datagram. The reporter's interval is three seconds.
+    async fn next_sim_stats(
+        socket: &tokio::net::UdpSocket,
+    ) -> (ferroan_protocol::msgs::SimStats, Vec<u8>) {
+        use ferroan_protocol::msgs::SimStats;
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == SimStats::ID {
+                    return (packet.decode::<SimStats>().unwrap(), bytes[..len].to_vec());
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    fn sim_stat(message: &ferroan_protocol::msgs::SimStats, id: u32) -> f32 {
+        message
+            .stat
+            .iter()
+            .find(|stat| stat.stat_id == id)
+            .unwrap()
+            .stat_value
+    }
+
+    /// A root viewer on a real circuit reads idle, running and idle again
+    /// from the frame's own reports. The default script's `state_entry` runs
+    /// on the script thread. Nothing in this test sets a count, a time or an
+    /// event.
+    #[tokio::test]
+    async fn a_root_viewer_reads_script_stats_from_the_region_reports() {
+        use ferroan_protocol::PacketFlags;
+        // `StatsID` in `SimStats.cs`: ScriptMS 10, ActiveScripts 15, ScriptEps 31.
+        const STATS_ID_SCRIPT_MS: u32 = 10;
+        const STATS_ID_ACTIVE_SCRIPTS: u32 = 15;
+        const STATS_ID_SCRIPT_EPS: u32 = 31;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+        )
+        .await;
+        // The values `serve` installs from Regions.ini.
+        let server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\nMaxPrims=22\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        install_region_values(&frame, &config, None, None).await;
+
+        let first = harness.admit(false, false).await;
+        let agent = first.agent_id;
+        let socket = open(&harness, first).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, first, 2).await;
+        wait_arrival(&socket).await;
+        scene_until(&frame, |f| f.presence(agent).unwrap(), Option::is_some).await;
+
+        let (idle, raw) = next_sim_stats(&socket).await;
+        assert_eq!(raw[0] & PacketFlags::RELIABLE, 0);
+        assert_eq!(raw[0] & PacketFlags::ZEROCODED, 0);
+        assert_eq!(idle.region.region_x, 1000);
+        assert_eq!(idle.region.region_y, 1001);
+        assert_eq!(idle.region.object_capacity, 22);
+        // `StatsID.Agents` 13 and `ChildAgents` 14.
+        assert_eq!(sim_stat(&idle, 13), 1.0, "root agents");
+        assert_eq!(sim_stat(&idle, 14), 0.0, "child agents");
+        assert_eq!(sim_stat(&idle, STATS_ID_ACTIVE_SCRIPTS), 0.0);
+        assert_eq!(sim_stat(&idle, STATS_ID_SCRIPT_MS), 0.0);
+        assert_eq!(sim_stat(&idle, STATS_ID_SCRIPT_EPS), 0.0);
+        assert!(sim_stat(&idle, 1) > 0.0, "sim fps");
+
+        // `ScriptEps` is `Math.Round(events * updateTimeFactor)`: one event in
+        // a three-second interval rounds to 0, two round to 1.
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        for id in [1, 2] {
+            let said = frame
+                .rez_script(id, lsl, true)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(said.message, b"Script running");
+        }
+        // Both rezzes follow the idle report at once, so the next interval
+        // holds both events.
+        let (running, _) = next_sim_stats(&socket).await;
+        assert_eq!(sim_stat(&running, STATS_ID_ACTIVE_SCRIPTS), 2.0);
+        assert!(sim_stat(&running, STATS_ID_SCRIPT_MS) > 0.0);
+        assert!(sim_stat(&running, STATS_ID_SCRIPT_EPS) > 0.0);
+
+        for id in [1, 2] {
+            assert!(frame.derez_script(id).unwrap().wait().await.unwrap());
+        }
+        let (idle_again, _) = next_sim_stats(&socket).await;
+        assert_eq!(sim_stat(&idle_again, STATS_ID_ACTIVE_SCRIPTS), 0.0);
+        assert_eq!(sim_stat(&idle_again, STATS_ID_SCRIPT_MS), 0.0);
+        assert_eq!(sim_stat(&idle_again, STATS_ID_SCRIPT_EPS), 0.0);
+        harness.finish().await.unwrap();
     }
 
     #[tokio::test]

@@ -182,6 +182,8 @@ pub struct StatsInputs {
 /// Viewer stats the transform writes.
 #[derive(Clone, Copy, Debug)]
 pub struct StatsReport {
+    /// LastReportedSimFPS, before the viewer field is rounded.
+    pub last_reported_sim_fps: f32,
     /// Rounded to 3 decimal places. NaN becomes 0.
     pub time_dilation: f32,
     /// Rounded to 1 decimal place.
@@ -217,6 +219,7 @@ pub fn report_stats(inputs: StatsInputs) -> StatsReport {
         physics = reported;
     }
     StatsReport {
+        last_reported_sim_fps: reported,
         time_dilation: if dilation.is_nan() {
             0.0
         } else {

@@ -45,10 +45,11 @@ int ferroan_executor_eval(FerroanExecutor *vm, const uint8_t *chunk, size_t len,
  * state_entry or the top-level chunk. On success writes the channel and the
  * say bytes. The source is not read when len is above
  * FERROAN_EXECUTOR_CHUNK_BYTES. Returns 2 when the say does not fit in
- * message_cap; *message_len is still the full length.
+ * message_cap; *message_len is still the full length. sim_fps and
+ * time_dilation are what GetRegionFPS and GetRegionTimeDilation return.
  */
 int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,
-                                int32_t *channel, uint8_t *message, size_t message_cap,
+                                float sim_fps, float time_dilation, int32_t *channel, uint8_t *message, size_t message_cap,
                                 size_t *message_len, char *err, size_t err_cap);
 
 /*
