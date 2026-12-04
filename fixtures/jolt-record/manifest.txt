@@ -21,3 +21,6 @@ pose
 camera-cast
 camera-shapes
 camera-fall
+camera-linkset
+camera-bounce
+camera-tip

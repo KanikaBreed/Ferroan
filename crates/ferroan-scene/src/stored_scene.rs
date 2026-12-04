@@ -229,7 +229,6 @@ fn scene_prim(
     part: &ObjectPart,
     root: &ObjectPart,
     collidable: bool,
-    lone: bool,
 ) -> Option<ferroan_physics::ScenePrim> {
     let is_root = part.local_id == root.local_id;
     // `IsAttachmentCheckFull`, as admission reads it.
@@ -305,15 +304,21 @@ fn scene_prim(
         phantom: root.flags & PHANTOM != 0,
         physical,
         convex: part.physics_shape_type == PHYS_SHAPE_CONVEX,
-        // A lone physical part is a dynamic body the region scene steps, so
-        // a camera ray meets it where it has fallen. `Buoyancy` is not a
-        // region store column in Pin9, so a restored part's actor starts at
-        // 0; the OAR reader skips the element.
-        dynamics: (physical && lone).then_some(ferroan_physics::PrimDynamics {
+        // Every part of a physical group is a dynamic body: a lone part its
+        // own, a linkset's parts welded into their root's compound. The
+        // region scene steps it, so a camera ray meets it where it has
+        // fallen. `Buoyancy` is not a region store column in Pin9, so a
+        // restored part's actor starts at 0; the OAR reader skips the element.
+        dynamics: physical.then_some(ferroan_physics::PrimDynamics {
             density: part.density,
             gravity_modifier: part.gravity_modifier,
             buoyancy: 0.0,
         }),
+        link_root: root.local_id,
+        // `pa.Friction = Friction; pa.Restitution = Restitution`
+        // (`SceneObjectPart.cs` 5074–5075).
+        friction: part.friction,
+        restitution: part.restitution,
     })
 }
 
@@ -1775,14 +1780,14 @@ impl StoredScene {
             };
             return live
                 .iter()
-                .filter_map(|part| scene_prim(part, root_part, collidable, live.len() == 1))
+                .filter_map(|part| scene_prim(part, root_part, collidable))
                 .collect();
         }
         let runtime = self.runtime();
         runtime
             .parts
             .get(&root)
-            .and_then(|prim| scene_prim(&prim.part, &prim.part, collidable, true))
+            .and_then(|prim| scene_prim(&prim.part, &prim.part, collidable))
             .into_iter()
             .collect()
     }
@@ -2859,18 +2864,29 @@ mod backup_tests {
                 buoyancy: 0.0,
             })
         );
-        // A physical linkset is one welded body in Pin9; its parts stay
-        // kinematic here.
+        assert_eq!(prims[0].link_root, prims[0].local);
+        // A physical linkset's parts are all dynamic and name their root,
+        // so the region scene welds them into one body. Each hands over its
+        // own friction and restitution (`SceneObjectPart.cs` 5074–5075).
         let mut linked = root.clone();
         linked.flags = super::PHYSICS;
+        let mut linked_child = linked_child;
+        linked_child.friction = 0.25;
+        linked_child.restitution = 0.9;
         let scene = admit(vec![linked, linked_child]);
-        let prims = scene.physics_prims(scene.groups[0].parts[0].local_id);
+        let root_id = scene.groups[0].parts[0].local_id;
+        let prims = scene.physics_prims(root_id);
         assert_eq!(prims.len(), 2);
         assert!(
             prims
                 .iter()
-                .all(|prim| prim.physical && prim.dynamics.is_none())
+                .all(|prim| prim.physical && prim.dynamics.is_some() && prim.link_root == root_id)
         );
+        assert_eq!(
+            (prims[0].friction, prims[0].restitution),
+            (root.friction, root.restitution)
+        );
+        assert_eq!((prims[1].friction, prims[1].restitution), (0.25, 0.9));
         let mut floating = root;
         floating.flags = super::PHYSICS | super::PHANTOM;
         let scene = admit(vec![floating]);

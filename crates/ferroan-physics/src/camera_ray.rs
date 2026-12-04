@@ -216,7 +216,13 @@ pub(crate) fn cast(
     };
     closest(hits[..found.kept].iter().map(|hit| CameraHit {
         depth: from + hit.distance,
-        id: u32::try_from(hit.user_data).unwrap_or(0),
+        // `ConsumerID`: the struck child of a welded linkset, else the
+        // body's part (`JoltScene.cs` 2440–2445).
+        id: if hit.child_user_data != 0 {
+            hit.child_user_data
+        } else {
+            u32::try_from(hit.user_data).unwrap_or(0)
+        },
         position: hit.point,
         normal: hit.normal,
     }))
@@ -542,6 +548,9 @@ mod tests {
             physical: false,
             convex: false,
             dynamics: None,
+            link_root: 42,
+            friction: 0.6,
+            restitution: 0.5,
         };
         // Four metres tall before its rotation, lying along Y after it.
         let Some(log) = crate::analytic_shape(0, 16, no_cuts(), [1.0, 1.0, 4.0]) else {
@@ -557,6 +566,9 @@ mod tests {
             physical: false,
             convex: false,
             dynamics: None,
+            link_root: 43,
+            friction: 0.6,
+            restitution: 0.5,
         };
         let detector = crate::ScenePrim {
             local: 44,
@@ -568,6 +580,9 @@ mod tests {
             physical: false,
             convex: false,
             dynamics: None,
+            link_root: 44,
+            friction: 0.6,
+            restitution: 0.5,
         };
         let placed = physics
             .sync_scene_prims(Vec::new(), vec![wall, log, detector])
@@ -650,9 +665,13 @@ mod tests {
             physical: false,
             convex: false,
             dynamics: None,
+            link_root: 0,
+            friction: 0.6,
+            restitution: 0.5,
         };
         let at = |local: u32, x: f32| crate::ScenePrim {
             local,
+            link_root: local,
             position: [x, 128.0, 40.0],
             ..base
         };
@@ -902,6 +921,9 @@ mod tests {
                     gravity_modifier: 1.0,
                     buoyancy: field("buoyancy").parse().expect("buoyancy"),
                 }),
+                link_root: t[1].parse().expect("local"),
+                friction: 0.6,
+                restitution: 0.5,
             });
         }
         assert_eq!(prims.len(), 7);
@@ -968,61 +990,167 @@ mod tests {
     }
 
     /// Pin9 `RaycastWorld` after a lone physical box has fallen for twelve
-    /// heartbeats: the ray at its restore height misses and the ray at its
-    /// current height hits it. The region scene steps the same dynamic body,
-    /// so the replies match bit for bit, and so does the height.
+    /// heartbeats: the ray at its restore height misses, the ray at its
+    /// current height hits it, and a ray down onto it meets its top face. The
+    /// region scene steps the same dynamic body at one step per heartbeat,
+    /// as the recording does, so the replies match bit for bit, the height
+    /// of the top face included.
     #[test]
     fn a_camera_ray_meets_a_falling_physical_prim_where_it_is() {
-        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        replay_fall(
+            include_str!("../../../fixtures/jolt-record/camera-fall.txt"),
+            "camera-fall",
+            false,
+        );
+    }
+
+    /// Pin9 welds a physical root and a one-metre child 3 m east of it into
+    /// one compound body (`RebuildCompoundNow`, `JoltPrim.cs` 2070–2131), and
+    /// the camera meets both where they have fallen: the ray at the restore
+    /// height misses, a ray from the west hits the root and one from the
+    /// east the child, each with its own local id.
+    #[test]
+    fn a_camera_ray_meets_a_falling_physical_linkset_where_it_is() {
+        replay_fall(
+            include_str!("../../../fixtures/jolt-record/camera-linkset.txt"),
+            "camera-linkset",
+            false,
+        );
+    }
+
+    /// A welded linkset whose child, 2 m lower than its root, lands first:
+    /// the one compound body tips onto the child's side, where two lone
+    /// boxes would land level. The rays down onto the root, the child and
+    /// the gap between them match Pin9's, so the compound's shape, mass and
+    /// inertia are its.
+    #[test]
+    fn a_welded_linkset_tips_where_its_child_lands_first() {
+        replay_fall(
+            include_str!("../../../fixtures/jolt-record/camera-tip.txt"),
+            "camera-tip",
+            false,
+        );
+    }
+
+    /// Two lone boxes, restitution 0.5 and 1.0, after their first bounce:
+    /// the body takes the part's restitution (`SceneObjectPart.cs`
+    /// 5072–5076, `JoltPrim.cs` 579–580), so the bouncier box is higher.
+    #[test]
+    fn a_camera_ray_meets_a_bouncing_prim_at_its_restitution() {
+        replay_fall(
+            include_str!("../../../fixtures/jolt-record/camera-bounce.txt"),
+            "camera-bounce",
+            false,
+        );
+    }
+
+    /// The same boxes placed with wood's restitution and given the recorded
+    /// one in place before the first heartbeat, which is what the recording
+    /// does: its `Restitution` setter runs on the live actor
+    /// (`SetContactMaterial`, `JoltPrim.cs` 1413–1432), whose body keeps its
+    /// pose and waits for its first activation.
+    #[test]
+    fn a_restitution_set_in_place_bounces_as_recorded() {
+        replay_fall(
+            include_str!("../../../fixtures/jolt-record/camera-bounce.txt"),
+            "camera-bounce",
+            true,
+        );
+    }
+
+    /// Replay a fall recording: place its boxes through `sync_scene_prims`,
+    /// run its heartbeats at one physics step each (`PhysicsStepRate = 0`,
+    /// the harness's `PhysicsRateHz = 0`), queue its rays and match every
+    /// reply on the next heartbeat. With `in_place`, the boxes are placed
+    /// with wood's restitution and take the recorded one through
+    /// `set_scene_prim_materials` before the first heartbeat.
+    fn replay_fall(text: &str, scenario: &str, in_place: bool) {
         let value = |key: &str| {
             text.lines()
                 .find_map(|line| line.strip_prefix(key))
                 .expect(key)
         };
-        assert_eq!(value("scenario "), "camera-fall");
+        assert_eq!(value("scenario "), scenario);
         let hex = |t: &str| u32::from_str_radix(t, 16).expect("bits");
         let bits = |t: &str| f32::from_bits(hex(t));
-        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start(&config, 1.0 / 11.0).expect("thread");
         let cells = crate::native::REGION_METRES.pow(2);
         physics
             .set_scene_terrain(&vec![bits(value("terrain ")); cells])
             .expect("terrain");
-        let shape: Vec<&str> = value("shape ").split(' ').collect();
-        let at = |name: &str| shape.iter().position(|w| *w == name).expect(name) + 1;
-        let triple =
-            |name: &str| -> [f32; 3] { std::array::from_fn(|i| bits(shape[at(name) + i])) };
-        let size = triple("size");
-        let start = triple("pos");
-        let local: u32 = shape[0].parse().expect("local");
-        let placed = physics
-            .sync_scene_prims(
-                Vec::new(),
-                vec![crate::ScenePrim {
-                    local,
-                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
-                        half: size.map(|side| side * 0.5),
-                    }),
-                    position: start,
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                    sensor: false,
-                    phantom: false,
-                    physical: true,
-                    convex: false,
-                    dynamics: Some(crate::PrimDynamics {
-                        density: bits(shape[at("density")]),
-                        gravity_modifier: 1.0,
-                        buoyancy: 0.0,
-                    }),
-                }],
-            )
-            .expect("sync");
-        assert_eq!(placed, 1);
+        let mut prims = Vec::new();
+        for line in text.lines().filter_map(|line| line.strip_prefix("shape ")) {
+            let shape: Vec<&str> = line.split(' ').collect();
+            let at = |name: &str| shape.iter().position(|w| *w == name).expect(name) + 1;
+            let triple =
+                |name: &str| -> [f32; 3] { std::array::from_fn(|i| bits(shape[at(name) + i])) };
+            let size = triple("size");
+            prims.push(crate::ScenePrim {
+                local: shape[0].parse().expect("local"),
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: size.map(|side| side * 0.5),
+                }),
+                position: triple("pos"),
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: bits(shape[at("density")]),
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: shape[at("link")].parse().expect("link"),
+                friction: 0.6,
+                restitution: bits(shape[at("restitution")]),
+            });
+        }
+        let wanted = prims.len();
+        assert!(wanted > 0);
+        let placed: Vec<crate::ScenePrim> = prims
+            .iter()
+            .map(|prim| crate::ScenePrim {
+                restitution: if in_place { 0.5 } else { prim.restitution },
+                ..*prim
+            })
+            .collect();
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            wanted
+        );
+        if in_place {
+            let changed: Vec<(u32, f32, f32)> = prims
+                .iter()
+                .filter(|prim| prim.restitution != 0.5)
+                .map(|prim| (prim.local, prim.friction, prim.restitution))
+                .collect();
+            assert!(!changed.is_empty());
+            assert_eq!(
+                physics
+                    .set_scene_prim_materials(changed.clone())
+                    .expect("materials"),
+                changed.len()
+            );
+        }
         let heartbeats: usize = value("heartbeats ").parse().expect("heartbeats");
         for _ in 0..heartbeats {
             physics.heartbeat(1.0 / 11.0).expect("heartbeat");
         }
-        let queued: Vec<u32> = value("queued pos ").split(' ').map(hex).collect();
-        assert!(f32::from_bits(queued[2]) < start[2] - 5.0, "the box fell");
+        for line in text.lines().filter_map(|line| line.strip_prefix("queued ")) {
+            let t: Vec<&str> = line.split(' ').collect();
+            let local: u32 = t[0].parse().expect("local");
+            let start = prims
+                .iter()
+                .find(|prim| prim.local == local)
+                .expect("part")
+                .position;
+            assert!(bits(t[4]) < start[2] - 5.0, "{local} fell");
+        }
         let mut waiting = Vec::new();
         for line in text.lines().filter(|line| line.starts_with("ray ")) {
             let t: Vec<&str> = line.split(' ').collect();
@@ -1033,15 +1161,15 @@ mod tests {
             };
             waiting.push((t[1].to_owned(), physics.camera_ray(ray)));
         }
-        assert_eq!(waiting.len(), 2);
-        // Both rays are answered at the top of the next heartbeat, before it
-        // steps the box again.
+        // The rays are answered at the top of the next heartbeat, before it
+        // steps the bodies again.
         physics.heartbeat(1.0 / 11.0).expect("answering heartbeat");
         let replies: Vec<&str> = text
             .lines()
             .filter(|line| line.starts_with("reply "))
             .collect();
-        assert_eq!(replies.len(), 2);
+        assert_eq!(replies.len(), waiting.len());
+        let mut wrong = Vec::new();
         for ((name, rx), line) in waiting.iter().zip(replies) {
             let t: Vec<&str> = line.split(' ').collect();
             assert_eq!(t[1], name, "callback order");
@@ -1053,8 +1181,11 @@ mod tests {
                 normal_bits: [hex(t[13]), hex(t[14]), hex(t[15])],
             };
             let got = rx.try_recv().expect("answered on the next heartbeat");
-            assert_eq!(got, want, "{name}");
+            if got != want {
+                wrong.push(format!("{name}: got {got:?}, want {want:?}"));
+            }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// One scripted backend hit. Distances are the backend's, before `from` is added.

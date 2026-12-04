@@ -1033,8 +1033,9 @@ struct Scene {
     /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
     /// once is delivered at once, and the worker queues no more than that.
     camera_waiting: Vec<CameraWait>,
-    /// The part local ids placed in the worker's region scene, by root.
-    physics_placed: HashMap<u32, Vec<u32>>,
+    /// The prims placed in the worker's region scene, by root, as they were
+    /// placed.
+    physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]
@@ -3288,7 +3289,12 @@ fn submit_camera_rays(physics: &Physics, scene: &mut Scene) {
 
 /// `AddPrimShape` and `RemovePrim` for the restored and rezzed groups that
 /// changed since the last call, or for every live group when `all` is set.
-/// The worker's region scene is what the camera ray casts against. Each
+/// The worker's region scene is what the camera ray casts against. A root
+/// whose parts would make the bodies it already has keeps them: an edit that
+/// does not touch the actor (a name or a description,
+/// `SceneObjectPart.cs` 1152–1157) leaves a falling body where it has
+/// fallen. A root whose parts changed only friction or restitution gives the
+/// bodies the new material in place (`JoltPrim.cs` 1382–1432). Any other
 /// changed root loses the bodies it had and gets the ones its parts make now.
 fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     let roots = if all {
@@ -3301,17 +3307,35 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
     }
     let mut remove = Vec::new();
     let mut place = Vec::new();
+    let mut materials = Vec::new();
     for root in roots {
-        if let Some(old) = scene.physics_placed.remove(&root) {
-            remove.extend(old);
-        }
         let prims = scene.objects.physics_prims(root);
+        if let Some(old) = scene.physics_placed.remove(&root) {
+            if old == prims {
+                scene.physics_placed.insert(root, old);
+                continue;
+            }
+            if material_only(&old, &prims) {
+                materials.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was != now)
+                        .map(|(_, now)| (now.local, now.friction, now.restitution)),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
+            remove.extend(old.iter().map(|prim| prim.local));
+        }
         if !prims.is_empty() {
-            scene
-                .physics_placed
-                .insert(root, prims.iter().map(|prim| prim.local).collect());
+            scene.physics_placed.insert(root, prims.clone());
         }
         place.extend(prims);
+    }
+    if !materials.is_empty()
+        && let Err(error) = physics.set_scene_prim_materials(materials)
+    {
+        log::error!("ferroan-scene: physics materials: {error}");
     }
     if remove.is_empty() && place.is_empty() {
         return;
@@ -3324,6 +3348,18 @@ fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
         Ok(_) => {}
         Err(error) => log::error!("ferroan-scene: physics prims: {error}"),
     }
+}
+
+/// Whether `now` is `was` with only parts' friction or restitution changed.
+fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::ScenePrim]) -> bool {
+    was.len() == now.len()
+        && was.iter().zip(now).all(|(was, now)| {
+            ferroan_physics::ScenePrim {
+                friction: now.friction,
+                restitution: now.restitution,
+                ..*was
+            } == *now
+        })
 }
 
 /// Bring the worker's prims up to date, then hand it the new camera rays.
@@ -6371,6 +6407,84 @@ mod tests {
         physics.heartbeat(f64::from(FRAME_TIME)).unwrap();
         deliver_camera_replies(&mut scene);
         assert!(scene.camera_waiting.is_empty());
+    }
+
+    /// Q156: a physical box restored at Z 40 falls on the worker, and an
+    /// edit to its description does not put it back. The edit does not touch
+    /// the actor in Pin9 (`SceneObjectPart.cs` 1152–1157), so its parts make
+    /// the same bodies and the frame keeps them: after twelve heartbeats at
+    /// one step each, the edit and its sync, a ray down onto the box meets
+    /// its top face where Pin9's camera met it, and the ray at the restore
+    /// height misses (`fixtures/jolt-record/camera-fall.txt`).
+    #[test]
+    fn a_description_edit_leaves_a_falling_body_where_it_fell() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5160, Uuid::from_u128(0x5161), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        assert!(
+            scene
+                .objects
+                .set_text(root, None, Some("edited".to_owned()))
+        );
+        // The edit marks the root, and the sync finds its bodies unchanged.
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(scene.objects.take_physics_dirty().is_empty());
+        let ray = |name: &str| {
+            let t: Vec<&str> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("ray {name} ")))
+                .unwrap()
+                .split(' ')
+                .collect();
+            let bits = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+            ferroan_physics::CameraRay {
+                origin: [bits(t[3]), bits(t[4]), bits(t[5])],
+                direction: [bits(t[7]), bits(t[8]), bits(t[9])],
+                length: bits(t[11]),
+            }
+        };
+        let restore = physics.camera_ray(ray("restore"));
+        let top = physics.camera_ray(ray("top"));
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        assert!(
+            !restore.try_recv().unwrap().hit,
+            "the box left its restore height"
+        );
+        let top = top.try_recv().unwrap();
+        let want: Vec<u32> = text
+            .lines()
+            .find_map(|line| line.strip_prefix("reply top hit 1 pos "))
+            .unwrap()
+            .split(' ')
+            .take(3)
+            .map(|s| u32::from_str_radix(s, 16).unwrap())
+            .collect();
+        assert_eq!(top.position_bits.to_vec(), want, "Pin9's fallen top face");
+        assert_eq!(top.id, root);
     }
 
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {

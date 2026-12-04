@@ -726,6 +726,23 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.sync_prims(&remove, &place)))
     }
 
+    /// Give placed prims a new friction and restitution in place, keeping
+    /// each body's pose and velocity. Each entry is a part's local id, its
+    /// friction and its restitution. Returns how many had a body.
+    pub fn set_scene_prim_materials(
+        &self,
+        materials: Vec<(u32, f32, f32)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(materials
+                .iter()
+                .filter(|(local, friction, restitution)| {
+                    scene.set_prim_material(*local, *friction, *restitution)
+                })
+                .count())
+        })
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {

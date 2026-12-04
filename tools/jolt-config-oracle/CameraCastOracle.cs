@@ -244,57 +244,164 @@ static partial class RecordOracle
             text.Append(reply).Append('\n');
         return text.ToString().Replace("\r\n", "\n");
     }
-    // A lone physical 1 m box over flat terrain at 25 m, dropped from Z 40
-    // with buoyancy 0: AddPrimShape makes it a dynamic body
-    // (JoltPrim.cs 581-602) that the next Simulate wakes (2752-2760) and
-    // every step moves. After FallHeartbeats heartbeats two horizontal rays
-    // are queued, one at the restore height and one at the box's current
-    // height, and the next Simulate answers them before it steps
-    // (2803-2811). Two reads must match.
-    const int FallHeartbeats = 12;
-
-    static string CameraFallText()
+    // Physical 1 m boxes over flat terrain at 25 m, dropped from Z 40 with
+    // buoyancy 0. AddPrimShape makes each a dynamic body (JoltPrim.cs
+    // 569-602) that the next Simulate wakes (JoltScene.cs 2752-2760). A part
+    // added with linkTo calls link (JoltPrim.cs 1993-1996), and the next
+    // Simulate welds the linkset into one compound body before it casts or
+    // steps (RebuildCompoundNow 2070-2131, DrainDirtyLinksets 2768-2783).
+    // After the given heartbeats the rays are queued, and the next Simulate
+    // answers them before it steps (2803-2811). Two reads must match.
+    sealed class FallPart
     {
-        string first = CaptureCameraFall();
-        string second = CaptureCameraFall();
+        public uint Local;
+        public Vector3 Position;
+        public float Restitution = 0.5f;
+        public uint LinkTo;
+    }
+
+    sealed class FallCase
+    {
+        public string Name;
+        public string Prim;
+        public FallPart[] Parts;
+        public int Heartbeats;
+        // The rays to queue, from the root parts' positions at queue time.
+        public Func<Dictionary<uint, Vector3>, List<(string Name, Vector3 Origin, Vector3 Direction, float Length)>> Rays;
+    }
+
+    const int FallHeartbeats = 12;
+    const int BounceHeartbeats = 26;
+
+    static readonly FallCase CameraFall = new FallCase
+    {
+        Name = "camera-fall",
+        Prim = "JoltPrim.cs 569-602 632-640",
+        Parts = new[] { new FallPart { Local = 7401u, Position = new Vector3(128.5f, 64.5f, 40f) } },
+        Heartbeats = FallHeartbeats,
+        Rays = at => new()
+        {
+            ("restore", new Vector3(124.5f, 64.5f, 40f), new Vector3(1f, 0f, 0f), 8f),
+            ("fallen", new Vector3(124.5f, 64.5f, at[7401u].Z), new Vector3(1f, 0f, 0f), 8f),
+            ("top", new Vector3(128.5f, 64.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+        },
+    };
+
+    // A one-metre child 3 m east of its root: the weld moves both as one body.
+    static readonly FallCase CameraLinkset = new FallCase
+    {
+        Name = "camera-linkset",
+        Prim = "JoltPrim.cs 569-640 1346-1352 1993-1996 2070-2131",
+        Parts = new[]
+        {
+            new FallPart { Local = 7411u, Position = new Vector3(128.5f, 64.5f, 40f) },
+            new FallPart { Local = 7412u, Position = new Vector3(131.5f, 64.5f, 40f), LinkTo = 7411u },
+        },
+        Heartbeats = FallHeartbeats,
+        Rays = at => new()
+        {
+            ("restore", new Vector3(124.5f, 64.5f, 40f), new Vector3(1f, 0f, 0f), 8f),
+            ("fallen", new Vector3(124.5f, 64.5f, at[7411u].Z), new Vector3(1f, 0f, 0f), 8f),
+            ("child", new Vector3(135.5f, 64.5f, at[7411u].Z), new Vector3(-1f, 0f, 0f), 8f),
+            ("top", new Vector3(128.5f, 64.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+            ("child-top", new Vector3(131.5f, 64.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+        },
+    };
+
+    // A child 3 m east of its root and 2 m lower lands first. Welded, it
+    // carries the root down on its side and the body tips; two lone boxes
+    // would land one after the other, level.
+    static readonly FallCase CameraTip = new FallCase
+    {
+        Name = "camera-tip",
+        Prim = "JoltPrim.cs 569-640 1346-1352 1993-1996 2070-2131",
+        Parts = new[]
+        {
+            new FallPart { Local = 7431u, Position = new Vector3(128.5f, 96.5f, 40f) },
+            new FallPart { Local = 7432u, Position = new Vector3(131.5f, 96.5f, 38f), LinkTo = 7431u },
+        },
+        Heartbeats = BounceHeartbeats,
+        Rays = at => new()
+        {
+            ("top", new Vector3(128.5f, 96.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+            ("child-top", new Vector3(131.5f, 96.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+            ("between", new Vector3(130f, 96.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+        },
+    };
+
+    // Two lone boxes, restitution 0.5 and 1.0 (the actor's Restitution, as
+    // SceneObjectPart.AddToPhysics sets it, SceneObjectPart.cs 5072-5076),
+    // after their first bounce off the terrain.
+    static readonly FallCase CameraBounce = new FallCase
+    {
+        Name = "camera-bounce",
+        Prim = "JoltPrim.cs 569-602 1392-1400",
+        Parts = new[]
+        {
+            new FallPart { Local = 7421u, Position = new Vector3(120.5f, 64.5f, 40f), Restitution = 0.5f },
+            new FallPart { Local = 7422u, Position = new Vector3(136.5f, 64.5f, 40f), Restitution = 1f },
+        },
+        Heartbeats = BounceHeartbeats,
+        Rays = at => new()
+        {
+            ("wood", new Vector3(120.5f, 64.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+            ("bouncy", new Vector3(136.5f, 64.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+        },
+    };
+
+    static string CameraFallText() => FallText(CameraFall);
+    static string CameraLinksetText() => FallText(CameraLinkset);
+    static string CameraBounceText() => FallText(CameraBounce);
+    static string CameraTipText() => FallText(CameraTip);
+
+    static string FallText(FallCase c)
+    {
+        string first = CaptureFall(c);
+        string second = CaptureFall(c);
         if (!string.Equals(first, second, StringComparison.Ordinal))
-            throw new InvalidOperationException("camera fall recording differed between two reads");
+            throw new InvalidOperationException(c.Name + " recording differed between two reads");
         return first;
     }
 
-    static string CaptureCameraFall()
+    static string CaptureFall(FallCase c)
     {
         var text = new StringBuilder("format 1\n");
-        text.Append("scenario camera-fall\n");
+        text.Append("scenario ").Append(c.Name).Append('\n');
         text.Append("baseline ").Append(Baseline).Append('\n');
-        text.Append("source JoltScene.cs 2681-2724 2752-2760 2803-2811\n");
-        text.Append("prim JoltPrim.cs 569-602 632-640\n");
+        text.Append("source JoltScene.cs 2681-2724 2752-2783 2796-2811\n");
+        text.Append("prim ").Append(c.Prim).Append('\n');
         text.Append("terrain 41C80000\n");
-        const uint local = 7401u;
         var size = new Vector3(1f);
-        var start = new Vector3(128.5f, 64.5f, 40f);
-        text.Append($"shape {local} size {F(size.X)} {F(size.Y)} {F(size.Z)} pos {F(start.X)} {F(start.Y)} {F(start.Z)} density {F(1000f)}\n");
-        text.Append($"heartbeats {FallHeartbeats}\n");
+        foreach (FallPart part in c.Parts)
+            text.Append($"shape {part.Local} size {F(size.X)} {F(size.Y)} {F(size.Z)} pos {F(part.Position.X)} {F(part.Position.Y)} {F(part.Position.Z)} density {F(1000f)} restitution {F(part.Restitution)} link {(part.LinkTo == 0 ? part.Local : part.LinkTo)}\n");
+        text.Append($"heartbeats {c.Heartbeats}\n");
         var rays = new List<(string Name, Vector3 Origin, Vector3 Direction, float Length)>();
         var replies = new List<string>();
-        PhysicsActor box = null;
-        Vector3 queuedAt = Vector3.Zero;
+        var actors = new Dictionary<uint, PhysicsActor>();
+        var queuedAt = new Dictionary<uint, Vector3>();
         var scenario = new Scenario
         {
-            Name = "camera-fall", DefaultDuration = _ => (FallHeartbeats + 2) / 11f,
+            Name = c.Name, DefaultDuration = _ => (c.Heartbeats + 2) / 11f,
             World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
             Setup = run =>
             {
-                box = run.AddPart(PrimitiveBaseShape.CreateBox(), size, start, Quaternion.Identity, true, local);
-                run.Actor = box;
+                foreach (FallPart part in c.Parts)
+                {
+                    PhysicsActor linkTo = part.LinkTo == 0 ? null : actors[part.LinkTo];
+                    PhysicsActor actor = run.AddPart(PrimitiveBaseShape.CreateBox(), size, part.Position, Quaternion.Identity, true, part.Local, linkTo);
+                    actor.Restitution = part.Restitution;
+                    actors[part.Local] = actor;
+                }
+                run.Actor = actors[c.Parts[0].Local];
                 run.ActorSize = size;
             },
             Input = run =>
             {
-                if (run.Heartbeats != FallHeartbeats || box == null) return;
-                queuedAt = box.Position;
-                rays.Add(("restore", new Vector3(start.X - 4f, start.Y, start.Z), new Vector3(1f, 0f, 0f), 8f));
-                rays.Add(("fallen", new Vector3(start.X - 4f, start.Y, queuedAt.Z), new Vector3(1f, 0f, 0f), 8f));
+                if (run.Heartbeats != c.Heartbeats || actors.Count == 0) return;
+                foreach (FallPart part in c.Parts)
+                    if (part.LinkTo == 0)
+                        queuedAt[part.Local] = actors[part.Local].Position;
+                rays.AddRange(c.Rays(queuedAt));
                 foreach (var ray in rays)
                 {
                     string name = ray.Name;
@@ -305,10 +412,11 @@ static partial class RecordOracle
                     throw new InvalidOperationException("a camera ray was answered before the next simulate");
             }
         };
-        Harness.Run(scenario, new HarnessOptions { RateHz = 11, PhysicsRateHz = 0, Duration = (FallHeartbeats + 2) / 11f, WarmUpStep = false });
-        if (replies.Count != rays.Count || rays.Count != 2)
+        Harness.Run(scenario, new HarnessOptions { RateHz = 11, PhysicsRateHz = 0, Duration = (c.Heartbeats + 2) / 11f, WarmUpStep = false });
+        if (rays.Count == 0 || replies.Count != rays.Count)
             throw new InvalidOperationException("camera replies " + replies.Count);
-        text.Append($"queued pos {F(queuedAt.X)} {F(queuedAt.Y)} {F(queuedAt.Z)}\n");
+        foreach (var (local, at) in queuedAt)
+            text.Append($"queued {local} pos {F(at.X)} {F(at.Y)} {F(at.Z)}\n");
         foreach (var ray in rays)
             text.Append($"ray {ray.Name} origin {F(ray.Origin.X)} {F(ray.Origin.Y)} {F(ray.Origin.Z)} dir {F(ray.Direction.X)} {F(ray.Direction.Y)} {F(ray.Direction.Z)} len {F(ray.Length)}\n");
         foreach (string reply in replies)

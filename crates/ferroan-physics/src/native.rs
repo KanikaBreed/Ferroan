@@ -12,15 +12,22 @@
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
 //    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799,
-//    GetBodyMass 2520-2523, ApplyForce 2800-2808)
+//    GetBodyMass 2520-2523, ApplyForce 2800-2808, CombineMaterials and
+//    PartMaterial 1447-1458 and 1564-1580, CreateCompoundShape 1792-1831,
+//    SetBodyMass 2405-2425, ResolveChildUserData 2273-2284,
+//    SetBodyPartMaterial 2661-2690, SetShapeDensity 2721-2745)
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.RayCasts.cs
 //   (ClosestHits 59-153, RayCastLimited and RayCastBounded 222-341)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
 //   (non-push AddForce 2185-2192, CreateBodyInternal 569-640,
-//    PhysicalDensity and LoneMass 1291-1322, ScriptGravityFactor 1813-1820)
+//    PhysicalDensity and LoneMass 1291-1322, OwnVolume, ShapeMassFactorOf
+//    and LinksetMass 1320-1352, WakeBody 1370-1374, Friction, Restitution
+//    and SetContactMaterial 1382-1432, ScriptGravityFactor 1813-1820,
+//    link 1993-1996, JoltShapeDensity and RebuildCompoundNow 2061-2131)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
-//    distinct pairs 3295-3309, DrainPendingActivation 2752-2760)
+//    distinct pairs 3295-3309, DrainPendingActivation 2752-2760,
+//    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -57,7 +64,7 @@ use std::marker::PhantomData;
 use std::os::raw::c_void;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock};
 
 use oxijolt_sys::{
     JPH_Activation_DontActivate, JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction,
@@ -78,10 +85,11 @@ use oxijolt_sys::{
     JPH_BodyInterface_GetMotionType, JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation,
     JPH_BodyInterface_GetShape, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
     JPH_BodyInterface_IsSensor, JPH_BodyInterface_RemoveAndDestroyBody,
-    JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetGravityFactor,
-    JPH_BodyInterface_SetIsSensor, JPH_BodyInterface_SetLinearVelocity,
-    JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetMotionType,
-    JPH_BodyInterface_SetObjectLayer, JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape,
+    JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetFriction,
+    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetIsSensor,
+    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
+    JPH_BodyInterface_SetMotionType, JPH_BodyInterface_SetObjectLayer,
+    JPH_BodyInterface_SetRestitution, JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape,
     JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_LockWrite,
     JPH_BodyLockInterface_UnlockRead, JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead,
     JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
@@ -90,7 +98,8 @@ use oxijolt_sys::{
     JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
     JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
-    JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
+    JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
+    JPH_ContactManifold_GetSubShapeID2, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
     JPH_ContactSettings, JPH_CylinderShapeSettings_Create, JPH_CylinderShapeSettings_CreateShape,
     JPH_HeightFieldShapeSettings_Create, JPH_HeightFieldShapeSettings_CreateShape, JPH_Init,
@@ -382,6 +391,11 @@ const TERRAIN_FRICTION: f32 = 0.4;
 const TERRAIN_RESTITUTION: f32 = 0.05;
 const BOX_FRICTION: f32 = 0.6;
 const BOX_RESTITUTION: f32 = 0.5;
+/// `JoltPrim.MaxFriction` (`JoltPrim.cs` 75).
+const PRIM_MAX_FRICTION: f32 = 255.0;
+/// `JoltPrim.JoltShapeDensity`: Jolt's default convex shape density, which a
+/// welded linkset's part densities are relative to (`JoltPrim.cs` 2061).
+const JOLT_SHAPE_DENSITY: f32 = 1000.0;
 const LINEAR_DAMPING: f32 = 0.02;
 const ANGULAR_DAMPING: f32 = 0.05;
 const MAX_LINEAR_SPEED: f32 = 500.0;
@@ -528,13 +542,67 @@ impl HandleSlots {
     }
 }
 
-/// A restored prim's body and the shape only it uses.
+/// A restored prim's body and the shape only it uses. A welded linkset's
+/// entry is its root's, and its shape is the compound.
 struct HeldPrim {
     id: JPH_BodyID,
     shape: *mut JPH_Shape,
     /// A dynamic body created asleep and woken at the top of the next
     /// `advance` (`RegisterPendingActivation`, `JoltPrim.cs` 632–640).
     pending: bool,
+    /// What a weld reads from a dynamic part's actor. `None` for a static or
+    /// kinematic part.
+    weld: Option<WeldPart>,
+    /// The group root this part links to (`ScenePrim::link_root`).
+    link_root: u32,
+}
+
+/// The fields of a physical part's `JoltPrim` that `RebuildCompoundNow`
+/// and `CreateBodyInternal` read (`JoltPrim.cs` 569–640, 2070–2131).
+#[derive(Clone, Copy, Debug)]
+struct WeldPart {
+    /// `_position`.
+    position: [f32; 3],
+    /// `BodyOrientationOf(_orientation)`.
+    body_rotation: [f32; 4],
+    /// `PhysicalDensity`.
+    density: f32,
+    /// `_massVolume`, 0 when the cook gave none.
+    mass_volume: f32,
+    /// `_friction` and `_restitution`.
+    friction: f32,
+    restitution: f32,
+    /// `ScriptGravityFactor`.
+    gravity_factor: f32,
+    /// `BodyLayer`.
+    layer: JPH_ObjectLayer,
+    /// `_isVolumeDetect`.
+    sensor: bool,
+}
+
+/// One welded linkset body: the compound's child user data in sub-shape
+/// order and each child's material (`JoltShapeRecord.CompoundChildUserData`
+/// and `CompoundIndexBits`, `JoltBodyRecord.PartFriction` and
+/// `PartRestitution`; `JoltPhysicsBackend.cs` 1792–1831 and 2661–2690).
+#[derive(Clone, Debug)]
+struct CompoundParts {
+    /// The smallest `b` with `1 << b` at least the child count.
+    bits: u32,
+    users: Vec<u32>,
+    materials: Vec<(f32, f32)>,
+}
+
+impl CompoundParts {
+    /// The child index a sub-shape id carries in its low bits.
+    fn index(&self, sub_shape: u32) -> Option<usize> {
+        let mask = if self.bits >= 32 {
+            u32::MAX
+        } else {
+            (1u32 << self.bits) - 1
+        };
+        let index = (sub_shape & mask) as usize;
+        (index < self.users.len()).then_some(index)
+    }
 }
 
 /// A box kept beside the drop's single body.
@@ -547,12 +615,16 @@ struct HeldBody {
     mass: f32,
 }
 
-/// One narrow-phase hit. `user_data` is the body user data. These shapes are
-/// not compounds, so that is the consumer id.
+/// One narrow-phase hit. `user_data` is the body user data.
+/// `child_user_data` is the struck child's on a welded linkset and 0 on any
+/// other body (`ResolveChildUserData`, `JoltPhysicsBackend.cs` 2273–2284).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SceneRayHit {
     pub body: u32,
     pub user_data: u64,
+    pub child_user_data: u32,
+    /// The hit's `SubShapeID2`.
+    pub sub_shape: u32,
     pub point: [f32; 3],
     pub normal: [f32; 3],
     pub distance: f32,
@@ -653,11 +725,46 @@ pub struct ScenePrim {
     pub physical: bool,
     /// `PRIM_PHYSICS_SHAPE_CONVEX`: one hull for a mesher shape.
     pub convex: bool,
-    /// A dynamic body the scene steps (`JoltPrim.cs` 581–602): set for a
-    /// physical part that is its group's only part. Pin9 welds a physical
-    /// linkset into one compound body, which the region scene does not build
-    /// yet, so a linkset's parts stay kinematic.
+    /// A dynamic body the scene steps (`JoltPrim.cs` 581–602): set for
+    /// every part of a physical group. A lone part is its own body. The parts
+    /// of a linkset that share `link_root` are welded into one compound body
+    /// (`RebuildCompoundNow`, `JoltPrim.cs` 2070–2131).
     pub dynamics: Option<PrimDynamics>,
+    /// The local id of the part's group root (`link`, `JoltPrim.cs`
+    /// 1993–1996). The root's own prim has `link_root == local`.
+    pub link_root: u32,
+    /// `SceneObjectPart.Friction`, which `AddToPhysics` hands the actor
+    /// after its material (`SceneObjectPart.cs` 5070–5075).
+    pub friction: f32,
+    /// `SceneObjectPart.Restitution`, handed over the same way.
+    pub restitution: f32,
+}
+
+impl ScenePrim {
+    /// The actor's `_friction` and `_restitution` after the `Friction` and
+    /// `Restitution` setters (`JoltPrim.cs` 1382–1400): clamped to 0..=255
+    /// and 0..=1. A non-finite value is refused and leaves the material's,
+    /// which for a part's own value is wood's, the part's default
+    /// (`SceneObjectPart.cs` 410–411): the part's setters refuse what the
+    /// actor's would (2024–2065).
+    fn material(&self) -> (f32, f32) {
+        actor_material(self.friction, self.restitution)
+    }
+}
+
+/// See [`ScenePrim::material`].
+fn actor_material(friction: f32, restitution: f32) -> (f32, f32) {
+    let friction = if friction.is_finite() {
+        friction.clamp(0.0, PRIM_MAX_FRICTION)
+    } else {
+        BOX_FRICTION
+    };
+    let restitution = if restitution.is_finite() {
+        restitution.clamp(0.0, 1.0)
+    } else {
+        BOX_RESTITUTION
+    };
+    (friction, restitution)
 }
 
 /// What a physical part's dynamic body reads from its part: the values
@@ -735,6 +842,9 @@ struct ContactLaw {
     penetration_slop: AtomicU32,
     position_share: AtomicU32,
     step_seconds: AtomicU32,
+    /// Welded linkset bodies by Jolt body id. Bounded by the scene's body
+    /// cap: one entry per held compound body.
+    parts: RwLock<std::collections::BTreeMap<JPH_BodyID, CompoundParts>>,
 }
 
 impl ContactLaw {
@@ -745,7 +855,69 @@ impl ContactLaw {
             penetration_slop: AtomicU32::new(slop.to_bits()),
             position_share: AtomicU32::new(share.to_bits()),
             step_seconds: AtomicU32::new(0),
+            parts: RwLock::new(std::collections::BTreeMap::new()),
         }
+    }
+
+    /// Record a welded linkset body's children. The physics thread writes
+    /// this outside `Update2`; the job workers read it inside.
+    fn set_parts(&self, body: JPH_BodyID, parts: CompoundParts) {
+        self.parts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(body, parts);
+    }
+
+    fn clear_parts(&self, body: JPH_BodyID) {
+        self.parts
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&body);
+    }
+
+    /// The welded body that holds `local` as one of its parts.
+    fn body_welding(&self, local: u32) -> Option<JPH_BodyID> {
+        let parts = self.parts.read().unwrap_or_else(PoisonError::into_inner);
+        parts
+            .iter()
+            .find(|(_, found)| found.users.contains(&local))
+            .map(|(body, _)| *body)
+    }
+
+    /// `SetBodyPartMaterial` on a welded body: the part's own entry. False
+    /// when `body` is not welded or does not hold `local`.
+    fn set_part_material(&self, body: JPH_BodyID, local: u32, material: (f32, f32)) -> bool {
+        let mut parts = self.parts.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(found) = parts.get_mut(&body) else {
+            return false;
+        };
+        match found.users.iter().position(|user| *user == local) {
+            Some(index) => {
+                found.materials[index] = material;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// `ResolveChildUserData`: the struck child's local id, or 0.
+    fn child_user_data(&self, body: JPH_BodyID, sub_shape: u32) -> u32 {
+        let parts = self.parts.read().unwrap_or_else(PoisonError::into_inner);
+        parts
+            .get(&body)
+            .and_then(|found| found.index(sub_shape).map(|index| found.users[index]))
+            .unwrap_or(0)
+    }
+
+    /// `PartMaterial` (`JoltPhysicsBackend.cs` 1564–1580): the struck
+    /// child's own friction and restitution on a welded linkset, else
+    /// `fallback`, the body's.
+    fn part_material(&self, body: JPH_BodyID, sub_shape: u32, fallback: (f32, f32)) -> (f32, f32) {
+        let parts = self.parts.read().unwrap_or_else(PoisonError::into_inner);
+        parts
+            .get(&body)
+            .and_then(|found| found.index(sub_shape).map(|index| found.materials[index]))
+            .unwrap_or(fallback)
     }
 
     fn set_step_seconds(&self, seconds: f32) {
@@ -1164,6 +1336,9 @@ impl RegionScene {
             self.remove_prim(*local);
         }
         let mut placed = 0;
+        // Roots whose children `link` marked, in the order they were first
+        // linked (`MarkLinksetDirty`, `JoltScene.cs` 2743–2746).
+        let mut dirty: Vec<u32> = Vec::new();
         for prim in place {
             self.remove_prim(prim.local);
             if self.admit_body().is_err() {
@@ -1171,9 +1346,196 @@ impl RegionScene {
             }
             if self.place_prim(prim).is_ok() {
                 placed += 1;
+                // `SceneObjectPart.AddToPhysics` links a physical child's new
+                // actor to its root's (`SceneObjectPart.cs` 5123–5133).
+                let root = prim.link_root;
+                if prim.dynamics.is_some()
+                    && root != prim.local
+                    && self
+                        .prims
+                        .get(&root)
+                        .is_some_and(|held| held.weld.is_some())
+                    && !dirty.contains(&root)
+                {
+                    dirty.push(root);
+                }
             }
         }
+        // `DrainDirtyLinksets` at the top of the next simulate, before it
+        // casts or steps (`JoltScene.cs` 2768–2783, 2796–2811): nothing runs
+        // between this sync and that drain, so the weld is made here.
+        for root in dirty {
+            let children: Vec<u32> = place
+                .iter()
+                .filter(|prim| prim.link_root == root && prim.local != root)
+                .map(|prim| prim.local)
+                .filter(|local| {
+                    self.prims
+                        .get(local)
+                        .is_some_and(|held| held.weld.is_some() && held.link_root == root)
+                })
+                .collect();
+            self.weld(root, &children);
+        }
         placed
+    }
+
+    /// `RebuildCompoundNow` for a root and its linked children (`JoltPrim.cs`
+    /// 2070–2131), then `CreateBodyInternal` for the compound (569–640): each
+    /// child's body leaves the scene, the parts' shapes take their densities
+    /// relative to the root's, a static compound holds the root's shape at
+    /// the origin and each child's at its place in the root body's frame with
+    /// the child's local id, and the root's body is replaced by one dynamic
+    /// body of that compound, asleep until the next `advance`. Its mass is
+    /// the parts' volumes times their densities (`LinksetMass`, 1346–1352),
+    /// and each child keeps its own material (`SetBodyPartMaterial`). A
+    /// compound that does not cook leaves the root's own body, as the
+    /// rebuild's catch does.
+    fn weld(&mut self, root: u32, children: &[u32]) {
+        let Some(root_part) = self.prims.get(&root).and_then(|held| held.weld) else {
+            return;
+        };
+        if children.is_empty() {
+            return;
+        }
+        let mut parts: Vec<(u32, *mut JPH_Shape, WeldPart)> = Vec::with_capacity(children.len());
+        let _guard = system_lock();
+        for &local in children {
+            let Some(held) = self.prims.remove(&local) else {
+                continue;
+            };
+            let Some(part) = held.weld else {
+                self.prims.insert(local, held);
+                continue;
+            };
+            // SAFETY:
+            // Ownership: the entry left `prims`, so this is the one destroy of
+            // its body. Its shape stays owned here until the compound holds it.
+            // Lifetime: `bodies` lives until `Drop`.
+            // Threading: the physics thread holds `system_lock`.
+            // Bounds: the id is one this system issued.
+            unsafe {
+                JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
+            }
+            self.release_handle(held.id);
+            parts.push((local, held.shape, part));
+        }
+        let Some(root_held) = self.prims.get(&root) else {
+            return;
+        };
+        let root_shape = root_held.shape;
+        let root_id = root_held.id;
+        let inv_root = [
+            -root_part.body_rotation[0],
+            -root_part.body_rotation[1],
+            -root_part.body_rotation[2],
+            root_part.body_rotation[3],
+        ];
+        // SAFETY:
+        // Ownership: every part shape is owned by this function or by the
+        // root's entry. `AddShape2` and the compound's create take their own
+        // references, so the part references are released once the compound
+        // exists; the compound itself goes into the root's entry, whose
+        // `remove_prim` and `Drop` are its one destroy. The settings object is
+        // destroyed here.
+        // Lifetime: `bodies` lives until `Drop`. The poses are stack locals
+        // Jolt copies before each call returns.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: the compound has the root and at least one child, the two
+        // sub-shapes `StaticCompoundShape` needs. Densities are finite and
+        // positive: each is 1000 times a clamped density ratio and a mass
+        // factor of two positive volumes.
+        unsafe {
+            if parts.is_empty() {
+                return;
+            }
+            set_shape_density(
+                root_shape,
+                JOLT_SHAPE_DENSITY * mass_factor(root_shape, root_part.mass_volume),
+            );
+            for (_, shape, part) in &parts {
+                set_shape_density(
+                    *shape,
+                    JOLT_SHAPE_DENSITY * part.density / root_part.density
+                        * mass_factor(*shape, part.mass_volume),
+                );
+            }
+            let compound = build_compound(root, root_shape, root_part, inv_root, &parts);
+            let Some(compound) = compound else {
+                for (_, shape, _) in &parts {
+                    JPH_Shape_Destroy(*shape);
+                }
+                return;
+            };
+            // `LinksetMass`: `OwnVolume` is the part's own shape, not the
+            // compound.
+            let mut linkset_mass =
+                own_volume(root_shape, root_part.mass_volume) * root_part.density;
+            for (_, shape, part) in &parts {
+                linkset_mass += own_volume(*shape, part.mass_volume) * part.density;
+            }
+            let linkset_mass = linkset_mass.max(MIN_DYNAMIC_MASS);
+            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, root_id);
+            self.release_handle(root_id);
+            let pose = PosedStatic {
+                position: vec3_of(root_part.position),
+                rotation: quat_of(root_part.body_rotation),
+                friction: root_part.friction,
+                restitution: root_part.restitution,
+                layer: root_part.layer,
+                user_data: u64::from(root),
+                sensor: root_part.sensor,
+                kinematic: false,
+            };
+            // `desc.Mass = 0` for a compound, so `ComputeMass` takes its
+            // volume times the root's density; `SetBodyMass(LinksetMass())`
+            // follows the create.
+            let mass = (JPH_Shape_GetVolume(compound) * root_part.density).max(MIN_DYNAMIC_MASS);
+            let added =
+                add_dynamic_posed(self.bodies, compound, &pose, mass, root_part.gravity_factor);
+            // The compound holds the root's shape now; the entry takes the
+            // compound's reference in its place.
+            JPH_Shape_Destroy(root_shape);
+            for (_, shape, _) in &parts {
+                JPH_Shape_Destroy(*shape);
+            }
+            let Ok(id) = added else {
+                JPH_Shape_Destroy(compound);
+                self.prims.remove(&root);
+                return;
+            };
+            if let Some(held) = self.prims.get_mut(&root) {
+                held.id = id;
+                held.shape = compound;
+                held.pending = true;
+            }
+            self.register_handle(id);
+            let mut users = vec![root];
+            let mut materials = vec![(root_part.friction, root_part.restitution)];
+            for (local, _, part) in &parts {
+                users.push(*local);
+                materials.push((part.friction, part.restitution));
+            }
+            let mut bits = 0;
+            while (1usize << bits) < users.len() {
+                bits += 1;
+            }
+            if let Some(law) = self.sink.law() {
+                law.set_parts(
+                    id,
+                    CompoundParts {
+                        bits,
+                        users,
+                        materials,
+                    },
+                );
+            }
+            write_body_mass(self.system, id, compound, linkset_mass);
+        }
+        self.note(format!(
+            "RebuildCompound root={root:X} children={}",
+            parts.len()
+        ));
     }
 
     /// One restored prim at its world pose. An analytic part's cooked shape
@@ -1232,6 +1594,7 @@ impl RegionScene {
             }
         };
         let gravity_z = self.settings.gravity_z;
+        let (friction, restitution) = prim.material();
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the cooked shape and the body id go into `prims` once
@@ -1276,8 +1639,10 @@ impl RegionScene {
                     z: rotation[2],
                     w: rotation[3],
                 },
-                friction: BOX_FRICTION,
-                restitution: BOX_RESTITUTION,
+                // `desc.Friction` and `desc.Restitution` (`JoltPrim.cs`
+                // 579–580): the part's, set on the actor before its body.
+                friction,
+                restitution,
                 layer,
                 user_data: u64::from(prim.local),
                 // `desc.IsSensor = _isVolumeDetect` (`JoltPrim.cs` 577–578):
@@ -1285,9 +1650,22 @@ impl RegionScene {
                 sensor: prim.sensor,
                 kinematic: prim.physical,
             };
+            let mut weld = None;
             let added = match prim.dynamics {
                 Some(dynamics) => {
                     let density = dynamics.physical_density();
+                    let gravity_factor = dynamics.gravity_factor(gravity_z);
+                    weld = Some(WeldPart {
+                        position: prim.position,
+                        body_rotation: rotation,
+                        density,
+                        mass_volume: mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0),
+                        friction,
+                        restitution,
+                        gravity_factor,
+                        layer,
+                        sensor: prim.sensor,
+                    });
                     // `desc.Mass`: `LoneMass` for a part with a mass volume,
                     // else 0, and the backend's `ComputeMass` takes the
                     // cooked shape's volume times the density
@@ -1298,13 +1676,7 @@ impl RegionScene {
                         _ => JPH_Shape_GetVolume(shape),
                     };
                     let mass = (volume * density).max(MIN_DYNAMIC_MASS);
-                    add_dynamic_posed(
-                        self.bodies,
-                        shape,
-                        &pose,
-                        mass,
-                        dynamics.gravity_factor(gravity_z),
-                    )
+                    add_dynamic_posed(self.bodies, shape, &pose, mass, gravity_factor)
                 }
                 None => add_posed_static(self.bodies, shape, &pose),
             };
@@ -1316,6 +1688,8 @@ impl RegionScene {
                             id,
                             shape,
                             pending: prim.dynamics.is_some(),
+                            weld,
+                            link_root: prim.link_root,
                         },
                     );
                     id
@@ -1337,11 +1711,73 @@ impl RegionScene {
         Ok(())
     }
 
+    /// `SetContactMaterial` for a placed part whose friction or restitution
+    /// changed and nothing else (`JoltPrim.cs` 1382–1432): the body keeps its
+    /// pose and velocity. A part of a welded linkset changes its own entry
+    /// in the compound's table (`SetBodyPartMaterial`, `JoltPhysicsBackend.cs`
+    /// 2661–2690); any other part's body takes the material. A dynamic body
+    /// that is not waiting for its first activation is woken (`WakeBody`,
+    /// 1370–1374). Returns false for a part with no body.
+    pub(crate) fn set_prim_material(
+        &mut self,
+        local: u32,
+        friction: f32,
+        restitution: f32,
+    ) -> bool {
+        let (friction, restitution) = actor_material(friction, restitution);
+        let Some(law) = self.sink.law() else {
+            return false;
+        };
+        let (id, pending) = match self.prims.get_mut(&local) {
+            Some(held) => {
+                if let Some(part) = held.weld.as_mut() {
+                    part.friction = friction;
+                    part.restitution = restitution;
+                }
+                (held.id, held.pending)
+            }
+            None => match law.body_welding(local) {
+                Some(id) => match self.prims.values().find(|held| held.id == id) {
+                    Some(held) => (id, held.pending),
+                    None => return false,
+                },
+                None => return false,
+            },
+        };
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls neither take nor free the body.
+        // Lifetime: `id` is a body an entry of `prims` holds; `bodies` lives
+        // until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index.
+        unsafe {
+            if !law.set_part_material(id, local, (friction, restitution)) {
+                JPH_BodyInterface_SetFriction(self.bodies, id, friction);
+                JPH_BodyInterface_SetRestitution(self.bodies, id, restitution);
+            }
+            if !pending
+                && JPH_BodyInterface_GetMotionType(self.bodies, id) == JPH_MotionType_Dynamic
+            {
+                JPH_BodyInterface_ActivateBody(self.bodies, id);
+            }
+        }
+        self.note(format!(
+            "SetBodyPartMaterial user={local:X} friction={:08X} restitution={:08X}",
+            friction.to_bits(),
+            restitution.to_bits()
+        ));
+        true
+    }
+
     /// `RemovePrim` for a restored prim. An id that is not placed does nothing.
     fn remove_prim(&mut self, local: u32) -> bool {
         let Some(held) = self.prims.remove(&local) else {
             return false;
         };
+        if let Some(law) = self.sink.law() {
+            law.clear_parts(held.id);
+        }
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the entry was just taken out of `prims`, so this is the
@@ -1568,6 +2004,16 @@ impl RegionScene {
         Ok(out)
     }
 
+    /// A hit's struck child (`ResolveChildUserData`) and its body handle in
+    /// place of the Jolt body id.
+    fn resolve_hit(&self, hit: &mut SceneRayHit) {
+        hit.child_user_data = self
+            .sink
+            .law()
+            .map_or(0, |law| law.child_user_data(hit.body, hit.sub_shape));
+        hit.body = self.handles.get(&hit.body).copied().unwrap_or(0);
+    }
+
     /// `HandleTable.Add` for a new body, terrain included.
     fn register_handle(&mut self, id: u32) {
         let handle = self.slots.add();
@@ -1627,7 +2073,7 @@ impl RegionScene {
             )?
         };
         let hit = hit.map(|mut hit| {
-            hit.body = self.handles.get(&hit.body).copied().unwrap_or(0);
+            self.resolve_hit(&mut hit);
             hit
         });
         match &hit {
@@ -1680,7 +2126,7 @@ impl RegionScene {
             )?
         };
         for hit in &mut hits[..n] {
-            hit.body = self.handles.get(&hit.body).copied().unwrap_or(0);
+            self.resolve_hit(hit);
         }
         self.note(format!("RayCastAll hits={n}"));
         Ok(n)
@@ -1755,7 +2201,7 @@ impl RegionScene {
             )?
         };
         for hit in &mut hits[..cast.kept] {
-            hit.body = self.handles.get(&hit.body).copied().unwrap_or(0);
+            self.resolve_hit(hit);
         }
         if cast.cut_short {
             self.note("RayCastLimited cut short");
@@ -2218,6 +2664,166 @@ unsafe fn cook_analytic(
             Ok((shape, quarter_turn_x()))
         }
     }
+}
+
+/// `SetBodyMass`'s write (`JoltPhysicsBackend.cs` 2405–2425 and
+/// `ApplyMassProperties` 2440–2447 without rotation locks): the shape's mass
+/// properties scaled to `mass`, written into the body's motion properties
+/// through a body write lock. False when the lock or the motion properties
+/// are not there.
+///
+/// # Safety
+/// The caller is the physics thread, outside `Update2`. `id` is a live
+/// dynamic body of `system`, `shape` is its shape, and `mass` is finite and
+/// positive.
+unsafe fn write_body_mass(
+    system: *mut JPH_PhysicsSystem,
+    id: JPH_BodyID,
+    shape: *const JPH_Shape,
+    mass: f32,
+) -> bool {
+    let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(system);
+    if lock_iface.is_null() {
+        return false;
+    }
+    let mut held = JPH_BodyLockWrite {
+        lockInterface: std::ptr::null(),
+        mutex: std::ptr::null_mut(),
+        body: std::ptr::null_mut(),
+    };
+    JPH_BodyLockInterface_LockWrite(lock_iface, id, &mut held);
+    let mut applied = false;
+    if !held.body.is_null() {
+        let properties = JPH_Body_GetMotionProperties(held.body);
+        if !properties.is_null() {
+            let mut mp = std::mem::MaybeUninit::uninit();
+            oxijolt_sys::JPH_Shape_GetMassProperties(shape, mp.as_mut_ptr());
+            oxijolt_sys::JPH_MassProperties_ScaleToMass(mp.as_mut_ptr(), mass);
+            let dofs = oxijolt_sys::JPH_MotionProperties_GetAllowedDOFs(properties);
+            oxijolt_sys::JPH_MotionProperties_SetMassProperties(properties, dofs, mp.as_ptr());
+            applied = true;
+        }
+    }
+    JPH_BodyLockInterface_UnlockWrite(lock_iface, &mut held);
+    applied
+}
+
+fn vec3_of(v: [f32; 3]) -> JPH_Vec3 {
+    JPH_Vec3 {
+        x: v[0],
+        y: v[1],
+        z: v[2],
+    }
+}
+
+fn quat_of(q: [f32; 4]) -> JPH_Quat {
+    JPH_Quat {
+        x: q[0],
+        y: q[1],
+        z: q[2],
+        w: q[3],
+    }
+}
+
+/// `SetShapeDensity` (`JoltPhysicsBackend.cs` 2721–2745) for the shapes the
+/// region scene cooks: a convex shape (a box, sphere, cylinder or one hull)
+/// takes the density. Any other shape is left at Jolt's default: Pin9 sets a
+/// hull list's hulls, which a prim never cooks, and leaves a decorated or
+/// compound shape alone.
+///
+/// # Safety
+/// The caller holds `system_lock` on the physics thread and owns a
+/// reference to `shape`, which no body holds yet.
+unsafe fn set_shape_density(shape: *mut JPH_Shape, density: f32) {
+    if !density.is_finite() || density <= 0.0 {
+        return;
+    }
+    if oxijolt_sys::JPH_Shape_GetType(shape) != oxijolt_sys::JPH_ShapeType_Convex {
+        return;
+    }
+    let convex = shape.cast::<oxijolt_sys::JPH_ConvexShape>();
+    if oxijolt_sys::JPH_ConvexShape_GetDensity(convex) != density {
+        oxijolt_sys::JPH_ConvexShape_SetDensity(convex, density);
+    }
+}
+
+/// `_massFactor`: the real volume over the cooked shape's for a part cooked
+/// as cells, else 1 (`JoltPrim.cs` 424, `ShapeMassFactorOf` 1339–1343).
+///
+/// # Safety
+/// As for [`set_shape_density`].
+unsafe fn mass_factor(shape: *mut JPH_Shape, mass_volume: f32) -> f32 {
+    if mass_volume <= 0.0 {
+        return 1.0;
+    }
+    let cells = JPH_Shape_GetVolume(shape);
+    if cells > 0.0 {
+        mass_volume / cells
+    } else {
+        1.0
+    }
+}
+
+/// `OwnVolume` (`JoltPrim.cs` 1320).
+///
+/// # Safety
+/// As for [`set_shape_density`].
+unsafe fn own_volume(shape: *mut JPH_Shape, mass_volume: f32) -> f32 {
+    if mass_volume > 0.0 {
+        mass_volume
+    } else {
+        JPH_Shape_GetVolume(shape)
+    }
+}
+
+/// `CreateCompoundShape` with the kids `RebuildCompoundNow` lays out
+/// (`JoltPrim.cs` 2083–2110, `JoltPhysicsBackend.cs` 1792–1831): the root's
+/// shape at the origin with the root's local id, then each child's shape at
+/// its offset from the root turned into the root body's frame
+/// (`Vector3.Transform(dWorld, invRoot)`), turned by
+/// `Multiply(invRoot, childBody)`, with its local id. Null when Jolt refuses
+/// the compound.
+///
+/// # Safety
+/// The caller holds `system_lock` on the physics thread and owns a
+/// reference to every shape. `parts` is not empty.
+unsafe fn build_compound(
+    root: u32,
+    root_shape: *mut JPH_Shape,
+    root_part: WeldPart,
+    inv_root: [f32; 4],
+    parts: &[(u32, *mut JPH_Shape, WeldPart)],
+) -> Option<*mut JPH_Shape> {
+    let settings = oxijolt_sys::JPH_StaticCompoundShapeSettings_Create();
+    if settings.is_null() {
+        return None;
+    }
+    oxijolt_sys::JPH_CompoundShapeSettings_AddShape2(
+        settings.cast(),
+        &zero_vec(),
+        &identity_quat(),
+        root_shape,
+        root,
+    );
+    for (local, shape, part) in parts {
+        let world = [
+            part.position[0] - root_part.position[0],
+            part.position[1] - root_part.position[1],
+            part.position[2] - root_part.position[2],
+        ];
+        let offset = crate::physical_limits::transform(world, inv_root);
+        let turn = crate::physical_limits::quaternion_mul(inv_root, part.body_rotation);
+        oxijolt_sys::JPH_CompoundShapeSettings_AddShape2(
+            settings.cast(),
+            &vec3_of(offset),
+            &quat_of(turn),
+            *shape,
+            *local,
+        );
+    }
+    let compound = oxijolt_sys::JPH_StaticCompoundShape_Create(settings);
+    JPH_ShapeSettings_Destroy(settings.cast());
+    (!compound.is_null()).then(|| compound.cast())
 }
 
 unsafe fn cook_cylinder(half_height: f32, radius: f32) -> Result<*mut JPH_Shape, NativeError> {
@@ -2684,6 +3290,8 @@ unsafe fn fill_hit(
     SceneRayHit {
         body: result.bodyID,
         user_data: JPH_BodyInterface_GetUserData(bodies, result.bodyID),
+        child_user_data: 0,
+        sub_shape: result.subShapeID2,
         point: [point.x, point.y, point.z],
         normal: [normal.x, normal.y, normal.z],
         distance: max_distance * result.fraction,
@@ -2985,14 +3593,22 @@ unsafe fn combine_materials(
     // manifold are the ones Jolt passed, and are not taken.
     // Lifetime: the callback runs only inside `Update2` on that scene, which
     // destroys the listener before the box.
-    // Threading: the law fields are atomics. The writes are the two combined
-    // material fields Jolt asked the listener to fill.
+    // Threading: the law fields are atomics, and its part table is read
+    // under its lock, which the physics thread writes only outside `Update2`.
+    // The writes are the two combined material fields Jolt asked the
+    // listener to fill.
     // Bounds: a point is read only when the manifold says its count is at
-    // least 1, and the index is 0.
-    let f1 = JPH_Body_GetFriction(body1);
-    let r1 = JPH_Body_GetRestitution(body1);
-    let f2 = JPH_Body_GetFriction(body2);
-    let r2 = JPH_Body_GetRestitution(body2);
+    // least 1, and the index is 0. A part index is checked against its table.
+    let (f1, r1) = law.part_material(
+        JPH_Body_GetID(body1),
+        JPH_ContactManifold_GetSubShapeID1(manifold),
+        (JPH_Body_GetFriction(body1), JPH_Body_GetRestitution(body1)),
+    );
+    let (f2, r2) = law.part_material(
+        JPH_Body_GetID(body2),
+        JPH_ContactManifold_GetSubShapeID2(manifold),
+        (JPH_Body_GetFriction(body2), JPH_Body_GetRestitution(body2)),
+    );
     (*settings).combinedFriction = (f1 + f2) * 0.5;
     let combined = (r1 + r2) * 0.5;
     (*settings).combinedRestitution = bounce_restitution(law, body1, body2, manifold, combined);
@@ -3862,34 +4478,7 @@ impl FlagWorld {
             if JPH_BodyInterface_GetMotionType(self.bodies, id) != JPH_MotionType_Dynamic {
                 return Some(mass);
             }
-            let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(self.system);
-            if lock_iface.is_null() {
-                return None;
-            }
-            let mut held = JPH_BodyLockWrite {
-                lockInterface: std::ptr::null(),
-                mutex: std::ptr::null_mut(),
-                body: std::ptr::null_mut(),
-            };
-            JPH_BodyLockInterface_LockWrite(lock_iface, id, &mut held);
-            let mut applied = None;
-            if !held.body.is_null() {
-                let properties = JPH_Body_GetMotionProperties(held.body);
-                if !properties.is_null() {
-                    let mut mp = std::mem::MaybeUninit::uninit();
-                    oxijolt_sys::JPH_Shape_GetMassProperties(shape, mp.as_mut_ptr());
-                    oxijolt_sys::JPH_MassProperties_ScaleToMass(mp.as_mut_ptr(), mass);
-                    let dofs = oxijolt_sys::JPH_MotionProperties_GetAllowedDOFs(properties);
-                    oxijolt_sys::JPH_MotionProperties_SetMassProperties(
-                        properties,
-                        dofs,
-                        mp.as_ptr(),
-                    );
-                    applied = Some(mass);
-                }
-            }
-            JPH_BodyLockInterface_UnlockWrite(lock_iface, &mut held);
-            applied
+            write_body_mass(self.system, id, shape, mass).then_some(mass)
         }
     }
 
@@ -5456,6 +6045,8 @@ mod tests {
             let mut all = [SceneRayHit {
                 body: 0,
                 user_data: 0,
+                child_user_data: 0,
+                sub_shape: 0,
                 point: [0.0; 3],
                 normal: [0.0; 3],
                 distance: 0.0,
@@ -5565,6 +6156,8 @@ mod tests {
                 let mut all = [SceneRayHit {
                     body: 0,
                     user_data: 0,
+                    child_user_data: 0,
+                    sub_shape: 0,
                     point: [0.0; 3],
                     normal: [0.0; 3],
                     distance: 0.0,
@@ -5699,6 +6292,9 @@ mod tests {
                         physical: false,
                         convex: false,
                         dynamics: None,
+                        link_root: 9001,
+                        friction: 0.6,
+                        restitution: 0.5,
                     }],
                 );
                 assert_eq!(placed, 1);
@@ -5760,6 +6356,9 @@ mod tests {
                 physical: false,
                 convex: false,
                 dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
             };
             let mut seen = Vec::new();
             for (remove, place) in [(vec![], 7301), (vec![7301], 7302), (vec![], 7302)] {
