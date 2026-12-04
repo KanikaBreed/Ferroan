@@ -588,6 +588,7 @@ dependencies = [
  "ferroan-llsd",
  "ferroan-physics",
  "ferroan-protocol",
+ "ferroan-scripting",
  "ferroan-types",
  "flate2",
  "futures-util",
@@ -615,6 +616,8 @@ name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
  "ferroan-diag",
+ "ferroan-physics",
+ "ferroan-protocol",
  "md-5",
  "serde_json",
  "sha2",

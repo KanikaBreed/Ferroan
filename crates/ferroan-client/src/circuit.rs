@@ -1147,6 +1147,12 @@ impl State {
                 },
                 // `SendAlertMessage` is reliable and not zero-coded.
                 AvatarPacket::Alert(alert) => encode_payload(alert)?,
+                // `SendSimStats` writes the buffer with `SendUDPPacket`, so
+                // the reliable flag stays off.
+                AvatarPacket::SimStats(stats) => Payload {
+                    reliable: false,
+                    ..encode_payload(stats.as_ref())?
+                },
             };
             self.pending_task.push_back(payload);
         }

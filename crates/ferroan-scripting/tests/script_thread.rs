@@ -35,94 +35,50 @@ fn crate_is_a_member_and_does_not_vendor_the_engine() {
     assert!(workspace_text.contains("unsafe_code = \"forbid\""));
     assert!(workspace_text.contains("\"crates/ferroan-scripting\""));
 
-    let root = manifest.join("../..");
-    let mut found = Vec::new();
-    collect_cargo(&root, &mut found);
-    let own_cargo = manifest.join("Cargo.toml");
-    let link_cargo = root.join("tools/script-link/Cargo.toml");
-    // The client library does not link the engine. Its tests do, so an object
-    // say can run the default script and compare the circuit datagram.
-    let client_cargo = root.join("crates/ferroan-client/Cargo.toml");
-    let link_text = fs::read_to_string(&link_cargo).unwrap();
+    // The engine is linked by the crates that need it at run time: the
+    // region frame owns the script thread (P4.17), and `tools/script-link`
+    // proves a downstream binary links. The client may name it only for its
+    // tests. Cargo resolves target-specific, renamed, workspace and
+    // table-form declarations before it reports the package name and kind.
+    let metadata = std::process::Command::new(env!("CARGO"))
+        .args(["metadata", "--no-deps", "--locked", "--format-version", "1"])
+        .current_dir(manifest)
+        .output()
+        .unwrap();
     assert!(
-        link_text.contains("ferroan-scripting"),
-        "tools/script-link must depend on ferroan-scripting"
+        metadata.status.success(),
+        "{}",
+        String::from_utf8_lossy(&metadata.stderr)
     );
-    for path in found {
-        if same_file(&path, &own_cargo)
-            || same_file(&path, &workspace)
-            || same_file(&path, &link_cargo)
-        {
-            continue;
-        }
-        let text = fs::read_to_string(&path).unwrap();
-        if same_file(&path, &client_cargo) {
-            assert!(
-                client_links_scripting_only_for_tests(&text),
-                "ferroan-client may name ferroan-scripting only as a dev-dependency"
-            );
-            continue;
-        }
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with('#') {
+    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout).unwrap();
+    let linkers = ["ferroan-scene", "ferroan-script-link"];
+    let mut link_tool = false;
+    let mut client_tests = false;
+    for package in metadata["packages"].as_array().unwrap() {
+        let name = package["name"].as_str().unwrap();
+        for dep in package["dependencies"].as_array().unwrap() {
+            if dep["name"] != "ferroan-scripting" {
                 continue;
             }
+            let dev = dep["kind"] == "dev";
+            if name == "ferroan-script-link" && !dev {
+                link_tool = true;
+            }
+            if name == "ferroan-client" && dev {
+                client_tests = true;
+            }
             assert!(
-                !trimmed.contains("ferroan-scripting"),
-                "{} depends on ferroan-scripting",
-                path.display()
+                dev || linkers.contains(&name),
+                "{name} has a production dependency on ferroan-scripting"
             );
         }
     }
-}
-
-/// `ferroan-client`'s library target must not name the engine. The test
-/// target may, and it must, so the object-say check can run the default script.
-fn client_links_scripting_only_for_tests(text: &str) -> bool {
-    let mut section = String::new();
-    let mut saw = false;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
-            section = trimmed[1..trimmed.len() - 1].to_owned();
-            continue;
-        }
-        if trimmed.contains("ferroan-scripting") {
-            if section != "dev-dependencies" {
-                return false;
-            }
-            saw = true;
-        }
-    }
-    saw
-}
-
-fn same_file(left: &Path, right: &Path) -> bool {
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
-}
-
-fn collect_cargo(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let entries = fs::read_dir(dir).unwrap();
-    for entry in entries {
-        let entry = entry.unwrap();
-        let name = entry.file_name();
-        if name == ".git" || name == "target" || name == ".scratch" {
-            continue;
-        }
-        let path = entry.path();
-        if name == "Cargo.toml" {
-            out.push(path);
-            continue;
-        }
-        if path.is_dir() {
-            collect_cargo(&path, out);
-        }
-    }
+    assert!(
+        link_tool,
+        "tools/script-link must depend on ferroan-scripting"
+    );
+    assert!(
+        client_tests,
+        "ferroan-client's tests run the default script through ferroan-scripting"
+    );
 }

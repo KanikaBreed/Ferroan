@@ -31,6 +31,23 @@ use ferroan_diag::{Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, refuse};
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
 
+/// Refuse a source longer than [`CHUNK_BYTES`] and report it on
+/// `script.chunk-bytes`. A caller checks this before it copies the source.
+pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
+    let len = u64::try_from(len).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    Ok(())
+}
+
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
@@ -87,8 +104,13 @@ pub struct HostSay {
 /// `lsl` selects the LSL compiler. The shim reads the asset with the library
 /// header codec, runs `state_entry` or the top-level chunk, and returns the
 /// say it recorded. The script thread is the caller. This call does not keep
-/// the environment.
-pub(crate) fn run_script(source: &[u8], lsl: bool) -> Result<HostSay, ExecError> {
+/// the environment. `clock` is what `llGetRegionFPS` and
+/// `llGetRegionTimeDilation` return inside the run.
+pub(crate) fn run_script(
+    source: &[u8],
+    lsl: bool,
+    clock: crate::stats::RegionClock,
+) -> Result<HostSay, ExecError> {
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -121,6 +143,8 @@ pub(crate) fn run_script(source: &[u8], lsl: bool) -> Result<HostSay, ExecError>
             source.as_ptr(),
             source.len(),
             c_int::from(lsl),
+            clock.sim_fps,
+            clock.time_dilation,
             &mut channel,
             message.as_mut_ptr(),
             message.len(),
@@ -659,6 +683,8 @@ unsafe extern "C" {
         source: *const u8,
         len: usize,
         is_lsl: c_int,
+        sim_fps: f32,
+        time_dilation: f32,
         channel: *mut i32,
         message: *mut u8,
         message_cap: usize,
@@ -1075,7 +1101,7 @@ seen = 1
     #[test]
     fn a_source_past_the_cap_is_refused() {
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
-        let error = run_script(&source, true).unwrap_err();
+        let error = run_script(&source, true, crate::RegionClock::default()).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
     }
 

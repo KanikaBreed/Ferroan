@@ -1803,6 +1803,8 @@ mod tests {
         assert_eq!(region_build, robust_build);
         assert!(region_build.contains("cargo build --locked --release"));
         assert!(region_build.contains("FROM rust:1.100.0-bookworm AS build"));
+        // The region links ferroan-scripting, whose build script runs CMake.
+        assert!(region_build.contains("install --yes --no-install-recommends cmake ninja-build"));
         for text in [REGION_DOCKERFILE, ROBUST_DOCKERFILE] {
             assert!(text.contains("USER app"));
             assert!(text.contains("/app/config"));

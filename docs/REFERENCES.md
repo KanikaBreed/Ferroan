@@ -34,6 +34,6 @@ Other checkouts the maintainers have, read for context only:
 
 - Rust stable through rustup.
 - .NET SDK 10, for building Tranquillity at the reference revision and for the C# oracle.
-- CMake and a C++ compiler. `ferroan-scripting`'s build script runs CMake on the pinned SLua archive under Cargo's `OUT_DIR` ([D151](DECISIONS.md)). It does not build in a reference checkout.
+- CMake and a C++ compiler. `ferroan-scripting`'s build script runs CMake on the pinned SLua archive under Cargo's `OUT_DIR` ([D151](DECISIONS.md)). It uses Ninja when it is installed. On Linux and macOS without Ninja, or with `CMAKE_GENERATOR` set, it uses CMake's default generator. Windows needs Ninja. It does not build in a reference checkout.
 
 The Second Life wiki's protocol pages refuse scripted downloads, so they are not mirrored here. Read them in a browser when needed; the code above is the specification Ferroan follows.

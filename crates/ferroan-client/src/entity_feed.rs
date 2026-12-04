@@ -100,6 +100,9 @@ pub enum AvatarPacket {
     /// `SendAlertMessage`: reliable, not zero-coded. `AlertInfo` is empty and
     /// `AgentInfo` is omitted, matching the template Pin8 encodes.
     Alert(AlertMessage),
+    /// `SendSimStats`: `SendUDPPacket` on the task category, unreliable and
+    /// not zero-coded (`LLClientView.cs` 6126–6170).
+    SimStats(Box<ferroan_protocol::msgs::SimStats>),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

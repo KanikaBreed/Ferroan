@@ -1,0 +1,105 @@
+[
+  {
+    "name": "idle",
+    "agent_updates": 8,
+    "frame_ms": 901,
+    "active": 0,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "one-frame",
+    "active": 1,
+    "frames": [{ "ticks": 12500000, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 3,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "half-tie",
+    "active": 2,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 1,
+    "update_bits": "3f000000"
+  },
+  {
+    "name": "three-halves",
+    "active": 2,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 3,
+    "update_bits": "3f000000"
+  },
+  {
+    "name": "five-halves",
+    "active": 2,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 5,
+    "update_bits": "3f000000"
+  },
+  {
+    "name": "active-wide",
+    "active": 16777217,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "ms-wide",
+    "active": 1,
+    "frames": [{ "ticks": 16777217000000, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "two-sub-ms",
+    "active": 1,
+    "frames": [
+      { "ticks": 600000, "frequency": 1000000000 },
+      { "ticks": 600000, "frequency": 1000000000 }
+    ],
+    "per_frame_bits": "3f000000",
+    "events": 0,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "events-only",
+    "active": 4,
+    "frames": [{ "ticks": 0, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 4,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "sub-ms",
+    "active": 1,
+    "frames": [{ "ticks": 999999, "frequency": 1000000000 }],
+    "per_frame_bits": "3f800000",
+    "events": 1,
+    "update_bits": "3f800000"
+  },
+  {
+    "name": "region-live",
+    "region_x": 1000,
+    "region_y": 1001,
+    "object_capacity": 22,
+    "root_agents": 1,
+    "child_agents": 2,
+    "agent_updates": 3,
+    "physical_prims": 4,
+    "active": 2,
+    "frames": [
+      { "ticks": 2000000, "frequency": 1000000000 },
+      { "ticks": 1000000, "frequency": 1000000000 }
+    ],
+    "per_frame_bits": "3f000000",
+    "events": 2,
+    "update_bits": "3f800000"
+  }
+]

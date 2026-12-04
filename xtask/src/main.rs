@@ -805,6 +805,15 @@ mod tests {
         let setup = fs::read_to_string(root.join(".github/actions/live-setup/action.yml")).unwrap();
         assert!(setup.contains("cargo xtask ci ensure-sqlite"));
         assert!(!setup.contains("apt-get"));
+        // xtask links the SLua engine through ferroan-scene, so CMake must be
+        // installed before the first `cargo xtask` in the setup.
+        let cmake = setup
+            .find("name: Install CMake and Ninja on a runner that has none")
+            .unwrap();
+        assert!(cmake < setup.find("cargo xtask").unwrap());
+        assert!(setup.contains("cmake-$cmake_version-linux-x86_64.tar.gz"));
+        assert!(setup.contains("sha256sum -c"));
+        assert!(setup.contains("command -v g++"));
         assert!(!live.contains("apt-get"));
     }
 

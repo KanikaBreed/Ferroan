@@ -30,6 +30,11 @@
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // The wake rule follows CheckSleepingScripts. The C# source is not copied.
+// The script stats calls follow Scene.AddScriptExecutionTime,
+// GetAndResetScriptExecutionTime and AddScriptEvents (Scene.cs), XMREngine's
+// AddScriptEvents(1) (XMREngine.cs) and SceneGraph.AddActiveScripts
+// (SceneGraph.cs) at the same revision, under the OpenSimulator BSD notice
+// kept in src/stats.rs.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -52,24 +57,40 @@
 //! only after that slot accepts it. The default script and a schedule command wait on the
 //! command queue, and each source is copied only after that queue accepts it.
 //! `run_quanta` still runs one source to completion on this thread.
+//!
+//! The script stats account lives on this thread too (P4.17). Every default
+//! script run is one dispatched event, `AddScriptEvents(1)` after YEngine's
+//! `FINISHED` (`XMREngine.cs` 1839), and its elapsed time is measured here
+//! around the native call. [`ScriptThread::end_frame`] folds that time as
+//! `GetAndResetScriptExecutionTime` does once per frame (`Scene.cs`
+//! 1999–2002) and stores the frame's sim FPS and dilation. A region with a
+//! stats reporter uses [`ScriptThread::end_scene_frame`] instead, which
+//! stores only the dilation: `llGetRegionFPS` reads the reporter's
+//! `LastReportedSimFPS` (`LSL_Api.cs` 7869–7871), so only
+//! [`ScriptThread::report_interval`] moves it. `ActiveScripts` is
+//! the number of scripts this thread holds when the report is taken: rezzed
+//! default scripts plus kept quanta sessions, as `SceneGraph.AddActiveScripts`
+//! counts a script from rez to removal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, ThreadId};
+use std::time::Instant;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_THREAD_MAILBOX, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
+    SCRIPT_SLEEP_HEAP, SCRIPT_THREAD_MAILBOX, refuse,
 };
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, memory_fault, memory_grow, memory_host, memory_pair,
-    run_script,
+    MemoryPair, QuantaRun, QuantaSlice, admit_source_len, memory_fault, memory_grow, memory_host,
+    memory_pair, run_script,
 };
+use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
 pub const THREAD_NAME: &str = "ferroan-script";
@@ -83,6 +104,15 @@ pub const SLEEP_HEAP: usize = 64;
 /// Scripts waiting to run. Phlox does not cap this queue. Ferroan refuses
 /// the 65th.
 pub const RUN_QUEUE: usize = 64;
+
+/// Default scripts the thread keeps counted after their `state_entry`.
+///
+/// Pin9 has no cap. Ferroan refuses the 65th, the same count as [`RUN_QUEUE`].
+pub const REZZED: usize = 64;
+
+/// `Stopwatch.Frequency` for the elapsed time measured on this thread. The
+/// worker reads nanoseconds, and the script-stats fixture uses this frequency.
+pub const TICK_FREQUENCY: i64 = 1_000_000_000;
 
 /// Commands waiting for the script thread. The channel refuses the next
 /// command once this many are already waiting. An eval uses [`MAILBOX`].
@@ -216,6 +246,39 @@ enum Command {
         id: u64,
         reply: Sender<Result<QuantaSlice, ScheduleError>>,
     },
+    /// Run the default script's `state_entry` and keep `id` counted.
+    Rez {
+        id: u64,
+        source: Receiver<Vec<u8>>,
+        lsl: bool,
+        deliver: Box<dyn FnOnce(&HostSay) + Send>,
+        done: Box<dyn FnOnce(Result<HostSay, RezError>) + Send>,
+    },
+    /// Stop counting `id`. The reply is whether it was counted.
+    Derez {
+        id: u64,
+        reply: Sender<(bool, ThreadId)>,
+    },
+    /// One region frame: fold the measured time and store the frame's
+    /// dilation, and its sim FPS when it carries one. The frame does not
+    /// wait for it.
+    EndFrame {
+        sim_fps: Option<f32>,
+        time_dilation: f32,
+    },
+    /// The three script stats. Time and events go back to zero. `publish`
+    /// runs on this thread with the report.
+    Report {
+        per_frame_factor: f32,
+        update_time_factor: f32,
+        /// `lastReportedSimFPS` of the interval this report closes.
+        sim_fps: Option<f32>,
+        publish: Box<dyn FnOnce(ScriptWire) + Send>,
+    },
+    /// The pair `llGetRegionFPS` and `llGetRegionTimeDilation` return.
+    Clock {
+        reply: Sender<(RegionClock, ThreadId)>,
+    },
     #[cfg(test)]
     Hold {
         entered: Sender<()>,
@@ -265,6 +328,49 @@ impl fmt::Display for ScheduleError {
 }
 
 impl Error for ScheduleError {}
+
+/// A rezzed default script was not run or not kept.
+#[derive(Debug)]
+pub enum RezError {
+    /// `id` is already counted. Nothing ran.
+    Rezzed,
+    /// [`REZZED`] scripts are already counted. Nothing ran.
+    Full,
+    /// The engine refused the source, or the thread stopped.
+    Exec(ExecError),
+}
+
+impl fmt::Display for RezError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Rezzed => f.write_str("script is already rezzed"),
+            Self::Full => write!(f, "script thread already holds {REZZED} rezzed scripts"),
+            Self::Exec(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for RezError {}
+
+/// A stats command did not reach the script thread.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StatsError {
+    /// [`COMMAND_QUEUE`] commands were already waiting.
+    Backlog,
+    /// The thread has stopped.
+    Closed,
+}
+
+impl fmt::Display for StatsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Backlog => "script command queue is full",
+            Self::Closed => "script thread has stopped",
+        })
+    }
+}
+
+impl Error for StatsError {}
 
 struct Entry {
     id: u64,
@@ -860,6 +966,150 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
+    /// Rez one default script: run its `state_entry` on this thread, then
+    /// keep `id` counted in `ActiveScripts` until [`Self::derez`].
+    ///
+    /// The call returns once the command queue has accepted the request and
+    /// the source is copied. It does not wait for the script. `deliver` sees
+    /// the say on this thread, and `done` receives the result there after it.
+    /// The run is one event, and its elapsed time is measured on this thread.
+    /// A source the engine refuses adds no event and `id` is not kept.
+    pub fn rez_script<D, F>(
+        &self,
+        id: u64,
+        source: &[u8],
+        lsl: bool,
+        deliver: D,
+        done: F,
+    ) -> Result<(), ExecError>
+    where
+        D: FnOnce(&HostSay) + Send + 'static,
+        F: FnOnce(Result<HostSay, RezError>) + Send + 'static,
+    {
+        admit_source_len(source.len())?;
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::Rez {
+            id,
+            source: body_rx,
+            lsl,
+            deliver: Box::new(deliver),
+            done: Box::new(done),
+        })?;
+        body_tx
+            .send(owned_source(source))
+            .map_err(|_| ExecError::Open)
+    }
+
+    /// Stop counting `id`. False when it was not counted.
+    pub fn derez(&self, id: u64) -> Result<bool, StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::Derez { id, reply })?;
+        let (removed, _) = rx.recv().map_err(|_| StatsError::Closed)?;
+        Ok(removed)
+    }
+
+    /// One region frame. The time measured since the previous frame is
+    /// converted to whole milliseconds once, and `clock` becomes the pair
+    /// the script accessors read. This returns once the command is queued.
+    /// Commands run in order, so a later read sees this frame.
+    pub fn end_frame(&self, clock: RegionClock) -> Result<(), StatsError> {
+        self.submit_stats(Command::EndFrame {
+            sim_fps: Some(clock.sim_fps),
+            time_dilation: clock.time_dilation,
+        })
+    }
+
+    /// One frame of a region whose reporter owns the sim FPS: fold the
+    /// measured time and store `time_dilation` (`Scene.TimeDilation`). The
+    /// FPS `llGetRegionFPS` reads stays the last [`Self::report_interval`]'s,
+    /// so a frame that read an older report cannot put it back.
+    pub fn end_scene_frame(&self, time_dilation: f32) -> Result<(), StatsError> {
+        self.submit_stats(Command::EndFrame {
+            sim_fps: None,
+            time_dilation,
+        })
+    }
+
+    /// `ActiveScripts`, `ScriptMS` and `ScriptEps`, read on this thread.
+    /// Script time and the event count go back to zero.
+    pub fn report(
+        &self,
+        per_frame_factor: f32,
+        update_time_factor: f32,
+    ) -> Result<ScriptWire, StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.report_with(per_frame_factor, update_time_factor, move |wire| {
+            let _ = reply.send(wire);
+        })?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
+    /// [`Self::report`] without waiting: `publish` receives the three stats
+    /// on this thread. The region frame hands them to its viewers this way.
+    pub fn report_with<F>(
+        &self,
+        per_frame_factor: f32,
+        update_time_factor: f32,
+        publish: F,
+    ) -> Result<(), StatsError>
+    where
+        F: FnOnce(ScriptWire) + Send + 'static,
+    {
+        self.submit_stats(Command::Report {
+            per_frame_factor,
+            update_time_factor,
+            sim_fps: None,
+            publish: Box::new(publish),
+        })
+    }
+
+    /// [`Self::report_with`] for the reporter's own timer. `sim_fps` is the
+    /// interval's `lastReportedSimFPS`, and `llGetRegionFPS` returns it from
+    /// this report on, even when no frame has ended since.
+    pub fn report_interval<F>(
+        &self,
+        per_frame_factor: f32,
+        update_time_factor: f32,
+        sim_fps: f32,
+        publish: F,
+    ) -> Result<(), StatsError>
+    where
+        F: FnOnce(ScriptWire) + Send + 'static,
+    {
+        self.submit_stats(Command::Report {
+            per_frame_factor,
+            update_time_factor,
+            sim_fps: Some(sim_fps),
+            publish: Box::new(publish),
+        })
+    }
+
+    /// `llGetRegionFPS`: the sim FPS of the last [`Self::end_frame`] or
+    /// [`Self::report_interval`], whichever ran later.
+    pub fn region_fps(&self) -> Result<f32, StatsError> {
+        self.region_clock().map(|clock| clock.sim_fps)
+    }
+
+    /// `llGetRegionTimeDilation`: the dilation of the last [`Self::end_frame`].
+    pub fn region_time_dilation(&self) -> Result<f32, StatsError> {
+        self.region_clock().map(|clock| clock.time_dilation)
+    }
+
+    fn region_clock(&self) -> Result<RegionClock, StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::Clock { reply })?;
+        let (clock, _) = rx.recv().map_err(|_| StatsError::Closed)?;
+        Ok(clock)
+    }
+
+    fn submit_stats(&self, command: Command) -> Result<(), StatsError> {
+        match self.send_reserved(command, Slot::Command) {
+            Ok(()) => Ok(()),
+            Err(ExecError::Backlog) => Err(StatsError::Backlog),
+            Err(_) => Err(StatsError::Closed),
+        }
+    }
+
     /// Unblock the thread and join it. A second call does nothing.
     pub fn stop(&mut self) -> Result<(), ThreadError> {
         let occupied = {
@@ -881,6 +1131,23 @@ impl ScriptThread {
         }
         Ok(())
     }
+}
+
+/// One dispatched default-script event. The elapsed time is read on this
+/// thread around the native call. A source the engine refuses ran no
+/// handler, so it adds neither time nor an event. `llGetRegionFPS` and
+/// `llGetRegionTimeDilation` inside the run read the pair the last
+/// [`ScriptThread::end_frame`] stored.
+fn timed_run(account: &mut ScriptAccount, source: &[u8], lsl: bool) -> Result<HostSay, ExecError> {
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
+    let started = Instant::now();
+    let say = run_script(source, lsl, clock)?;
+    let ticks = i64::try_from(started.elapsed().as_nanos()).unwrap_or(i64::MAX);
+    account.note_event(ticks);
+    Ok(say)
 }
 
 fn stopped() -> ExecError {
@@ -996,6 +1263,8 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         waiting: Vec::new(),
     };
     let mut sessions = HashMap::new();
+    let mut rezzed: HashSet<u64> = HashSet::new();
+    let mut account = ScriptAccount::new();
     while let Ok(command) = rx.recv() {
         if !matches!(command, Command::Stop) {
             release_slot(&waiting, is_mailbox(&command));
@@ -1018,7 +1287,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             } => {
                 let id = std::thread::current().id();
                 let result = match source.recv() {
-                    Ok(source) => match run_script(&source, lsl) {
+                    Ok(source) => match timed_run(&mut account, &source, lsl) {
                         Ok(say) => {
                             deliver(&say);
                             Ok((say, id))
@@ -1028,6 +1297,79 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                     Err(_) => Err(ExecError::Open),
                 };
                 let _ = reply.send(result);
+            }
+            Command::Rez {
+                id,
+                source,
+                lsl,
+                deliver,
+                done,
+            } => {
+                let body = source.recv();
+                if rezzed.contains(&id) {
+                    done(Err(RezError::Rezzed));
+                    continue;
+                }
+                if rezzed.len() >= REZZED {
+                    refuse(
+                        SCRIPT_REZZED,
+                        Kind::Hard,
+                        count(REZZED),
+                        count(rezzed.len()).saturating_add(1),
+                        "script rez",
+                    );
+                    done(Err(RezError::Full));
+                    continue;
+                }
+                let Ok(source) = body else {
+                    done(Err(RezError::Exec(ExecError::Open)));
+                    continue;
+                };
+                note(&ran);
+                match timed_run(&mut account, &source, lsl) {
+                    Ok(say) => {
+                        rezzed.insert(id);
+                        deliver(&say);
+                        done(Ok(say));
+                    }
+                    Err(error) => done(Err(RezError::Exec(error))),
+                }
+            }
+            Command::Derez { id, reply } => {
+                note(&ran);
+                let _ = reply.send((rezzed.remove(&id), std::thread::current().id()));
+            }
+            Command::EndFrame {
+                sim_fps,
+                time_dilation,
+            } => {
+                note(&ran);
+                account.end_frame(TICK_FREQUENCY);
+                let sim_fps = sim_fps.unwrap_or_else(|| account.region_fps());
+                account.set_region_clock(sim_fps, time_dilation);
+            }
+            Command::Report {
+                per_frame_factor,
+                update_time_factor,
+                sim_fps,
+                publish,
+            } => {
+                note(&ran);
+                if let Some(sim_fps) = sim_fps {
+                    let dilation = account.region_time_dilation();
+                    account.set_region_clock(sim_fps, dilation);
+                }
+                let held = rezzed.len().saturating_add(sessions.len());
+                account.set_running(i32::try_from(held).unwrap_or(i32::MAX));
+                publish(account.report(per_frame_factor, update_time_factor));
+            }
+            Command::Clock { reply } => {
+                note(&ran);
+                let clock = RegionClock {
+                    sim_fps: account.region_fps(),
+                    time_dilation: account.region_time_dilation(),
+                };
+                let _ = reply.send((clock, std::thread::current().id()));
             }
             Command::Grow { source, reply } => {
                 let value = match source.recv() {

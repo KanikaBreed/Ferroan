@@ -512,6 +512,61 @@ async fn a_task_flood_stays_within_the_viewer_task_rate() {
     );
 }
 
+/// A `SimStats` the region frame puts on the feed leaves through the task
+/// outbox unreliable and plain. Its bytes after the sequence are the pinned
+/// `SendSimStats` datagram (`fixtures/script-stats`, case `one-frame`).
+#[tokio::test(start_paused = true)]
+async fn a_fed_sim_stats_is_the_pinned_datagram() {
+    use ferroan_protocol::PacketFlags;
+    use ferroan_protocol::msgs::SimStats;
+
+    let literals: serde_json::Value =
+        serde_json::from_str(include_str!("../../../fixtures/script-stats/literals.json")).unwrap();
+    let case = literals["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "one-frame")
+        .unwrap();
+    let text = case["packet"].as_str().unwrap();
+    let pinned: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    let message: SimStats = parse_packet(&pinned).unwrap().decode().unwrap();
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::SimStats(Box::new(message)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let stats: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == SimStats::ID)
+        .collect();
+    assert_eq!(stats.len(), 1);
+    let raw = stats[0];
+    assert_eq!(raw[0] & PacketFlags::RELIABLE, 0);
+    assert_eq!(raw[0] & PacketFlags::ZEROCODED, 0);
+    assert_eq!(raw[0], pinned[0]);
+    assert_eq!(raw[5..], pinned[5..]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn an_ack_backlog_holds_land_and_task_but_not_resends() {
     let mut state = State::new(captured_config(), ArrivalConfig::default());
@@ -672,7 +727,9 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
     let link = ViewerLink {
         feed: Arc::clone(&feed),
         seeds_sent: Arc::new(true.into()),
-        circuit_open: Arc::new(false.into()),
+        // `UseCircuitCode` opened it: an inactive client gets no terse
+        // update (`ScenePresence.cs` 4189–4206).
+        circuit_open: Arc::new(true.into()),
         look: Arc::new(AvatarLook {
             first_name: "Test".into(),
             last_name: "User".into(),

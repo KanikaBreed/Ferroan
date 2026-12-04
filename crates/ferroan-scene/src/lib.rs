@@ -114,7 +114,9 @@ pub mod prioritizer;
 mod raw32;
 mod rez;
 mod row_cell;
+mod script_clock;
 mod settings;
+mod sim_stats;
 mod store;
 mod stored_scene;
 mod viewer_cache;
@@ -177,6 +179,7 @@ pub use prim_flags::{ExtraPhysics, PrimFlagEdit};
 pub use prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 pub use raw32::{is_raw32_name, load_raw32};
 pub use rez::RezRequest;
+pub use script_clock::region_clock;
 pub use settings::{RegionSettings, SettingsSource, SpawnPoint, open_region_settings};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,

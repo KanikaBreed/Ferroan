@@ -53,6 +53,7 @@ impl std::fmt::Debug for Fail {
 fn main() -> Result<(), Fail> {
     println!("cargo:rerun-if-env-changed=FERROAN_SLUA_ARCHIVE");
     println!("cargo:rerun-if-env-changed=FERROAN_REF");
+    println!("cargo:rerun-if-env-changed=CMAKE_GENERATOR");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/executor.cpp");
     println!("cargo:rerun-if-changed=src/ferroan_executor.h");
@@ -405,13 +406,14 @@ fn compile_engine(src: &Path, build: &Path, layout: &Layout) -> Result<(), Fail>
     } else {
         configure.arg("-DLUAU_EXTERN_C=ON");
     }
+    if let Some(generator) = generator(&layout.kind) {
+        configure.arg("-G").arg(generator);
+    }
     run(configure
         .arg("-S")
         .arg(src)
         .arg("-B")
         .arg(build)
-        .arg("-G")
-        .arg("Ninja")
         .arg("-DCMAKE_BUILD_TYPE=Release")
         .arg("-DCMAKE_POSITION_INDEPENDENT_CODE=ON")
         .arg("-DLUAU_BUILD_CLI=OFF")
@@ -430,6 +432,32 @@ fn compile_engine(src: &Path, build: &Path, layout: &Layout) -> Result<(), Fail>
         .arg("--parallel")
         .arg(&jobs))?;
     Ok(())
+}
+
+/// The CMake generator for the engine build, or `None` for CMake's default.
+///
+/// Windows keeps Ninja: CMake's default there is Visual Studio, and MSVC
+/// builds with `cl` from the developer shell. On Linux and macOS Ninja is
+/// used when it is installed. A host without it, such as a self-hosted runner
+/// that only has make, gets CMake's default generator, as does any host that
+/// sets `CMAKE_GENERATOR`. Both write the static libraries at the top of the
+/// build directory.
+fn generator(kind: &HostKind) -> Option<&'static str> {
+    if matches!(kind, HostKind::WindowsMsvc { .. } | HostKind::WindowsGnu) {
+        return Some("Ninja");
+    }
+    if env::var_os("CMAKE_GENERATOR").is_some() {
+        return None;
+    }
+    let ninja = Command::new("ninja")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    match ninja {
+        Ok(status) if status.success() => Some("Ninja"),
+        _ => None,
+    }
 }
 
 const UNIX_ENGINES: &[&str] = &[
