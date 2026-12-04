@@ -42,6 +42,7 @@ const string PrimF = "ffffffff-ffff-ffff-ffff-fffffffffff1";
 const string NullPrim = "99999999-9999-9999-9999-999999999991";
 const string Orphan = "99999999-9999-9999-9999-999999999992";
 const string OrphanFollower = "99999999-9999-9999-9999-999999999993";
+const string OrphanClaimant = "99999999-9999-9999-9999-999999999994";
 const string MissingParent = "abababab-abab-abab-abab-abababababab";
 const string RewriteGroup = "88888888-8888-8888-8888-888888888880";
 const string RewriteRoot = "88888888-8888-8888-8888-888888888881";
@@ -478,6 +479,13 @@ static void InsertOrphan(MySqlConnection db)
     // no stored root.
     BasePrim(OrphanFollower, Region, Orphan, "orphan-follower").Set("LinkNumber", 5).Insert(db, "prims");
     PlainShape(OrphanFollower).Set("Shape", 0).Insert(db, "primshapes");
+    // Also names the orphan as its group, but its link number sorts it before
+    // the orphan, so no linkset is registered under the orphan's id yet and it
+    // is made the root of a linkset keyed by that id. The orphan's own
+    // promotion then registers the orphan's id as an actual root, which wins
+    // over the stored group id for `orphan-follower`.
+    BasePrim(OrphanClaimant, Region, Orphan, "orphan-claimant").Set("LinkNumber", 1).Insert(db, "prims");
+    PlainShape(OrphanClaimant).Set("Shape", 0).Insert(db, "primshapes");
 }
 
 static void NullNullable(MySqlConnection db, string table, string key, string id, HashSet<string> keep)

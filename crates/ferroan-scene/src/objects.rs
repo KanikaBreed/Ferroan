@@ -608,12 +608,8 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
                 continue;
             }
             index.insert(group_id, groups.len());
-            groups.push(rootless_group(
-                &mut rootless,
-                group_id,
-                part,
-                row.start.clone(),
-            ));
+            rootless.insert(group_id);
+            groups.push(rootless_group(group_id, part, row.start.clone()));
             continue;
         };
         let count = groups[slot].parts.len().saturating_add(1);
@@ -638,7 +634,6 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
 /// numbered from it in link order. Rows and items keep the ids they are
 /// stored under; the next save writes the new group id on every part.
 fn rootless_group(
-    rootless: &mut HashSet<Uuid>,
     stored_group: Uuid,
     mut root: ObjectPart,
     rez_parameter: Option<String>,
@@ -649,7 +644,6 @@ fn rootless_group(
     );
     root.link_num = 0;
     root.parent_id = 0;
-    rootless.insert(stored_group);
     ObjectGroup {
         from_item_id: Uuid::nil(),
         rez_parameter,
@@ -1605,7 +1599,14 @@ async fn load_mysql(
 
 fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Vec<ObjectGroup> {
     let mut groups = Vec::new();
-    let mut index: HashMap<Uuid, usize> = HashMap::new();
+    // Pin10 keeps two maps (`MySQLSimulationData.cs` 396–431 at 7dbaf74dd6):
+    // `objects`, keyed by each linkset's actual root id (stored roots and the
+    // roots it promotes), and `rootless`, keyed by the stored group id of a
+    // linkset with no stored root. A part's stored group id is looked up in
+    // `objects` first, and only a `rootless` hit numbers it by count, so an
+    // actual root wins when the two keys overlap.
+    let mut roots: HashMap<Uuid, usize> = HashMap::new();
+    let mut rootless: HashMap<Uuid, usize> = HashMap::new();
     let mut rows: Vec<Option<MysqlBuilt>> = rows.into_iter().map(Some).collect();
     for slot in &mut rows {
         let Some(row) = slot.as_ref() else {
@@ -1617,11 +1618,11 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Ve
         let Some(row) = slot.take() else {
             continue;
         };
-        if index.contains_key(&row.uuid) {
+        if roots.contains_key(&row.uuid) {
             log::warn!("prim {} could not be built and was skipped", row.uuid);
             continue;
         }
-        index.insert(row.uuid, groups.len());
+        roots.insert(row.uuid, groups.len());
         let mut part = row.part;
         part.link_num = 0;
         groups.push(ObjectGroup {
@@ -1630,7 +1631,6 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Ve
             parts: vec![part],
         });
     }
-    let mut rootless: HashSet<Uuid> = HashSet::new();
     for slot in &mut rows {
         let Some(row) = slot.take() else {
             continue;
@@ -1638,7 +1638,13 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Ve
         if row.uuid == row.group {
             continue;
         }
-        let Some(&group_slot) = index.get(&row.group) else {
+        let found = match roots.get(&row.group) {
+            Some(&group_slot) => Some((group_slot, false)),
+            None => rootless
+                .get(&row.group)
+                .map(|&group_slot| (group_slot, true)),
+        };
+        let Some((group_slot, is_rootless)) = found else {
             if unreadable_roots.contains(&row.group) {
                 log::warn!(
                     "prim {} was left out: the root of its linkset {} could not be loaded",
@@ -1647,18 +1653,14 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Ve
                 );
                 continue;
             }
-            // Pin10 registers the promoted linkset under the stored group id
-            // and under the new root's own id, so a later part that names that
-            // root as its group joins it and keeps its stored link number
-            // (`MySQLSimulationData.cs` 405–416 and 425–430 at 7dbaf74dd6).
-            index.insert(row.group, groups.len());
-            index.entry(row.uuid).or_insert(groups.len());
-            groups.push(rootless_group(
-                &mut rootless,
-                row.group,
-                row.part,
-                row.start,
-            ));
+            // Pin10 adds the promoted linkset to `rootless` under the stored
+            // group id and to `objects` under the new root's own id, so a
+            // later part that names that root as its group joins it and keeps
+            // its stored link number (`MySQLSimulationData.cs` 405–416 and
+            // 425–430 at 7dbaf74dd6).
+            rootless.insert(row.group, groups.len());
+            roots.entry(row.uuid).or_insert(groups.len());
+            groups.push(rootless_group(row.group, row.part, row.start));
             continue;
         };
         let mut part = row.part;
@@ -1672,7 +1674,7 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Ve
         if link_num == 2 {
             groups[group_slot].parts[0].link_num = 1;
         }
-        if original != 0 && !rootless.contains(&row.group) {
+        if original != 0 && !is_rootless {
             part.link_num = original;
         }
         groups[group_slot].parts.push(part);
@@ -4582,6 +4584,21 @@ mod tests {
             .map(|part| (part.name.as_str(), part.link_num))
             .collect();
         assert_eq!(numbered, vec![("orphan", 1), ("orphan-follower", 5)]);
+        // `orphan-claimant` also names the orphan as its group but sorts
+        // before it, so it is made the root of a linkset Pin10 keys by the
+        // orphan's id in `rootless`. The orphan's id as an actual root wins
+        // that overlap, so `orphan-follower` is not added to the claimant.
+        let claimant = Uuid::parse_str("99999999-9999-9999-9999-999999999994").unwrap();
+        let claimant_group = groups
+            .iter()
+            .find(|group| group.parts[0].uuid == claimant)
+            .unwrap();
+        let numbered: Vec<(&str, i32)> = claimant_group
+            .parts
+            .iter()
+            .map(|part| (part.name.as_str(), part.link_num))
+            .collect();
+        assert_eq!(numbered, vec![("orphan-claimant", 0)]);
         assert!(!ids.contains(&Uuid::parse_str("ffffffff-ffff-ffff-ffff-fffffffffff1").unwrap()));
         let showcase_group = groups
             .iter()
