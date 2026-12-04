@@ -432,11 +432,44 @@ mod tests {
         );
     }
 
+    /// Whether `camera_normal` takes the dividing branch the fixture recorded.
+    fn divides_on_this_host() -> bool {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            std::is_x86_feature_detected!("sse4.1")
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            false
+        }
+    }
+
+    /// Distance in units in the last place between two finite floats.
+    fn ulps(a: u32, b: u32) -> u32 {
+        let key = |bits: u32| {
+            if bits & 0x8000_0000 == 0 {
+                i64::from(bits)
+            } else {
+                -i64::from(bits & 0x7fff_ffff)
+            }
+        };
+        key(a).abs_diff(key(b)).try_into().unwrap_or(u32::MAX)
+    }
+
     /// Pin9 `checkCameraCollision` and `RayCastCameraCallback` driven step by
-    /// step by the file oracle. Each step's ray and planes match bit for bit.
-    /// Part 42 is solid, part 43 is volume detect, the presence is local 7.
+    /// step by the file oracle. Part 42 is solid, part 43 is volume detect,
+    /// the presence is local 7.
+    ///
+    /// The fixture was recorded on x86-64, where OpenMetaverse's
+    /// `Vector3.Normalize` takes its `Sse41.IsSupported` branch and divides.
+    /// Each ray, and on such a host each plane, matches bit for bit. On other
+    /// hosts (aarch64 macOS in CI) .NET multiplies by the reciprocal square
+    /// root instead (`Vector3.cs` `Normalize` else branch), so the plane
+    /// normal may move by one unit in the last place and the plane distance
+    /// by a few.
     #[test]
     fn camera_checks_match_the_pinned_presence() {
+        let plane_ulps = if divides_on_this_host() { 0 } else { 8 };
         let text = include_str!("../../../fixtures/jolt-file/camera/rays.txt");
         let hex = |t: &str| u32::from_str_radix(t, 16).unwrap();
         let vec3 = |t: &[&str]| [hex(t[0]), hex(t[1]), hex(t[2])];
@@ -516,7 +549,14 @@ mod tests {
             casts += rays.len();
             sent += planes.len();
             assert_eq!(got_rays, rays, "{name} ray");
-            assert_eq!(got_planes, planes, "{name} planes");
+            assert_eq!(got_planes.len(), planes.len(), "{name} planes");
+            for (got, want) in got_planes.iter().zip(&planes) {
+                let close = got
+                    .iter()
+                    .zip(want)
+                    .all(|(&g, &w)| ulps(g, w) <= plane_ulps);
+                assert!(close, "{name} planes: {got:?} against {want:?}");
+            }
         }
         assert!(casts >= 8 && sent >= 8, "{casts} casts, {sent} planes");
     }
