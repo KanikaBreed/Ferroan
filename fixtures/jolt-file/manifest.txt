@@ -2,6 +2,7 @@ format 1
 revision 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 compile OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 compile OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs
+compile OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs
 compile OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
 compile OpenSim.Region.Framework/Scenes/SimStatsReporter.cs
 compile OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs
@@ -50,3 +51,4 @@ physics-enabled
 sculpt
 targets
 cook-select
+camera

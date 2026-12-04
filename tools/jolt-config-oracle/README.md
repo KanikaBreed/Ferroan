@@ -12,7 +12,7 @@ module. The file command calls private `JoltScene.NoteDilationSample`
 (`JoltScene.cs` 2928-2942) by reflection on `new JoltScene()` and reads the
 private dilation fields back. It does not call `Initialise`. It also compiles
 `JoltCharacter` and writes `fixtures/jolt-file/character`. It calls private
-`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls `CookPrimShape` for a hull list, one hull and a triangle mesh and writes `fixtures/jolt-file/cook-select`. A prim cooked as cells is recorded as waiting on a cooked volume. It calls
+`CreateMeshFromPrimMesher` and writes `fixtures/jolt-file/mesh`. It calls `CookPrimShape` for a hull list, one hull and a triangle mesh and writes `fixtures/jolt-file/cook-select`. A prim cooked as cells is recorded as waiting on a cooked volume. It calls `RaycastWorld` for the viewer camera queue and writes `fixtures/jolt-file/camera`. The viewer constraint plane stays pending. It calls
 `TryGetPrimProfileRings` for one cut box and writes `fixtures/jolt-file/rings`.
 It calls the same method for an uncut straight box, an equilateral prism and a
 circle on a straight path, including that circle at high detail, and writes `fixtures/jolt-file/straight`.

@@ -13,7 +13,8 @@
 // answers the collision capture. Every other backend method is unexpected:
 // this process must not reach JoltPhysicsBackend, and it must not load
 // joltc. RecordHeartbeat lets Simulate return without a native step. It
-// stays off for the character compile.
+// stays off for the character compile. RayCastLimited is recorded only when
+// RecordCamera is set.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -39,6 +40,13 @@ sealed class RecordingBackend : IPhysicsBackend
     // capture is proving that a successful Simulate returns 1.
     internal bool RecordHeartbeat;
     internal int HeartbeatSteps;
+    // Off unless the camera queue is recording RayCastLimited. The scripted
+    // hits are the backend's answer. A cast stays unexpected when this is clear.
+    internal bool RecordCamera;
+    internal bool SpinFirst;
+    internal int CameraCasts;
+    internal readonly List<RayHit[]> CameraScripts = new();
+    internal readonly List<uint> CameraFilters = new();
 
     // Off for the character compile. An analytic case sets this and records the
     // dimensions CookPrimShape passes. A vertex array is still unexpected.
@@ -557,8 +565,30 @@ sealed class RecordingBackend : IPhysicsBackend
     }
     public int RayCastLimited(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, RayCastBudget budget, Span<RayHit> hits, out RayCastStatus status)
     {
-        status = default;
-        return Unexpected<int>();
+        if (!RecordCamera)
+        {
+            status = default;
+            return Unexpected<int>();
+        }
+        CameraFilters.Add((uint)filter);
+        if ((uint)filter != 22u)
+            throw new InvalidOperationException("camera filter " + (uint)filter);
+        CameraCasts++;
+        if (SpinFirst && CameraCasts == 1)
+        {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            long need = (long)(20.0 * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            while (System.Diagnostics.Stopwatch.GetTimestamp() - start < need) { }
+        }
+        status = RayCastStatus.Ok;
+        if (CameraScripts.Count == 0)
+            return 0;
+        RayHit[] script = CameraScripts[0];
+        CameraScripts.RemoveAt(0);
+        int n = Math.Min(script.Length, hits.Length);
+        for (int i = 0; i < n; i++)
+            hits[i] = script[i];
+        return n;
     }
     public int RayCastBody(BodyId body, uint partUserData, Vector3 origin, Vector3 direction, float maxDistance, bool backFaces, RayCastBudget budget, Span<RayHit> hits, out RayCastStatus status)
     {

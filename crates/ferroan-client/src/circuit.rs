@@ -1136,6 +1136,7 @@ impl State {
         }
         for packet in feed.updates.take_avatar_packets(room) {
             let payload = match &packet {
+                AvatarPacket::CameraConstraint(packet) => encode_payload(packet)?,
                 AvatarPacket::Full(update) => encode_payload(update)?,
                 AvatarPacket::Appearance(appearance) => encode_payload(appearance)?,
                 AvatarPacket::Kill(kill) => encode_payload(kill)?,

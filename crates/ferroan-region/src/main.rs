@@ -2018,6 +2018,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
         let mut out = Vec::new();
         for packet in self.feed.take_avatar_packets(max) {
             match packet {
+                ferroan_scene::AvatarPacket::CameraConstraint(plane) => {
+                    out.push(ferroan_client::AvatarPacket::camera_constraint(plane));
+                }
                 ferroan_scene::AvatarPacket::Full(full) => {
                     let wire = avatar_wire(full.agent, full.local_id, &full.look);
                     let live = ferroan_client::LiveAvatar {
@@ -5499,6 +5502,278 @@ mod tests {
             .unwrap();
         assert_eq!(packet.object_data.len(), 1);
         assert_eq!(packet.object_data[0].full_id, child);
+    }
+
+    #[tokio::test]
+    async fn camera_callback_delivers_pinned_hit_plane_and_reset() {
+        use ferroan_protocol::msgs::CameraConstraint;
+        let source: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/regionstore/objects-xml.json"
+        ))
+        .unwrap();
+        let mut group =
+            ferroan_scene::from_xml2(source["groups"][1]["xml2"].as_str().unwrap()).unwrap();
+        group.parts[0].volume_detect = false;
+        group.parts[0].flags &= !0x4000;
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+        let object_id = frame.stored_groups()[0].parts[0].local_id;
+        let agent = Uuid::from_u128(91);
+        let feed = frame.new_feed();
+        let viewer = frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let fixture = include_str!("../../../fixtures/jolt-file/camera/rays.txt");
+        let bits = |line: &str| {
+            line.split_whitespace()
+                .skip(1)
+                .map(|x| u32::from_str_radix(x, 16).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let input = bits(
+            fixture
+                .lines()
+                .find(|line| line.starts_with("constraint_hit "))
+                .unwrap(),
+        );
+        let hit = ferroan_scene::CameraReply {
+            hit: true,
+            id: object_id,
+            depth_bits: 3.0_f32.to_bits(),
+            position_bits: input[..3].try_into().unwrap(),
+            normal_bits: input[3..].try_into().unwrap(),
+        };
+        let miss = ferroan_scene::CameraReply { hit: false, ..hit };
+        for ray in [hit, hit, miss, miss] {
+            frame.camera_ray_reply(agent, viewer, ray).unwrap();
+        }
+        frame.frames().unwrap().wait().await.unwrap();
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            events: None,
+            viewer_objects_cache: false,
+        };
+        let packets = adapter.take_avatar_packets(8);
+        let planes: Vec<_> = fixture
+            .lines()
+            .filter(|line| line.starts_with("constraint_plane "))
+            .map(bits)
+            .collect();
+        assert_eq!(packets.len(), 2);
+        assert_eq!(planes.len(), packets.len());
+        for (packet, expected) in packets.into_iter().zip(planes) {
+            let ferroan_client::AvatarPacket::CameraConstraint(packet) = packet else {
+                panic!("camera packet");
+            };
+            let mut wire = Vec::new();
+            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire);
+            let received = ferroan_protocol::parse_packet(&wire)
+                .unwrap()
+                .decode::<CameraConstraint>()
+                .unwrap();
+            assert_eq!(
+                received
+                    .camera_collide_plane
+                    .plane
+                    .to_array()
+                    .map(f32::to_bits)
+                    .as_slice(),
+                expected
+            );
+        }
+    }
+
+    /// Q156 on the viewer connection: a region restored with a one-metre
+    /// box, a viewer whose `AgentUpdate` puts its camera behind the box,
+    /// then in clear space. The frame casts against the box the restore put
+    /// in the physics scene, and the circuit adapter sends the Pin9 hit
+    /// plane, then the reset, as `CameraConstraint` packets.
+    #[tokio::test]
+    async fn a_restored_wall_constrains_the_viewer_camera_then_resets() {
+        // The review's three walls. Pin9 hits the near face at X = 126.5 for
+        // each: the hollow box through the mesher's triangle mesh, the
+        // physical one through its convex cells (camera-shapes.txt).
+        for variant in ["solid", "hollow", "physical"] {
+            restored_wall_case(variant).await;
+        }
+    }
+
+    async fn restored_wall_case(variant: &str) {
+        use ferroan_protocol::msgs::CameraConstraint;
+        let agent = Uuid::from_u128(92);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(93);
+        part.owner_id = agent;
+        part.group_position = [126.0, 128.0, 26.0];
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.shape.profile_curve = 1;
+        part.shape.path_curve = 16;
+        part.shape.path_scale_x = 100;
+        part.shape.path_scale_y = 100;
+        match variant {
+            "hollow" => part.shape.profile_hollow = 25000,
+            "physical" => {
+                part.shape.profile_hollow = 25000;
+                // PrimFlags.Physics.
+                part.flags |= 1;
+            }
+            _ => {}
+        }
+        let group = ferroan_scene::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let frame = TerrainFrame::with_objects(None, Arc::new(vec![group]), None).unwrap();
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .post_login(
+                agent,
+                ferroan_scene::Presence {
+                    position: [128.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0; 3],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            events: None,
+            viewer_objects_cache: false,
+        };
+        let fixture = include_str!("../../../fixtures/jolt-file/camera/rays.txt");
+        let oracle_plane = |step: &str| -> Vec<u32> {
+            let head = format!("check {step} ");
+            fixture
+                .lines()
+                .skip_while(|line| !line.starts_with(&head))
+                .skip(1)
+                .take_while(|line| !line.starts_with("check "))
+                .find_map(|line| line.strip_prefix("check_plane "))
+                .unwrap()
+                .split(' ')
+                .map(|x| u32::from_str_radix(x, 16).unwrap())
+                .collect()
+        };
+        let now = ferroan_scene::clock_ms(std::time::Instant::now());
+        for (sequence, camera, step) in [
+            (1, [124.0, 128.0, 26.0], "behind"),
+            (2, [128.0, 124.0, 26.0], "clear"),
+        ] {
+            frame
+                .agent_update(
+                    agent,
+                    ferroan_scene::MotionUpdate {
+                        now_ms: now + u64::from(sequence) * 50,
+                        sequence,
+                        child: false,
+                        in_transit: false,
+                        body_rotation: [0.0, 0.0, 0.0, 1.0],
+                        head_rotation: [0.0, 0.0, 0.0, 1.0],
+                        state: 0,
+                        camera_center: camera,
+                        camera_at: [1.0, 0.0, 0.0],
+                        camera_left: [0.0, 1.0, 0.0],
+                        camera_up: [0.0, 0.0, 1.0],
+                        far: 96.0,
+                        control_flags: 0,
+                        flags: 0,
+                    },
+                )
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let packet = loop {
+                let found = adapter
+                    .take_avatar_packets(64)
+                    .into_iter()
+                    .find_map(|packet| match packet {
+                        ferroan_client::AvatarPacket::CameraConstraint(packet) => Some(packet),
+                        _ => None,
+                    });
+                if let Some(packet) = found {
+                    break packet;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "{variant}: no {step} plane"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            };
+            let mut wire = Vec::new();
+            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire);
+            let received = ferroan_protocol::parse_packet(&wire)
+                .unwrap()
+                .decode::<CameraConstraint>()
+                .unwrap();
+            assert_eq!(
+                received
+                    .camera_collide_plane
+                    .plane
+                    .to_array()
+                    .map(f32::to_bits)
+                    .as_slice(),
+                oracle_plane(step),
+                "{variant}: {step}"
+            );
+        }
     }
 
     #[tokio::test]

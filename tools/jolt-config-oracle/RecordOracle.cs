@@ -160,6 +160,13 @@ static partial class RecordOracle
         manifest.Append("toggle").Append('\n');
         manifest.Append("resize").Append('\n');
         manifest.Append("pose").Append('\n');
+        manifest.Append("camera-cast").Append('\n');
+        manifest.Append("camera-shapes").Append('\n');
+        manifest.Append("camera-fall").Append('\n');
+        manifest.Append("camera-linkset").Append('\n');
+        manifest.Append("camera-bounce").Append('\n');
+        manifest.Append("camera-tip").Append('\n');
+        manifest.Append("camera-unlink").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -201,6 +208,27 @@ static partial class RecordOracle
         string pose = PoseText();
         RejectMachinePaths(pose, reference);
         File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
+        string cameraCast = CameraCastText();
+        RejectMachinePaths(cameraCast, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-cast.txt"), cameraCast);
+        string cameraShapes = CameraShapesText();
+        RejectMachinePaths(cameraShapes, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-shapes.txt"), cameraShapes);
+        string cameraFall = CameraFallText();
+        RejectMachinePaths(cameraFall, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-fall.txt"), cameraFall);
+        string cameraLinkset = CameraLinksetText();
+        RejectMachinePaths(cameraLinkset, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-linkset.txt"), cameraLinkset);
+        string cameraBounce = CameraBounceText();
+        RejectMachinePaths(cameraBounce, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-bounce.txt"), cameraBounce);
+        string cameraTip = CameraTipText();
+        RejectMachinePaths(cameraTip, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-tip.txt"), cameraTip);
+        string cameraUnlink = CameraUnlinkText();
+        RejectMachinePaths(cameraUnlink, reference);
+        File.WriteAllText(Path.Combine(directory, "camera-unlink.txt"), cameraUnlink);
     }
 
 

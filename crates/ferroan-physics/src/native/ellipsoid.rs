@@ -4,20 +4,33 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
-// Ported from JoltScene.cs (CookMeshShapeCore, CookPrimCellsShared),
+// Ported from JoltScene.cs (CookPrimShape, CookMeshShapeCore, CookPrimCellsShared),
 // PrimHullCells.cs (Build, MeshVolume) and JoltPhysicsBackend.cs (CreateMeshShape,
 // CreateConvexHullShape, CreateHullCompoundShape), KanikaBreed/OpenSim-Tranquillity
-// at 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// at 41f18f983bb2bfc82e033fed410d361ba57d5aa4. The profile cook's size rules
+// follow Meshmerizer.cs MakeMesh (lines 1040-1066) at the same revision, under
+// licenses/OpenSimulator-BSD-3-Clause.txt.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{FlagWorld, INVALID_BODY};
 use crate::body_flags::ShapeCost;
-use crate::prim_rings::{PrimRings, sphere_rings};
+use crate::prim_rings::{
+    CircularPrim, PrimRings, StraightPrim, circular_rings, sphere_rings, straight_rings,
+};
 use oxijolt_sys::*;
 use std::ptr::NonNull;
 
 struct Shape(NonNull<JPH_Shape>);
+
+impl Shape {
+    /// Hand the one native reference to the caller, who destroys it.
+    fn into_raw(self) -> *mut JPH_Shape {
+        let shape = self.0.as_ptr();
+        std::mem::forget(self);
+        shape
+    }
+}
 
 impl Drop for Shape {
     fn drop(&mut self) {
@@ -25,6 +38,135 @@ impl Drop for Shape {
         // thread can create it. The pointer is non-null and live until this release.
         unsafe { JPH_Shape_Destroy(self.0.as_ptr()) }
     }
+}
+
+/// `JoltScene.MeshLod`: the level of detail the scene asks the mesher for.
+const MESH_LOD: f32 = 32.0;
+
+/// `Meshmerizer.minSizeForComplexMesh`: a non-physical request for a prim
+/// under this on every side is its bounding box's eight corners.
+const MIN_SIZE_FOR_COMPLEX_MESH: f32 = 0.2;
+
+/// `JoltScene.MesherMinSide`: `MakeMesh` raises a smaller side to this.
+const MESHER_MIN_SIDE: f32 = 0.01;
+
+/// How the scene cooks a profile prim's mesher output
+/// (`JoltPrim.CookAsHull` and `UseHullList`, `JoltPrim.cs` 253–262).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ProfileCook {
+    /// A non-physical prim: a static triangle mesh, each triangle followed
+    /// by its reverse when `TwoSidedMeshes` is on.
+    Mesh { two_sided: bool },
+    /// One convex hull of the mesher's points: a physical prim of shape type
+    /// CONVEX, or a non-physical one marked CONVEX.
+    Hull,
+    /// A physical prim of shape type PRIM: convex cells when it is not
+    /// convex, else the one hull.
+    Cells,
+}
+
+/// `Meshmerizer.ExtrudePrimShape` for a part made from its own profile and
+/// path, at `size`. A straight or flexible path is `ExtrudeLinear`, any
+/// other `ExtrudeCircular`.
+fn profile_rings(prim: &super::ProfilePrim, size: [f32; 3]) -> Option<PrimRings> {
+    if prim.path_curve == 16 || prim.path_curve == 128 {
+        straight_rings(&StraightPrim {
+            profile_begin: prim.profile_begin,
+            profile_end: prim.profile_end,
+            path_begin: prim.path_begin,
+            path_end: prim.path_end,
+            profile_curve: prim.profile_curve,
+            path_curve: prim.path_curve,
+            profile_hollow: prim.profile_hollow,
+            path_scale_x: prim.path_scale_x,
+            path_scale_y: prim.path_scale_y,
+            path_shear_x: prim.path_shear_x,
+            path_shear_y: prim.path_shear_y,
+            path_twist: prim.path_twist,
+            path_twist_begin: prim.path_twist_begin,
+            size,
+            lod: MESH_LOD,
+        })
+    } else {
+        circular_rings(&CircularPrim {
+            profile_begin: prim.profile_begin,
+            profile_end: prim.profile_end,
+            path_begin: prim.path_begin,
+            path_end: prim.path_end,
+            profile_curve: prim.profile_curve,
+            path_curve: prim.path_curve,
+            path_scale_x: prim.path_scale_x,
+            path_scale_y: prim.path_scale_y,
+            path_shear_x: prim.path_shear_x,
+            path_shear_y: prim.path_shear_y,
+            path_twist: prim.path_twist,
+            path_twist_begin: prim.path_twist_begin,
+            path_taper_x: prim.path_taper_x,
+            path_taper_y: prim.path_taper_y,
+            path_skew: prim.path_skew,
+            path_radius_offset: prim.path_radius_offset,
+            path_revolutions: prim.path_revolutions,
+            profile_hollow: prim.profile_hollow,
+            size,
+            lod: MESH_LOD,
+        })
+    }
+}
+
+/// `CookMeshShapeCore` for a part made from its own profile and path
+/// (`JoltScene.cs` 1546–1700). The mesher is asked for the non-physical
+/// mesh, so a part under 0.2 m on every side is its bounding box's eight
+/// corners whatever the cook. `None` is the mesher giving nothing usable;
+/// the caller then takes `CookPrimShape`'s bounding box. The returned shape
+/// carries one native reference the caller destroys. The second value is
+/// `massVolume`: the real volume, at the size, a part cooked as cells
+/// weighs, when Pin9 trusts its mesh (`JoltScene.cs` 1698); `None` for any
+/// other cook.
+pub(super) fn cook_profile(
+    prim: &super::ProfilePrim,
+    cook: ProfileCook,
+) -> Option<(*mut JPH_Shape, Option<f32>)> {
+    let size = prim.size;
+    if !size.iter().all(|x| x.is_finite() && *x > 0.0) {
+        return None;
+    }
+    let mesh_size = size.map(|x| x.max(MESHER_MIN_SIDE));
+    let rings = profile_rings(prim, mesh_size)?;
+    if !rings.vertices.iter().flatten().all(|x| x.is_finite()) {
+        return None;
+    }
+    let (points, faces) = if size.iter().all(|&x| x < MIN_SIZE_FOR_COMPLEX_MESH) {
+        let (points, faces) = crate::prim_rings::bounding_box_mesh(&rings.vertices);
+        (points.to_vec(), faces.to_vec())
+    } else {
+        (rings.vertices.clone(), rings.faces.clone())
+    };
+    // `verts.Length < 12 || indices.Length < 3`: fewer than four points or
+    // no triangle is unusable.
+    if points.len() < 4 || faces.is_empty() {
+        return None;
+    }
+    let shape = match cook {
+        ProfileCook::Mesh { two_sided } => {
+            mesh(&points, &faces, two_sided).map(|shape| (shape, None))
+        }
+        ProfileCook::Hull => hull(&points).map(|shape| (shape, None)),
+        ProfileCook::Cells => {
+            // `CookPrimCellsShared`: the cells of the unit shape, scaled to
+            // the size. `ScaleReusable` holds once every side is at least
+            // `MesherMinSide`; a smaller part cooks its own at the size.
+            let shared = size.iter().all(|&x| x >= MESHER_MIN_SIDE);
+            let (unit, scale) = if shared {
+                (profile_rings(prim, [1.0; 3])?, size)
+            } else {
+                (rings.clone(), [1.0; 3])
+            };
+            physical(&unit, volume(&unit), scale)
+                .map(|(shape, cost)| (shape, cost.mass_volume))
+                .or_else(|| hull(&points).map(|shape| (shape, None)))
+        }
+    };
+    shape.map(|(shape, mass_volume)| (shape.into_raw(), mass_volume))
 }
 
 fn vec3([x, y, z]: [f32; 3]) -> JPH_Vec3 {

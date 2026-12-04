@@ -18,7 +18,10 @@
 //! The depth is [`REQUEST_QUEUE`], the same 256 as `region.scene-inbound`.
 //! A caller past that bound is refused and does not wait. Script rays, the
 //! arrival ray, and body create and remove are requests on this queue. The
-//! frame's heartbeat is not. It has a one-deep path the thread serves first,
+//! viewer camera ray is a separate channel, [`crate::CAMERA_RAY_BACKLOG`].
+//! A request past that bound is a miss and is not queued. The heartbeat
+//! drains that channel before the step. The frame's heartbeat is not on the
+//! request queue. It has a one-deep path the thread serves first,
 //! so rays waiting on the queue cannot refuse it, as Pin8's `Simulate` always
 //! runs. Rays and bodies the frame held for that simulate are drained before
 //! the step, including when the step count is zero (`JoltScene.cs` 2802–2811
@@ -37,7 +40,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroan_config::Config;
-use ferroan_diag::{Kind, PHYSICS_REQUEST_QUEUE, refuse};
+use ferroan_diag::{Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_REQUEST_QUEUE, refuse};
+
+use crate::camera_ray::{
+    CAMERA_RAY_BACKLOG, CameraRay, CameraReply, CastLimits, PendingRay, queue_miss,
+};
 
 use crate::dilation::DilationWindow;
 use crate::jolt_config::{self, BasicForces, JoltLoad};
@@ -404,6 +411,9 @@ struct Share {
     requests: SyncSender<Job>,
     /// One heartbeat waiting. The thread takes this before [`REQUEST_QUEUE`].
     heartbeats: SyncSender<Job>,
+    /// Viewer camera rays. Not [`REQUEST_QUEUE`]. Depth [`CAMERA_RAY_BACKLOG`].
+    camera: SyncSender<PendingRay>,
+    camera_budget_ms: f64,
     wake: SyncSender<()>,
     stopping: Arc<AtomicBool>,
     heartbeat_seconds: f32,
@@ -423,6 +433,10 @@ struct Engine {
     effective_rate: f32,
     heartbeat_seconds: f32,
     stopping: Arc<AtomicBool>,
+    camera_budget_ms: f64,
+    /// `RayCastMaxHits`, `RayCastMaxTestedHits` and `RayCastSimulatorBudgetMs`
+    /// for the camera's `CastAll`.
+    camera_limits: CastLimits,
     /// `JoltScene.TimeDilation`. Starts at 1. The first heartbeat does not
     /// sample, matching `NoteHeartbeatGap` when no earlier simulate exists.
     dilation: DilationWindow,
@@ -478,15 +492,36 @@ impl Physics {
         Self::open(config, heartbeat_seconds, true)
     }
 
+    /// [`Self::start`] with a camera budget that never runs out: the limit
+    /// is `i64::MAX` stopwatch ticks, so every queued camera ray is answered
+    /// on the next heartbeat whatever the machine's load. A replay that
+    /// queues several rays against moving bodies needs them all cast on the
+    /// heartbeat the recording cast them on.
+    #[cfg(test)]
+    pub(crate) fn start_unbudgeted(
+        config: &Config,
+        heartbeat_seconds: f32,
+    ) -> Result<Self, SpawnError> {
+        let mut loaded = jolt_config::load(config, heartbeat_seconds);
+        loaded.config.camera_ray_budget_ms = f32::MAX;
+        Self::open_loaded(loaded, false)
+    }
+
     fn open(config: &Config, heartbeat_seconds: f32, stock: bool) -> Result<Self, SpawnError> {
-        let loaded = jolt_config::load(config, heartbeat_seconds);
+        Self::open_loaded(jolt_config::load(config, heartbeat_seconds), stock)
+    }
+
+    fn open_loaded(loaded: jolt_config::JoltLoad, stock: bool) -> Result<Self, SpawnError> {
         let (requests_tx, requests_rx) = mpsc::sync_channel(REQUEST_QUEUE);
         let (heartbeats_tx, heartbeats_rx) = mpsc::sync_channel(1);
+        let (camera_tx, camera_rx) = mpsc::sync_channel(CAMERA_RAY_BACKLOG);
         let (wake_tx, wake_rx) = mpsc::sync_channel(1);
         let stopping = Arc::new(AtomicBool::new(false));
         let share = Share {
             requests: requests_tx,
             heartbeats: heartbeats_tx,
+            camera: camera_tx,
+            camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
             wake: wake_tx,
             stopping: Arc::clone(&stopping),
             heartbeat_seconds: loaded.heartbeat_seconds,
@@ -500,6 +535,7 @@ impl Physics {
                     Engine::from_load(&loaded, stopping, stock),
                     heartbeats_rx,
                     requests_rx,
+                    camera_rx,
                     wake_rx,
                 )
             })
@@ -551,6 +587,18 @@ impl Physics {
     /// Post one heartbeat and wait for its step count.
     pub fn heartbeat(&self, frame_seconds: f64) -> Result<Step, Refusal> {
         self.share.heartbeat(frame_seconds, None)
+    }
+
+    /// Queue one viewer camera ray. The next heartbeat casts it against the
+    /// region scene with the AllPrims filter. A full channel answers a miss at once.
+    pub fn camera_ray(&self, ray: CameraRay) -> Receiver<CameraReply> {
+        self.share.camera_ray(ray)
+    }
+
+    /// `SupportsRayCast`: `[Jolt] CameraRayBudgetMs > 0` (`JoltScene.cs` 2679).
+    #[must_use]
+    pub fn supports_camera_ray(&self) -> bool {
+        crate::camera_ray::supports_ray(self.share.camera_budget_ms)
     }
 
     /// Read the post-step pose.
@@ -684,6 +732,35 @@ impl Physics {
         self.with_scene(move |scene| scene.add_wood_box(half, position, dynamic, gravity_factor))
     }
 
+    /// Put the frame's restored prims in the region scene the camera ray
+    /// casts against. Each local in `remove` leaves first. A local in `place`
+    /// replaces its old body. Placement stops at the first prim past
+    /// `physics.scene-bodies`. Returns how many of `place` are in the scene.
+    pub fn sync_scene_prims(
+        &self,
+        remove: Vec<u32>,
+        place: Vec<crate::ScenePrim>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| Ok(scene.sync_prims(&remove, &place)))
+    }
+
+    /// Give placed prims a new friction and restitution in place, keeping
+    /// each body's pose and velocity. Each entry is a part's local id, its
+    /// friction and its restitution. Returns how many had a body.
+    pub fn set_scene_prim_materials(
+        &self,
+        materials: Vec<(u32, f32, f32)>,
+    ) -> Result<usize, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(materials
+                .iter()
+                .filter(|(local, friction, restitution)| {
+                    scene.set_prim_material(*local, *friction, *restitution)
+                })
+                .count())
+        })
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -812,7 +889,10 @@ impl Engine {
         Self {
             scene: None,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
-                .ok(),
+                .ok()
+                .map(|settings| {
+                    settings.with_two_sided_meshes(loaded.config.two_sided_mesh_collision)
+                }),
             collision_steps: crate::native::collision_steps_at(
                 loaded.effective_step_rate,
                 loaded.config.collision_steps,
@@ -825,6 +905,8 @@ impl Engine {
             effective_rate: loaded.effective_step_rate,
             heartbeat_seconds: loaded.heartbeat_seconds,
             stopping,
+            camera_budget_ms: f64::from(loaded.config.camera_ray_budget_ms),
+            camera_limits: CastLimits::from_config(&loaded.config),
             owner: {
                 let mut owner = crate::body_flags::StepOwner::new(
                     [0.0, 0.0, loaded.config.gravity],
@@ -1017,6 +1099,35 @@ impl Share {
         let _ = self.wake.try_send(());
     }
 
+    /// A full channel answers a miss and does not queue. Sending does not wake
+    /// the thread: the heartbeat drains this channel.
+    fn camera_ray(&self, ray: CameraRay) -> Receiver<CameraReply> {
+        let (tx, rx) = mpsc::channel();
+        if !crate::camera_ray::supports_ray(self.camera_budget_ms) {
+            let _ = tx.send(crate::camera_ray::base_miss());
+            return rx;
+        }
+        let pending = PendingRay { ray, reply: tx };
+        match self.camera.try_send(pending) {
+            Ok(()) => rx,
+            Err(TrySendError::Full(pending)) => {
+                refuse(
+                    PHYSICS_CAMERA_RAY_BACKLOG,
+                    Kind::Hard,
+                    CAMERA_RAY_BACKLOG as u64,
+                    CAMERA_RAY_BACKLOG as u64 + 1,
+                    "physics",
+                );
+                let _ = pending.reply.send(queue_miss());
+                rx
+            }
+            Err(TrySendError::Disconnected(pending)) => {
+                let _ = pending.reply.send(queue_miss());
+                rx
+            }
+        }
+    }
+
     fn sample(&self) -> Result<Pose, Refusal> {
         self.call(|reply| Job::Sample { reply })
     }
@@ -1114,19 +1225,25 @@ impl Share {
     }
 }
 
-fn run(mut engine: Engine, heartbeats: Receiver<Job>, requests: Receiver<Job>, wake: Receiver<()>) {
+fn run(
+    mut engine: Engine,
+    heartbeats: Receiver<Job>,
+    requests: Receiver<Job>,
+    camera: Receiver<PendingRay>,
+    wake: Receiver<()>,
+) {
     enter_owner();
     loop {
         if engine.stopping.load(Ordering::Acquire) {
-            drain(&mut engine, &heartbeats, &requests);
+            drain(&mut engine, &heartbeats, &requests, &camera);
             break;
         }
         if let Some(job) = next_job(&heartbeats, &requests) {
-            dispatch(&mut engine, job);
+            dispatch(&mut engine, job, &camera);
             continue;
         }
         if wake.recv().is_err() {
-            drain(&mut engine, &heartbeats, &requests);
+            drain(&mut engine, &heartbeats, &requests, &camera);
             break;
         }
     }
@@ -1141,13 +1258,19 @@ fn next_job(heartbeats: &Receiver<Job>, requests: &Receiver<Job>) -> Option<Job>
     requests.try_recv().ok()
 }
 
-fn drain(engine: &mut Engine, heartbeats: &Receiver<Job>, requests: &Receiver<Job>) {
+fn drain(
+    engine: &mut Engine,
+    heartbeats: &Receiver<Job>,
+    requests: &Receiver<Job>,
+    camera: &Receiver<PendingRay>,
+) {
     while let Some(job) = next_job(heartbeats, requests) {
-        dispatch(engine, job);
+        dispatch(engine, job, camera);
     }
+    crate::camera_ray::teardown(|| camera.try_recv().ok());
 }
 
-fn dispatch(engine: &mut Engine, job: Job) {
+fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
     match job {
         Job::Heartbeat {
             frame_seconds,
@@ -1155,6 +1278,20 @@ fn dispatch(engine: &mut Engine, job: Job) {
             mut reply,
         } => {
             let held = reply.take_held();
+            // `DrainCameraRays` runs before the pending activation and the
+            // step (`JoltScene.cs` 2803 and 3110), so each ray is cast against
+            // the region scene as the last heartbeat left it.
+            let start = Instant::now();
+            let budget_ms = engine.camera_budget_ms;
+            let limits = engine.camera_limits;
+            let scene = &mut engine.scene;
+            crate::camera_ray::drain(
+                || camera.try_recv().ok(),
+                budget_ms,
+                || i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX),
+                1_000_000_000,
+                |ray| crate::camera_ray::cast(scene.as_mut(), ray, limits),
+            );
             if let Some(hold) = hold {
                 pause(&hold, &engine.stopping);
             }

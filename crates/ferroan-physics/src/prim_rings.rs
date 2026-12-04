@@ -257,8 +257,10 @@ pub fn cut_box_rings(shape: &CutBox) -> Option<PrimRings> {
 
 /// Extrude one straight box, prism, or cylinder the way `ExtrudeLinear` does.
 ///
-/// `None` is a non-finite size or level of detail, a circular path, a sphere
-/// profile, a profile `makeAngles` rejects, or a count past
+/// A half-circle profile takes the circle's side count and the upper half
+/// of its cut range, as on a circular path (`Meshmerizer.cs` 852–864), and
+/// is extruded as a half cylinder. `None` is a non-finite size or level of
+/// detail, a circular path, a profile `makeAngles` rejects, or a count past
 /// `physics.prim-points`.
 pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
     if shape.size.iter().any(|value| !value.is_finite()) || !shape.lod.is_finite() {
@@ -267,9 +269,10 @@ pub fn straight_rings(shape: &StraightPrim) -> Option<PrimRings> {
     if shape.path_curve != PATH_STRAIGHT && shape.path_curve != PATH_FLEXIBLE {
         return None;
     }
-    let sides = profile_sides(shape.profile_curve, shape.lod)?;
+    let sides = profile_sides(shape.profile_curve, shape.lod);
     let hollow_sides = hollow_sides_for(shape.profile_curve, sides, shape.lod);
-    let (profile_start, profile_end) = clamp_profile(shape.profile_begin, shape.profile_end);
+    let (profile_start, profile_end) =
+        profile_range(shape.profile_curve, shape.profile_begin, shape.profile_end);
     let path_begin = f32::from(shape.path_begin) * 2.0e-5;
     let path_end = 1.0 - f32::from(shape.path_end) * 2.0e-5;
     // The side stitch reads the constructor hollow. Profile receives the copy
@@ -436,10 +439,10 @@ pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
     if shape.path_curve != PATH_CURVE1 && shape.path_curve != PATH_CURVE2 {
         return None;
     }
-    let sides = circular_profile_sides(shape.profile_curve, shape.lod);
+    let sides = profile_sides(shape.profile_curve, shape.lod);
     let hollow_sides = hollow_sides_for(shape.profile_curve, sides, shape.lod);
     let (profile_start, profile_end) =
-        circular_profile_range(shape.profile_curve, shape.profile_begin, shape.profile_end);
+        profile_range(shape.profile_curve, shape.profile_begin, shape.profile_end);
     let path_begin = f32::from(shape.path_begin) * 2.0e-5;
     let path_end = 1.0 - f32::from(shape.path_end) * 2.0e-5;
     // The side stitch reads the constructor hollow. Profile receives the copy
@@ -535,24 +538,11 @@ pub fn circular_rings(shape: &CircularPrim) -> Option<PrimRings> {
     })
 }
 
-/// `ExtrudePrimShape` picks the side count from the profile curve and the LOD.
-fn profile_sides(profile_curve: u8, lod: f32) -> Option<i32> {
-    let shape = profile_curve & PROFILE_SHAPE_MASK;
-    if shape == PROFILE_HALF_CIRCLE {
-        return None;
-    }
-    if shape == PROFILE_EQUILATERAL {
-        Some(3)
-    } else if shape == PROFILE_CIRCLE {
-        Some(circle_sides(lod))
-    } else {
-        Some(4)
-    }
-}
-
-/// A half-circle is a sphere. Straight rows reject it. The circular arm uses
-/// the same LOD switch as a full circle, then shifts the cut into the upper half.
-fn circular_profile_sides(profile_curve: u8, lod: f32) -> i32 {
+/// `ExtrudePrimShape` picks the side count from the profile curve and the
+/// LOD (`Meshmerizer.cs` 836–865), for either path. A half-circle uses the
+/// same LOD switch as a full circle; [`profile_range`] then shifts its cut
+/// into the upper half.
+fn profile_sides(profile_curve: u8, lod: f32) -> i32 {
     let shape = profile_curve & PROFILE_SHAPE_MASK;
     if shape == PROFILE_EQUILATERAL {
         3
@@ -563,8 +553,11 @@ fn circular_profile_sides(profile_curve: u8, lod: f32) -> i32 {
     }
 }
 
-/// `ExtrudePrimShape` rewrites a half-circle's begin and end before `PrimMesh` clamps them.
-fn circular_profile_range(profile_curve: u8, begin: u16, end: u16) -> (f32, f32) {
+/// `ExtrudePrimShape` rewrites a half-circle's begin and end before `PrimMesh`
+/// clamps them, whatever the path (`Meshmerizer.cs` 862–863). The straight
+/// arm's later repair of a negative begin or an end past 1 (898–903) changes
+/// only its locals, after `PrimMesh` has taken the values.
+fn profile_range(profile_curve: u8, begin: u16, end: u16) -> (f32, f32) {
     let mut profile_start = f32::from(begin) * 2.0e-5;
     let mut profile_end = 1.0 - f32::from(end) * 2.0e-5;
     if (profile_curve & PROFILE_SHAPE_MASK) == PROFILE_HALF_CIRCLE {
@@ -712,28 +705,6 @@ fn adjust_straight_hollow(sides: i32, hollow_sides: i32, mut hollow: f32) -> (f3
         }
     }
     (rotation, hollow)
-}
-
-/// `ExtrudePrimShape` only repairs a negative begin or an end past 1.
-/// `PrimMesh`'s constructor then applies its own clamps, in that order.
-fn clamp_profile(begin: u16, end: u16) -> (f32, f32) {
-    let mut profile_start = f32::from(begin) * 2.0e-5;
-    let mut profile_end = 1.0 - f32::from(end) * 2.0e-5;
-    if profile_start < 0.0 {
-        profile_start = 0.0;
-    }
-    if profile_end > 1.0 {
-        profile_end = 1.0;
-    }
-    if profile_start < 0.0 {
-        profile_start = 0.0;
-    }
-    // Constructor order: an end above 1 comes down, then an end below 0.02 goes up.
-    profile_end = profile_end.clamp(0.02, 1.0);
-    if profile_start >= profile_end {
-        profile_start = profile_end - 0.02;
-    }
-    (profile_start, profile_end)
 }
 
 fn twist_radians(degrees: i32) -> f32 {
@@ -2773,9 +2744,21 @@ mod tests {
         let mut shape = uncut(PROFILE_SQUARE);
         shape.path_curve = 32;
         assert!(straight_rings(&shape).is_none());
-        shape.path_curve = PATH_STRAIGHT;
-        shape.profile_curve = PROFILE_HALF_CIRCLE;
-        assert!(straight_rings(&shape).is_none());
+    }
+
+    /// `ExtrudePrimShape` gives a straight half-circle the circle's sides and
+    /// the upper half of the cut range (`Meshmerizer.cs` 852–864): a half
+    /// cylinder whose flat face is the cut, not a refusal.
+    #[test]
+    fn a_straight_half_circle_is_a_half_cylinder() {
+        let half = straight_rings(&uncut(PROFILE_HALF_CIRCLE)).expect("half circle");
+        let full = straight_rings(&uncut(PROFILE_CIRCLE)).expect("circle");
+        assert_eq!(half.layer_count, 2);
+        assert_eq!(profile_range(PROFILE_HALF_CIRCLE, 0, 0), (0.5, 1.0));
+        // Every point is on one side of the cut plane through the axis.
+        let ys: Vec<f32> = half.vertices.iter().map(|v| v[1]).collect();
+        assert!(ys.iter().all(|y| *y <= 1e-6) || ys.iter().all(|y| *y >= -1e-6));
+        assert!(half.outer_vertex_count < full.outer_vertex_count);
     }
 
     fn uncut(profile_curve: u8) -> StraightPrim {

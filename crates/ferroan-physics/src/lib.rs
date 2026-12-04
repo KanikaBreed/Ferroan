@@ -82,6 +82,7 @@
 
 mod analytic;
 mod body_flags;
+mod camera_ray;
 mod character;
 mod collision;
 mod console_cmds;
@@ -96,6 +97,7 @@ mod live_flags;
 mod mesh;
 #[allow(unsafe_code)]
 mod native;
+mod net_sort;
 mod physical_limits;
 mod physics_enabled;
 #[cfg(test)]
@@ -116,6 +118,10 @@ pub use analytic::{
 pub use body_flags::{
     BodyLayer, BodyMotion, CreatedBody, FlagBody, InsertError, PlacedBody, ResizeReply, StepOwner,
     StepView, TableFull, Wake, activate_pending, create_body,
+};
+pub use camera_ray::{
+    CAMERA_FILTER_BITS, CAMERA_RAY_BACKLOG, CLOCK_FREQUENCY, CameraRay, CameraReply,
+    DEFAULT_BUDGET_MS, base_miss, queue_miss, supports_ray,
 };
 pub use character::{
     Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,
@@ -163,7 +169,8 @@ pub use live_flags::{
 pub use mesh::{DecodedMesh, decode_mesh_asset};
 pub use native::{
     AnalyticKind, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError,
-    PhysicsSystem, SceneBodyState, SceneRayHit,
+    PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, ScenePrim, ScenePrimShape,
+    SceneRayHit,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

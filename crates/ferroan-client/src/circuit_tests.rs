@@ -3673,6 +3673,64 @@ async fn avatar_packets_leave_in_order_before_the_terse_blocks() {
     assert_eq!(kill.object_data[0].id, 77);
 }
 
+#[tokio::test]
+async fn camera_constraints_leave_the_task_outbox_with_the_pinned_packet_bodies() {
+    let recording = include_str!("../../../fixtures/jolt-file/camera/rays.txt");
+    let source = Arc::new(BlockFeed::default());
+    for line in recording
+        .lines()
+        .filter_map(|l| l.strip_prefix("constraint_plane "))
+    {
+        let mut fields = line.split_whitespace();
+        let plane = std::array::from_fn(|_| {
+            f32::from_bits(u32::from_str_radix(fields.next().unwrap(), 16).unwrap())
+        });
+        source
+            .packets
+            .lock()
+            .unwrap()
+            .push(crate::AvatarPacket::camera_constraint(plane));
+    }
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            updates: Some(crate::EntityFeed {
+                updates: source,
+                wake: Arc::new(Notify::new()),
+            }),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    for _ in 0..20 {
+        state.maintain(&io).await.unwrap();
+        if io.sent.lock().unwrap().len() == 2 {
+            break;
+        }
+        state.advance_throttle(Duration::from_millis(200));
+    }
+    let sent = io.sent.lock().unwrap();
+    let bodies: Vec<_> = recording
+        .lines()
+        .filter_map(|l| l.strip_prefix("constraint_body "))
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(bodies.len(), sent.len());
+    for (datagram, expected) in sent.iter().zip(bodies) {
+        let packet = parse_packet(datagram).unwrap();
+        assert_eq!(packet.id, ferroan_protocol::msgs::CameraConstraint::ID);
+        assert!(packet.reliable());
+        let (pairs, remainder) = expected.as_bytes().as_chunks::<2>();
+        assert!(remainder.is_empty());
+        let bytes: Vec<u8> = pairs
+            .iter()
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect();
+        assert_eq!(packet.body, bytes);
+    }
+}
+
 /// `SendCoarseLocationUpdate` writes its own header: no flags (unreliable,
 /// not zero-coded), Medium 6, then the counts, `You` and `Prey` little
 /// endian, and the agent ids. It waits behind a kill on the task outbox and

@@ -317,7 +317,7 @@ static class PhysicsEnabledOracle
         }
     }
 
-    static Scene OpenScene(string name, bool disablePhysics)
+    internal static Scene OpenScene(string name, bool disablePhysics)
     {
         var info = new RegionInfo();
         info.RegionName = name;

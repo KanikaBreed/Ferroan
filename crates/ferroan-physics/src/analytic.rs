@@ -153,6 +153,26 @@ pub(crate) fn approx(a: f32, b: f32) -> bool {
     (a - b).abs() <= 1e-4f32 * scale
 }
 
+/// `System.Numerics.Quaternion.Multiply(a, b)`, XYZW: the Hamilton product,
+/// written from its algebra (the .NET source is not copied).
+/// `JoltPrim.BodyOrientationOf` folds the cylinder's axis correction in as
+/// `Multiply(axisCorrection, primRot)` (`JoltPrim.cs` 237).
+#[must_use]
+pub(crate) fn numerics_multiply(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let [ax, ay, az, aw] = a;
+    let [bx, by, bz, bw] = b;
+    let cx = ay * bz - az * by;
+    let cy = az * bx - ax * bz;
+    let cz = ax * by - ay * bx;
+    let dot = ax * bx + ay * by + az * bz;
+    [
+        ax * bw + bx * aw + cx,
+        ay * bw + by * aw + cy,
+        az * bw + bz * aw + cz,
+        aw * bw - dot,
+    ]
+}
+
 fn cylinder_axis() -> [f32; 4] {
     [
         f32::from_bits(CYLINDER_AXIS[0]),

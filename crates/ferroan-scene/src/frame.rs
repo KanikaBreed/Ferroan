@@ -623,6 +623,11 @@ fn pending<T>() -> (oneshot::Sender<T>, Pending<T>) {
 }
 
 enum Request {
+    CameraReply {
+        agent: Uuid,
+        viewer: u32,
+        ray: ferroan_physics::CameraReply,
+    },
     Height {
         x: f32,
         y: f32,
@@ -1006,6 +1011,7 @@ struct Avatar {
 
 /// An attached viewer, the terse state of its avatar, and its minimap state.
 struct Viewer {
+    camera: crate::avatars::CameraConstraint,
     local_id: u32,
     link: ViewerLink,
     initial: InitialData,
@@ -1015,6 +1021,13 @@ struct Viewer {
     /// Pin8 starts `m_viewerHandShakeFlags` at 0. This starts set. The
     /// difference is not on the wire: `SendInitialData` waits for the first reply.
     cache_empty: bool,
+}
+
+/// A camera ray on the physics worker, and the viewer it was cast for.
+struct CameraWait {
+    agent: Uuid,
+    viewer: u32,
+    reply: mpsc::Receiver<ferroan_physics::CameraReply>,
 }
 
 /// The presences, the attached viewers and the board their blocks read.
@@ -1053,6 +1066,18 @@ struct Scene {
     held_rays: Vec<oneshot::Sender<Result<RayReply, Refusal>>>,
     /// Bodies inserted before that simulate. The reply is the post-step view.
     held_bodies: Vec<(PlacedBody, oneshot::Sender<Result<StepView, Refusal>>)>,
+    /// `PhysicsScene.SupportsRayCast()`, read from the worker when it starts.
+    camera_supported: bool,
+    /// Camera rays `checkCameraCollision` made since the last submit. Each
+    /// viewer has at most one ray in flight (`m_doingCamRayCast`).
+    camera_out: Vec<(Uuid, u32, ferroan_physics::CameraRay)>,
+    /// Submitted camera rays the worker has not answered yet. At most
+    /// [`ferroan_physics::CAMERA_RAY_BACKLOG`]: a ray the worker answers at
+    /// once is delivered at once, and the worker queues no more than that.
+    camera_waiting: Vec<CameraWait>,
+    /// The prims placed in the worker's region scene, by root, as they were
+    /// placed.
+    physics_placed: HashMap<u32, Vec<ferroan_physics::ScenePrim>>,
     /// Stand-in rays waiting for simulate. A disabled frame leaves them. Only
     /// a successful heartbeat clears them. This is not a queued simulator ray.
     #[cfg(test)]
@@ -1321,6 +1346,10 @@ impl TerrainFrame {
             rez_follow_hold: false,
             physics_enabled: true,
             held_rays: Vec::new(),
+            camera_supported: false,
+            camera_out: Vec::new(),
+            camera_waiting: Vec::new(),
+            physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             #[cfg(test)]
             pending_rays: 0,
@@ -1858,6 +1887,16 @@ impl TerrainFrame {
         self.push(Inbound::Child { agent, child })
     }
 
+    /// Deliver a completed camera query to the viewer for which it was issued.
+    pub fn camera_ray_reply(
+        &self,
+        agent: Uuid,
+        viewer: u32,
+        ray: ferroan_physics::CameraReply,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::CameraReply { agent, viewer, ray })
+    }
+
     /// One forwarded `AgentUpdate`. A missing avatar is dropped. One inbound
     /// slot, no answer.
     pub fn agent_update(&self, agent: Uuid, update: MotionUpdate) -> Result<(), TerrainError> {
@@ -2252,8 +2291,16 @@ fn apply(post: Inbound, scene: &mut Scene) {
             }
         }
         Inbound::Agent { agent, update } => {
-            if let Some(avatar) = presences.get_mut(&agent) {
-                avatar.body.apply(&update, &mut avatar.pose);
+            let applied = presences
+                .get_mut(&agent)
+                .map(|avatar| avatar.body.apply(&update, &mut avatar.pose));
+            // `HandleAgentUpdate` (2842–2843) checks when only the movement
+            // half was kept, and `HandleAgentCameraUpdate` (3053–3054) when
+            // the camera half was: `NeedsCameraCollision` is set on both
+            // (`LLClientView.cs` 8879 and 8892). Neither half reaches either
+            // handler for a child or an agent in transit.
+            if applied.is_some_and(|applied| applied.movement || applied.camera) {
+                scene.check_camera_collision(agent);
             }
         }
         Inbound::Animations { agent, changes } => {
@@ -2308,6 +2355,7 @@ fn answer(
     };
     let presences = &mut scene.presences;
     match request {
+        Request::CameraReply { agent, viewer, ray } => scene.camera_reply(agent, viewer, ray),
         Request::Height { x, y, reply } => {
             let height = map.map(|map| map.height_at(x, y)).unwrap_or(0.0);
             let _ = reply.send(height);
@@ -2410,6 +2458,7 @@ fn answer(
             scene.viewers.insert(
                 agent,
                 Viewer {
+                    camera: Default::default(),
                     local_id,
                     link,
                     initial: InitialData::default(),
@@ -3449,6 +3498,148 @@ fn take_physics_heartbeat(physics: &Physics, scene: &mut Scene) -> Result<Pose, 
     }
 }
 
+/// `RaycastWorld` for each ray `checkCameraCollision` made. The worker queues
+/// it and the next heartbeat casts it (`JoltScene.cs` 2681–2705). A ray the
+/// worker answers at once, a miss past `physics.camera-ray-backlog`, runs its
+/// callback now, so a paused region does not keep it. The frame never holds
+/// more unanswered rays than the worker can queue; a ray past that is the
+/// same miss.
+fn submit_camera_rays(physics: &Physics, scene: &mut Scene) {
+    for (agent, viewer, ray) in std::mem::take(&mut scene.camera_out) {
+        if scene.camera_waiting.len() >= ferroan_physics::CAMERA_RAY_BACKLOG {
+            deliver_camera_replies(scene);
+        }
+        if scene.camera_waiting.len() >= ferroan_physics::CAMERA_RAY_BACKLOG {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_CAMERA_RAY_BACKLOG,
+                ferroan_diag::Kind::Hard,
+                ferroan_physics::CAMERA_RAY_BACKLOG as u64,
+                scene.camera_waiting.len() as u64 + 1,
+                "scene.camera",
+            );
+            scene.camera_reply(agent, viewer, ferroan_physics::queue_miss());
+            continue;
+        }
+        let reply = physics.camera_ray(ray);
+        match reply.try_recv() {
+            Ok(answer) => scene.camera_reply(agent, viewer, answer),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                scene.camera_reply(agent, viewer, ferroan_physics::queue_miss());
+            }
+            Err(mpsc::TryRecvError::Empty) => scene.camera_waiting.push(CameraWait {
+                agent,
+                viewer,
+                reply,
+            }),
+        }
+    }
+}
+
+/// `AddPrimShape` and `RemovePrim` for the restored and rezzed groups that
+/// changed since the last call, or for every live group when `all` is set.
+/// The worker's region scene is what the camera ray casts against. A root
+/// whose parts would make the bodies it already has keeps them: an edit that
+/// does not touch the actor (a name or a description,
+/// `SceneObjectPart.cs` 1152–1157) leaves a falling body where it has
+/// fallen. A root whose parts changed only friction or restitution gives the
+/// bodies the new material in place (`JoltPrim.cs` 1382–1432). Any other
+/// changed root loses the bodies it had and gets the ones its parts make now.
+fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
+    let roots = if all {
+        scene.objects.physics_roots()
+    } else {
+        scene.objects.take_physics_dirty()
+    };
+    if roots.is_empty() {
+        return;
+    }
+    let mut remove = Vec::new();
+    let mut place = Vec::new();
+    let mut materials = Vec::new();
+    for root in roots {
+        let prims = scene.objects.physics_prims(root);
+        if let Some(old) = scene.physics_placed.remove(&root) {
+            if old == prims {
+                scene.physics_placed.insert(root, old);
+                continue;
+            }
+            if material_only(&old, &prims) {
+                materials.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was != now)
+                        .map(|(_, now)| (now.local, now.friction, now.restitution)),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
+            remove.extend(old.iter().map(|prim| prim.local));
+        }
+        if !prims.is_empty() {
+            scene.physics_placed.insert(root, prims.clone());
+        }
+        place.extend(prims);
+    }
+    if !materials.is_empty()
+        && let Err(error) = physics.set_scene_prim_materials(materials)
+    {
+        log::error!("ferroan-scene: physics materials: {error}");
+    }
+    if remove.is_empty() && place.is_empty() {
+        return;
+    }
+    let wanted = place.len();
+    match physics.sync_scene_prims(remove, place) {
+        Ok(placed) if placed < wanted => {
+            log::warn!("ferroan-scene: {placed} of {wanted} prims are in the physics scene")
+        }
+        Ok(_) => {}
+        Err(error) => log::error!("ferroan-scene: physics prims: {error}"),
+    }
+}
+
+/// Whether `now` is `was` with only parts' friction or restitution changed.
+fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::ScenePrim]) -> bool {
+    was.len() == now.len()
+        && was.iter().zip(now).all(|(was, now)| {
+            ferroan_physics::ScenePrim {
+                friction: now.friction,
+                restitution: now.restitution,
+                ..*was
+            } == *now
+        })
+}
+
+/// Bring the worker's prims up to date, then hand it the new camera rays.
+fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
+    sync_prim_bodies(physics, scene, false);
+    submit_camera_rays(physics, scene);
+}
+
+/// Run the callback for every camera ray the worker has answered. A ray the
+/// budget left queued stays for a later heartbeat. A worker that dropped a
+/// ray unanswered is the teardown miss (3721–3724), so the viewer's cast is
+/// not left in flight.
+fn deliver_camera_replies(scene: &mut Scene) {
+    let mut answered = Vec::new();
+    scene
+        .camera_waiting
+        .retain(|wait| match wait.reply.try_recv() {
+            Ok(reply) => {
+                answered.push((wait.agent, wait.viewer, reply));
+                false
+            }
+            Err(mpsc::TryRecvError::Empty) => true,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                answered.push((wait.agent, wait.viewer, ferroan_physics::queue_miss()));
+                false
+            }
+        });
+    for (agent, viewer, reply) in answered {
+        scene.camera_reply(agent, viewer, reply);
+    }
+}
+
 fn finish_held<T>(wait: Vec<HeldSlot<T>>) {
     for slot in wait {
         let answer = match slot.inbox.recv() {
@@ -3519,6 +3710,10 @@ fn run(
     let Ok(physics) = started else {
         return;
     };
+    scene.camera_supported = physics.supports_camera_ray();
+    // `ApplyPhysics` for each restored group as it joins the scene, before
+    // the first viewer can attach.
+    sync_prim_bodies(&physics, &mut scene, true);
     // `[Startup] Normalized55FPS` defaults to true (`Scene.cs` 1148).
     let normalized = frame_physics
         .config
@@ -3556,6 +3751,7 @@ fn run(
     let mut next = Instant::now() + frame_wait();
     loop {
         drain_inbound(&inbound, &wake, &mut scene);
+        hand_to_physics(&physics, &mut scene);
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
         if wait.is_zero() {
@@ -3578,6 +3774,10 @@ fn run(
                     Err(error) => log::error!("ferroan-scene: physics heartbeat: {error}"),
                 }
             }
+            // `DrainCameraRays` answers before the step, inside `Simulate`.
+            // Physics off answers nothing queued, but a worker that has gone
+            // is still a miss here, so no reply waits on a paused region.
+            deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_ref(), frames);
             note_script_frame(&mut scene);
             next = next_tick(next, now);
@@ -3590,6 +3790,7 @@ fn run(
         };
         // A call sees every post its caller made before it.
         drain_inbound(&inbound, &wake, &mut scene);
+        hand_to_physics(&physics, &mut scene);
         // A sample goes to the worker even when the heartbeat is skipped.
         #[cfg(test)]
         let request = match request {
@@ -3609,6 +3810,8 @@ fn run(
         ) {
             break;
         }
+        // An edit, rez or delete the request made reaches the worker now.
+        hand_to_physics(&physics, &mut scene);
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
     }
@@ -3838,6 +4041,57 @@ fn consider_culling(scene: &mut Scene) {
 }
 
 impl Scene {
+    /// `ScenePresence.checkCameraCollision` (`ScenePresence.cs` 2640–2685)
+    /// for one root agent after an `AgentUpdate`. A reset goes straight to
+    /// the viewer. A ray waits in `camera_out` for the run loop to hand it to
+    /// the physics worker, which casts it on the next heartbeat. The frame has
+    /// no object seats, so `ParentID` is 0.
+    fn check_camera_collision(&mut self, agent: Uuid) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        let Some(viewer) = self.viewers.get_mut(&agent) else {
+            return;
+        };
+        let motion = avatar.body.view();
+        match viewer.camera.check(
+            self.camera_supported,
+            motion.mouse_look,
+            false,
+            avatar.pose.position,
+            motion.camera_center,
+        ) {
+            crate::avatars::CameraCheck::Idle => {}
+            crate::avatars::CameraCheck::Plane(plane) => viewer
+                .link
+                .feed
+                .send_avatar_packet(AvatarPacket::CameraConstraint(plane)),
+            crate::avatars::CameraCheck::Cast(ray) => {
+                self.camera_out.push((agent, viewer.local_id, ray));
+            }
+        }
+    }
+
+    /// `RayCastCameraCallback` (`ScenePresence.cs` 2697–2742) for the viewer
+    /// the ray was cast for. A viewer that has gone, or come back with
+    /// another avatar, drops the reply.
+    fn camera_reply(&mut self, agent: Uuid, viewer: u32, ray: ferroan_physics::CameraReply) {
+        let Some(to) = self.viewers.get_mut(&agent) else {
+            return;
+        };
+        if to.local_id != viewer {
+            return;
+        }
+        let solid = self.objects.parts_of(ray.id).is_some_and(|(part, _)| {
+            !part.volume_detect && part.flags & crate::stored_scene::VOLUME_DETECT == 0
+        });
+        if let Some(plane) = to.camera.callback(ray, viewer, solid) {
+            to.link
+                .feed
+                .send_avatar_packet(AvatarPacket::CameraConstraint(plane));
+        }
+    }
+
     /// Attached viewers in local id order, which is the order they attached.
     fn viewer_order(&self) -> Vec<(Uuid, u32)> {
         let mut order: Vec<_> = self
@@ -5516,6 +5770,10 @@ mod tests {
             rez_follow_hold: false,
             physics_enabled: true,
             held_rays: Vec::new(),
+            camera_supported: false,
+            camera_out: Vec::new(),
+            camera_waiting: Vec::new(),
+            physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
             held_answered_pose: None,
@@ -6404,6 +6662,247 @@ mod tests {
     }
 
     /// An arrival that has a record. The posted pose is never used.
+    /// The plane the Pin9 presence sent for one step of the file oracle's
+    /// `checkCameraCollision` case.
+    fn oracle_camera_plane(step: &str) -> [u32; 4] {
+        let text = include_str!("../../../fixtures/jolt-file/camera/rays.txt");
+        let head = format!("check {step} ");
+        let mut lines = text.lines().skip_while(|line| !line.starts_with(&head));
+        assert!(lines.next().is_some(), "{step}");
+        let plane = lines
+            .take_while(|line| !line.starts_with("check "))
+            .find_map(|line| line.strip_prefix("check_plane "))
+            .expect("plane");
+        let bits: Vec<u32> = plane
+            .split(' ')
+            .map(|t| u32::from_str_radix(t, 16).unwrap())
+            .collect();
+        bits.try_into().unwrap()
+    }
+
+    fn next_camera_plane(feed: &ViewerFeed) -> [f32; 4] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            for packet in feed.take_avatar_packets(64) {
+                if let AvatarPacket::CameraConstraint(plane) = packet {
+                    return plane;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no camera plane arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A restored one-metre box: square profile, straight path, no cuts.
+    fn box_group(id: u128, owner: Uuid, position: [f32; 3]) -> crate::ObjectGroup {
+        let mut group = named_group(id, "Wall", owner, position);
+        let shape = &mut group.parts[0].shape;
+        shape.scale = [1.0, 1.0, 1.0];
+        shape.profile_curve = 1;
+        shape.path_curve = 16;
+        shape.path_scale_x = 100;
+        shape.path_scale_y = 100;
+        group
+    }
+
+    fn camera_update(now: u64, sequence: u32, camera: [f32; 3]) -> MotionUpdate {
+        let mut update = walking_update(now, sequence, 0);
+        update.camera_center = camera;
+        update
+    }
+
+    /// Q156: a viewer that puts its camera behind a restored solid prim gets
+    /// the prim's plane from a real cast on the physics worker, then the
+    /// reset once its camera is clear. Nothing but the region's own restore
+    /// puts the box in the worker's scene. The update goes through
+    /// `agent_update`, the ray through `Physics::camera_ray` and the
+    /// heartbeat, and the plane through the viewer's feed. The planes are the
+    /// ones the Pin9 presence sent for the same position and cameras. Once
+    /// the owner deletes the box, the same camera is clear.
+    #[test]
+    fn a_camera_behind_a_solid_prim_gets_its_plane_then_the_reset() {
+        let agent = Uuid::from_u128(0x5158);
+        let groups = vec![box_group(0x5157, agent, [126.0, 128.0, 26.0])];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let wall = frame.stored_groups()[0].parts[0].local_id;
+        let (_, feed, _) = attach(&frame, agent);
+        login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        let now = clock_ms(Instant::now());
+        frame
+            .agent_update(agent, camera_update(now, 1, [124.0, 128.0, 26.0]))
+            .unwrap();
+        let hit = next_camera_plane(&feed).map(f32::to_bits);
+        assert_eq!(hit, oracle_camera_plane("behind"));
+        frame
+            .agent_update(agent, camera_update(now + 50, 2, [128.0, 124.0, 26.0]))
+            .unwrap();
+        let reset = next_camera_plane(&feed).map(f32::to_bits);
+        assert_eq!(reset, oracle_camera_plane("clear"));
+        // Back behind the wall: the plane comes back.
+        frame
+            .agent_update(agent, camera_update(now + 100, 3, [124.0, 128.0, 26.0]))
+            .unwrap();
+        assert_eq!(next_camera_plane(&feed).map(f32::to_bits), hit);
+        // Deleted: a camera the wall would still block is clear.
+        frame.derez_delete(agent, vec![wall]).unwrap();
+        frame
+            .agent_update(agent, camera_update(now + 150, 4, [124.0, 127.5, 26.0]))
+            .unwrap();
+        assert_eq!(next_camera_plane(&feed).map(f32::to_bits), reset);
+    }
+
+    /// Q156: with physics off the worker keeps a viewer's camera ray, and the
+    /// first heartbeat after physics comes back casts it.
+    #[test]
+    fn a_camera_ray_queued_while_physics_is_off_runs_on_resume() {
+        let agent = Uuid::from_u128(0x5159);
+        let groups = vec![box_group(0x515A, agent, [126.0, 128.0, 26.0])];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let (_, feed, _) = attach(&frame, agent);
+        login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        assert!(!frame.set_physics("false").unwrap().blocking_wait().unwrap());
+        let now = clock_ms(Instant::now());
+        frame
+            .agent_update(agent, camera_update(now, 1, [124.0, 128.0, 26.0]))
+            .unwrap();
+        // Several frames pass with no plane.
+        let start = frames(&frame);
+        while frames(&frame) < start + 4 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .any(|packet| matches!(packet, AvatarPacket::CameraConstraint(_)))
+        );
+        assert!(frame.set_physics("true").unwrap().blocking_wait().unwrap());
+        assert_eq!(
+            next_camera_plane(&feed).map(f32::to_bits),
+            oracle_camera_plane("behind")
+        );
+    }
+
+    /// Q156: with physics off, 320 viewers that each cast one ray and left
+    /// leave the frame holding no more replies than the worker can queue.
+    /// The worker answers the rest with a miss at once, and the frame takes
+    /// those answers now. The queued rays are still cast on the next
+    /// heartbeat.
+    #[test]
+    fn departed_viewers_leave_at_most_the_backlog_of_camera_replies() {
+        let physics = Physics::for_frame(FRAME_TIME).unwrap();
+        let mut scene = bare_scene();
+        scene.physics_enabled = false;
+        let ray = ferroan_physics::CameraRay {
+            origin: [128.0, 128.0, 26.0],
+            direction: [-1.0, 0.0, 0.0],
+            length: 5.0,
+        };
+        for viewer in 0..320u32 {
+            let agent = Uuid::from_u128(0x5200 + u128::from(viewer));
+            scene.camera_out.push((agent, viewer + 1, ray));
+            submit_camera_rays(&physics, &mut scene);
+        }
+        assert_eq!(
+            scene.camera_waiting.len(),
+            ferroan_physics::CAMERA_RAY_BACKLOG
+        );
+        // More arrivals while still paused do not grow it.
+        for viewer in 320..400u32 {
+            let agent = Uuid::from_u128(0x5200 + u128::from(viewer));
+            scene.camera_out.push((agent, viewer + 1, ray));
+        }
+        submit_camera_rays(&physics, &mut scene);
+        assert_eq!(
+            scene.camera_waiting.len(),
+            ferroan_physics::CAMERA_RAY_BACKLOG
+        );
+        physics.heartbeat(f64::from(FRAME_TIME)).unwrap();
+        deliver_camera_replies(&mut scene);
+        assert!(scene.camera_waiting.is_empty());
+    }
+
+    /// Q156: a physical box restored at Z 40 falls on the worker, and an
+    /// edit to its description does not put it back. The edit does not touch
+    /// the actor in Pin9 (`SceneObjectPart.cs` 1152–1157), so its parts make
+    /// the same bodies and the frame keeps them: after twelve heartbeats at
+    /// one step each, the edit and its sync, a ray down onto the box meets
+    /// its top face where Pin9's camera met it, and the ray at the restore
+    /// height misses (`fixtures/jolt-record/camera-fall.txt`).
+    #[test]
+    fn a_description_edit_leaves_a_falling_body_where_it_fell() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .unwrap();
+        // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
+        let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
+        let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
+        physics.set_scene_terrain(&vec![25.0; cells]).unwrap();
+        let mut group = box_group(0x5160, Uuid::from_u128(0x5161), [128.5, 64.5, 40.0]);
+        group.parts[0].flags |= 1; // PrimFlags.Physics
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::CullSettings {
+                enabled: false,
+                interval_ms: 5000.0,
+                distance: 32.0,
+                region_x: 256,
+                region_y: 256,
+                viewer_cache: true,
+            },
+        );
+        sync_prim_bodies(&physics, &mut scene, true);
+        let root = scene.objects.physics_roots()[0];
+        for _ in 0..12 {
+            physics.heartbeat(1.0 / 11.0).unwrap();
+        }
+        assert!(
+            scene
+                .objects
+                .set_text(root, None, Some("edited".to_owned()))
+        );
+        // The edit marks the root, and the sync finds its bodies unchanged.
+        sync_prim_bodies(&physics, &mut scene, false);
+        assert!(scene.objects.take_physics_dirty().is_empty());
+        let ray = |name: &str| {
+            let t: Vec<&str> = text
+                .lines()
+                .find(|line| line.starts_with(&format!("ray {name} ")))
+                .unwrap()
+                .split(' ')
+                .collect();
+            let bits = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).unwrap());
+            ferroan_physics::CameraRay {
+                origin: [bits(t[3]), bits(t[4]), bits(t[5])],
+                direction: [bits(t[7]), bits(t[8]), bits(t[9])],
+                length: bits(t[11]),
+            }
+        };
+        let restore = physics.camera_ray(ray("restore"));
+        let top = physics.camera_ray(ray("top"));
+        physics.heartbeat(1.0 / 11.0).unwrap();
+        assert!(
+            !restore.try_recv().unwrap().hit,
+            "the box left its restore height"
+        );
+        let top = top.try_recv().unwrap();
+        let want: Vec<u32> = text
+            .lines()
+            .find_map(|line| line.strip_prefix("reply top hit 1 pos "))
+            .unwrap()
+            .split(' ')
+            .take(3)
+            .map(|s| u32::from_str_radix(s, 16).unwrap())
+            .collect();
+        assert_eq!(top.position_bits.to_vec(), want, "Pin9's fallen top face");
+        assert_eq!(top.id, root);
+    }
+
     fn reuse(frame: &TerrainFrame, agent: Uuid) -> Presence {
         frame
             .arrive(agent, pose_at([1.0, 1.0, 1.0]), EAST)
@@ -6716,9 +7215,10 @@ mod tests {
                 AvatarPacket::Kill(ids) => Some(('K', u128::from(ids[0]))),
                 // The frame thread's clock decides when a minimap list or a
                 // stats report falls.
-                AvatarPacket::Coarse(_) | AvatarPacket::Alert(_) | AvatarPacket::SimStats(_) => {
-                    None
-                }
+                AvatarPacket::CameraConstraint(_)
+                | AvatarPacket::Coarse(_)
+                | AvatarPacket::Alert(_)
+                | AvatarPacket::SimStats(_) => None,
             })
             .collect()
     }
@@ -7004,6 +7504,10 @@ mod tests {
             rez_follow_hold: false,
             physics_enabled: true,
             held_rays: Vec::new(),
+            camera_supported: false,
+            camera_out: Vec::new(),
+            camera_waiting: Vec::new(),
+            physics_placed: HashMap::new(),
             held_bodies: Vec::new(),
             pending_rays: 0,
             held_answered_pose: None,

@@ -99,6 +99,7 @@ static class FileOracle
             || first.Sculpt != second.Sculpt
             || first.Targets != second.Targets
             || first.Cook != second.Cook
+            || first.Camera != second.Camera
             || first.Wire != second.Wire)
             throw new InvalidOperationException(CaseId + " differed between two reads");
         RejectMachinePaths(first.Calls, reference);
@@ -125,6 +126,7 @@ static class FileOracle
         RejectMachinePaths(first.Sculpt, reference);
         RejectMachinePaths(first.Targets, reference);
         RejectMachinePaths(first.Cook, reference);
+        RejectMachinePaths(first.Camera, reference);
         RejectMachinePaths(first.Wire, reference);
 
         var manifest = new StringBuilder();
@@ -132,6 +134,7 @@ static class FileOracle
         manifest.Append("revision ").Append(revision).Append('\n');
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltConfig.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs\n");
         manifest.Append("compile OpenSim.Region.Framework/Scenes/SimStatsReporter.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs\n");
@@ -180,6 +183,7 @@ static class FileOracle
         manifest.Append("sculpt\n");
         manifest.Append("targets\n");
         manifest.Append("cook-select\n");
+        manifest.Append("camera\n");
 
         string caseDir = Path.Combine(directory, CaseId);
         Directory.CreateDirectory(caseDir);
@@ -248,6 +252,9 @@ static class FileOracle
         string cookDir = Path.Combine(directory, "cook-select");
         Directory.CreateDirectory(cookDir);
         File.WriteAllText(Path.Combine(cookDir, "calls.txt"), first.Cook);
+        string cameraDir = Path.Combine(directory, "camera");
+        Directory.CreateDirectory(cameraDir);
+        File.WriteAllText(Path.Combine(cameraDir, "rays.txt"), first.Camera);
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
     }
 
@@ -314,10 +321,11 @@ static class FileOracle
         string sculpt = SculptOracle.Capture();
         string targets = TargetsOracle.Capture();
         string cook = CookSelectOracle.Capture();
+        string camera = CameraOracle.Capture();
         native.Append(NativeProof("after_calls"));
         native.Append("witness s_foundationRefCount stays 0, so JoltPhysicsBackend.Initialize did not call Foundation.Init\n");
         native.Append("witness joltc is not mapped, so Foundation.Init did not call JPH_Init\n");
-        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, sculpt, targets, cook, wire.ToString());
+        return new Captured(calls.ToString(), result.ToString(), native.ToString(), character.Calls, character.Result, stats, analytic, heightfield, gravity, collision, mesh, rings, straight, circular, hollow, sweep, cells, crossing, vehicle, console, physicsEnabled, sculpt, targets, cook, camera, wire.ToString());
     }
 
     const double HealthyFrameMs = 1000.0;
@@ -825,7 +833,7 @@ static class FileOracle
         internal static Call OneTick(float timeStep) => new Call(timeStep, "1");
     }
 
-    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Wire);
+    readonly record struct Captured(string Calls, string Result, string Native, string CharacterCalls, string CharacterResult, string Stats, string Analytic, string Heightfield, string Gravity, string Collision, string Mesh, string Rings, string Straight, string Circular, string Hollow, string Sweep, string Cells, string Crossing, string Vehicle, string Console, string PhysicsEnabled, string Sculpt, string Targets, string Cook, string Camera, string Wire);
 
     static string AnalyticText(string directory)
     {
