@@ -543,10 +543,17 @@ impl HandleSlots {
 }
 
 /// A restored prim's body and the shape only it uses. A welded linkset's
-/// entry is its root's, and its shape is the compound.
+/// entry is its root's: its body holds `compound`, which holds `shape` and
+/// each child's shape.
 struct HeldPrim {
     id: JPH_BodyID,
+    /// The part's own cooked shape (`_shape`).
     shape: *mut JPH_Shape,
+    /// The welded compound the body holds (`_compoundShape`), or null.
+    compound: *mut JPH_Shape,
+    /// The welded children in link order (`_linkChildren`). Each left
+    /// `prims` when it was welded and has no body of its own.
+    children: Vec<WeldedChild>,
     /// A dynamic body created asleep and woken at the top of the next
     /// `advance` (`RegisterPendingActivation`, `JoltPrim.cs` 632–640).
     pending: bool,
@@ -557,14 +564,34 @@ struct HeldPrim {
     link_root: u32,
 }
 
+/// A welded child: its own shape, which the root's compound also holds,
+/// its actor's fields, and its place on the object (`_linkOffset` and
+/// `_linkRotation`, `JoltPrim.cs` 1508–1510, set by `LinkOffsetOf`
+/// 1540–1546 when it is first welded).
+struct WeldedChild {
+    local: u32,
+    shape: *mut JPH_Shape,
+    part: WeldPart,
+    offset: [f32; 3],
+    relative: [f32; 4],
+}
+
 /// The fields of a physical part's `JoltPrim` that `RebuildCompoundNow`
 /// and `CreateBodyInternal` read (`JoltPrim.cs` 569–640, 2070–2131).
 #[derive(Clone, Copy, Debug)]
 struct WeldPart {
     /// `_position`.
     position: [f32; 3],
+    /// `_orientation`, the prim rotation.
+    prim_rotation: [f32; 4],
+    /// `_axisCorrection`: a cylinder's turn onto Jolt's Y axis, else identity.
+    axis: [f32; 4],
     /// `BodyOrientationOf(_orientation)`.
     body_rotation: [f32; 4],
+    /// `_velocity` and `_rotationalVelocity`, which `CreateBodyInternal`
+    /// gives a new body (`JoltPrim.cs` 573–574).
+    linear: [f32; 3],
+    angular: [f32; 3],
     /// `PhysicalDensity`.
     density: f32,
     /// `_massVolume`, 0 when the cook gave none.
@@ -875,15 +902,6 @@ impl ContactLaw {
             .remove(&body);
     }
 
-    /// The welded body that holds `local` as one of its parts.
-    fn body_welding(&self, local: u32) -> Option<JPH_BodyID> {
-        let parts = self.parts.read().unwrap_or_else(PoisonError::into_inner);
-        parts
-            .iter()
-            .find(|(_, found)| found.users.contains(&local))
-            .map(|(body, _)| *body)
-    }
-
     /// `SetBodyPartMaterial` on a welded body: the part's own entry. False
     /// when `body` is not welded or does not hold `local`.
     fn set_part_material(&self, body: JPH_BodyID, local: u32, material: (f32, f32)) -> bool {
@@ -1146,6 +1164,9 @@ pub(crate) struct RegionScene {
     more_bodies: Vec<HeldBody>,
     /// Restored prims by local id. Each entry owns its body and its shape.
     prims: std::collections::BTreeMap<u32, HeldPrim>,
+    /// Each welded child's root, by the child's local id. One entry per
+    /// child in a root's `children`.
+    linked_to: std::collections::BTreeMap<u32, u32>,
     /// The body handle table the query hits report.
     slots: HandleSlots,
     settings: SceneSettings,
@@ -1184,6 +1205,7 @@ impl RegionScene {
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
             prims: std::collections::BTreeMap::new(),
+            linked_to: std::collections::BTreeMap::new(),
             slots: HandleSlots::default(),
             settings,
             deterministic: created.deterministic,
@@ -1332,15 +1354,15 @@ impl RegionScene {
     /// `physics.scene-bodies`, which is reported once. Returns how many of
     /// `place` are in the scene.
     pub(crate) fn sync_prims(&mut self, remove: &[u32], place: &[ScenePrim]) -> usize {
+        // Roots that `link` or `UnlinkChild` marked, in the order they were
+        // first marked (`MarkLinksetDirty`, `JoltScene.cs` 2743–2746).
+        let mut dirty: Vec<u32> = Vec::new();
         for local in remove {
-            self.remove_prim(*local);
+            self.remove_prim(*local, &mut dirty);
         }
         let mut placed = 0;
-        // Roots whose children `link` marked, in the order they were first
-        // linked (`MarkLinksetDirty`, `JoltScene.cs` 2743–2746).
-        let mut dirty: Vec<u32> = Vec::new();
         for prim in place {
-            self.remove_prim(prim.local);
+            self.remove_prim(prim.local, &mut dirty);
             if self.admit_body().is_err() {
                 break;
             }
@@ -1363,44 +1385,91 @@ impl RegionScene {
         }
         // `DrainDirtyLinksets` at the top of the next simulate, before it
         // casts or steps (`JoltScene.cs` 2768–2783, 2796–2811): nothing runs
-        // between this sync and that drain, so the weld is made here.
+        // between this sync and that drain, so the rebuild is made here.
         for root in dirty {
-            let children: Vec<u32> = place
+            let linked: Vec<u32> = place
                 .iter()
                 .filter(|prim| prim.link_root == root && prim.local != root)
                 .map(|prim| prim.local)
                 .filter(|local| {
-                    self.prims
-                        .get(local)
-                        .is_some_and(|held| held.weld.is_some() && held.link_root == root)
+                    self.prims.get(local).is_some_and(|held| {
+                        held.weld.is_some() && held.link_root == root && held.children.is_empty()
+                    })
                 })
                 .collect();
-            self.weld(root, &children);
+            self.rebuild(root, &linked);
         }
         placed
     }
 
-    /// `RebuildCompoundNow` for a root and its linked children (`JoltPrim.cs`
-    /// 2070–2131), then `CreateBodyInternal` for the compound (569–640): each
-    /// child's body leaves the scene, the parts' shapes take their densities
-    /// relative to the root's, a static compound holds the root's shape at
-    /// the origin and each child's at its place in the root body's frame with
-    /// the child's local id, and the root's body is replaced by one dynamic
-    /// body of that compound, asleep until the next `advance`. Its mass is
-    /// the parts' volumes times their densities (`LinksetMass`, 1346–1352),
-    /// and each child keeps its own material (`SetBodyPartMaterial`). A
-    /// compound that does not cook leaves the root's own body, as the
-    /// rebuild's catch does.
-    fn weld(&mut self, root: u32, children: &[u32]) {
-        let Some(root_part) = self.prims.get(&root).and_then(|held| held.weld) else {
+    /// `RebuildCompoundNow` for a root (`JoltPrim.cs` 2070–2131), then
+    /// `CreateBodyInternal` for its body (569–640). The root's pose and
+    /// velocity are its actor's: the last drained state of its body
+    /// (`ApplyStepState`, 678–721), or the state it was created with when no
+    /// step has drained it since. Each child newly linked in `linked` loses
+    /// its own body and is placed on the object where it is now
+    /// (`LinkOffsetOf`, 1540–1546); a child already welded is put where the
+    /// root has carried it (`SyncFromLink`, 1521–1537). With children, the
+    /// parts' shapes take their densities relative to the root's, a static
+    /// compound holds the root's shape at the origin and each child's at its
+    /// place in the root body's frame with the child's local id, and the
+    /// root's body is replaced by one dynamic body of that compound. Its mass
+    /// is the parts' volumes times their densities (`LinksetMass`,
+    /// 1346–1352), and each child keeps its own material
+    /// (`SetBodyPartMaterial`). With none left, the root gets a plain body of
+    /// its own shape again. The new body carries the root's velocity and is
+    /// asleep until the next `advance`. A compound that does not cook leaves
+    /// the root's body as it was, as the rebuild's catch does.
+    fn rebuild(&mut self, root: u32, linked: &[u32]) {
+        let Some(held) = self.prims.get(&root) else {
             return;
         };
-        if children.is_empty() {
+        let Some(mut root_part) = held.weld else {
             return;
-        }
-        let mut parts: Vec<(u32, *mut JPH_Shape, WeldPart)> = Vec::with_capacity(children.len());
+        };
+        let (old_id, old_compound, root_shape, pending) =
+            (held.id, held.compound, held.shape, held.pending);
         let _guard = system_lock();
-        for &local in children {
+        if !pending {
+            let mut position = zero_vec();
+            let mut rotation = identity_quat();
+            let mut linear = zero_vec();
+            let mut angular = zero_vec();
+            // SAFETY:
+            // Ownership: the reads neither take nor free the body.
+            // Lifetime: `old_id` is the body the root's entry holds; `bodies`
+            // lives until `Drop`. The out values are stack locals.
+            // Threading: the physics thread holds `system_lock`, outside
+            // `Update2`.
+            // Bounds: the id is one this system issued, not an index.
+            unsafe {
+                JPH_BodyInterface_GetPosition(self.bodies, old_id, &mut position);
+                JPH_BodyInterface_GetRotation(self.bodies, old_id, &mut rotation);
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, old_id, &mut linear);
+                JPH_BodyInterface_GetAngularVelocity(self.bodies, old_id, &mut angular);
+            }
+            let body = [rotation.x, rotation.y, rotation.z, rotation.w];
+            root_part.position = [position.x, position.y, position.z];
+            root_part.prim_rotation =
+                crate::physical_limits::quaternion_mul(conjugate(root_part.axis), body);
+            root_part.body_rotation =
+                crate::physical_limits::quaternion_mul(root_part.axis, root_part.prim_rotation);
+            root_part.linear = [linear.x, linear.y, linear.z];
+            root_part.angular = [angular.x, angular.y, angular.z];
+        }
+        let mut children = self
+            .prims
+            .get_mut(&root)
+            .map(|held| std::mem::take(&mut held.children))
+            .unwrap_or_default();
+        for child in &mut children {
+            let (position, prim_rotation) = linked_pose(&root_part, child.offset, child.relative);
+            child.part.position = position;
+            child.part.prim_rotation = prim_rotation;
+            child.part.body_rotation =
+                crate::physical_limits::quaternion_mul(child.part.axis, prim_rotation);
+        }
+        for &local in linked {
             let Some(held) = self.prims.remove(&local) else {
                 continue;
             };
@@ -1410,132 +1479,195 @@ impl RegionScene {
             };
             // SAFETY:
             // Ownership: the entry left `prims`, so this is the one destroy of
-            // its body. Its shape stays owned here until the compound holds it.
+            // its body. Its shape moves into the root's child list, whose
+            // `remove_prim` and `Drop` are its one destroy. A part placed in
+            // this sync never holds a compound.
             // Lifetime: `bodies` lives until `Drop`.
             // Threading: the physics thread holds `system_lock`.
             // Bounds: the id is one this system issued.
             unsafe {
                 JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
+                if !held.compound.is_null() {
+                    JPH_Shape_Destroy(held.compound);
+                }
             }
             self.release_handle(held.id);
-            parts.push((local, held.shape, part));
+            let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
+            self.linked_to.insert(local, root);
+            children.push(WeldedChild {
+                local,
+                shape: held.shape,
+                part,
+                offset,
+                relative,
+            });
         }
-        let Some(root_held) = self.prims.get(&root) else {
-            return;
+        let pose = PosedStatic {
+            position: vec3_of(root_part.position),
+            rotation: quat_of(root_part.body_rotation),
+            friction: root_part.friction,
+            restitution: root_part.restitution,
+            layer: root_part.layer,
+            user_data: u64::from(root),
+            sensor: root_part.sensor,
+            kinematic: false,
         };
-        let root_shape = root_held.shape;
-        let root_id = root_held.id;
-        let inv_root = [
-            -root_part.body_rotation[0],
-            -root_part.body_rotation[1],
-            -root_part.body_rotation[2],
-            root_part.body_rotation[3],
-        ];
+        let velocity = [root_part.linear, root_part.angular];
         // SAFETY:
-        // Ownership: every part shape is owned by this function or by the
-        // root's entry. `AddShape2` and the compound's create take their own
-        // references, so the part references are released once the compound
-        // exists; the compound itself goes into the root's entry, whose
-        // `remove_prim` and `Drop` are its one destroy. The settings object is
-        // destroyed here.
-        // Lifetime: `bodies` lives until `Drop`. The poses are stack locals
-        // Jolt copies before each call returns.
-        // Threading: the physics thread holds `system_lock`.
-        // Bounds: the compound has the root and at least one child, the two
+        // Ownership: the root's entry owns its own shape and each child's
+        // shape; `AddShape2` and the compound's create take their own
+        // references. The new compound goes into the root's entry, whose
+        // `remove_prim` and `Drop` are its one destroy. The old body and the
+        // old compound are destroyed here once, after the new compound
+        // exists; the body holds its own reference to the shape it is made
+        // of.
+        // Lifetime: `bodies` and `system` live until `Drop`. The poses are
+        // stack locals Jolt copies before each call returns.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: a compound has the root and at least one child, the two
         // sub-shapes `StaticCompoundShape` needs. Densities are finite and
         // positive: each is 1000 times a clamped density ratio and a mass
-        // factor of two positive volumes.
-        unsafe {
-            if parts.is_empty() {
-                return;
-            }
-            set_shape_density(
-                root_shape,
-                JOLT_SHAPE_DENSITY * mass_factor(root_shape, root_part.mass_volume),
-            );
-            for (_, shape, part) in &parts {
+        // factor of two positive volumes. Removing the old body before the
+        // create frees the slot the new one takes.
+        let rebuilt = unsafe {
+            let compound = if children.is_empty() {
+                None
+            } else {
                 set_shape_density(
-                    *shape,
-                    JOLT_SHAPE_DENSITY * part.density / root_part.density
-                        * mass_factor(*shape, part.mass_volume),
+                    root_shape,
+                    JOLT_SHAPE_DENSITY * mass_factor(root_shape, root_part.mass_volume),
                 );
-            }
-            let compound = build_compound(root, root_shape, root_part, inv_root, &parts);
-            let Some(compound) = compound else {
-                for (_, shape, _) in &parts {
-                    JPH_Shape_Destroy(*shape);
+                for child in &children {
+                    set_shape_density(
+                        child.shape,
+                        JOLT_SHAPE_DENSITY * child.part.density / root_part.density
+                            * mass_factor(child.shape, child.part.mass_volume),
+                    );
                 }
-                return;
+                let Some(compound) = build_compound(root, root_shape, &root_part, &children) else {
+                    if let Some(held) = self.prims.get_mut(&root) {
+                        held.children = children;
+                    }
+                    return;
+                };
+                Some(compound)
             };
-            // `LinksetMass`: `OwnVolume` is the part's own shape, not the
-            // compound.
-            let mut linkset_mass =
-                own_volume(root_shape, root_part.mass_volume) * root_part.density;
-            for (_, shape, part) in &parts {
-                linkset_mass += own_volume(*shape, part.mass_volume) * part.density;
+            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
+            self.release_handle(old_id);
+            if let Some(law) = self.sink.law() {
+                law.clear_parts(old_id);
             }
-            let linkset_mass = linkset_mass.max(MIN_DYNAMIC_MASS);
-            JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, root_id);
-            self.release_handle(root_id);
-            let pose = PosedStatic {
-                position: vec3_of(root_part.position),
-                rotation: quat_of(root_part.body_rotation),
-                friction: root_part.friction,
-                restitution: root_part.restitution,
-                layer: root_part.layer,
-                user_data: u64::from(root),
-                sensor: root_part.sensor,
-                kinematic: false,
+            let added = match compound {
+                Some(compound) => {
+                    // `desc.Mass = 0` for a compound, so `ComputeMass` takes
+                    // its volume times the root's density;
+                    // `SetBodyMass(LinksetMass())` follows the create.
+                    let mass =
+                        (JPH_Shape_GetVolume(compound) * root_part.density).max(MIN_DYNAMIC_MASS);
+                    add_dynamic_posed(
+                        self.bodies,
+                        compound,
+                        &pose,
+                        mass,
+                        root_part.gravity_factor,
+                        velocity,
+                    )
+                }
+                None => {
+                    // `LoneMass` for a part with a mass volume, else the
+                    // cooked shape's volume times the density, as
+                    // `place_prim` gives a lone part.
+                    let volume = if root_part.mass_volume > 0.0 {
+                        root_part.mass_volume
+                    } else {
+                        JPH_Shape_GetVolume(root_shape)
+                    };
+                    let mass = (volume * root_part.density).max(MIN_DYNAMIC_MASS);
+                    add_dynamic_posed(
+                        self.bodies,
+                        root_shape,
+                        &pose,
+                        mass,
+                        root_part.gravity_factor,
+                        velocity,
+                    )
+                }
             };
-            // `desc.Mass = 0` for a compound, so `ComputeMass` takes its
-            // volume times the root's density; `SetBodyMass(LinksetMass())`
-            // follows the create.
-            let mass = (JPH_Shape_GetVolume(compound) * root_part.density).max(MIN_DYNAMIC_MASS);
-            let added =
-                add_dynamic_posed(self.bodies, compound, &pose, mass, root_part.gravity_factor);
-            // The compound holds the root's shape now; the entry takes the
-            // compound's reference in its place.
-            JPH_Shape_Destroy(root_shape);
-            for (_, shape, _) in &parts {
-                JPH_Shape_Destroy(*shape);
+            if !old_compound.is_null() {
+                JPH_Shape_Destroy(old_compound);
             }
-            let Ok(id) = added else {
-                JPH_Shape_Destroy(compound);
-                self.prims.remove(&root);
-                return;
-            };
-            if let Some(held) = self.prims.get_mut(&root) {
-                held.id = id;
-                held.shape = compound;
-                held.pending = true;
+            match added {
+                Ok(id) => {
+                    if let Some(compound) = compound {
+                        // `LinksetMass`: `OwnVolume` is the part's own shape,
+                        // not the compound.
+                        let mut linkset_mass =
+                            own_volume(root_shape, root_part.mass_volume) * root_part.density;
+                        for child in &children {
+                            linkset_mass += own_volume(child.shape, child.part.mass_volume)
+                                * child.part.density;
+                        }
+                        write_body_mass(
+                            self.system,
+                            id,
+                            compound,
+                            linkset_mass.max(MIN_DYNAMIC_MASS),
+                        );
+                    }
+                    Ok((id, compound.unwrap_or(std::ptr::null_mut())))
+                }
+                Err(error) => {
+                    if let Some(compound) = compound {
+                        JPH_Shape_Destroy(compound);
+                    }
+                    Err(error)
+                }
             }
-            self.register_handle(id);
+        };
+        let Ok((id, compound)) = rebuilt else {
+            // No body: the root's entry and its children leave the scene.
+            for child in &children {
+                self.linked_to.remove(&child.local);
+            }
+            if let Some(mut held) = self.prims.remove(&root) {
+                held.compound = std::ptr::null_mut();
+                held.children = children;
+                Self::destroy_held_shapes(&held, &_guard);
+            }
+            return;
+        };
+        self.register_handle(id);
+        if !compound.is_null()
+            && let Some(law) = self.sink.law()
+        {
             let mut users = vec![root];
             let mut materials = vec![(root_part.friction, root_part.restitution)];
-            for (local, _, part) in &parts {
-                users.push(*local);
-                materials.push((part.friction, part.restitution));
+            for child in &children {
+                users.push(child.local);
+                materials.push((child.part.friction, child.part.restitution));
             }
             let mut bits = 0;
             while (1usize << bits) < users.len() {
                 bits += 1;
             }
-            if let Some(law) = self.sink.law() {
-                law.set_parts(
-                    id,
-                    CompoundParts {
-                        bits,
-                        users,
-                        materials,
-                    },
-                );
-            }
-            write_body_mass(self.system, id, compound, linkset_mass);
+            law.set_parts(
+                id,
+                CompoundParts {
+                    bits,
+                    users,
+                    materials,
+                },
+            );
         }
-        self.note(format!(
-            "RebuildCompound root={root:X} children={}",
-            parts.len()
-        ));
+        let count = children.len();
+        if let Some(held) = self.prims.get_mut(&root) {
+            held.id = id;
+            held.compound = compound;
+            held.children = children;
+            held.pending = true;
+            held.weld = Some(root_part);
+        }
+        self.note(format!("RebuildCompound root={root:X} children={count}"));
     }
 
     /// One restored prim at its world pose. An analytic part's cooked shape
@@ -1543,16 +1675,21 @@ impl RegionScene {
     /// part goes through the mesher cook, and the bounding box when that
     /// gives nothing usable (`JoltScene.cs` 1262–1275).
     fn place_prim(&mut self, prim: &ScenePrim) -> Result<(), NativeError> {
-        let (kind, size, rotation) = match prim.shape {
+        const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+        let (kind, size, rotation, axis_correction) = match prim.shape {
             ScenePrimShape::Analytic(crate::AnalyticShape::Box { half })
             | ScenePrimShape::Bounds { half } => (
                 Some(AnalyticKind::Box),
                 [half[0] * 2.0, half[1] * 2.0, half[2] * 2.0],
                 prim.rotation,
+                IDENTITY,
             ),
-            ScenePrimShape::Analytic(crate::AnalyticShape::Sphere { radius }) => {
-                (Some(AnalyticKind::Sphere), [radius * 2.0; 3], prim.rotation)
-            }
+            ScenePrimShape::Analytic(crate::AnalyticShape::Sphere { radius }) => (
+                Some(AnalyticKind::Sphere),
+                [radius * 2.0; 3],
+                prim.rotation,
+                IDENTITY,
+            ),
             ScenePrimShape::Analytic(crate::AnalyticShape::Cylinder {
                 half_height,
                 radius,
@@ -1561,8 +1698,9 @@ impl RegionScene {
                 Some(AnalyticKind::Cylinder),
                 [radius * 2.0, radius * 2.0, half_height * 2.0],
                 crate::analytic::numerics_multiply(axis, prim.rotation),
+                axis,
             ),
-            ScenePrimShape::Profile(profile) => (None, profile.size, prim.rotation),
+            ScenePrimShape::Profile(profile) => (None, profile.size, prim.rotation, IDENTITY),
         };
         if !size.iter().all(|v| v.is_finite() && *v > 0.0)
             || !prim.position.iter().all(|v| v.is_finite())
@@ -1657,7 +1795,11 @@ impl RegionScene {
                     let gravity_factor = dynamics.gravity_factor(gravity_z);
                     weld = Some(WeldPart {
                         position: prim.position,
+                        prim_rotation: prim.rotation,
+                        axis: axis_correction,
                         body_rotation: rotation,
+                        linear: [0.0; 3],
+                        angular: [0.0; 3],
                         density,
                         mass_volume: mass_volume.filter(|v| *v > 0.0).unwrap_or(0.0),
                         friction,
@@ -1676,7 +1818,14 @@ impl RegionScene {
                         _ => JPH_Shape_GetVolume(shape),
                     };
                     let mass = (volume * density).max(MIN_DYNAMIC_MASS);
-                    add_dynamic_posed(self.bodies, shape, &pose, mass, gravity_factor)
+                    add_dynamic_posed(
+                        self.bodies,
+                        shape,
+                        &pose,
+                        mass,
+                        gravity_factor,
+                        [[0.0; 3]; 2],
+                    )
                 }
                 None => add_posed_static(self.bodies, shape, &pose),
             };
@@ -1687,6 +1836,8 @@ impl RegionScene {
                         HeldPrim {
                             id,
                             shape,
+                            compound: std::ptr::null_mut(),
+                            children: Vec::new(),
                             pending: prim.dynamics.is_some(),
                             weld,
                             link_root: prim.link_root,
@@ -1728,21 +1879,27 @@ impl RegionScene {
         let Some(law) = self.sink.law() else {
             return false;
         };
-        let (id, pending) = match self.prims.get_mut(&local) {
-            Some(held) => {
-                if let Some(part) = held.weld.as_mut() {
-                    part.friction = friction;
-                    part.restitution = restitution;
-                }
-                (held.id, held.pending)
+        // `_friction` and `_restitution` on the part's actor, which a later
+        // rebuild reads (`JoltPrim.cs` 2122–2124).
+        let (id, pending) = if let Some(held) = self.prims.get_mut(&local) {
+            if let Some(part) = held.weld.as_mut() {
+                part.friction = friction;
+                part.restitution = restitution;
             }
-            None => match law.body_welding(local) {
-                Some(id) => match self.prims.values().find(|held| held.id == id) {
-                    Some(held) => (id, held.pending),
-                    None => return false,
-                },
-                None => return false,
-            },
+            (held.id, held.pending)
+        } else {
+            let Some(held) = self
+                .linked_to
+                .get(&local)
+                .and_then(|root| self.prims.get_mut(root))
+            else {
+                return false;
+            };
+            if let Some(child) = held.children.iter_mut().find(|child| child.local == local) {
+                child.part.friction = friction;
+                child.part.restitution = restitution;
+            }
+            (held.id, held.pending)
         };
         let _guard = system_lock();
         // SAFETY:
@@ -1770,29 +1927,95 @@ impl RegionScene {
         true
     }
 
-    /// `RemovePrim` for a restored prim. An id that is not placed does nothing.
-    fn remove_prim(&mut self, local: u32) -> bool {
+    /// `RemovePrim` for a restored prim (`Destroy`, `JoltPrim.cs` 987–1011).
+    /// A placed part's body leaves the scene with its shape. A welded root's
+    /// children go with it: `Destroy` orphans them and the group's teardown
+    /// removes them. A welded child, which has no body, leaves its root's
+    /// list and marks the root in `dirty` for a rebuild without it
+    /// (`UnlinkChild`, 1003–1005 and 2044–2055). An id that is not placed
+    /// does nothing.
+    fn remove_prim(&mut self, local: u32, dirty: &mut Vec<u32>) -> bool {
         let Some(held) = self.prims.remove(&local) else {
-            return false;
+            return self.unlink_child(local, dirty);
         };
         if let Some(law) = self.sink.law() {
             law.clear_parts(held.id);
         }
+        for child in &held.children {
+            self.linked_to.remove(&child.local);
+        }
         let _guard = system_lock();
         // SAFETY:
         // Ownership: the entry was just taken out of `prims`, so this is the
-        // one destroy of its body and its shape, body first.
-        // Lifetime: `bodies` lives until `Drop`, after this call. Nothing else
-        // holds the shape pointer.
+        // one destroy of its body, body first; `destroy_held_shapes` is the
+        // one destroy of its shapes.
+        // Lifetime: `bodies` lives until `Drop`, after this call.
         // Threading: the physics thread holds `system_lock`.
         // Bounds: the id is one this system issued, not an index.
         unsafe {
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
-            JPH_Shape_Destroy(held.shape);
         }
+        Self::destroy_held_shapes(&held, &_guard);
         self.release_handle(held.id);
         self.note(format!("RemoveBody prim user={local:X}"));
         true
+    }
+
+    /// `UnlinkChild` for a removed welded child: it leaves its root's list,
+    /// its shape is released, and the root is marked. The root's compound
+    /// keeps its own reference until the rebuild replaces it.
+    fn unlink_child(&mut self, local: u32, dirty: &mut Vec<u32>) -> bool {
+        let Some(root) = self.linked_to.remove(&local) else {
+            return false;
+        };
+        let Some(held) = self.prims.get_mut(&root) else {
+            return false;
+        };
+        let Some(index) = held.children.iter().position(|child| child.local == local) else {
+            return false;
+        };
+        let child = held.children.remove(index);
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the child left its root's list, so this is the one
+        // release of the reference it held. The compound holds its own.
+        // Lifetime: no entry points at the shape after this call.
+        // Threading: the physics thread holds `system_lock`.
+        // Bounds: the pointer is a shape this scene cooked.
+        unsafe {
+            JPH_Shape_Destroy(child.shape);
+        }
+        if !dirty.contains(&root) {
+            dirty.push(root);
+        }
+        self.note(format!("UnlinkChild root={root:X} child={local:X}"));
+        true
+    }
+
+    /// Release every shape reference an entry that left `prims` holds: its
+    /// compound, its own shape and each welded child's. `_lock` is the
+    /// caller's `system_lock` guard.
+    fn destroy_held_shapes(held: &HeldPrim, _lock: &MutexGuard<'static, ()>) {
+        // SAFETY:
+        // Ownership: the caller took `held` out of `prims`, and its body is
+        // gone or was never made, so this is the one release of each
+        // reference it holds. Null pointers are skipped.
+        // Lifetime: nothing reads the pointers after this call.
+        // Threading: the caller holds `system_lock` on the physics thread.
+        // Bounds: each pointer is a shape this scene cooked or composed.
+        unsafe {
+            if !held.compound.is_null() {
+                JPH_Shape_Destroy(held.compound);
+            }
+            if !held.shape.is_null() {
+                JPH_Shape_Destroy(held.shape);
+            }
+            for child in &held.children {
+                if !child.shape.is_null() {
+                    JPH_Shape_Destroy(child.shape);
+                }
+            }
+        }
     }
 
     /// A wood box. `dynamic` is false for the platform. The gravity factor is
@@ -2317,8 +2540,16 @@ impl Drop for RegionScene {
                 }
             }
             for held in self.prims.values() {
+                if !held.compound.is_null() {
+                    JPH_Shape_Destroy(held.compound);
+                }
                 if !held.shape.is_null() {
                     JPH_Shape_Destroy(held.shape);
+                }
+                for child in &held.children {
+                    if !child.shape.is_null() {
+                        JPH_Shape_Destroy(child.shape);
+                    }
                 }
             }
             if !self.terrain_shape.is_null() {
@@ -2786,14 +3017,14 @@ unsafe fn own_volume(shape: *mut JPH_Shape, mass_volume: f32) -> f32 {
 ///
 /// # Safety
 /// The caller holds `system_lock` on the physics thread and owns a
-/// reference to every shape. `parts` is not empty.
+/// reference to every shape. `children` is not empty.
 unsafe fn build_compound(
     root: u32,
     root_shape: *mut JPH_Shape,
-    root_part: WeldPart,
-    inv_root: [f32; 4],
-    parts: &[(u32, *mut JPH_Shape, WeldPart)],
+    root_part: &WeldPart,
+    children: &[WeldedChild],
 ) -> Option<*mut JPH_Shape> {
+    let inv_root = conjugate(root_part.body_rotation);
     let settings = oxijolt_sys::JPH_StaticCompoundShapeSettings_Create();
     if settings.is_null() {
         return None;
@@ -2805,7 +3036,8 @@ unsafe fn build_compound(
         root_shape,
         root,
     );
-    for (local, shape, part) in parts {
+    for child in children {
+        let part = &child.part;
         let world = [
             part.position[0] - root_part.position[0],
             part.position[1] - root_part.position[1],
@@ -2817,13 +3049,61 @@ unsafe fn build_compound(
             settings.cast(),
             &vec3_of(offset),
             &quat_of(turn),
-            *shape,
-            *local,
+            child.shape,
+            child.local,
         );
     }
     let compound = oxijolt_sys::JPH_StaticCompoundShape_Create(settings);
     JPH_ShapeSettings_Destroy(settings.cast());
     (!compound.is_null()).then(|| compound.cast())
+}
+
+/// `Quaternion.Conjugate`.
+fn conjugate(q: [f32; 4]) -> [f32; 4] {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+/// `System.Numerics.Quaternion.Normalize` on .NET 10 x64: each component
+/// over the square root of the dot product, summed in pairs as the
+/// vectorised `Vector128.Dot` adds its lanes.
+fn numerics_normalize(q: [f32; 4]) -> [f32; 4] {
+    let dot = (q[0] * q[0] + q[1] * q[1]) + (q[2] * q[2] + q[3] * q[3]);
+    let length = dot.sqrt();
+    q.map(|v| v / length)
+}
+
+/// `LinkOffsetOf` (`JoltPrim.cs` 1540–1546): a child's offset and rotation
+/// on its object, from its root's pose now.
+fn link_offset_of(root: &WeldPart, position: [f32; 3], rotation: [f32; 4]) -> ([f32; 3], [f32; 4]) {
+    let inv = conjugate(numerics_normalize(root.prim_rotation));
+    let delta = [
+        position[0] - root.position[0],
+        position[1] - root.position[1],
+        position[2] - root.position[2],
+    ];
+    let offset = crate::physical_limits::transform(delta, inv);
+    let relative = numerics_normalize(crate::physical_limits::quaternion_mul(
+        inv,
+        numerics_normalize(rotation),
+    ));
+    (offset, relative)
+}
+
+/// `LinkedPose` (`JoltPrim.cs` 1521–1527): a welded child's region position
+/// and prim rotation, its root's pose with its offset.
+fn linked_pose(root: &WeldPart, offset: [f32; 3], relative: [f32; 4]) -> ([f32; 3], [f32; 4]) {
+    let root_rotation = numerics_normalize(root.prim_rotation);
+    let turned = crate::physical_limits::transform(offset, root_rotation);
+    let position = [
+        root.position[0] + turned[0],
+        root.position[1] + turned[1],
+        root.position[2] + turned[2],
+    ];
+    let rotation = numerics_normalize(crate::physical_limits::quaternion_mul(
+        root_rotation,
+        relative,
+    ));
+    (position, rotation)
 }
 
 unsafe fn cook_cylinder(half_height: f32, radius: f32) -> Result<*mut JPH_Shape, NativeError> {
@@ -3372,6 +3652,7 @@ unsafe fn add_dynamic_box(
         },
         mass,
         gravity_factor,
+        [[0.0; 3]; 2],
     )
 }
 
@@ -3379,14 +3660,21 @@ unsafe fn add_dynamic_box(
 /// 2058–2148): created asleep, with the prim damping, the gravity factor,
 /// the speed caps, an explicit mass whose inertia Jolt derives from the
 /// shape, and `WhenFast` CCD, which starts the body `Discrete`.
-/// `pose.kinematic` is not read.
+/// `pose.kinematic` is not read. `velocity` is the linear and angular
+/// velocity the body starts with (`desc.LinearVelocity` and
+/// `desc.AngularVelocity`), set on the creation settings so it does not wake
+/// the body.
 unsafe fn add_dynamic_posed(
     bodies: *mut JPH_BodyInterface,
     shape: *mut JPH_Shape,
     pose: &PosedStatic,
     mass: f32,
     gravity_factor: f32,
+    velocity: [[f32; 3]; 2],
 ) -> Result<JPH_BodyID, NativeError> {
+    if !velocity.iter().flatten().all(|v| v.is_finite()) {
+        return Err(NativeError::Bounds);
+    }
     let settings = JPH_BodyCreationSettings_Create3(
         shape,
         &pose.position,
@@ -3404,6 +3692,8 @@ unsafe fn add_dynamic_posed(
     JPH_BodyCreationSettings_SetLinearDamping(settings, LINEAR_DAMPING);
     JPH_BodyCreationSettings_SetAngularDamping(settings, ANGULAR_DAMPING);
     JPH_BodyCreationSettings_SetGravityFactor(settings, gravity_factor);
+    JPH_BodyCreationSettings_SetLinearVelocity(settings, &vec3_of(velocity[0]));
+    JPH_BodyCreationSettings_SetAngularVelocity(settings, &vec3_of(velocity[1]));
     JPH_BodyCreationSettings_SetMaxLinearVelocity(settings, MAX_LINEAR_SPEED);
     JPH_BodyCreationSettings_SetMaxAngularVelocity(settings, max_angular_speed());
     JPH_BodyCreationSettings_SetAllowDynamicOrKinematic(settings, true);

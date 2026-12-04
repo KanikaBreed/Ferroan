@@ -349,6 +349,115 @@ static partial class RecordOracle
         },
     };
 
+    // A root with a one-metre child 3 m east and one 3 m west, welded and
+    // falling. At heartbeat 4 the east child is removed (RemovePrim, Destroy
+    // and UnlinkChild, JoltScene.cs 1134-1142, JoltPrim.cs 1003-1005 and
+    // 2044-2055) and rays are queued; the next Simulate rebuilds the root
+    // without it before it answers them (2768-2783, 2796-2811). At
+    // heartbeat 8 the west child goes too and the root is a lone body
+    // again, carrying the velocity it had. At heartbeat 12 more rays are
+    // queued. Two reads must match.
+    const int UnlinkHeartbeats = 12;
+    static readonly FallPart[] UnlinkParts =
+    {
+        new FallPart { Local = 7441u, Position = new Vector3(128.5f, 112.5f, 40f) },
+        new FallPart { Local = 7442u, Position = new Vector3(131.5f, 112.5f, 40f), LinkTo = 7441u },
+        new FallPart { Local = 7443u, Position = new Vector3(125.5f, 112.5f, 40f), LinkTo = 7441u },
+    };
+    static readonly (int Heartbeat, uint Local)[] UnlinkRemovals = { (4, 7442u), (8, 7443u) };
+
+    static List<(string Name, Vector3 Origin, Vector3 Direction, float Length)> UnlinkRays(int heartbeat, float rootZ) =>
+        heartbeat == 4
+            ? new()
+            {
+                ("gone", new Vector3(131.5f, 112.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+                ("gone-side", new Vector3(135.5f, 112.5f, rootZ), new Vector3(-1f, 0f, 0f), 6f),
+                ("kept", new Vector3(125.5f, 112.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+                ("root", new Vector3(128.5f, 112.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+            }
+            : new()
+            {
+                ("lone-gone", new Vector3(125.5f, 112.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+                ("lone-west", new Vector3(124.5f, 112.5f, rootZ), new Vector3(1f, 0f, 0f), 8f),
+                ("lone-top", new Vector3(128.5f, 112.5f, 45f), new Vector3(0f, 0f, -1f), 30f),
+            };
+
+    static string CameraUnlinkText()
+    {
+        string first = CaptureUnlink();
+        string second = CaptureUnlink();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("camera-unlink recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureUnlink()
+    {
+        var text = new StringBuilder("format 1\n");
+        text.Append("scenario camera-unlink\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltScene.cs 1134-1142 2681-2724 2752-2783 2796-2811\n");
+        text.Append("prim JoltPrim.cs 531-640 987-1011 1521-1546 2044-2131\n");
+        text.Append("terrain 41C80000\n");
+        var size = new Vector3(1f);
+        foreach (FallPart part in UnlinkParts)
+            text.Append($"shape {part.Local} size {F(size.X)} {F(size.Y)} {F(size.Z)} pos {F(part.Position.X)} {F(part.Position.Y)} {F(part.Position.Z)} density {F(1000f)} restitution {F(part.Restitution)} link {(part.LinkTo == 0 ? part.Local : part.LinkTo)}\n");
+        text.Append($"heartbeats {UnlinkHeartbeats}\n");
+        foreach (var (heartbeat, local) in UnlinkRemovals)
+            text.Append($"remove {heartbeat} {local}\n");
+        var rounds = new StringBuilder();
+        int rays = 0;
+        var replies = new List<string>();
+        var actors = new Dictionary<uint, PhysicsActor>();
+        var scenario = new Scenario
+        {
+            Name = "camera-unlink", DefaultDuration = _ => (UnlinkHeartbeats + 2) / 11f,
+            World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
+            Setup = run =>
+            {
+                foreach (FallPart part in UnlinkParts)
+                {
+                    PhysicsActor linkTo = part.LinkTo == 0 ? null : actors[part.LinkTo];
+                    PhysicsActor actor = run.AddPart(PrimitiveBaseShape.CreateBox(), size, part.Position, Quaternion.Identity, true, part.Local, linkTo);
+                    actor.Restitution = part.Restitution;
+                    actors[part.Local] = actor;
+                }
+                run.Actor = actors[UnlinkParts[0].Local];
+                run.ActorSize = size;
+            },
+            Input = run =>
+            {
+                if (actors.Count == 0) return;
+                foreach (var (heartbeat, local) in UnlinkRemovals)
+                    if (run.Heartbeats == heartbeat)
+                        run.PhysicsScene.RemovePrim(actors[local]);
+                if (run.Heartbeats != 4 && run.Heartbeats != UnlinkHeartbeats) return;
+                if (replies.Count != rays)
+                    throw new InvalidOperationException("camera rays left unanswered");
+                Vector3 at = actors[UnlinkParts[0].Local].Position;
+                rounds.Append($"round {run.Heartbeats}\n");
+                rounds.Append($"queued {UnlinkParts[0].Local} pos {F(at.X)} {F(at.Y)} {F(at.Z)}\n");
+                foreach (var ray in UnlinkRays(run.Heartbeats, at.Z))
+                {
+                    string name = ray.Name;
+                    rounds.Append($"ray {name} origin {F(ray.Origin.X)} {F(ray.Origin.Y)} {F(ray.Origin.Z)} dir {F(ray.Direction.X)} {F(ray.Direction.Y)} {F(ray.Direction.Z)} len {F(ray.Length)}\n");
+                    rays++;
+                    run.PhysicsScene.RaycastWorld(ray.Origin, ray.Direction, ray.Length, (hit, pos, id, depth, normal) =>
+                        replies.Add($"reply {name} hit {(hit ? 1 : 0)} pos {F(pos.X)} {F(pos.Y)} {F(pos.Z)} id {id} depth {F(depth)} normal {F(normal.X)} {F(normal.Y)} {F(normal.Z)}"));
+                }
+                if (replies.Count != rays - UnlinkRays(run.Heartbeats, at.Z).Count)
+                    throw new InvalidOperationException("a camera ray was answered before the next simulate");
+            }
+        };
+        Harness.Run(scenario, new HarnessOptions { RateHz = 11, PhysicsRateHz = 0, Duration = (UnlinkHeartbeats + 2) / 11f, WarmUpStep = false });
+        if (rays == 0 || replies.Count != rays)
+            throw new InvalidOperationException("camera replies " + replies.Count);
+        text.Append(rounds);
+        foreach (string reply in replies)
+            text.Append(reply).Append('\n');
+        return text.ToString().Replace("\r\n", "\n");
+    }
+
     static string CameraFallText() => FallText(CameraFall);
     static string CameraLinksetText() => FallText(CameraLinkset);
     static string CameraBounceText() => FallText(CameraBounce);

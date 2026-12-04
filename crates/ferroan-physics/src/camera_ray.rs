@@ -1187,6 +1187,115 @@ mod tests {
         prims
     }
 
+    /// Pin9 removes the welded east child of a falling three-part linkset
+    /// at heartbeat 4 and the west child at heartbeat 8 (`RemovePrim`,
+    /// `Destroy` and `UnlinkChild`, then `RebuildCompoundNow` at the top of
+    /// the next simulate; `JoltPrim.cs` 1003–1005 and 2044–2131). A removed
+    /// child leaves the camera query at once: the rays down onto it and in
+    /// from its side miss on the next heartbeat, while the root and the
+    /// child still welded are hit where the linkset has fallen. With both
+    /// children gone the root is a lone body again and falls on with the
+    /// velocity it had (`CreateBodyInternal`, 569–574). Every reply matches
+    /// Pin9's bit for bit.
+    #[test]
+    fn a_removed_welded_child_leaves_the_camera_query() {
+        let text = include_str!("../../../fixtures/jolt-record/camera-unlink.txt");
+        let value = |key: &str| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(key))
+                .expect(key)
+        };
+        assert_eq!(value("scenario "), "camera-unlink");
+        let hex = |t: &str| u32::from_str_radix(t, 16).expect("bits");
+        let bits = |t: &str| f32::from_bits(hex(t));
+        let physics = unbudgeted("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![bits(value("terrain ")); cells])
+            .expect("terrain");
+        let prims = fall_prims(text);
+        assert_eq!(prims.len(), 3);
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), prims).expect("sync"),
+            3
+        );
+        let removals: Vec<(usize, u32)> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("remove "))
+            .map(|line| {
+                let (beat, local) = line.split_once(' ').expect("remove");
+                (beat.parse().expect("beat"), local.parse().expect("local"))
+            })
+            .collect();
+        assert_eq!(removals.len(), 2);
+        // Each round's rays, keyed by the heartbeat after which they are queued.
+        let mut rounds: Vec<(usize, Vec<(String, CameraRay)>)> = Vec::new();
+        for line in text.lines() {
+            if let Some(beat) = line.strip_prefix("round ") {
+                rounds.push((beat.parse().expect("round"), Vec::new()));
+            } else if line.starts_with("ray ") {
+                let t: Vec<&str> = line.split(' ').collect();
+                let ray = CameraRay {
+                    origin: [bits(t[3]), bits(t[4]), bits(t[5])],
+                    direction: [bits(t[7]), bits(t[8]), bits(t[9])],
+                    length: bits(t[11]),
+                };
+                rounds
+                    .last_mut()
+                    .expect("a round")
+                    .1
+                    .push((t[1].to_owned(), ray));
+            }
+        }
+        assert_eq!(rounds.len(), 2);
+        let heartbeats: usize = value("heartbeats ").parse().expect("heartbeats");
+        let mut waiting = Vec::new();
+        for beat in 1..=heartbeats {
+            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+            for (_, local) in removals.iter().filter(|(at, _)| *at == beat) {
+                assert_eq!(
+                    physics
+                        .sync_scene_prims(vec![*local], Vec::new())
+                        .expect("remove"),
+                    0
+                );
+            }
+            for (_, rays) in rounds.iter().filter(|(at, _)| *at == beat) {
+                for (name, ray) in rays {
+                    let rx = physics.camera_ray(*ray);
+                    assert!(
+                        rx.try_recv().is_err(),
+                        "{name} answered before the heartbeat"
+                    );
+                    waiting.push((name.clone(), rx));
+                }
+            }
+        }
+        physics.heartbeat(1.0 / 11.0).expect("answering heartbeat");
+        let replies: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("reply "))
+            .collect();
+        assert_eq!(replies.len(), waiting.len());
+        let mut wrong = Vec::new();
+        for ((name, rx), line) in waiting.iter().zip(replies) {
+            let t: Vec<&str> = line.split(' ').collect();
+            assert_eq!(t[1], name, "callback order");
+            let want = CameraReply {
+                hit: t[3] == "1",
+                position_bits: [hex(t[5]), hex(t[6]), hex(t[7])],
+                id: t[9].parse().expect("id"),
+                depth_bits: hex(t[11]),
+                normal_bits: [hex(t[13]), hex(t[14]), hex(t[15])],
+            };
+            let got = rx.try_recv().expect("answered on the next heartbeat");
+            if got != want {
+                wrong.push(format!("{name}: got {got:?}, want {want:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// One scripted backend hit. Distances are the backend's, before `from` is added.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     struct ScriptedHit {
