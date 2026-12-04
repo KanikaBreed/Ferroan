@@ -521,6 +521,14 @@ mod tests {
         }
     }
 
+    /// The frame's physics with a camera budget that never runs out, so the
+    /// rays a replay queues are all cast on the heartbeat the recording cast
+    /// them on, however loaded the test machine is.
+    fn unbudgeted(ini: &str) -> crate::Physics {
+        let config = ferroan_config::Config::parse(ini).expect("config");
+        crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread")
+    }
+
     fn cast_once(physics: &crate::Physics, ray: CameraRay) -> CameraReply {
         let waiting = physics.camera_ray(ray);
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
@@ -774,7 +782,7 @@ mod tests {
         assert_eq!(value("filter_bits "), CAMERA_FILTER_BITS.to_string());
         let bits = |t: &str| f32::from_bits(u32::from_str_radix(t, 16).expect("bits"));
         let terrain = bits(value("terrain "));
-        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let physics = unbudgeted("[Startup]\nphysics = Jolt\n");
         let cells = crate::native::REGION_METRES.pow(2);
         physics
             .set_scene_terrain(&vec![terrain; cells])
@@ -858,7 +866,7 @@ mod tests {
         assert_eq!(value("scenario "), "camera-shapes");
         let hex = |t: &str| u32::from_str_radix(t, 16).expect("bits");
         let bits = |t: &str| f32::from_bits(hex(t));
-        let physics = crate::Physics::for_frame(1.0 / 11.0).expect("thread");
+        let physics = unbudgeted("[Startup]\nphysics = Jolt\n");
         let cells = crate::native::REGION_METRES.pow(2);
         physics
             .set_scene_terrain(&vec![bits(value("terrain ")); cells])
@@ -949,22 +957,9 @@ mod tests {
             waiting.push((t[1].to_owned(), physics.camera_ray(ray)));
         }
         assert_eq!(waiting.len(), 23);
-        // The drain stops once the heartbeat's camera budget is spent, which
-        // a loaded test machine can reach before the 18th ray; the rest are
-        // answered on the next heartbeats. The bodies do not move, so the
-        // answers do not depend on which heartbeat casts them.
-        let mut answered: Vec<Option<CameraReply>> = vec![None; waiting.len()];
-        for _ in 0..20 {
-            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
-            for ((_, rx), slot) in waiting.iter().zip(answered.iter_mut()) {
-                if slot.is_none() {
-                    *slot = rx.try_recv().ok();
-                }
-            }
-            if answered.iter().all(Option::is_some) {
-                break;
-            }
-        }
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let answered: Vec<Option<CameraReply>> =
+            waiting.iter().map(|(_, rx)| rx.try_recv().ok()).collect();
         let replies: Vec<&str> = text
             .lines()
             .filter(|line| line.starts_with("reply "))
@@ -981,7 +976,7 @@ mod tests {
                 depth_bits: hex(t[11]),
                 normal_bits: [hex(t[13]), hex(t[14]), hex(t[15])],
             };
-            let got = got.expect("answered within 20 heartbeats");
+            let got = got.expect("answered on the heartbeat");
             if got != want {
                 wrong.push(format!("{name}: got {got:?}, want {want:?}"));
             }
@@ -1073,43 +1068,12 @@ mod tests {
         assert_eq!(value("scenario "), scenario);
         let hex = |t: &str| u32::from_str_radix(t, 16).expect("bits");
         let bits = |t: &str| f32::from_bits(hex(t));
-        let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
-        )
-        .expect("config");
-        let physics = crate::Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let physics = unbudgeted("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n");
         let cells = crate::native::REGION_METRES.pow(2);
         physics
             .set_scene_terrain(&vec![bits(value("terrain ")); cells])
             .expect("terrain");
-        let mut prims = Vec::new();
-        for line in text.lines().filter_map(|line| line.strip_prefix("shape ")) {
-            let shape: Vec<&str> = line.split(' ').collect();
-            let at = |name: &str| shape.iter().position(|w| *w == name).expect(name) + 1;
-            let triple =
-                |name: &str| -> [f32; 3] { std::array::from_fn(|i| bits(shape[at(name) + i])) };
-            let size = triple("size");
-            prims.push(crate::ScenePrim {
-                local: shape[0].parse().expect("local"),
-                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
-                    half: size.map(|side| side * 0.5),
-                }),
-                position: triple("pos"),
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                sensor: false,
-                phantom: false,
-                physical: true,
-                convex: false,
-                dynamics: Some(crate::PrimDynamics {
-                    density: bits(shape[at("density")]),
-                    gravity_modifier: 1.0,
-                    buoyancy: 0.0,
-                }),
-                link_root: shape[at("link")].parse().expect("link"),
-                friction: 0.6,
-                restitution: bits(shape[at("restitution")]),
-            });
-        }
+        let prims = fall_prims(text);
         let wanted = prims.len();
         assert!(wanted > 0);
         let placed: Vec<crate::ScenePrim> = prims
@@ -1186,6 +1150,41 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The physical one-metre boxes a fall recording's `shape` lines place,
+    /// each with buoyancy 0 and the recorded density, restitution and root.
+    fn fall_prims(text: &str) -> Vec<crate::ScenePrim> {
+        let bits = |t: &str| f32::from_bits(u32::from_str_radix(t, 16).expect("bits"));
+        let mut prims = Vec::new();
+        for line in text.lines().filter_map(|line| line.strip_prefix("shape ")) {
+            let shape: Vec<&str> = line.split(' ').collect();
+            let at = |name: &str| shape.iter().position(|w| *w == name).expect(name) + 1;
+            let triple =
+                |name: &str| -> [f32; 3] { std::array::from_fn(|i| bits(shape[at(name) + i])) };
+            let size = triple("size");
+            prims.push(crate::ScenePrim {
+                local: shape[0].parse().expect("local"),
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: size.map(|side| side * 0.5),
+                }),
+                position: triple("pos"),
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: bits(shape[at("density")]),
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: shape[at("link")].parse().expect("link"),
+                friction: 0.6,
+                restitution: bits(shape[at("restitution")]),
+            });
+        }
+        prims
     }
 
     /// One scripted backend hit. Distances are the backend's, before `from` is added.

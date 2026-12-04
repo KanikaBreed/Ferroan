@@ -492,8 +492,26 @@ impl Physics {
         Self::open(config, heartbeat_seconds, true)
     }
 
+    /// [`Self::start`] with a camera budget that never runs out: the limit
+    /// is `i64::MAX` stopwatch ticks, so every queued camera ray is answered
+    /// on the next heartbeat whatever the machine's load. A replay that
+    /// queues several rays against moving bodies needs them all cast on the
+    /// heartbeat the recording cast them on.
+    #[cfg(test)]
+    pub(crate) fn start_unbudgeted(
+        config: &Config,
+        heartbeat_seconds: f32,
+    ) -> Result<Self, SpawnError> {
+        let mut loaded = jolt_config::load(config, heartbeat_seconds);
+        loaded.config.camera_ray_budget_ms = f32::MAX;
+        Self::open_loaded(loaded, false)
+    }
+
     fn open(config: &Config, heartbeat_seconds: f32, stock: bool) -> Result<Self, SpawnError> {
-        let loaded = jolt_config::load(config, heartbeat_seconds);
+        Self::open_loaded(jolt_config::load(config, heartbeat_seconds), stock)
+    }
+
+    fn open_loaded(loaded: jolt_config::JoltLoad, stock: bool) -> Result<Self, SpawnError> {
         let (requests_tx, requests_rx) = mpsc::sync_channel(REQUEST_QUEUE);
         let (heartbeats_tx, heartbeats_rx) = mpsc::sync_channel(1);
         let (camera_tx, camera_rx) = mpsc::sync_channel(CAMERA_RAY_BACKLOG);
