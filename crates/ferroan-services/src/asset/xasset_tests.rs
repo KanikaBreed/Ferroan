@@ -495,14 +495,14 @@ async fn cross_one(store: &XAssetStore, oracle: &str, backend: &str, ado: &str) 
     assert!(after.get(other).await.expect("get").is_some());
     assert_eq!(after.data_rows().await.expect("data"), 1);
     if store.backend() == Backend::Mysql {
-        mysql_pin8_race(store, oracle, ado).await;
+        mysql_pin10_race(store, oracle, ado).await;
     }
     after.close().await;
 }
 
-/// Observe TB58 through the pinned plugin on the same interleaving as the
+/// Observe the TB58 race through the pinned plugin on the same interleaving as the
 /// Rust store test. The oracle's put returns normally even if its id is lost.
-async fn mysql_pin8_race(store: &XAssetStore, oracle: &str, ado: &str) {
+async fn mysql_pin10_race(store: &XAssetStore, oracle: &str, ado: &str) {
     let pool = store.pool().mysql().expect("mysql");
     let mut first = sample(Uuid::new_v4(), "first writer", 1);
     first.data = Uuid::new_v4().as_bytes().to_vec();
@@ -533,10 +533,13 @@ async fn mysql_pin8_race(store: &XAssetStore, oracle: &str, ado: &str) {
         serde_json::json!({ "ids": [first.id.to_string(), second_id.to_string()] }),
     );
     let expected: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../fixtures/asset/pin8-xasset-race.json"
+        "../../../../fixtures/asset/pin10-xasset-race.json"
     ))
-    .expect("Pin8 race fixture");
-    assert_eq!(observed, expected, "TB58: recapture on a pin move");
+    .expect("Pin10 race fixture");
+    assert_eq!(
+        observed, expected,
+        "TB58 (fixed by #542): recapture on a pin move"
+    );
 }
 
 fn sample(id: Uuid, name: &str, flags: i32) -> Asset {

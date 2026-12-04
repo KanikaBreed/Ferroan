@@ -10,15 +10,19 @@
 
 The XML files are marked binary in `.gitattributes`. `controls.xml` contains a raw CR, and the repository's LF conversion would delete it.
 
-`pin8-xasset-race.json` is the final `AssetOracle xdb exists` response from
-`MySQLXAssetData` at Pin8 (`c401bceecd1684832ae8ba86a31b5ee01a4ded7b`).
-`asset generate` does not write it and carries it over with `README.md` and
-`.gitattributes`. `asset verify` requires those three and refuses any other
+`pin10-xasset-race.json` is the final `AssetOracle xdb exists` response from
+`MySQLXAssetData` at Pin10 (`7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+`pin8-xasset-race.json` is the same response at Pin8
+(`c401bceecd1684832ae8ba86a31b5ee01a4ded7b`), kept as the record of the bug.
+`asset generate` writes neither and carries both over with `README.md` and
+`.gitattributes`. `asset verify` requires those four and refuses any other
 file it did not generate.
-On MySQL 8.4.13 and MariaDB 11.8.9 a transaction held the first asset and
-its new bytes uncommitted. A second writer called `xdb put` with another id
-and the same bytes. The first writer committed once the server showed the
-second writer's data insert. The put returned and the oracle queried the two
-ids in writer order. Both engines produced the same response. The MySQL
-part of `xasset_plugins_cross_read` repeats this observation against the
-pinned C# plugin. Recapture the response when a pin includes the TB58 fix.
+On MySQL 8.4 a transaction held the first asset and its new bytes
+uncommitted. A second writer called `xdb put` with another id and the same
+bytes. The first writer committed once the server showed the second
+writer's data insert. The put returned and the oracle queried the two ids in
+writer order. Both ids exist: Pin10 carries the TB58 fix (OpenSim-NGC #542).
+At Pin8 and Pin9 the second id was missing (`pin8-xasset-race.json`, on
+MySQL 8.4.13 and MariaDB 11.8.9). The MySQL part of
+`xasset_plugins_cross_read` repeats this observation against the pinned C#
+plugin.

@@ -1,5 +1,5 @@
 {
-  "pin": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "region": "11111111-1111-1111-1111-111111111111",
   "groups": [
     {
@@ -1853,6 +1853,184 @@
           "parent_id": 0,
           "creation_date": 1700000000,
           "name": "child-three",
+          "text": "",
+          "color": 0,
+          "description": "",
+          "sit_name": "",
+          "touch_name": "",
+          "flags": 0,
+          "creator_id": "00000000-0000-0000-0000-000000000004",
+          "allow_unsit": true,
+          "scripted_sit_only": false,
+          "owner_id": "00000000-0000-0000-0000-000000000001",
+          "group_id": "00000000-0000-0000-0000-000000000003",
+          "last_owner_id": "00000000-0000-0000-0000-000000000002",
+          "rezzer_id": "00000000-0000-0000-0000-000000000000",
+          "owner_mask": 0,
+          "next_owner_mask": 0,
+          "group_mask": 0,
+          "everyone_mask": 0,
+          "base_mask": 0,
+          "offset": [
+            0,
+            0,
+            0
+          ],
+          "group_position": [
+            0,
+            0,
+            0
+          ],
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "angular_velocity": [
+            0,
+            0,
+            0
+          ],
+          "acceleration": [
+            0,
+            0,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "sit_target_position": [
+            0,
+            0,
+            0
+          ],
+          "sit_target_rotation": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "sit_target_active": false,
+          "stand_offset": [
+            0,
+            0,
+            0
+          ],
+          "sit_active_range": 0,
+          "click_action": 0,
+          "pay_price": [
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "sound": "00000000-0000-0000-0000-000000000000",
+          "sound_gain": 0,
+          "sound_flags": 0,
+          "texture_animation": "",
+          "particles": "",
+          "camera_eye": [
+            0,
+            0,
+            0
+          ],
+          "camera_at": [
+            0,
+            0,
+            0
+          ],
+          "force_mouselook": false,
+          "script_access_pin": 0,
+          "allowed_drop": false,
+          "die_at_edge": false,
+          "sale_price": 10,
+          "sale_type": 0,
+          "material": 3,
+          "collision_sound": "00000000-0000-0000-0000-000000000000",
+          "collision_sound_volume": 0,
+          "volume_detect": false,
+          "media_url": "",
+          "attached_pos": [
+            0,
+            0,
+            0
+          ],
+          "physics_shape_type": 0,
+          "density": 1000,
+          "gravity_modifier": 1,
+          "friction": 0.6,
+          "restitution": 0.5,
+          "pass_collisions": false,
+          "pass_touches": false,
+          "rotation_axis_locks": 0,
+          "pseudo_crc": null,
+          "shape": {
+            "default_box": false,
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "pcode": 9,
+            "path_begin": 0,
+            "path_end": 0,
+            "path_scale_x": 100,
+            "path_scale_y": 100,
+            "path_shear_x": 0,
+            "path_shear_y": 0,
+            "path_skew": 0,
+            "path_curve": 16,
+            "path_radius_offset": 0,
+            "path_revolutions": 0,
+            "path_taper_x": 0,
+            "path_taper_y": 0,
+            "path_twist": 0,
+            "path_twist_begin": 0,
+            "profile_begin": 0,
+            "profile_end": 0,
+            "profile_curve": 1,
+            "profile_hollow": 0,
+            "state": 0,
+            "last_attach_point": 0,
+            "texture": "010203",
+            "extra_params": "00",
+            "media_entries": null,
+            "materials": null
+          },
+          "dyn_attrs": null,
+          "keyframe": null,
+          "vehicle": null,
+          "phys_inertia": null,
+          "animations": null,
+          "linkset": null,
+          "items": [],
+          "raw": {
+            "media": null,
+            "mat_ovrd": null,
+            "dyn_attrs": null,
+            "keyframe_motion": null,
+            "vehicle": null,
+            "phys_inertia": null,
+            "sopanims": null,
+            "linkset_data": null
+          }
+        }
+      ]
+    },
+    {
+      "rez_parameter": null,
+      "parts": [
+        {
+          "uuid": "99999999-9999-9999-9999-999999999992",
+          "link_num": 0,
+          "local_id": 0,
+          "parent_id": 0,
+          "creation_date": 1700000000,
+          "name": "orphan",
           "text": "",
           "color": 0,
           "description": "",

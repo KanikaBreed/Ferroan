@@ -62,7 +62,11 @@
 //! each once, are attached in that order and then keep the stored number. A
 //! null stored number counts as 0. Any other group keeps table order, and one
 //! warning names it. A row that cannot be built is skipped, and so is a child
-//! whose root was skipped. The rest of the region still loads. Local ids and
+//! whose stored root row could not be built. A linkset with no stored root (no
+//! row has its group id) loads with its first part in link order as the root
+//! under its own id, and its parts are numbered from that root, not by their
+//! stored numbers (OpenSim-NGC #580, TB78). A null or zero group id leaves that
+//! prim out (TB77). The rest of the region still loads. Local ids and
 //! parent ids stay 0. A missing shape is the default box. A stored rotation
 //! whose squared length is at most `1e-6` loads as identity; any longer one is
 //! scaled to length 1.
@@ -89,11 +93,11 @@
 //! PostgreSQL returns each group by group id, the root first and then the
 //! children by stored link number. Those stored numbers are not applied: the
 //! first part is the root, a single prim stays 0, and each child takes the
-//! next count. A root whose id differs from the group id loads as the group
-//! id. The shape bytes stay. The raw cells for that part are empty and its
-//! default-box flag is set, because those cells are stored under the original
-//! id. The item parent id is the loaded prim id. An item stored under the
-//! original id of a rewritten root still loads (TB68, D51). A null required
+//! next count. A group whose first row is not its stored root loads with that
+//! part as the root under its own id, and its items under the ids they are
+//! stored under (OpenSim-NGC #580, TB78, TB68). When the first row of a group
+//! cannot be built, the rest of that group is left out. MySQL follows the same
+//! rule for a linkset with no stored root. A null required
 //! number or text leaves that prim out (TB65, D49). An inventory row that
 //! cannot be built is left out (TB66, D50). A dynamic-attribute document whose
 //! top value is an integer leaves that prim out (TB67, D48). Keyframe motion,
@@ -516,12 +520,18 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
     let (order, restore) = child_order(&rows);
     let mut groups = Vec::new();
     let mut index: HashMap<Uuid, usize> = HashMap::new();
+    // Group ids whose root row is stored but could not be built. Their
+    // linksets have a stored root, so no other part is made the root.
+    let mut unreadable_roots: HashSet<Uuid> = HashSet::new();
     for row in &mut rows {
         if row.uuid_text != row.group_text {
             continue;
         }
         let Some(part) = row.part.take() else {
             log::warn!("prim {} could not be built and was skipped", row.uuid_text);
+            if let Some(group_id) = parse_uuid(&row.group_text) {
+                unreadable_roots.insert(group_id);
+            }
             continue;
         };
         if index.contains_key(&part.uuid) {
@@ -536,6 +546,8 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
         });
     }
 
+    // Linksets with no stored root, keyed by the stored group id.
+    let mut rootless: HashSet<Uuid> = HashSet::new();
     for index_in_rows in order {
         let row = &mut rows[index_in_rows];
         let Some(mut part) = row.part.take() else {
@@ -543,7 +555,7 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
             continue;
         };
         let Some(group_id) = parse_uuid(&row.group_text) else {
-            log::warn!("prim {} has no root and was skipped", row.uuid_text);
+            log::warn!("prim {} has no scene group and was left out", row.uuid_text);
             continue;
         };
         if group_id.is_nil() {
@@ -551,7 +563,20 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
             continue;
         }
         let Some(&slot) = index.get(&group_id) else {
-            log::warn!("prim {} has no root and was skipped", row.uuid_text);
+            if unreadable_roots.contains(&group_id) {
+                log::warn!(
+                    "prim {} was left out: the root of its linkset {group_id} could not be loaded",
+                    row.uuid_text
+                );
+                continue;
+            }
+            index.insert(group_id, groups.len());
+            groups.push(rootless_group(
+                &mut rootless,
+                group_id,
+                part,
+                row.start.clone(),
+            ));
             continue;
         };
         let count = groups[slot].parts.len().saturating_add(1);
@@ -563,12 +588,36 @@ fn assemble(mut rows: Vec<PrimRow>) -> Vec<ObjectGroup> {
         if link_num == 2 {
             groups[slot].parts[0].link_num = 1;
         }
-        if restore.contains(&row.group_text) {
+        if restore.contains(&row.group_text) && !rootless.contains(&group_id) {
             part.link_num = row.link.unwrap_or(0);
         }
         groups[slot].parts.push(part);
     }
     groups
+}
+
+/// A linkset whose stored group id is no row's id (OpenSim-NGC #580): its
+/// first part in link order is the root under its own id, and the rest are
+/// numbered from it in link order. Rows and items keep the ids they are
+/// stored under; the next save writes the new group id on every part.
+fn rootless_group(
+    rootless: &mut HashSet<Uuid>,
+    stored_group: Uuid,
+    mut root: ObjectPart,
+    rez_parameter: Option<String>,
+) -> ObjectGroup {
+    log::warn!(
+        "linkset {stored_group} has no stored root; its first part {} is made the root",
+        root.uuid
+    );
+    root.link_num = 0;
+    root.parent_id = 0;
+    rootless.insert(stored_group);
+    ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter,
+        parts: vec![root],
+    }
 }
 
 fn child_order(rows: &[PrimRow]) -> (Vec<usize>, HashSet<String>) {
@@ -1419,6 +1468,7 @@ async fn load_mysql(
     }
     drop(shape_rows);
     let mut built = Vec::new();
+    let mut unreadable_roots = HashSet::new();
     let mut kept = 0u64;
     let mut prims = sqlx::query(MYSQL_PRIM_SQL).bind(&region_text).fetch(mysql);
     while let Some(row) = prims
@@ -1451,11 +1501,16 @@ async fn load_mysql(
                 }
                 built.push(prim);
             }
-            Err(()) => log::warn!("prim {label} could not be built and was skipped"),
+            Err(()) => {
+                log::warn!("prim {label} could not be built and was skipped");
+                if parse_uuid(&label) == Some(group) {
+                    unreadable_roots.insert(group);
+                }
+            }
         }
     }
     drop(prims);
-    let mut groups = assemble_mysql(built);
+    let mut groups = assemble_mysql(built, &unreadable_roots);
     let mut located: HashMap<Uuid, (usize, usize)> = HashMap::new();
     for (slot, group) in groups.iter().enumerate() {
         for (index, part) in group.parts.iter().enumerate() {
@@ -1509,7 +1564,7 @@ async fn load_mysql(
     enforce(groups, max_objects, max_linkset)
 }
 
-fn assemble_mysql(rows: Vec<MysqlBuilt>) -> Vec<ObjectGroup> {
+fn assemble_mysql(rows: Vec<MysqlBuilt>, unreadable_roots: &HashSet<Uuid>) -> Vec<ObjectGroup> {
     let mut groups = Vec::new();
     let mut index: HashMap<Uuid, usize> = HashMap::new();
     let mut rows: Vec<Option<MysqlBuilt>> = rows.into_iter().map(Some).collect();
@@ -1536,6 +1591,7 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>) -> Vec<ObjectGroup> {
             parts: vec![part],
         });
     }
+    let mut rootless: HashSet<Uuid> = HashSet::new();
     for slot in &mut rows {
         let Some(row) = slot.take() else {
             continue;
@@ -1544,7 +1600,21 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>) -> Vec<ObjectGroup> {
             continue;
         }
         let Some(&group_slot) = index.get(&row.group) else {
-            log::warn!("prim {} has no root and was skipped", row.uuid);
+            if unreadable_roots.contains(&row.group) {
+                log::warn!(
+                    "prim {} was left out: the root of its linkset {} could not be loaded",
+                    row.uuid,
+                    row.group
+                );
+                continue;
+            }
+            index.insert(row.group, groups.len());
+            groups.push(rootless_group(
+                &mut rootless,
+                row.group,
+                row.part,
+                row.start,
+            ));
             continue;
         };
         let mut part = row.part;
@@ -1558,7 +1628,7 @@ fn assemble_mysql(rows: Vec<MysqlBuilt>) -> Vec<ObjectGroup> {
         if link_num == 2 {
             groups[group_slot].parts[0].link_num = 1;
         }
-        if original != 0 {
+        if original != 0 && !rootless.contains(&row.group) {
             part.link_num = original;
         }
         groups[group_slot].parts.push(part);
@@ -2167,8 +2237,12 @@ async fn load_postgres(
         }
     }
     drop(shape_rows);
-    let mut built = Vec::new();
+    let mut built: Vec<PgBuilt> = Vec::new();
     let mut kept = 0u64;
+    // Rows come by group id, the stored root first. When the first row of a
+    // linkset cannot be read, the rest of that linkset is left out too, so no
+    // other part is made the root and saved over the stored root.
+    let mut skipped_group: Option<Uuid> = None;
     let mut prims = sqlx::query(PG_PRIM_SQL).bind(region).fetch(postgres);
     while let Some(row) = prims
         .try_next()
@@ -2180,6 +2254,11 @@ async fn load_postgres(
             .unwrap_or_else(|| "unknown".to_owned());
         if !pg_scene_group_present(&row) {
             log::warn!("prim {label} has no scene group and was left out");
+            continue;
+        }
+        let stored_group = pg_uuid(&row, "SceneGroupID");
+        if stored_group.is_some() && stored_group == skipped_group {
+            log::warn!("prim {label} was left out: the root of its linkset could not be loaded");
             continue;
         }
         match pg_part(&row, &shapes) {
@@ -2200,7 +2279,13 @@ async fn load_postgres(
                 }
                 built.push(prim);
             }
-            Err(()) => log::warn!("prim {label} could not be built and was skipped"),
+            Err(()) => {
+                log::warn!("prim {label} could not be built and was skipped");
+                let last_group = built.last().map(|row| row.group_id);
+                if stored_group.is_some() && stored_group != last_group {
+                    skipped_group = stored_group;
+                }
+            }
         }
     }
     drop(prims);
@@ -2267,7 +2352,9 @@ fn assemble_postgres(rows: Vec<PgBuilt>) -> (Vec<ObjectGroup>, HashMap<Uuid, (us
     (groups, originals)
 }
 
-/// A group whose stored root row is missing stays out. Children are not promoted.
+/// Each batch is one stored group id, the stored root first. A group with no
+/// stored root loads with its first part as the root under its own id
+/// (OpenSim-NGC #580). Children take the next count either way.
 fn flush_pg_batch(
     batch: &mut Vec<PgBuilt>,
     groups: &mut Vec<ObjectGroup>,
@@ -2283,20 +2370,24 @@ fn flush_pg_batch(
         }
         return;
     }
-    let Some(root_at) = batch.iter().position(|row| row.part.uuid == group_id) else {
-        for row in batch.drain(..) {
-            log::warn!("prim {} has no root and was skipped", row.original);
-        }
+    let mut rows = batch.drain(..);
+    let Some(root) = rows.next() else {
         return;
     };
-    let mut root = batch.remove(root_at);
-    root.part.link_num = 0;
-    root.part.parent_id = 0;
+    if root.part.uuid != group_id {
+        log::warn!(
+            "linkset {group_id} has no stored root; its first part {} is made the root",
+            root.original
+        );
+    }
+    let mut root_part = root.part;
+    root_part.link_num = 0;
+    root_part.parent_id = 0;
     let slot = groups.len();
     originals.insert(root.original, (slot, 0));
     let start = root.start;
-    let mut parts = vec![root.part];
-    for row in batch.drain(..) {
+    let mut parts = vec![root_part];
+    for row in rows {
         let count = parts.len().saturating_add(1);
         let Ok(link_num) = i32::try_from(count) else {
             log::warn!("prim {} could not be built and was skipped", row.original);
@@ -4099,6 +4190,11 @@ mod tests {
 
     #[tokio::test]
     async fn regionstore_root_test_compares_the_stored_text() {
+        // An upper-case root id no longer equals its group text, so no row is
+        // the stored root. At Pin10 (OpenSim-NGC #580) the linkset loads with
+        // its first part in link order as the root. The stored numbers 9, 3
+        // and 2 are not exactly 2 to 4, so link order is table order.
+        // `child-two` has a null pseudo-CRC and stays out.
         let store = CopiedStore::new("regionstore/objects.db");
         let connection = store.connection();
         let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
@@ -4112,18 +4208,73 @@ mod tests {
         let groups = load_objects(&pool, Uuid::parse_str(REGION).unwrap())
             .await
             .unwrap();
-        assert!(groups.iter().all(|group| {
-            group.parts.iter().all(|part| {
-                part.name != "link-restore"
-                    && part.name != "child-three"
-                    && part.name != "child-two"
-            })
-        }));
+        let linkset = groups
+            .iter()
+            .find(|group| group.parts[0].name == "link-restore")
+            .unwrap();
+        let numbered: Vec<(&str, i32)> = linkset
+            .parts
+            .iter()
+            .map(|part| (part.name.as_str(), part.link_num))
+            .collect();
+        assert_eq!(numbered, vec![("link-restore", 1), ("child-three", 2)]);
         assert!(
             groups
                 .iter()
                 .any(|group| group.parts.iter().any(|part| part.name == "showcase"))
         );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn regionstore_rootless_linkset_loads_from_its_first_part() {
+        // OpenSim-NGC #580 `SceneGroupIdLoadTests`: with the root row gone, the
+        // first part in link order is the root under its own id, and the
+        // others are numbered from it, not by their stored numbers.
+        let store = CopiedStore::new("regionstore/objects.db");
+        let connection = store.connection();
+        let pool = Pool::open(Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let sqlite = pool.sqlite().unwrap();
+        sqlx::query("DELETE FROM prims WHERE Name = 'link-table'")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let groups = load_objects(&pool, Uuid::parse_str(REGION).unwrap())
+            .await
+            .unwrap();
+        let linkset = groups
+            .iter()
+            .find(|group| group.parts[0].name == "child-first")
+            .unwrap();
+        assert_eq!(
+            linkset.parts[0].uuid,
+            Uuid::parse_str("cccccccc-cccc-cccc-cccc-ccccccccccc2").unwrap()
+        );
+        let numbered: Vec<(&str, i32)> = linkset
+            .parts
+            .iter()
+            .map(|part| (part.name.as_str(), part.link_num))
+            .collect();
+        assert_eq!(numbered, vec![("child-first", 1), ("child-second", 2)]);
+        // The root row is there but cannot be built: its linkset stays out,
+        // so no other part is made the root.
+        sqlx::query("UPDATE prims SET pseudocrc = NULL WHERE Name = 'link-restore'")
+            .execute(sqlite)
+            .await
+            .unwrap();
+        let again = load_objects(&pool, Uuid::parse_str(REGION).unwrap())
+            .await
+            .unwrap();
+        assert!(again.iter().all(|group| {
+            group.parts.iter().all(|part| {
+                part.name != "link-restore"
+                    && part.name != "child-two"
+                    && part.name != "child-three"
+            })
+        }));
+        assert_eq!(again.len(), groups.len() - 1);
         pool.close().await;
     }
 
@@ -4245,7 +4396,7 @@ mod tests {
         };
         let _guard = mysql_test_lock().lock().unwrap();
         let dump = mysql_dump();
-        assert_eq!(dump["pin"], "41f18f983bb2bfc82e033fed410d361ba57d5aa4");
+        assert_eq!(dump["pin"], "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
         assert_eq!(dump["region"], REGION);
         let groups = open_objects(
             &connection,
@@ -4261,7 +4412,15 @@ mod tests {
                 ids.insert(part.uuid);
             }
         }
-        assert!(!ids.contains(&Uuid::parse_str("99999999-9999-9999-9999-999999999992").unwrap()));
+        // The orphan's group has no stored root, so it loads as its own root
+        // under its own id (OpenSim-NGC #580).
+        let orphan = Uuid::parse_str("99999999-9999-9999-9999-999999999992").unwrap();
+        let orphan_group = groups
+            .iter()
+            .find(|group| group.parts[0].uuid == orphan)
+            .unwrap();
+        assert_eq!(orphan_group.parts.len(), 1);
+        assert_eq!(orphan_group.parts[0].link_num, 0);
         assert!(!ids.contains(&Uuid::parse_str("ffffffff-ffff-ffff-ffff-fffffffffff1").unwrap()));
         let showcase_group = groups
             .iter()
@@ -4443,26 +4602,6 @@ mod tests {
         &LOCK
     }
 
-    fn without_dropped_root(dump: &Value) -> Value {
-        let mut comparable = dump.clone();
-        let kept = comparable["groups"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|group| {
-                group["parts"].as_array().unwrap().iter().all(|part| {
-                    !matches!(
-                        part["name"].as_str(),
-                        Some("rewrite-root" | "rewrite-child" | "zero-group")
-                    )
-                })
-            })
-            .cloned()
-            .collect();
-        comparable["groups"] = Value::Array(kept);
-        comparable
-    }
-
     fn postgres_dump() -> Value {
         let text = std::fs::read_to_string(fixture_dir().join("objects-postgres.json")).unwrap();
         serde_json::from_str(&text).unwrap()
@@ -4477,7 +4616,7 @@ mod tests {
         };
         let _guard = postgres_test_lock().lock().unwrap();
         let dump = postgres_dump();
-        assert_eq!(dump["pin"], "41f18f983bb2bfc82e033fed410d361ba57d5aa4");
+        assert_eq!(dump["pin"], "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
         assert_eq!(dump["region"], REGION);
         let groups = open_objects(
             &connection,
@@ -4486,14 +4625,24 @@ mod tests {
         )
         .await
         .unwrap();
-        expect_groups(&groups, &without_dropped_root(&dump));
-        assert!(groups.iter().all(|group| {
-            group.parts.iter().all(|part| {
-                part.name != "rewrite-root"
-                    && part.name != "rewrite-child"
-                    && part.name != "zero-group"
-            })
-        }));
+        expect_groups(&groups, &dump);
+        // The rewrite group has no stored root. Its first part is the root
+        // under its own id, not the group id (OpenSim-NGC #580).
+        let rewrite = groups
+            .iter()
+            .find(|group| group.parts[0].name == "rewrite-root")
+            .unwrap();
+        assert_eq!(
+            rewrite.parts[0].uuid,
+            Uuid::parse_str("88888888-8888-8888-8888-888888888881").unwrap()
+        );
+        assert!(!rewrite.parts[0].shape.default_box);
+        assert_eq!(rewrite.parts[1].name, "rewrite-child");
+        assert!(
+            groups
+                .iter()
+                .all(|group| group.parts.iter().all(|part| part.name != "zero-group"))
+        );
         let showcase = groups
             .iter()
             .flat_map(|group| group.parts.iter())
@@ -4681,18 +4830,23 @@ mod tests {
         assert!(no_shape.items.iter().any(|item| item.name == "kept"));
         assert!(no_shape.items.iter().all(|item| item.name != "dropped"));
         assert!(no_shape.items.iter().all(|item| item.name != "negative"));
-        assert!(groups.iter().all(|group| {
-            group.parts.iter().all(|part| {
-                part.name != "rewrite-root"
-                    && part.name != "rewrite-child"
-                    && part.items.iter().all(|item| item.name != "rewrite-note")
-            })
-        }));
-        let kept = without_dropped_root(&postgres_dump());
+        // The item stored under the rewrite root's own id loads on that part,
+        // which is now the root under that id (OpenSim-NGC #580, TB68).
+        let rewrite_root = groups
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.name == "rewrite-root")
+            .unwrap();
+        assert!(
+            rewrite_root
+                .items
+                .iter()
+                .any(|item| item.name == "rewrite-note" && item.parent_id == rewrite_root.uuid)
+        );
         assert_eq!(
             groups.len(),
-            kept["groups"].as_array().unwrap().len(),
-            "the rewrite group and the zero group are left out"
+            postgres_dump()["groups"].as_array().unwrap().len(),
+            "the unreadable roots and the zero group are left out"
         );
     }
 
