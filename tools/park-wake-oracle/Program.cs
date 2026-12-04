@@ -7,8 +7,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
-string tranPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
-string sluaPin = "a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1";
+string tranPin = ReferencePins.Revision("OpenSim-Tranquillity");
+string sluaPin = ReferencePins.Revision("slua");
 int resumeCap = 32;
 
 var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;

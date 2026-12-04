@@ -17,7 +17,7 @@ static class Program
             || args[2] != "--revision" || args[4] != "--reference"
             || (args[0] != "generate" && args[0] != "verify"))
         {
-            Console.Error.WriteLine("usage: JoltRecordOracle generate|verify <directory> --revision <40 hex> --reference <path>");
+            Console.Error.WriteLine("usage: JoltRecordOracle generate|verify <directory> --revision <40 hex> --reference <tranquillity checkout>");
             return 2;
         }
         string directory = Path.GetFullPath(args[1]);

@@ -26,7 +26,7 @@ pub const RING_CAP: usize = 1000;
 pub const RATE_INTERVAL: Duration = Duration::from_secs(60);
 pub const HIGH_WATER_PERCENT: u64 = 80;
 pub const EXCERPT_BYTES: usize = 256;
-pub const TRANQUILLITY_PIN: &str = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+pub const TRANQUILLITY_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 
 const MESSAGE_CAP: usize = 4096;
 
@@ -985,7 +985,7 @@ mod tests {
         set_configuration("token=secret-value");
         hit(&sample(9));
         let text = render();
-        assert!(text.contains("pin: 41f18f983bb2bfc82e033fed410d361ba57d5aa4"));
+        assert!(text.contains("pin: 7dbaf74dd6d4c520d31875b7e37a31fade29323a"));
         assert!(text.contains("http.post-body"));
         assert!(text.contains("server: ferroan-region"));
         assert!(text.contains("[redacted]"));

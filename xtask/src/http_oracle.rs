@@ -143,7 +143,7 @@ pub(crate) fn pinned_and_checked(root: &Path, reference: &Path) -> Result<String
     Ok(actual)
 }
 
-fn pinned_revision(markdown: &str) -> Result<String, String> {
+pub(crate) fn pinned_revision(markdown: &str) -> Result<String, String> {
     for line in markdown.lines() {
         let trimmed = line.trim();
         if !trimmed.starts_with("| `OpenSim-Tranquillity`") {

@@ -1066,7 +1066,7 @@ seen = 1
 
     #[test]
     fn a_running_script_reads_the_memory_limit_as_an_integer() {
-        // Pin9 values from the oracle header, not from this executor.
+        // Pin values from the oracle header, not from this executor.
         let header = include_str!("../../../fixtures/script-memory/header.txt");
         let limit = field(header, "limit");
         let same = field(header, "same");

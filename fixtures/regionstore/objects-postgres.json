@@ -1,12 +1,12 @@
 {
-  "pin": "41f18f983bb2bfc82e033fed410d361ba57d5aa4",
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "region": "11111111-1111-1111-1111-111111111111",
   "groups": [
     {
       "rez_parameter": null,
       "parts": [
         {
-          "uuid": "88888888-8888-8888-8888-888888888880",
+          "uuid": "88888888-8888-8888-8888-888888888881",
           "link_num": 1,
           "local_id": 0,
           "parent_id": 0,
@@ -128,7 +128,7 @@
           "rotation_axis_locks": 0,
           "pseudo_crc": null,
           "shape": {
-            "default_box": true,
+            "default_box": false,
             "scale": [
               1,
               1,

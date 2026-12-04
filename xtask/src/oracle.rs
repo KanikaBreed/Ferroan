@@ -249,7 +249,7 @@ fn pinned_revision(markdown: &str) -> Result<String, String> {
 }
 
 /// The 40-character revision in one checkout row of `docs/REFERENCES.md`.
-fn pinned_named(markdown: &str, checkout: &str) -> Result<String, String> {
+pub(crate) fn pinned_named(markdown: &str, checkout: &str) -> Result<String, String> {
     let marker = format!("| `{checkout}`");
     for line in markdown.lines() {
         let trimmed = line.trim();

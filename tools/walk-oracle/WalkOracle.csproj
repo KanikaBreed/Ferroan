@@ -26,7 +26,7 @@
       <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.SharedBase/bin/$(Configuration)/net10.0/OpenSim.Region.PhysicsModules.SharedBase.dll</HintPath>
       <Private>true</Private>
     </Reference>
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.13" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
     <PackageReference Include="UtopiaSkye.OpenMetaverse" Version="1.2.9" />
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.PhysicsModules.BasicPhysics/OpenSim.Region.PhysicsModules.BasicPhysics.csproj">
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>

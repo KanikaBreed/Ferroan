@@ -84,9 +84,10 @@ static class Program
     // write. Generate carries them over; verify requires each one and refuses
     // any other file the generator did not write. README.md and .gitattributes
     // are documentation; the attributes file keeps the XML as binary so a raw
-    // CR in element text survives checkout. pin8-xasset-race.json is the
-    // MySQLXAssetData race response that `xdb exists` recorded (QR18).
-    static readonly string[] Carried = { "README.md", ".gitattributes", "pin8-xasset-race.json" };
+    // CR in element text survives checkout. pin10-xasset-race.json is the
+    // MySQLXAssetData race response that `xdb exists` recorded at Pin10 (Q395);
+    // pin8-xasset-race.json is the Pin8 response with the TB58 bug (QR18).
+    static readonly string[] Carried = { "README.md", ".gitattributes", "pin8-xasset-race.json", "pin10-xasset-race.json" };
 
     static void Generate(string directory, string revision)
     {
@@ -120,6 +121,7 @@ static class Program
             int count = WriteTree(scratch, revision);
             CompareBothWays(scratch, directory);
             RequireRejectedWithout(scratch, directory, "pin8-xasset-race.json");
+            RequireRejectedWithout(scratch, directory, "pin10-xasset-race.json");
             RequireRejectedWithout(scratch, directory, "manifest.json");
             Console.WriteLine("verify: " + count + " asset xml documents match ServerUtils");
         }

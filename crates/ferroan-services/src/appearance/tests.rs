@@ -117,7 +117,7 @@ fn a_named_connector_without_its_section_is_refused() {
 async fn viewer_bake_replies_and_rows_match_pin9() {
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../fixtures/appearance/service.json")).unwrap();
-    assert_eq!(fixture["pin"], "41f18f983bb2bfc82e033fed410d361ba57d5aa4");
+    assert_eq!(fixture["pin"], "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
     assert_eq!(fixture["backend"], "sqlite");
     assert_eq!(
         fixture["seed"]["rows"], fixture["indexAfter"],

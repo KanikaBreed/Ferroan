@@ -175,13 +175,42 @@ runs:
             }
           ' docs/REFERENCES.md
         }
+        # The Jolt oracles build a second Tranquillity revision from the same
+        # checkout (D157). It is on the fork, not on the main row's
+        # repository, so it is fetched into that checkout from its own row's
+        # URL as a second promisor remote. Checking it out and back fetches
+        # the blobs its tree needs, so the task clone can check it out, and
+        # its version.json blobs are fetched as for the main revision.
+        add_revision() {
+          local url="$1" dest="$2" rev="$3" main="$4"
+          git -C "$dest" remote add jolt "$url"
+          git -C "$dest" config remote.jolt.promisor true
+          git -C "$dest" config remote.jolt.partialclonefilter blob:none
+          git -C "$dest" fetch --no-tags --filter=blob:none jolt \
+            "+$rev:refs/ferroan/jolt"
+          git -C "$dest" checkout --detach "$rev"
+          git -C "$dest" log -m --raw --no-renames --no-abbrev --pretty=format: HEAD \
+            | awk -F'\t' 'NF >= 2 && $2 ~ /(^|\/)version\.json$/ {
+                split($1, a, " ")
+                if (a[3] !~ /^0+$/) print a[3]
+                if (a[4] !~ /^0+$/) print a[4]
+              }' \
+            | sort -u \
+            | git -C "$dest" cat-file --batch >/dev/null
+          git -C "$dest" checkout --detach "$main"
+          test "$(git -C "$dest" rev-parse HEAD)" = "$main"
+          test -z "$(git -C "$dest" status --porcelain)"
+        }
         tranq="$(pin OpenSim-Tranquillity)"
+        jolt="$(pin OpenSim-Tranquillity-jolt)"
         meta="$(pin libopenmetaverse)"
         ferrobot="$(pin Ferrobot)"
-        test -n "$tranq" && test -n "$meta" && test -n "$ferrobot"
+        test -n "$tranq" && test -n "$jolt" && test -n "$meta" && test -n "$ferrobot"
         root="${RUNNER_TEMP}/ferroan-ref"
         clone_at "$(repository OpenSim-Tranquillity)" \
           "$root/OpenSim-Tranquillity" "$tranq"
+        add_revision "$(repository OpenSim-Tranquillity-jolt)" \
+          "$root/OpenSim-Tranquillity" "$jolt" "$tranq"
         clone_at "$(repository libopenmetaverse)" \
           "$root/libopenmetaverse" "$meta"
         clone_at "$(repository Ferrobot)" \

@@ -45,7 +45,9 @@ pub fn expected_version(backend: Backend, store: &str) -> Result<i32, DbError> {
         })
 }
 
-/// `OpenSim.Data.SQLite/Resources` at `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`.
+/// `OpenSim.Data.SQLite/Resources` at `c401bceecd1684832ae8ba86a31b5ee01a4ded7b`,
+/// plus `IM_Store`, which Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` adds
+/// (`IM_Store.migrations`, OpenSim-NGC PR #533).
 const SQLITE: &[StoreVersion] = &[
     StoreVersion {
         name: "AgentPrefs",
@@ -78,6 +80,10 @@ const SQLITE: &[StoreVersion] = &[
     StoreVersion {
         name: "HGTravelStore",
         version: 2,
+    },
+    StoreVersion {
+        name: "IM_Store",
+        version: 1,
     },
     StoreVersion {
         name: "MuteListStore",

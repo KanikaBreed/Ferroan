@@ -20,7 +20,7 @@ use ferroan_scene::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-const PIN: &str = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
 const REGION: &str = "00000000-0000-0000-0000-000000000074";
 const OWNER: &str = "00000000-0000-0000-0000-000000000210";
 const PARCEL: &str = "00000000-0000-0000-0000-0000000000c1";

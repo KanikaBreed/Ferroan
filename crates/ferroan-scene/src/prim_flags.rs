@@ -685,7 +685,7 @@ mod tests {
             "/../../fixtures/prim-flags/revision.txt"
         ))
         .expect("revision");
-        assert_eq!(revision.trim(), "41f18f983bb2bfc82e033fed410d361ba57d5aa4");
+        assert_eq!(revision.trim(), "7dbaf74dd6d4c520d31875b7e37a31fade29323a");
         let cases: Vec<serde_json::Value> = serde_json::from_str(&text).expect("json");
         assert!(cases.len() < 40, "fixture grew past the small-case budget");
         for case in &cases {

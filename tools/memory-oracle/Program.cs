@@ -7,8 +7,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
-const string WantPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
-const string WantSlua = "a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1";
+string WantPin = ReferencePins.Revision("OpenSim-Tranquillity");
+string WantSlua = ReferencePins.Revision("slua");
 
 var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription;
 if (!description.Contains("10.0.14", StringComparison.Ordinal))

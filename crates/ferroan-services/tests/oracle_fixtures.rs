@@ -25,7 +25,7 @@ fn asset_documents_match_the_csharp_serializer() {
     assert_eq!(manifest["format"], 1);
     assert_eq!(
         manifest["tranquillity"].as_str(),
-        Some("41f18f983bb2bfc82e033fed410d361ba57d5aa4")
+        Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a")
     );
     let cases = manifest["cases"].as_array().expect("cases");
     assert!(!cases.is_empty());

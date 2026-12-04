@@ -56,6 +56,6 @@
 
   <ItemGroup>
     <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Handlers/GridUser/GridUserServerPostHandler.cs" Link="GridUserServerPostHandler.cs" />
-    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.13" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
   </ItemGroup>
 </Project>

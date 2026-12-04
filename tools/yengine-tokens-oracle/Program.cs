@@ -306,7 +306,7 @@ static Header ReadHeader(byte[] bytes)
 
 static int RequirePin(out string sha)
 {
-    const string WantPin = "41f18f983bb2bfc82e033fed410d361ba57d5aa4";
+    const string WantPin = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
     sha = "";
     string root = Environment.GetEnvironmentVariable("FERROAN_REF");
     if (string.IsNullOrEmpty(root))

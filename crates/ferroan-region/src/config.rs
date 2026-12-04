@@ -1942,7 +1942,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             fixture["pin"].as_str().unwrap(),
-            "41f18f983bb2bfc82e033fed410d361ba57d5aa4"
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
         );
         assert_eq!(fixture["agent_limit"].as_u64().unwrap(), 0);
         let owner = Uuid::parse_str(fixture["owner"].as_str().unwrap()).unwrap();

@@ -19,18 +19,19 @@ fn resolved_sets_match_the_nini_oracle() {
     let manifest =
         std::fs::read_to_string(root.join("manifest.txt")).expect("fixtures/config/manifest.txt");
     let mut cases = Vec::new();
+    let mut revision = "";
     for line in manifest.lines() {
-        if line.is_empty()
-            || line.starts_with("format ")
-            || line.starts_with("nini ")
-            || line.starts_with("revision ")
-        {
+        if let Some(pin) = line.strip_prefix("revision ") {
+            revision = pin;
+            continue;
+        }
+        if line.is_empty() || line.starts_with("format ") || line.starts_with("nini ") {
             continue;
         }
         cases.push(line.to_string());
     }
     assert!(cases.len() >= 10, "expected the oracle cases");
-    let reference = reference_root();
+    let reference = reference_root(revision);
     let mut skipped = Vec::new();
     for id in cases {
         let case_dir = root.join(&id);
@@ -56,7 +57,7 @@ fn resolved_sets_match_the_nini_oracle() {
     }
     if !skipped.is_empty() {
         eprintln!(
-            "skipped Tranquillity INI cases (no reference checkout): {}",
+            "skipped Tranquillity INI cases (no reference checkout at {revision}): {}",
             skipped.join(", ")
         );
     }
@@ -316,14 +317,37 @@ fn escape(text: &str) -> String {
     out
 }
 
-fn reference_root() -> Option<PathBuf> {
-    if let Ok(value) = std::env::var("FERROAN_REF")
+/// The reference folder whose `OpenSim-Tranquillity` checkout is at the
+/// fixtures' revision. A checkout at another revision is skipped, so a stale
+/// local reference does not fail the suite.
+fn reference_root(revision: &str) -> Option<PathBuf> {
+    let root = if let Ok(value) = std::env::var("FERROAN_REF")
         && !value.is_empty()
     {
-        return Some(PathBuf::from(value));
+        PathBuf::from(value)
+    } else {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+        PathBuf::from(home).join("Git/reference")
+    };
+    let checkout = root.join("OpenSim-Tranquillity");
+    if !checkout.join("Source").is_dir() {
+        return None;
     }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    let path = PathBuf::from(home).join("Git/reference/OpenSim-Tranquillity/Source");
-    path.is_dir()
-        .then_some(path.parent().unwrap().parent().unwrap().to_path_buf())
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&checkout)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    let head = String::from_utf8(output.stdout).ok()?;
+    if output.status.success() && head.trim() == revision {
+        Some(root)
+    } else {
+        eprintln!(
+            "reference checkout {} is at {}, not {revision}",
+            checkout.display(),
+            head.trim()
+        );
+        None
+    }
 }

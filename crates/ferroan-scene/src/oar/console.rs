@@ -674,7 +674,7 @@ mod tests {
         let mut lines = text.lines().peekable();
         let pin = lines.next().unwrap_or("");
         assert!(
-            pin.starts_with("pin 41f18f983bb2bfc82e033fed410d361ba57d5aa4"),
+            pin.starts_with("pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
             "fixture pin: {pin}"
         );
         while let Some(line) = lines.next() {
