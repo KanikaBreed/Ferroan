@@ -21,6 +21,35 @@ namespace Ferroan.JoltConfigOracle;
 
 static partial class RecordOracle
 {
+    // Pin9 answers queued camera rays until [Jolt] CameraRayBudgetMs of wall
+    // time has passed, read after each callback, and leaves the rest for the
+    // next Simulate (JoltScene.cs 2693-2705). A slow callback or a busy
+    // machine would then move the rest of a round to a later heartbeat, where
+    // a falling body has moved. The recordings raise the scene's budget to an
+    // hour, past anything a run takes, so every ray queued before a Simulate
+    // is answered in it whatever the wall time; the production default (30
+    // ms) and its rollover are unchanged. Each scenario also checks, in the
+    // heartbeat after it queues, that every ray was answered, so a recording
+    // never holds a late answer.
+    const float RecordingCameraBudgetMs = 3_600_000f;
+
+    static void HoldCameraBudget(PhysicsScene scene)
+    {
+        if (scene is not JoltScene jolt)
+            throw new InvalidOperationException("the harness scene is not a JoltScene");
+        object config = typeof(JoltScene).GetField("_joltConfig", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(jolt)
+            ?? throw new InvalidOperationException("JoltScene has no config");
+        FieldInfo budget = config.GetType().GetField("CameraRayBudgetMs")
+            ?? throw new InvalidOperationException("JoltConfig has no CameraRayBudgetMs");
+        budget.SetValue(config, RecordingCameraBudgetMs);
+    }
+
+    static void RequireAnswered(List<string> replies, int rays)
+    {
+        if (replies.Count != rays)
+            throw new InvalidOperationException($"{rays - replies.Count} camera rays were not answered in the Simulate after they were queued");
+    }
+
     // The last 32 are the same static box at one place: the "tie" ray meets
     // them all at one fraction, so SortByFraction's unstable Span.Sort
     // (JoltPhysicsBackend.RayCasts.cs 323-325 and 365-366) picks the part.
@@ -79,6 +108,7 @@ static partial class RecordOracle
             World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
             Setup = run =>
             {
+                HoldCameraBudget(run.PhysicsScene);
                 foreach (var shape in CameraShapes)
                 {
                     PrimitiveBaseShape prim = shape.Kind == "box" ? PrimitiveBaseShape.CreateBox() : PrimitiveBaseShape.CreateSphere();
@@ -88,6 +118,7 @@ static partial class RecordOracle
             },
             Input = run =>
             {
+                if (run.Heartbeats == 2) RequireAnswered(replies, CameraRays.Length);
                 if (run.Heartbeats != 1) return;
                 PhysicsScene scene = run.PhysicsScene;
                 supported = scene.SupportsRayCast();
@@ -206,6 +237,7 @@ static partial class RecordOracle
             {
                 if (run.Mesher == null)
                     throw new InvalidOperationException("the harness scene has no mesher");
+                HoldCameraBudget(run.PhysicsScene);
                 foreach (var shape in MesherShapes)
                 {
                     PrimitiveBaseShape pbs = MesherShape(shape.Kind);
@@ -222,6 +254,7 @@ static partial class RecordOracle
             },
             Input = run =>
             {
+                if (run.Heartbeats == 2) RequireAnswered(replies, rays.Count);
                 if (run.Heartbeats != 1) return;
                 foreach (var ray in rays)
                 {
@@ -415,6 +448,7 @@ static partial class RecordOracle
             World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
             Setup = run =>
             {
+                HoldCameraBudget(run.PhysicsScene);
                 foreach (FallPart part in UnlinkParts)
                 {
                     PhysicsActor linkTo = part.LinkTo == 0 ? null : actors[part.LinkTo];
@@ -428,6 +462,7 @@ static partial class RecordOracle
             Input = run =>
             {
                 if (actors.Count == 0) return;
+                if (run.Heartbeats == 5 || run.Heartbeats == UnlinkHeartbeats + 1) RequireAnswered(replies, rays);
                 foreach (var (heartbeat, local) in UnlinkRemovals)
                     if (run.Heartbeats == heartbeat)
                         run.PhysicsScene.RemovePrim(actors[local]);
@@ -494,6 +529,7 @@ static partial class RecordOracle
             World = _ => (Enumerable.Repeat(25f, 256 * 256).ToArray(), 20f),
             Setup = run =>
             {
+                HoldCameraBudget(run.PhysicsScene);
                 foreach (FallPart part in c.Parts)
                 {
                     PhysicsActor linkTo = part.LinkTo == 0 ? null : actors[part.LinkTo];
@@ -506,6 +542,7 @@ static partial class RecordOracle
             },
             Input = run =>
             {
+                if (run.Heartbeats == c.Heartbeats + 1) RequireAnswered(replies, rays.Count);
                 if (run.Heartbeats != c.Heartbeats || actors.Count == 0) return;
                 foreach (FallPart part in c.Parts)
                     if (part.LinkTo == 0)
