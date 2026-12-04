@@ -50,6 +50,12 @@
 // Ported to Rust for Ferroan from SQLiteSimulationData, SceneObjectGroup,
 // SceneObjectPart, PrimitiveBaseShape, TaskInventoryItem and DBGuid at
 // OpenSim-Tranquillity `dev-build` @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The recovery of a linkset with no stored root, and of the parts of a root
+// that cannot be loaded, follows
+//   Source/OpenSim.Data.SQLite/SQLiteSimulationData.cs
+//   Source/OpenSim.Data.MySQL/MySQLSimulationData.cs
+//   Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs
+//   OpenSim-NGC/OpenSim-Tranquillity `develop` @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
