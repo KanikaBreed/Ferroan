@@ -219,11 +219,27 @@ fn stat_value(message: &SimStats, id: u32) -> f32 {
         .stat_value
 }
 
-/// The default script's `state_entry` runs on the script thread through the
-/// executor. Nothing here sets a count, a duration or an event.
+/// A `state_entry` that loops before it says, so its run takes well over one
+/// millisecond on any host. The fold keeps whole milliseconds per frame, as
+/// `GetAndResetScriptExecutionTime` does, so the default script alone (about
+/// half a millisecond) reports zero on a fast host.
+const BUSY_LSL: &[u8] = b"default
+{
+    state_entry()
+    {
+        integer i;
+        integer n = 0;
+        for (i = 0; i < 2000000; ++i) n += i;
+        llSay(0, \"Script running\");
+    }
+}
+";
+
+/// A `state_entry` runs on the script thread through the executor. Nothing
+/// here sets a count, a duration or an event.
 #[test]
 fn script_time_moves_between_a_running_script_and_none() {
-    let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+    let lsl = BUSY_LSL;
     let mut thread = ScriptThread::start().unwrap();
     let caller = std::thread::current().id();
     let clock = RegionClock {
@@ -235,6 +251,7 @@ fn script_time_moves_between_a_running_script_and_none() {
     let idle = thread.report(1.0, 1.0).unwrap();
 
     let (said_tx, said_rx) = std::sync::mpsc::channel();
+    let wall = std::time::Instant::now();
     thread
         .rez_script(
             7,
@@ -247,6 +264,7 @@ fn script_time_moves_between_a_running_script_and_none() {
         )
         .unwrap();
     let (said, ran_on) = said_rx.recv().unwrap();
+    let wall_ms = wall.elapsed().as_millis() as f32;
     assert_eq!(said.unwrap(), b"Script running");
     assert_eq!(ran_on, thread.id());
     assert_ne!(ran_on, caller);
@@ -263,7 +281,14 @@ fn script_time_moves_between_a_running_script_and_none() {
     assert_eq!(idle.script_ms, 0.0);
     assert_eq!(idle.script_eps, 0.0);
     assert_eq!(running.active_scripts, 1.0);
-    assert!(running.script_ms > 0.0, "script ms {}", running.script_ms);
+    assert!(running.script_ms >= 1.0, "script ms {}", running.script_ms);
+    assert_eq!(running.script_ms.fract(), 0.0, "whole milliseconds");
+    assert!(
+        running.script_ms <= wall_ms,
+        "script ms {} within the caller's {} ms",
+        running.script_ms,
+        wall_ms
+    );
     assert_eq!(running.script_eps, 1.0);
     assert_eq!(idle_again.active_scripts, 0.0);
     assert_eq!(idle_again.script_ms, 0.0);
