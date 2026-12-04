@@ -76,11 +76,11 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q10ae | Pin7: move the Tranquillity pin back to OpenSim-NGC `develop` `1052cbae82` (every carried PR merged upstream) | DONE (#185) |
 | Q10af | Pin8: move the Tranquillity pin to the maintainer's `dev-build` roll-up (`develop` `923a4cd70b` plus their 29 open OpenSim-NGC PRs #499 and #503 to #530) | DONE (#190) |
 | Q10ac | P0.10n10: find why the GridUser `getgriduserinfo` POST through the private capture proxy sometimes never returns (the logout probe named `griduser` on #172 after #171) | DONE (#192) |
-| Q10ad | P0.10n11: the live harness prints memory per region and per Robust, C# beside Ferroan | DONE (this PR) |
+| Q10ad | P0.10n11: the live harness prints memory per region and per Robust, C# beside Ferroan | DONE (#352) |
 | Q10ag | P0.10n12: the captured `AgentUpdate` re-encodes every time (`record 197 (udp in) does not re-encode`, back after #173) | DONE (#190) |
 | Q10ah | P0.10n13: each live run takes its own ports and directories, so two runs on one machine never collide | DONE (#200) |
 | Q10ai | P0.10n14: `live scenarios`, `live ferrobot` and `live services` run on the self-hosted runners like `live images` | BLOCKED (stopped by the maintainer, #203 closed) |
-| Q10aj | P0.10n15: `live services` runs as parallel jobs, each under its own port base, so the live gate waits about 10 minutes, not 25 to 30 | DONE (this PR) |
+| Q10aj | P0.10n15: `live services` runs as parallel jobs, each under its own port base, so the live gate waits about 10 minutes, not 25 to 30 | DONE (#286) |
 | Q10ak | P0.10n16: self-hosted live jobs run on a runner pool label inside a CI container image, and `cargo xtask runner doctor` checks a new runner | READY |
 | QR1 | R1: `/auth` and `/griduser` refuse `X-SecondLife-Shard` as C# does | DONE (#199) |
 | QR2 | R2: XAssets never lose an asset to a rolled-back write or a concurrent store | DONE (#206) |
@@ -88,48 +88,48 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | QR4 | R4: the quaternion encoder matches OpenMetaverse again; client packets are checked another way | DONE (#211) |
 | QR5 | R5: FSAssets does no blocking I/O on async tasks, streams import, and checks existence without touching access time | DONE (#218) |
 | QR6 | R6: GridUser stores C#'s position text, bounds its cache, and never drops a logout | DONE (#222) |
-| QR7 | R7: CI image jobs are never cancelled while waiting, and no C# build can tear `GITHUB_ENV` | DONE (this PR) |
+| QR7 | R7: CI image jobs are never cancelled while waiting, and no C# build can tear `GITHUB_ENV` | DONE (#233) |
 | QR8 | R8: the debug hex excerpt never carries capabilities or session ids, and harness limit hits leave a readout | DONE (#225) |
-| QR9 | R9: the region dispatcher is bounded, prunes finished agents, and never stalls everyone for one replacement | DONE (this PR) |
-| QR10 | R10: the full-region bypass keeps its deadline and follows the permissions settings | DONE (this PR) |
+| QR9 | R9: the region dispatcher is bounded, prunes finished agents, and never stalls everyone for one replacement | DONE (#266) |
+| QR10 | R10: the full-region bypass keeps its deadline and follows the permissions settings | DONE (#267) |
 | QR11 | R11: local chat on DEBUG_CHANNEL, and no chat delivered from before a viewer connected | DONE (#268) |
-| QR12 | R12: the teleport ordering test uses a real terse producer, and a teleport just after login is not refused | DONE (this PR) |
-| QR13 | R13: authentication matches C# on the remaining edge cases | DONE (this PR) |
-| QR14 | R14: the FSAssets file store's remaining durability and test gaps | DONE (this PR) |
-| QR15 | R15: harness evidence carries the right pin and never hides a duplicate or a bad record | DONE (this PR) |
-| QR16 | R16: `cargo xtask docker smoke` runs under rootless Docker, host networking kept where it is the host network | DONE (this PR) |
+| QR12 | R12: the teleport ordering test uses a real terse producer, and a teleport just after login is not refused | DONE (#278) |
+| QR13 | R13: authentication matches C# on the remaining edge cases | DONE (#280) |
+| QR14 | R14: the FSAssets file store's remaining durability and test gaps | DONE (#269) |
+| QR15 | R15: harness evidence carries the right pin and never hides a duplicate or a bad record | DONE (#276) |
+| QR16 | R16: `cargo xtask docker smoke` runs under rootless Docker, host networking kept where it is the host network | DONE (#241) |
 | QR17 | R17: a waiting asset uploader stays until it is used or times out, as C# does, so the two-step mesh upload works (D45 withdrawn) | DONE (#229) |
-| QR18 | R18: XAsset stores keep both ids under MariaDB 11.6+ snapshot isolation and need no UPDATE privilege | DONE (this PR) |
+| QR18 | R18: XAsset stores keep both ids under MariaDB 11.6+ snapshot isolation and need no UPDATE privilege | DONE (#257) |
 | QR19 | R19: the region store follows the batch-5 upstream choices (dynamic attributes, forced root id) at the next pin move | READY after the pin move that carries the batch-5 PRs |
-| QR20 | R20: teleport review fixes: a hop never logs Presence out, `TeleportFinish` U32 fields as binary, `CloseAgent` into Ferroan, DNS neighbours, varregion handles, source `region_id` | DONE (this PR) |
-| QR21 | R21: frame and movement review fixes: presences removed at logout, `IsFlying` in teleport flags, per-circuit AgentUpdate replay, no blocking scene round trip on tokio workers, hop completion takes the returning AgentData | DONE (this PR) |
-| QR22 | R22: region store load review fixes: stream only this region's rows (startup peak), one creator-identification rule for all three stores, MySQL backend from `StorageProvider`, AllowUnsit and ScriptedSitOnly, region-filtered shape queries | DONE (this PR) |
-| QR23 | R23: region settings and object XML writer review fixes: maturity to SimAccess, terrain PBR fill, FixedSun (withdraw D52), a stable CacheID, SoundGain as double, XML and JSON escaping as C# | DONE (this PR) |
-| QR24 | R24: services review fixes: an interrupted upload never blocks the agent, the mesh upload answers as C# or refuses cleanly, session ids out of UpdateAgent excerpts, FSAssets import pages by key | DONE (this PR) |
-| QR25 | R25: protocol and harness review fixes: `pack_quat` sums the norm as OpenMetaverse does on x86-64, quaternion re-encode in captures, port bases outside the ephemeral range | DONE (this PR) |
-| QR26 | R26: outbound connector review fixes: AgentData carries always-run, the active group and animations; teleport failure reasons as C#; connector docs and limits | DONE (this PR) |
-| QR27 | R27: upload offers are bounded (name, description, body) and the uploads scenario is documented | DONE (this PR) |
-| QR28 | R28: the live FSAssets compare really compares Ferroan with C# (import, force and cross-read probes; separate base directories; a like-for-like timing) and a failed MySQL delete answers as C# | DONE (this PR) |
-| QR29 | R29: the intermittent "UDP TeleportFinish 0, landing 0" in live services' teleport both ways with Ferroan as home | DONE (this PR) |
-| QR30 | R30: two live-harness flakes: a C# arrival that has begun to fall, and a late request to a region the harness has stopped | DONE (this PR) |
-| QR31 | R31: process-group signals never become `kill -1` (procps-ng `kill` on Ubuntu 24.04) | DONE (this PR) |
-| QR32 | R32: Q48 follow-ups: the Docker smoke companion logout (driven Ferrobot calls) and the frame tests that slept instead of counting frames | DONE (this PR) |
-| QR33 | R33: close scene store pools before fixture cleanup on Windows | DONE (this PR) |
-| QR35 | R35: the database session time zone matches the C# server's: Presence `LastSeen` and PostgreSQL password-token expiry | DONE (this PR) |
-| QR36 | R36: a concurrent password reset never writes back a consumed web key | DONE (this PR) |
+| QR20 | R20: teleport review fixes: a hop never logs Presence out, `TeleportFinish` U32 fields as binary, `CloseAgent` into Ferroan, DNS neighbours, varregion handles, source `region_id` | DONE (#243) |
+| QR21 | R21: frame and movement review fixes: presences removed at logout, `IsFlying` in teleport flags, per-circuit AgentUpdate replay, no blocking scene round trip on tokio workers, hop completion takes the returning AgentData | DONE (#246) |
+| QR22 | R22: region store load review fixes: stream only this region's rows (startup peak), one creator-identification rule for all three stores, MySQL backend from `StorageProvider`, AllowUnsit and ScriptedSitOnly, region-filtered shape queries | DONE (#242) |
+| QR23 | R23: region settings and object XML writer review fixes: maturity to SimAccess, terrain PBR fill, FixedSun (withdraw D52), a stable CacheID, SoundGain as double, XML and JSON escaping as C# | DONE (#259) |
+| QR24 | R24: services review fixes: an interrupted upload never blocks the agent, the mesh upload answers as C# or refuses cleanly, session ids out of UpdateAgent excerpts, FSAssets import pages by key | DONE (#240) |
+| QR25 | R25: protocol and harness review fixes: `pack_quat` sums the norm as OpenMetaverse does on x86-64, quaternion re-encode in captures, port bases outside the ephemeral range | DONE (#258) |
+| QR26 | R26: outbound connector review fixes: AgentData carries always-run, the active group and animations; teleport failure reasons as C#; connector docs and limits | DONE (#264) |
+| QR27 | R27: upload offers are bounded (name, description, body) and the uploads scenario is documented | DONE (#245) |
+| QR28 | R28: the live FSAssets compare really compares Ferroan with C# (import, force and cross-read probes; separate base directories; a like-for-like timing) and a failed MySQL delete answers as C# | DONE (#260) |
+| QR29 | R29: the intermittent "UDP TeleportFinish 0, landing 0" in live services' teleport both ways with Ferroan as home | DONE (#249) |
+| QR30 | R30: two live-harness flakes: a C# arrival that has begun to fall, and a late request to a region the harness has stopped | DONE (#253) |
+| QR31 | R31: process-group signals never become `kill -1` (procps-ng `kill` on Ubuntu 24.04) | DONE (#254) |
+| QR32 | R32: Q48 follow-ups: the Docker smoke companion logout (driven Ferrobot calls) and the frame tests that slept instead of counting frames | DONE (#263) |
+| QR33 | R33: close scene store pools before fixture cleanup on Windows | DONE (#265) |
+| QR35 | R35: the database session time zone matches the C# server's: Presence `LastSeen` and PostgreSQL password-token expiry | DONE (#317) |
+| QR36 | R36: a concurrent password reset never writes back a consumed web key | DONE (#300) |
 | QR37 | R37: the live gate's workflow test checks its job list both ways; TESTING.md carries the hosted per-job times | READY after Q10aj |
-| QR38 | R38: no personal path in the repository (`console_client.rs` reference fallback) | DONE (this PR) |
+| QR38 | R38: no personal path in the repository (`console_client.rs` reference fallback) | DONE (#316) |
 | QR39 | R39: `setauthinfo` never writes back a consumed web key | READY after QR13 |
-| QR40 | R40: a zero-scale stored prim is sent as Pin8 sends it | DONE (this PR) |
-| QR41 | R41: the grid stop-order test does not race a proxy that has already stopped | DONE (this PR) |
-| QR42 | R42: live scenarios register in one table | DONE (this PR) |
-| QR43 | R43: the region-slot UDP port test holds the free port for TCP and UDP | DONE (this PR) |
-| QR45 | R45: a role zone survives a revoked `pg_roles`, a file zone needs a readable command line, and a bad `PGTZ` is refused before the pool | DONE (this PR) |
-| QR46 | R46: the C# neighbour seed leaves 5 cm under the physics capsule | DONE (this PR) |
+| QR40 | R40: a zero-scale stored prim is sent as Pin8 sends it | DONE (#312) |
+| QR41 | R41: the grid stop-order test does not race a proxy that has already stopped | DONE (#311) |
+| QR42 | R42: live scenarios register in one table | DONE (#334) |
+| QR43 | R43: the region-slot UDP port test holds the free port for TCP and UDP | DONE (#315) |
+| QR45 | R45: a role zone survives a revoked `pg_roles`, a file zone needs a readable command line, and a bad `PGTZ` is refused before the pool | DONE (#330) |
+| QR46 | R46: the C# neighbour seed leaves 5 cm under the physics capsule | DONE (#339) |
 | QR47 | R47: an in-transit root is neither demoted nor closed on any create | READY after Q80a |
 | QR48 | R48: a different-session create over an existing child keeps that child | READY after Q80a |
-| QR49 | R49: oracle and live builds check out the REFERENCES.md pin in their own clone | DONE (this PR) |
-| Q86 | P2.6a3a2: read group memberships from the Local (SQLite) groups connector | DONE (this PR) |
+| QR49 | R49: oracle and live builds check out the REFERENCES.md pin in their own clone | DONE (#365) |
+| Q86 | P2.6a3a2: read group memberships from the Local (SQLite) groups connector | DONE (#332) |
 | Q13c | P0.13c: logging and diagnostics fixes from the review (secrets in the diag ring first) | SPLIT into Q13c1 to Q13c3 (#119) |
 | Q13c1 | P0.13c1: diagnostics secrets: no raw-body hex in the ring, dumps or crash files | DONE (#121) |
 | Q13c2 | P0.13c2: bound the redaction list and expire remote console sessions | DONE (#122) |
@@ -154,24 +154,24 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q40a | P2.1a1: the frame tick at `FrameTime` 0.0909 and the presence record, login the only consumer, `region.scene-inbound` | DONE (#216) |
 | Q40b | P2.1a2: chat reads live positions from the scene | DONE (#219) |
 | Q40c | P2.1a3: both teleport directions move their pose writes onto the frame | DONE (#223) |
-| Q41 | P2.1b1: per-viewer entity update queue and `PrimUpdateFlags` merging | DONE (this PR) |
-| Q42 | P2.1b2: the prioritizer (`BestAvatarResponsiveness`) | DONE (this PR) |
-| Q43 | P2.1c: throttles, the `AgentThrottle` token buckets | DONE (this PR) |
+| Q41 | P2.1b1: per-viewer entity update queue and `PrimUpdateFlags` merging | DONE (#232) |
+| Q42 | P2.1b2: the prioritizer (`BestAvatarResponsiveness`) | DONE (#237) |
+| Q43 | P2.1c: throttles, the `AgentThrottle` token buckets | DONE (#248) |
 | Q44 | P2.2a: `AgentUpdate` into movement intent | DONE (#228) |
-| Q45 | P2.2b1: the walking stand-in's integrator, from BasicPhysics (D38), and the `--physics basicphysics` C# variant | DONE (this PR) |
+| Q45 | P2.2b1: the walking stand-in's integrator, from BasicPhysics (D38), and the `--physics basicphysics` C# variant | DONE (#231) |
 | Q46 | P2.2b2: terse updates to self and others, the shared observer session, `walk: pass` | SPLIT into Q46a to Q46c |
-| Q46a | P2.2b2a: C# walk fixture: record `live run walk grid --physics basicphysics` into `fixtures/walk/` and replay it through the Q45 stepper and the C# change thresholds (closes Q45's AWAITING VALIDATION) | DONE (this PR) |
-| Q46b | P2.2b2b: terse updates on Ferroan to self and others through the per-viewer queue and Q43's throttle, GridUser's real last position and look, `walk: pass` on Ferroan in live.yml | DONE (this PR) |
-| Q46c | P2.2b2c: the shared observer session replacing `wait_object`/`wait_kill`, report lines comparable between C# and Ferroan | DONE (this PR) |
-| Q82 | P2.0e2: default terrain: a store with no `terrain` row gets C#'s `pinhead-island` (or the stored baked map), written back as both rows on SQLite, so the Ferroan walk runs at C#'s height | DONE (this PR) |
-| Q83 | P2.0e3: terrain load and the default-terrain writes on MySQL and PostgreSQL | DONE (this PR) |
-| Q47 | P2.2c: minimap dots (`CoarseLocationUpdate`) | DONE (this PR) |
-| Q48 | P2.3a: avatars see each other, `KillObject` on leave, `avatars: pass` | DONE (this PR) |
-| Q84 | P2.3d: `UUIDNameRequest` answered with `UUIDNameReply`, so Ferrobot's `nearby` no longer waits about 10 s for names | DONE (this PR) |
-| Q49 | P2.3b1: the animation state machine | DONE (this PR) |
-| Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (this PR) |
-| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | DONE (this PR) |
-| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (this PR) |
+| Q46a | P2.2b2a: C# walk fixture: record `live run walk grid --physics basicphysics` into `fixtures/walk/` and replay it through the Q45 stepper and the C# change thresholds (closes Q45's AWAITING VALIDATION) | DONE (#250) |
+| Q46b | P2.2b2b: terse updates on Ferroan to self and others through the per-viewer queue and Q43's throttle, GridUser's real last position and look, `walk: pass` on Ferroan in live.yml | DONE (#251) |
+| Q46c | P2.2b2c: the shared observer session replacing `wait_object`/`wait_kill`, report lines comparable between C# and Ferroan | DONE (#283) |
+| Q82 | P2.0e2: default terrain: a store with no `terrain` row gets C#'s `pinhead-island` (or the stored baked map), written back as both rows on SQLite, so the Ferroan walk runs at C#'s height | DONE (#256) |
+| Q83 | P2.0e3: terrain load and the default-terrain writes on MySQL and PostgreSQL | DONE (#271) |
+| Q47 | P2.2c: minimap dots (`CoarseLocationUpdate`) | DONE (#261) |
+| Q48 | P2.3a: avatars see each other, `KillObject` on leave, `avatars: pass` | DONE (#252) |
+| Q84 | P2.3d: `UUIDNameRequest` answered with `UUIDNameReply`, so Ferrobot's `nearby` no longer waits about 10 s for names | DONE (#262) |
+| Q49 | P2.3b1: the animation state machine | DONE (#351) |
+| Q50 | P2.3b2: `AvatarAnimation` and viewer-started animations | DONE (#353) |
+| Q379 | P2.3e: hide avatars by parcel (`ParcelHideThisAvatar`, `SeeAVs`) | DONE (#428) |
+| Q380 | P2.3f: retry refused inbound posts in order (`AgentAnimation`) | DONE (#435) |
 | Q386 | P2.3g: SeeAVs-false parcel, a denied edit and take-copy, and the already-open-child teleport both ways. This row owns that teleport rerun. Capture the requesting circuit: inventory result, unchanged source, denied alert, and the owner's success | READY after Q379, Q69, Q211, Q212 and Q80b |
 | Q51 | P2.3c1: wearables, then the cached-texture query, and the two-stage `UploadBakedTexture` beside wearables (D38). The three parts stay on this id | READY after Q18a |
 | Q52 | P2.3c2: `AgentSetAppearance`, store and broadcast the baked texture entry | READY after Q51 and Q48 |
@@ -184,95 +184,95 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q55a | P2.4b1: MySQL region object load, `regionstore cross` on SQLite and MySQL | DONE (#217) |
 | Q55b | P2.4b2: PostgreSQL region object load, `regionstore cross` on all three | DONE (#220) |
 | Q56 | P2.4c: region settings and spawn points from the store | DONE (#224) |
-| Q57 | P2.S1: object XML writer (XML2 and original), serializer oracle | DONE (this PR) |
-| Q58 | P2.S2: object XML reader (`m_SOPXmlProcessors`) | DONE (this PR) |
-| Q59 | P2.S3: coalesced objects and `ExtraToXmlString` | DONE (this PR) |
+| Q57 | P2.S1: object XML writer (XML2 and original), serializer oracle | DONE (#227) |
+| Q58 | P2.S2: object XML reader (`m_SOPXmlProcessors`) | DONE (#238) |
+| Q59 | P2.S3: coalesced objects and `ExtraToXmlString` | DONE (#281) |
 | Q60 | P2.6a: parcels from the store, the default parcel, `ParcelOverlay` (D39) | DONE (split into Q60a–Q60c, all done) |
-| Q60a | P2.6a1: load SQLite parcels and create the in-memory default | DONE (this PR) |
-| Q60b | P2.6a2: capture and encode the viewer's parcel overlay | DONE (this PR) |
+| Q60a | P2.6a1: load SQLite parcels and create the in-memory default | DONE (#287) |
+| Q60b | P2.6a2: capture and encode the viewer's parcel overlay | DONE (#291) |
 | Q60c | P2.6a3: deliver the overlay on the Land throttle with Pin8 arrival timing | DONE (split into Q60c1–Q60c3, all done) |
-| Q60c1 | P2.6a3a: a read-only source for the viewer's full group memberships | DONE (this PR) |
-| Q60c2 | P2.6a3b: the Pin8 Land-throttle timing capture for the parcel overlay | DONE (this PR) |
-| Q60c3 | P2.6a3c: deliver the overlay on the Land throttle, live comparison with Pin8 | DONE (this PR) |
+| Q60c1 | P2.6a3a: a read-only source for the viewer's full group memberships | DONE (#299) |
+| Q60c2 | P2.6a3b: the Pin8 Land-throttle timing capture for the parcel overlay | DONE (#301) |
+| Q60c3 | P2.6a3c: deliver the overlay on the Land throttle, live comparison with Pin8 | DONE (#320) |
 | Q61 | P2.6b: `ParcelProperties` on arrival, on request and on a parcel change | DONE (split into Q61a–Q61c, all done) |
-| Q61a | P2.6b1: capture Pin8's `ParcelProperties` elements on arrival, on request and on a border walk | DONE (this PR) |
-| Q61b | P2.6b2: encode `SendLandProperties` and match each captured element | DONE (this PR) |
+| Q61a | P2.6b1: capture Pin8's `ParcelProperties` elements on arrival, on request and on a border walk | DONE (#319) |
+| Q61b | P2.6b2: encode `SendLandProperties` and match each captured element | DONE (#325) |
 | Q61c | P2.6b3: deliver `ParcelProperties` on the three paths and compare live with Pin8 | DONE (split into Q61c1–Q61c2, all done) |
-| Q61c1 | P2.6b3a: `ParcelProperties` on arrival, at the initial-data gate and on a parcel-changing walk, with heights taken at land load | DONE (this PR) |
-| Q61c2 | P2.6b3b: `ParcelPropertiesRequest`, the multi-parcel reply cap and the text bound | DONE (this PR) |
-| Q62 | P2.7a: `tools/permissions-oracle` | DONE (this PR) |
-| Q63 | P2.7b: `GenerateClientFlags` | DONE (this PR) |
-| Q64 | P2.7c: the `Can*` checks for rez, edit, move, delete, take, link and copy | DONE (this PR) |
+| Q61c1 | P2.6b3a: `ParcelProperties` on arrival, at the initial-data gate and on a parcel-changing walk, with heights taken at land load | DONE (#345) |
+| Q61c2 | P2.6b3b: `ParcelPropertiesRequest`, the multi-parcel reply cap and the text bound | DONE (#348) |
+| Q62 | P2.7a: `tools/permissions-oracle` | DONE (#274) |
+| Q63 | P2.7b: `GenerateClientFlags` | DONE (#289) |
+| Q64 | P2.7c: the `Can*` checks for rez, edit, move, delete, take, link and copy | DONE (#296) |
 | Q65 | P2.5a: prim `ObjectUpdate`, the C#-to-Ferroan store swap, the 500-prim load | DONE (split into Q65a–Q65d, all done) |
-| Q65a | P2.5a1: capture full prim updates from a reopened Pin8 SQLite store | DONE (this PR) |
-| Q65b | P2.5a2: encode full prim update blocks against the capture | DONE (this PR) |
+| Q65a | P2.5a1: capture full prim updates from a reopened Pin8 SQLite store | DONE (#272) |
+| Q65b | P2.5a2: encode full prim update blocks against the capture | DONE (#277) |
 | Q65c | P2.5a3: deliver stored linksets through the viewer queue and Task throttle | DONE (split into Q65c1–Q65c3, all done) |
-| Q65c1 | P2.5a3a: capture prim arrival on two viewer circuits | DONE (this PR) |
-| Q65c2 | P2.5a3b: give stored linksets frame ids and feed each arriving viewer | DONE (this PR) |
+| Q65c1 | P2.5a3a: capture prim arrival on two viewer circuits | DONE (#292) |
+| Q65c2 | P2.5a3b: give stored linksets frame ids and feed each arriving viewer | DONE (#298) |
 | Q65c3 | P2.5a3c: send and verify the mixed full and terse feed on Task | DONE (split into Q65c3a–Q65c3b, all done) |
-| Q65c3a | P2.5a3c1: the mixed full and terse drain on Task, two-viewer live comparison | DONE (this PR) |
-| Q65c3b | P2.5a3c2: the negotiated material-override send, with its own Pin8 capture | DONE (this PR) |
+| Q65c3a | P2.5a3c1: the mixed full and terse drain on Task, two-viewer live comparison | DONE (#302) |
+| Q65c3b | P2.5a3c2: the negotiated material-override send, with its own Pin8 capture | DONE (#313) |
 | Q65d | P2.5a4: C#-to-Ferroan store swap and 500-prim viewer load | DONE (split into Q65d1–Q65d2, all done) |
 | Q65d1 | P2.5a4a: hand off one C#-persisted store to Ferroan | DONE (#304) |
-| Q65d2 | P2.5a4b: compare delivery of 500 persisted parts at the same Task rate | DONE (this PR) |
+| Q65d2 | P2.5a4b: compare delivery of 500 persisted parts at the same Task rate | DONE (#307) |
 | Q66 | P2.5b: compressed and cached updates, the Firestorm-like handshake flags bot mode | BLOCKED (split into Q206–Q207) |
-| Q206 | P2.5b1: compressed object updates of preconfigured eligible and ineligible groups. The threshold block is encoded whole into the next packet; compare both packets | READY |
-| Q207 | P2.5b2: cached object probes of preconfigured eligible and ineligible groups. Arrival probes are this row's proof | READY |
+| Q206 | P2.5b1: compressed object updates of preconfigured eligible and ineligible groups. The threshold block is encoded whole into the next packet; compare both packets |  DONE (#447) |
+| Q207 | P2.5b2: cached object probes of preconfigured eligible and ineligible groups. Arrival probes are this row's proof |  DONE (#459) |
 | Q387 | P2.5b3: shared cache, selection and persistence. This row owns the live physical-flag toggle, the cache-miss delivery, and the cache-on distance exit and re-entry | READY after Q68, Q206, Q207, Q209 and Q74 |
 | Q67 | P2.5c: interest list, `KillObject`, `ObjectProperties` | BLOCKED (split into Q208–Q209) |
-| Q208 | P2.5c1: object properties and kills | DONE (this PR) |
-| Q209 | P2.5c2: distance culling | DONE (this PR) |
-| Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | DONE (this PR) |
-| Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation | READY after Q68 |
+| Q208 | P2.5c1: object properties and kills | DONE (#363) |
+| Q209 | P2.5c2: distance culling | DONE (#401) |
+| Q68 | P2.8a: rez a new prim and select it. The selecting non-owner's full update arrives before properties, and the owner's result is separate | DONE (#417) |
+| Q69 | P2.8b1: edit, transform (`MultipleObjectUpdate`), including a linked child's relative move and rotation |  DONE (#460) |
 | Q70 | P2.8b2: edit, texture, shape, extra params, flags and permissions; `build: pass` | BLOCKED (split into Q210–Q211) |
-| Q210 | P2.8b21: texture, shape, extra params, click action and material | DONE (this PR) |
-| Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | DONE (this PR) |
+| Q210 | P2.8b21: texture, shape, extra params, click action and material | DONE (#464) |
+| Q211 | P2.8b22: flags and permissions. The stored physical flag changes viewer-cache eligibility. Q387 owns the live toggle | DONE (#469) |
 | Q71 | P2.8c: link and unlink, then duplicate, `link: pass`. Both parts stay on this id | READY after Q211 |
 | Q72 | P2.8d: take and delete to trash, `take: pass` | BLOCKED (split into Q212–Q213) |
 | Q212 | P2.8d1: take and take-copy. Take and delete use different permission checks | READY after Q68 |
 | Q213 | P2.8d2: delete to trash, including a delete without trash. This row owns the SQLite user-facing delete-to-trash proof. A deleted group must not come back | READY after Q212 and Q74 |
 | Q73 | P2.8e: rez from inventory, single then coalesced, with no-copy consumption and next-owner masks, both directions against C# | READY after Q212 and Q58 |
-| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. | IN PROGRESS until Q74b |
+| Q74 | P2.9a: SQLite persistence. Periodic backup and the shutdown forced save are proved separately. The storage test is a dirty save, a remove and a reopen of a seeded linkset, with a distinguishable child-inventory item. May split into forced save and periodic backup. Q74a is the object backup and the default parcel. Q74b, the access-row replacement and the C# restart check (D96), stays open. |  DONE (#470) |
 | Q75 | P2.9b: persistence on MySQL and PostgreSQL | READY after Q74 and Q55 |
-| Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (this PR) |
-| Q214 | P2.0e4.1: OAR control file and region path. The path lookup is `ArchiveReadRequest.cs` 460, the skip is 461, and `LoadControlFile` begins at 1298 | DONE (this PR) |
-| Q215 | P2.0e4.2: OAR RAW32 terrain loader | DONE (this PR) |
-| Q378 | P2.0e4.0: `load oar` console options. An invalid vector keeps its default and continues. An unresolved `--default-user` aborts the load | READY after Q214 |
+| Q383 | P2.9c: reopen a C#-written store on SQLite, MySQL and PostgreSQL. Compare the parcel overlay and properties, handshake settings, effective estate and environment. Budget the per-backend split, about three days | DONE (#396) |
+| Q214 | P2.0e4.1: OAR control file and region path. The path lookup is `ArchiveReadRequest.cs` 460, the skip is 461, and `LoadControlFile` begins at 1298 | DONE (#364) |
+| Q215 | P2.0e4.2: OAR RAW32 terrain loader | DONE (#357) |
+| Q378 | P2.0e4.0: `load oar` console options. An invalid vector keeps its default and continues. An unresolved `--default-user` aborts the load |  DONE (#412) |
 | Q216 | P2.0e4.3: OAR terrain merge | BLOCKED (split into Q216a and Q216b) |
-| Q216a | P2.0e4.3a: OAR terrain merge (`MergeWithBounding`) | DONE (this PR) |
-| Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk. Cropping stays settled on Q216a and D142 | READY after Q214 and Q216a |
-| Q217 | P2.0e4.4: OAR deferred terrain save. Check the baked row at load, the old live row before the check and tick, and the new live row after. Keep the `58016a7e` evidence when reconciling | DONE (this PR) |
+| Q216a | P2.0e4.3a: OAR terrain merge (`MergeWithBounding`) | DONE (#362) |
+| Q216b | P2.0e4.3b: OAR terrain-member cap in the archive walk. Cropping stays settled on Q216a and D142 |  DONE (#440) |
+| Q217 | P2.0e4.4: OAR deferred terrain save. Check the baked row at load, the old live row before the check and tick, and the new live row after. Keep the `58016a7e` evidence when reconciling | DONE (#407) |
 | Q382 | P2.0e4.4b: wire the terrain check and tick into the frame loop | READY after Q217 |
-| Q218 | P2.0e4.5a: OAR owner and group resolution | DONE (this PR) |
-| Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | DONE (this PR) |
+| Q218 | P2.0e4.5a: OAR owner and group resolution | DONE (#355) |
+| Q377 | P2.0e4.5c: OAR owner lookups over the grid (group record, alias, account, Hypergrid creator names) | DONE (#399) |
 | Q219 | P2.0e4.5b: OAR place and persist objects | READY after Q218, Q74, Q75 and Q225 |
-| Q220 | P2.0e4.6a: OAR parcels in memory | DONE (this PR) |
+| Q220 | P2.0e4.6a: OAR parcels in memory | DONE (#359) |
 | Q221 | P2.0e4.6b: OAR clear, install and persist parcels | READY after Q220 and Q224 |
 | Q222 | P2.0e4.7: OAR region, environment and estate settings | READY after Q225, Q226 and Q227 |
-| Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | DONE (this PR) |
+| Q223 | P2.0e4.8: OAR assets. State whether the capture used the forced-cache upload or the ordinary existence query. The stand-alone test starts after Q218. Q384 fetches one transformed object asset, including the partial batch, through the Q377 resolver | DONE (#445) |
 | Q224 | P2.0e4.w1: parcel removal and non-default parcels on all three databases. Depends on Q74 and Q75. Fixtures can start from the existing parcel captures | READY after Q74 and Q75 |
 | Q225 | P2.0e4.w2: region settings writer on all three databases. Depends on Q74. Fixtures can start from Q56's settings capture | READY after Q74 |
-| Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (this PR) |
-| Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (this PR) |
+| Q226 | P2.0e4.w3: environment settings writer on all three databases | DONE (#361) |
+| Q227 | P2.0e4.w4: estate settings writer on all three databases | DONE (#406) |
 | Q384 | P2.0e4.9: integrated console `load oar` on SQLite, MySQL and PostgreSQL. Replace and merge are two parts of this id, about a day each. Two prepopulated stores per backend. Settings save and handshake while the settings member is read; the telehub save is later, at object placement | READY after Q214, Q378, Q216b, Q217, Q377, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q382, Q74, Q75 and Q383 |
-| Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | DONE (this PR) |
-| Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (this PR) |
-| Q76b | P2.10a2: seated object-crossing fixture, two C# regions. Reference-only, outside G3 | DONE (this PR) |
+| Q228 | P2.0g2: Ferrobot local chat against a Ferroan region | DONE (#423) |
+| Q76 | P2.10a: object-crossing fixtures from two C# regions | DONE (#285) |
+| Q76b | P2.10a2: seated object-crossing fixture, two C# regions. Reference-only, outside G3 | DONE (#398) |
 | Q77 | P2.10b: object crossing, Ferroan to C#. Delete the source only after `CreateObject` succeeds; a refusal keeps it | READY after Q76, Q57, Q69 and Q18c |
 | Q78 | P2.10c: object crossing, C# to Ferroan, no held crossing (D39). A refusal keeps the source. A successful create deletes it | READY after Q77 and Q58 |
 | Q79 | P2.11a: Ferroan opens a child on the C# neighbour, the neighbour in view (D38) | DONE (split into Q79a–Q79c, all done) |
-| Q79a | P2.11a1: capture a viewer observing a C# neighbour while rooted at home | DONE (this PR) |
-| Q79b | P2.11a2: discover visible neighbours and send child requests | DONE (this PR) |
+| Q79a | P2.11a1: capture a viewer observing a C# neighbour while rooted at home | DONE (#295) |
+| Q79b | P2.11a2: discover visible neighbours and send child requests | DONE (#303) |
 | Q79c | P2.11a3: maintain each root's children and compare live visibility | DONE (split into Q79c1–Q79c2, all done) |
-| Q79c1 | P2.11a3a: one owner for each child across visibility admission, teleport and logout | DONE (this PR) |
+| Q79c1 | P2.11a3a: one owner for each child across visibility admission, teleport and logout | DONE (#314) |
 | Q79c2 | P2.11a3b: drive the neighbour set from the frame and compare the home and child circuits | DONE (split into Q79c2a–Q79c2b, all done) |
-| Q79c2a | P2.11a3b1: finish every child claim exactly once, and close children on a far hop | DONE (this PR) |
-| Q79c2b | P2.11a3b2: drive the neighbour set from the frame, live against the Q79a capture | DONE (this PR) |
+| Q79c2a | P2.11a3b1: finish every child claim exactly once, and close children on a far hop | DONE (#333) |
+| Q79c2b | P2.11a3b2: drive the neighbour set from the frame, live against the Q79a capture | DONE (#356) |
 | Q80 | P2.11b: Ferroan accepts the C# neighbour's child and `AgentPosition` | BLOCKED (split into Q80a–Q80b) |
-| Q80a | P2.11b1: keep the C# neighbour's child a child presence | DONE (this PR) |
-| Q80b | P2.11b2: apply `AgentPosition` and prove the mirror of child-view live. Q386 owns the already-open-child teleport rerun | DONE (this PR) |
-| Q85 | P2.11c: child-agent throttles. Before squaring, subtract the region size once on a positive coordinate above that dimension (`ScenePresence.cs` 5170–5187). The denominator is the fixed region-size constant and the floor is 0.2. Prove a nonstandard-sized neighbour and signed coordinates. Factor-one full update is at 5333 and stays on the child slot until the circuit publishes its tree | DONE (this PR) |
-| Q385 | P2.12a: the gate runner. Finish registration, result checking and the negative tests. A required scenario that is absent, skipped, pending, failed, or missing its baseline or observation fails. Skip is only for an explicitly optional check. Q81 owns the green run | READY |
+| Q80a | P2.11b1: keep the C# neighbour's child a child presence | DONE (#366) |
+| Q80b | P2.11b2: apply `AgentPosition` and prove the mirror of child-view live. Q386 owns the already-open-child teleport rerun | DONE (#391) |
+| Q85 | P2.11c: child-agent throttles. Before squaring, subtract the region size once on a positive coordinate above that dimension (`ScenePresence.cs` 5170–5187). The denominator is the fixed region-size constant and the floor is 0.2. Prove a nonstandard-sized neighbour and signed coordinates. Factor-one full update is at 5333 and stays on the child slot until the circuit publishes its tree | DONE (#409) |
+| Q385 | P2.12a: the gate runner. Finish registration, result checking and the negative tests. A required scenario that is absent, skipped, pending, failed, or missing its baseline or observation fails. Skip is only for an explicitly optional check. Q81 owns the green run |  DONE (#427) |
 | Q81 | P2.12: the Phase 2 gate report, including the green run. It consumes Q385. The manifest also runs one cross-backend reopen and one viewer-driven edit, disposal, backup and restart after Q74, Q75 and the take, delete and cross leaves. Leaves, each once: Q51, Q52, Q68, Q69, Q71, Q73, Q74, Q75, Q77, Q78, Q80b, Q85, Q206, Q207, Q209, Q210, Q211, Q212, Q213, Q214, Q216b, Q217, Q219, Q221, Q222, Q223, Q224, Q225, Q227, Q228, Q377, Q378, Q379, Q380, Q382, Q383, Q384, Q385, Q386, Q387. Q382 is on the unmerged branch `feat/q217-oar-terrain-save`. Q76b is outside this list | READY after that leaf checklist |
 | Q20 | P1.A1: `AssetService` on MySQL and PostgreSQL, and the pilot's gaps | DONE (#132) |
 | Q21 | P1.0: harness for Phase 1 (`--rust`, `live compare`, `--db`) | DONE (#82) |
@@ -294,20 +294,20 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q26a | P1.3a: GridUser stores on SQLite, MySQL and PostgreSQL, fixtures and cross-read | DONE (#159) |
 | Q26b | P1.3b: GridUser service and `POST /griduser`, cache, console commands, oracle fixtures | DONE (#172) |
 | Q26c | P1.3c: Presence stores on MySQL and PostgreSQL, and `NullPresenceData` | BLOCKED (split into Q26c1–Q26c3) |
-| Q26c1 | P1.3c1: the shared Presence row and `NullPresenceData` | DONE (this PR) |
-| Q26c2 | P1.3c2: MySQL Presence v4 with a two-way C# cross-read | DONE (this PR) |
-| Q26c3 | P1.3c3: PostgreSQL Presence v4 with a two-way C# cross-read | DONE (this PR) |
-| Q26d | P1.3d: Presence service and `POST /presence` (HTTP login stays refused) | DONE (this PR) |
-| Q26e | P1.3e: agent preferences stores, service and `POST /agentprefs` | DONE (this PR) |
-| Q26f | P1.3f: `live compare` and `--rust` for GridUser, Presence and agent preferences | DONE (this PR) |
+| Q26c1 | P1.3c1: the shared Presence row and `NullPresenceData` | DONE (#284) |
+| Q26c2 | P1.3c2: MySQL Presence v4 with a two-way C# cross-read | DONE (#293) |
+| Q26c3 | P1.3c3: PostgreSQL Presence v4 with a two-way C# cross-read | DONE (#294) |
+| Q26d | P1.3d: Presence service and `POST /presence` (HTTP login stays refused) | DONE (#306) |
+| Q26e | P1.3e: agent preferences stores, service and `POST /agentprefs` | DONE (#392) |
+| Q26f | P1.3f: `live compare` and `--rust` for GridUser, Presence and agent preferences | DONE (#415) |
 | Q27 | P1.4: avatars and baked textures | SPLIT into Q27a to Q27e (#167) |
 | Q27a | P1.4a: avatar stores on SQLite, MySQL and PostgreSQL, fixtures and cross-read | DONE (#174) |
 | Q27b | P1.4b: avatar service and `POST /avatar`, the codec and the preserve-and-replace rules | BLOCKED (split into Q27b1–Q27b2) |
-| Q27b1 | P1.4b1: avatar service and the five `POST /avatar` forms against Pin8 | DONE (this PR) |
-| Q27b2 | P1.4b2: typed appearance codec, both directions against Pin8 | DONE (this PR) |
-| Q27c | P1.4c: the baked-texture cache, `GET` and `POST /bakes/<id>` | DONE (this PR) |
-| Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (this PR) |
-| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (this PR) |
+| Q27b1 | P1.4b1: avatar service and the five `POST /avatar` forms against Pin8 | DONE (#282) |
+| Q27b2 | P1.4b2: typed appearance codec, both directions against Pin8 | DONE (#288) |
+| Q27c | P1.4c: the baked-texture cache, `GET` and `POST /bakes/<id>` | DONE (#297) |
+| Q27d | P1.4d: the viewer bake read, `GET /texture/<agent>/<channel>/<uuid>` | DONE (#386) |
+| Q27e | P1.4e: `cargo xtask live compare avatar` and `--rust avatar` | DONE (#425) |
 | Q28 | P1.5: inventory and the library | READY after Q27 (issue #68) |
 | Q29 | P1.6: grid service | READY after Q28 (issue #69) |
 | Q30 | P1.7: map tiles | READY after Q29 (issue #70) |
@@ -320,73 +320,73 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q37 | P1.14: hypergrid (split first) | READY after Q36 |
 | Q38 | P1.15: money server | READY after Q37 |
 | Q39 | P1.16: all-Rust Robust in the harness | READY after Q38 |
-| Q100 | P3.0: Jolt oracle | DONE (this PR) |
-| Q100a | P3.0f: Engine-independent file oracle | DONE (this PR) |
-| Q177 | P3.57: Stock Pin8 integrated recordings (since Pin9, Q103: recorded on the deterministic 5.6 native, not stock 5.4) | DONE (this PR) |
-| Q101 | P3.0b: `SubstepAccumulator` | DONE (this PR) |
+| Q100 | P3.0: Jolt oracle | DONE (#377) |
+| Q100a | P3.0f: Engine-independent file oracle | DONE (#341) |
+| Q177 | P3.57: Stock Pin8 integrated recordings (since Pin9, Q103: recorded on the deterministic 5.6 native, not stock 5.4) | DONE (#349) |
+| Q101 | P3.0b: `SubstepAccumulator` | DONE (#321) |
 | Q102 | P3.0c: Move the C# Jolt module | DONE (dev-build `41f18f983b`, OpenSim-NGC #550) |
-| Q103 | P3.0d: Pin move | DONE (this PR) |
-| Q104 | P3.0e: Decision entry | DONE (this PR) |
+| Q103 | P3.0d: Pin move | DONE (#360) |
+| Q104 | P3.0e: Decision entry | DONE (#360) |
 | Q381 | P3.0g: deterministic win-x64 joltc in the C# module | READY |
-| Q389 | P3.3c: Native scene, stepped drop | READY |
-| Q390 | P3.3d: Native scene, rays | READY after Q389 |
+| Q389 | P3.3c: Native scene, stepped drop |  DONE (#466) |
+| Q390 | P3.3d: Native scene, rays |  DONE (#472) |
 | Q391 | P3.3e: Native scene, hull and mesh cooks | READY after Q389 |
 | Q392 | P3.3f: Native scene, contacts | READY after Q389 |
 | Q393 | P3.3g: Native scene, forces and step listeners | READY after Q389 |
 | Q394 | P3.3h: Native scene, character | READY after Q389 |
-| Q388 | P0.14: TODO rows cite C# at Pin9: refresh the file and line references in TODO rows of TASKS.md that cite Pin6 `1d7abb8337` or Pin8 `c401bceecd` | READY |
-| Q105 | P3.1: Bind `oxijolt-sys` | DONE (this PR) |
-| Q106 | P3.1b: Notices and the vendored-fork fallback | DONE (this PR) |
-| Q107 | P3.2c: `[Jolt]` config, and one warning when `[Startup] physics` is not Jolt | DONE (this PR) |
-| Q108 | P3.29: Limits and native-boundary fuzz | BLOCKED (split into Q108a and Q108b) |
-| Q108a | P3.29a: the step-cap guard and `physics.steps-per-frame` | DONE (this PR) |
+| Q388 | P0.14: TODO rows cite C# at Pin9: refresh the file and line references in TODO rows of TASKS.md that cite Pin6 `1d7abb8337` or Pin8 `c401bceecd` |  DONE (#390) |
+| Q105 | P3.1: Bind `oxijolt-sys` | DONE (#323) |
+| Q106 | P3.1b: Notices and the vendored-fork fallback | DONE (#326) |
+| Q107 | P3.2c: `[Jolt]` config, and one warning when `[Startup] physics` is not Jolt | DONE (#331) |
+| Q108 | P3.29: Limits and native-boundary fuzz |  DONE (#327) |
+| Q108a | P3.29a: the step-cap guard and `physics.steps-per-frame` | DONE (#327) |
 | Q108b | P3.29b: the remaining physics bounds and native-boundary fuzz | READY after Q118, Q135, Q193, Q157, Q122, Q123, Q115 and Q156 |
 | Q109 | P3.13a: Capsule, marker and intent | BLOCKED (split into Q109a and Q109b) |
-| Q109a | P3.13a1: Capsule, mass, latch, intent and descriptor | DONE (this PR) |
+| Q109a | P3.13a1: Capsule, mass, latch, intent and descriptor | DONE (#350) |
 | Q109b | P3.13a2: Marker after the bind | READY after Q145 |
-| Q110 | P3.11a: Mesh-asset decode | DONE (this PR) |
-| Q111 | P3.2a: Padded heightfield samples | DONE (this PR) |
-| Q183 | P3.63: Free fall until first contact | DONE (this PR) |
-| Q112 | P3.2b: Box at rest on terrain | READY after Q183 |
-| Q113 | P3.2d: Slope and hill | READY after Q111 and Q183 |
+| Q110 | P3.11a: Mesh-asset decode | DONE (#402) |
+| Q111 | P3.2a: Padded heightfield samples | DONE (#383) |
+| Q183 | P3.63: Free fall until first contact | DONE (#426) |
+| Q112 | P3.2b: Box at rest on terrain |  DONE (#486) |
+| Q113 | P3.2d: Slope and hill |  DONE (#487) |
 | Q114 | P3.2e: Runtime terrain and water | READY after Q112 and Q389 |
-| Q115 | P3.3: Physics thread and the request queue | DONE (this PR) |
-| Q184 | P3.64: Stock stepped frame reads the box pose | DONE (this PR) |
-| Q116 | P3.3b: Dilation window and stats transform | DONE (this PR) |
-| Q194 | P3.74: Wired terse dilation field | DONE (this PR) |
-| Q117 | P3.4: Analytic box, sphere and cylinder | DONE (this PR) |
-| Q118 | P3.5: Create-time body flags | DONE (this PR) |
-| Q119 | P3.18a: Actor-set collision replay | DONE (this PR) |
+| Q115 | P3.3: Physics thread and the request queue | DONE (#342) |
+| Q184 | P3.64: Stock stepped frame reads the box pose | DONE (#480) |
+| Q116 | P3.3b: Dilation window and stats transform | DONE (#378) |
+| Q194 | P3.74: Wired terse dilation field | DONE (#468) |
+| Q117 | P3.4: Analytic box, sphere and cylinder | DONE (#380) |
+| Q118 | P3.5: Create-time body flags | DONE (#448) |
+| Q119 | P3.18a: Actor-set collision replay | DONE (#385) |
 | Q186 | P3.66: Engine drop, box against terrain and box against box | READY after Q119, Q118, Q183 and Q392 |
-| Q120 | P3.6: Gravity command matrix | DONE (this PR) |
-| Q185 | P3.65: Three falling boxes | DONE (this PR) |
-| Q121 | P3.40: Live physical, phantom and volume-detect toggle | DONE (this PR) |
-| Q122 | P3.41: Resize and reshape, uncut | DONE (this PR) |
-| Q123 | P3.42: Set position and rotation of a physical body | DONE (this PR) |
+| Q120 | P3.6: Gravity command matrix | DONE (#384) |
+| Q185 | P3.65: Three falling boxes | DONE (#444) |
+| Q121 | P3.40: Live physical, phantom and volume-detect toggle | DONE (#481) |
+| Q122 | P3.41: Resize and reshape, uncut | DONE (#482) |
+| Q123 | P3.42: Set position and rotation of a physical body | DONE (#483) |
 | Q124 | P3.43: Grab | READY after Q118 and Q393 |
 | Q125 | P3.44: Angular lock | READY after Q126 |
 | Q126 | P3.45: Impulse and push | READY after Q118 and Q393 |
 | Q127 | P3.46: Constant force and torque | READY after Q118 and Q393 |
-| Q128 | P3.47: Prim move-to-target, hover and ground repel | READY after Q118 and Q120 |
+| Q128 | P3.47: Prim move-to-target, hover and ground repel |  DONE (#478) |
 | Q129 | P3.48: Look-at | READY after Q118 and Q393 |
 | Q130 | P3.49: Keyframed motion | READY after Q118 and Q389 |
 | Q131 | P3.50: Materials | READY after Q120 and Q107 and Q118 and Q389 |
-| Q132 | P3.7a: Profile and path rings | READY after Q100a |
+| Q132 | P3.7a: Profile and path rings |  DONE (#450) |
 | Q187 | P3.67: Ray through the cut | READY after Q132 and Q117 and Q390 and Q391 |
-| Q133 | P3.7b: Straight extrusions | READY after Q132 |
-| Q188 | P3.68: Circular extrusions, including a torus | READY after Q132 |
-| Q189 | P3.69: Hollow and cut seams | READY after Q132 |
-| Q190 | P3.70: Profile and path parameter sweep | READY after Q132 |
+| Q133 | P3.7b: Straight extrusions |  DONE (#471) |
+| Q188 | P3.68: Circular extrusions, including a torus |  DONE (#473) |
+| Q189 | P3.69: Hollow and cut seams |  DONE (#474) |
+| Q190 | P3.70: Profile and path parameter sweep |  DONE (#475) |
 | Q134 | P3.8: One hull: convex type, and the cell fallback | READY after Q132 and Q118 and Q391 |
 | Q192 | P3.72: Single-hull fallback after failed cells | READY after Q134, Q191, Q193 and Q139 |
-| Q135 | P3.9: Cell candidates | READY after Q132 |
+| Q135 | P3.9: Cell candidates |  DONE (#476) |
 | Q191 | P3.71: Hole stays open | READY after Q135 and Q118 and Q390 and Q391 |
 | Q136 | P3.40b: Toggle that re-cooks a cut prim | READY after Q121 and Q191 |
 | Q137 | P3.41b: Resize and reshape a cut prim | READY after Q122 and Q191 |
 | Q138 | P3.51: Physics shape type | READY after Q134, Q191 and Q142 |
-| Q139 | P3.10a: Sculpt vertices | DONE (this PR) |
+| Q139 | P3.10a: Sculpt vertices | DONE (#476) |
 | Q140 | P3.10b: Sculpt JPEG 2000 | READY after Q139 |
-| Q141 | P3.11b: Hull-list and triangle selection | DONE (this PR) |
+| Q141 | P3.11b: Hull-list and triangle selection | DONE (#485) |
 | Q193 | P3.73: Shared mesh cache and asynchronous cook | READY after Q141 and Q117 |
 | Q142 | P3.12: Linkset of uncut boxes | READY after Q118 and Q391 |
 | Q143 | P3.12b: Cells in a compound | READY after Q142 and Q191 |
@@ -404,11 +404,11 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q196 | P3.76: Remove the walking stand-in | READY after Q153 |
 | Q154 | P3.16: Arrival landing ray | READY after Q109a and Q118 and Q115 and Q390 |
 | Q155 | P3.16b: Rez ray | READY after Q154 and Q68 |
-| Q156 | P3.17: Camera ray | READY after Q115 and Q118 |
+| Q156 | P3.17: Camera ray |  DONE (#491) |
 | Q157 | P3.17b: Ray budgets and the sit query | READY after Q154 and Q142 |
-| Q158 | P3.56: Ordinary-prim crossing failure and out of bounds | READY after Q100a |
+| Q158 | P3.56: Ordinary-prim crossing failure and out of bounds |  DONE (#455) |
 | Q204 | P3.84: Motor-stop on a vehicle | READY after Q158 and Q161 |
-| Q159 | P3.19: Vehicle parameter store | READY |
+| Q159 | P3.19: Vehicle parameter store |  DONE (#455) |
 | Q160 | P3.20a: `IVehicleBody` replay and the vehicle clock | READY after Q159 |
 | Q161 | P3.20b: Boat linear motor and buoyancy | READY after Q160, Q120, Q177, Q118 and Q393 |
 | Q162 | P3.20c: Angular motor and banking | READY after Q161 |
@@ -428,10 +428,10 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q198 | P3.78: Explicit sit target | READY after Q173 and Q147 |
 | Q199 | P3.79: Stand, failure and the wide-top sit | READY after Q198 |
 | Q174 | P3.26: Attachment forces on the wearer | READY after Q149 and Q120 |
-| Q175 | P3.27: `jolt` console commands | DONE (this PR) |
+| Q175 | P3.27: `jolt` console commands | DONE (#436) |
 | Q176 | P3.28: Gate captures | READY after Q196, Q186 and Q165 |
-| Q178 | P3.58: `PhysicsEnabled` off | DONE (this PR) |
-| Q179 | P3.59: `PhysicsEnabled` on | READY after Q178 |
+| Q178 | P3.58: `PhysicsEnabled` off | DONE (#468) |
+| Q179 | P3.59: `PhysicsEnabled` on |  DONE (#477) |
 | Q180 | P3.60: Fast body and a sensor between samples | READY after Q118 and Q177 and Q392 |
 | Q181 | P3.61: Compound hull-count threshold | READY after Q142 |
 | Q182 | P3.62: Terrain diagnostic probe | READY after Q112 and Q175 |
@@ -439,15 +439,15 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q201 | P3.81: Avatar diagnostic query | READY after Q145 and Q175 |
 | Q202 | P3.82: Sit diagnostic query | READY after Q199 and Q175 |
 | Q203 | P3.83: Vehicle diagnostic query | READY after Q161 and Q175 |
-| Q230 | P4.1a: Crate and script thread | READY |
-| Q231 | P4.1b: C interface over `Executor` | READY after Q230 |
-| Q232 | P4.1c: Default script reaches `llSay` | READY after Q231 |
-| Q233 | P4.1d: Object say on channel 0 | READY after Q232 |
-| Q234 | P4.2: Event queue of 64 | READY after Q232 |
+| Q230 | P4.1a: Crate and script thread |  DONE (#404) |
+| Q231 | P4.1b: C interface over `Executor` |  DONE (#443) |
+| Q232 | P4.1c: Default script reaches `llSay` |  DONE (#446) |
+| Q233 | P4.1d: Object say on channel 0 |  DONE (#458) |
+| Q234 | P4.2: Event queue of 64 |  DONE (#454) |
 | Q235 | P4.1e: Start scripts already in loaded prims | READY after Q232 and Q234 |
 | Q236 | P4.1f: Restored start, and a worn attachment | READY after Q235 and Q248 |
-| Q237 | P4.3: Park and wake | READY after Q232 |
-| Q238 | P4.4: Memory account | READY after Q231 |
+| Q237 | P4.3: Park and wake |  DONE (#467) |
+| Q238 | P4.4: Memory account |  DONE (#461) |
 | Q239 | P4.5: Detect parameters | READY after Q234 and Q257 |
 | Q240 | P4.6: Timers | READY after Q234, Q237 and Q258 |
 | Q241 | P4.7: Listens | READY after Q234, Q259 and Q233 |
@@ -463,7 +463,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q251 | P4.14: Write `<Variables>` | READY after Q248, Q249 and Q250 |
 | Q252 | P4.15: Refuse the Phlox protobuf | READY after Q247 |
 | Q253 | P4.16: OSSL gate, no functions | READY after Q232 |
-| Q254 | P4.17: Script stats on the wire | READY after Q230 |
+| Q254 | P4.17: Script stats on the wire |  DONE (#489) |
 | Q255 | P4.18: Bounds and native-boundary fuzz | READY after Q231, Q234 and Q238 |
 | Q256 | P4.19: Script oracle | READY after Q233 and Q234 |
 | Q257 | P4.19a: Oracle: detect | READY after Q256 |
@@ -485,9 +485,9 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q273 | P4.21: Service-call lane | READY after Q237 and Q270 |
 | Q274 | P4.22: Between-events store, and object XML | READY after Q248, Q249 and Q250 |
 | Q275 | P4.23: Function sleep numbers | READY after Q237 and Q271 |
-| Q276 | P4.24: YEngine token stream, source hash and global declarations | READY |
-| Q277 | P4.24a: YEngine slot map | READY after Q276 |
-| Q278 | P4.24b: `MigrateOut` value codec | READY after Q277 |
+| Q276 | P4.24: YEngine token stream, source hash and global declarations |  DONE (#382) |
+| Q277 | P4.24a: YEngine slot map |  DONE (#388) |
+| Q278 | P4.24b: `MigrateOut` value codec |  DONE (#451) |
 | Q279 | P4.24c: Snapshot wrapper and frame refusal | READY after Q278, Q234 and Q239 |
 | Q280 | P4.24d: Load snapshot globals into Luau | READY after Q277, Q278 and Q232 |
 | Q281 | P4.24e: Live compare of a YEngine read | READY after Q279, Q280 and Q251 |
@@ -531,19 +531,19 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q319 | P4.S25: replaced by P4.F3.3 and P4.F3.7 | BLOCKED (replaced) |
 | Q320 | P4.S26: `bot` | BLOCKED (stage 2 plan pending) |
 | Q321 | P4.S27: the 57 `iw*` names those plans leave | BLOCKED (stage 2 plan pending) |
-| Q322 | P4.34: regex parse errors | READY |
-| Q323 | P4.34b: regex groups | READY after Q322 |
-| Q324 | P4.34c: regex classes, backreferences and lookaround | READY after Q323 |
-| Q325 | P4.34d: regex match and group order | READY after Q324 |
-| Q326 | P4.34e: regex replacement | READY after Q325 |
-| Q327 | P4.34f: regex match timeout | READY after Q325 |
-| Q328 | P4.35: composite format items | READY |
-| Q329 | P4.35b: standard numeric formats | DONE (this PR) |
-| Q330 | P4.35c: custom numeric formats | DONE (this PR) |
-| Q331 | P4.30: region instant-message sender | READY |
-| Q332 | P4.31: email module | READY |
-| Q333 | P4.32: outbound HTTP module | READY |
-| Q334 | P4.33: inbound URL module | READY |
+| Q322 | P4.34: regex parse errors |  DONE (#381) |
+| Q323 | P4.34b: regex groups |  DONE (#387) |
+| Q324 | P4.34c: regex classes, backreferences and lookaround |  DONE (#395) |
+| Q325 | P4.34d: regex match and group order |  DONE (#429) |
+| Q326 | P4.34e: regex replacement |  DONE (#432) |
+| Q327 | P4.34f: regex match timeout |  DONE (#441) |
+| Q328 | P4.35: composite format items |  DONE (#379) |
+| Q329 | P4.35b: standard numeric formats | DONE (#405) |
+| Q330 | P4.35c: custom numeric formats | DONE (#408) |
+| Q331 | P4.30: region instant-message sender |  DONE (#430) |
+| Q332 | P4.31: email module |  DONE (#431) |
+| Q333 | P4.32: outbound HTTP module |  DONE (#449) |
+| Q334 | P4.33: inbound URL module |  DONE (#452) |
 | Q335 | P4.F1.1: libm and absolute value | READY after Q232 and Q256 |
 | Q336 | P4.F1.2: integer conversion and modular power | READY after Q232 and Q256 |
 | Q337 | P4.F1.3: vector length, distance and angle | READY after Q232, Q253 and Q256 |
