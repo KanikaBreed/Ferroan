@@ -4,7 +4,23 @@ A ground-up Rust rebuild of [OpenSim Tranquillity](https://github.com/OpenSim-NG
 
 Ferroan aims to run the same grids, viewers, content and scripts as Tranquillity, with everything in Rust except two native C++ libraries: [Jolt](https://github.com/jrouwe/JoltPhysics) for physics and Linden Lab's [SLua engine](https://github.com/secondlife/slua) for LSL and SLua scripts.
 
-**Status: foundations and first region login.** The workspace implements packet and LLSD encodings, shared types, Tranquillity configuration and schema checks, Robust HTTP formats, and an asset service. The capture tools and `ferroan-bot` check behavior against local C# servers. `ferroan-region` registers one region with C# Robust, accepts its login messages, and serves one circuit and seed capability. Physics and the rest of the scene are still planned. Terrain layers and the no-bake avatar appearance packets are sent. The redacted C# session and oracle fixtures are committed. See [ARCHITECTURE.md](ARCHITECTURE.md) for the crate inventory and [TASKS.md](TASKS.md) for validation evidence and remaining work.
+**Status (4 December 2026): the region simulator, physics and scripting are under way.** Phase 0 is nearly done and most of the Phase 2 region core is built: `ferroan-region` logs a user in through C# Robust, serves circuits, CAPS and the event queue, delivers avatars and prims, and applies chat, teleports, object editing, appearance and SQLite persistence. The Phase 3 Rust Jolt scene steps bodies, casts rays and extrudes prim shapes, checked bit for bit against the C# module. The Phase 4 script thread runs Linden's SLua engine with its event queue, park and wake, memory limits and the communications modules. No phase gate has closed yet; viewer checks are still pending. Behavior is checked against Tranquillity at the pinned revision ([REFERENCES.md](docs/REFERENCES.md)). See [ARCHITECTURE.md](ARCHITECTURE.md) for the crates and [TASKS.md](TASKS.md) for the evidence behind each row.
+
+## Progress
+
+Rows done in [TASKS.md](TASKS.md), 4 December 2026:
+
+| Phase | Done | To do | Blocked |
+| --- | --- | --- | --- |
+| 0. Foundations | 52 of 54 | 1 | 1 |
+| 1. Grid services | 18 of 33 | 14 | 1 |
+| 2. Region simulator core | 104 of 131 | 25 | 2 |
+| 3. Physics | 45 of 117 | 70 | 2 |
+| 4. Scripts | 24 of 147 | 96 | 27 |
+| Asset system | 0 of 14 | 13 | 1 |
+| **Total** | **243 of 496** | **219** | **34** |
+
+Phases 5 to 7 are planned ([docs/plans](docs/plans)) and have no TASKS.md rows yet. Each row closes on its own evidence; a phase closes only at its gate ([PLAN.md](docs/PLAN.md)).
 
 ## How it gets built
 
