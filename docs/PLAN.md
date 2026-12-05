@@ -15,6 +15,21 @@ Effort is in person-months, estimated at 3,000 to 6,000 lines of C# ported per p
 | 6. Add-ons (beside 5) | 7 to 14 | Voice, search and offline IM work in Rust regions |
 | 7. Cut-over | 6 to 10 | Production grids run with no C# process |
 
+## Progress (4 December 2026)
+
+Rows done in [TASKS.md](../TASKS.md). No gate has closed yet.
+
+| Phase | Rows done | Where it stands |
+| --- | --- | --- |
+| 0. Foundations | 52 of 54 | Protocol, LLSD, types, configuration, databases, HTTP, the capture rig and the live harness are done. One row is open and one is blocked. |
+| 1. Grid services | 18 of 33 | Assets (all three backends), accounts, authentication, presence, agent preferences and avatar appearance are ported; grid user, inventory, grid, map tiles, friends, offline IM, Groups V2, profiles and search, estates, login, hypergrid and money remain. |
+| 2. Region simulator core | 104 of 131 | A Rust region logs users in through C# Robust and delivers avatars, prims, chat, teleports, crossings, object editing and SQLite persistence. The gate needs the Firestorm and Aurora run. |
+| 3. Physics | 45 of 117 | The Rust Jolt scene (D150) steps, casts rays and cooks prim shapes bit for bit against Pin9; extrusions, sculpt, vehicle parameters, the physics toggle and the camera ray are done. Characters, linksets, collisions and vehicles in motion remain. |
+| 4. Scripts | 24 of 147 | The script thread, the C interface to SLua, the event queue, park and wake, memory limits, script stats, the regex and composite-format ports, YEngine state and the communications modules are done. The `ll`, `os` and `bot` functions remain. |
+| 5 to 7 | not started | Planned in [docs/plans](plans); rows are added when Phases 3 and 4 near their gates. |
+
+The reference is Pin10, OpenSim-NGC `develop` `7dbaf74d`, for everything but the Jolt oracles, which stay on Pin9 until an `oxijolt-sys` release vendors the joltc that Tranquillity's Jolt module loads ([D157](DECISIONS.md), [REFERENCES.md](REFERENCES.md)).
+
 ## Asset pilot measurement (17 November 2026)
 
 P0.9 followed the asset HTTP routes, the service get/store/delete/exists behaviour, and the SQLite queries behind them, at Tranquillity `713857f10b8e91a639a967d4354a4682b080793c`. Those eight files are 1,402 lines:
