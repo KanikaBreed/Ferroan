@@ -12,10 +12,13 @@
 //! is `log.redact-secrets`. `ferroan-region` checks that this bound still
 //! covers every ordinary root and every bypass root, including one
 //! overlapping replacement.
+//!
+//! A formatted record past [`MAX_RECORD_BYTES`] is replaced with
+//! [`OMISSION`] and is not copied. That is `log.record-bytes`.
 
 use std::sync::Mutex;
 
-use ferroan_diag::{Kind, REDACT_SECRETS};
+use ferroan_diag::{Action, Hit, Kind, LOG_RECORD_BYTES, REDACT_SECRETS};
 
 const REPLACEMENT: &str = "[redacted]";
 const CAPABILITY: &str = "[redacted-capability]";
@@ -24,6 +27,22 @@ const CAPABILITY: &str = "[redacted-capability]";
 /// circuit code, seed path). `ferroan-region` asserts this equals
 /// `(ROOT_AGENT_LIMIT + ROOT_BYPASS_LIMIT) * 2 * 4`.
 pub const MAX_SECRETS: usize = 488;
+/// `log.record-bytes`. One formatted record, including redaction output.
+pub(crate) const MAX_RECORD_BYTES: usize = 16 * 1024;
+/// Written in place of a record or field that does not fit [`MAX_RECORD_BYTES`].
+pub(crate) const OMISSION: &str = "[omitted]";
+
+pub(crate) fn note_record_bytes(observed: usize) {
+    ferroan_diag::hit(&Hit {
+        id: LOG_RECORD_BYTES,
+        kind: Kind::Hard,
+        configured: MAX_RECORD_BYTES as u64,
+        observed: u64::try_from(observed).unwrap_or(u64::MAX),
+        action: Action::Truncate,
+        route: "log",
+        agent_id: None,
+    });
+}
 
 struct Entry {
     text: String,
@@ -131,6 +150,10 @@ fn release(secret: &str) {
 /// `Hub::emit`, the login-span line, and the diagnostics redactor.
 /// `scrub_queries` and `scrub_capabilities` run only on that copy.
 pub fn redact(text: &str) -> String {
+    if text.len() > MAX_RECORD_BYTES {
+        note_record_bytes(text.len());
+        return OMISSION.to_owned();
+    }
     let guard = SECRETS.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut out = text.to_owned();
     for secret in guard.iter() {
@@ -139,7 +162,16 @@ pub fn redact(text: &str) -> String {
         }
     }
     drop(guard);
-    scrub_capabilities(&scrub_queries(&out))
+    within_record(scrub_capabilities(&scrub_queries(&out)))
+}
+
+fn within_record(text: String) -> String {
+    if text.len() > MAX_RECORD_BYTES {
+        note_record_bytes(text.len());
+        OMISSION.to_owned()
+    } else {
+        text
+    }
 }
 
 /// Called only from `redact`, on the copy of one formatted log line.
@@ -312,6 +344,24 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_line_is_omitted_without_copying_its_secret() {
+        let _hold = test_secret_lock();
+        register_secret("direct-secret-value");
+        let before = truncate_hits(LOG_RECORD_BYTES);
+        let huge = format!(
+            "direct-secret-value password=hunter2{}",
+            "q".repeat(MAX_RECORD_BYTES)
+        );
+        assert!(huge.len() > MAX_RECORD_BYTES);
+        assert_eq!(redact(&huge), OMISSION);
+        assert!(!redact(&huge).contains("direct-secret-value"));
+        assert!(!redact(&huge).contains("hunter2"));
+        assert!(truncate_hits(LOG_RECORD_BYTES) > before);
+        let at_cap = "x".repeat(MAX_RECORD_BYTES);
+        assert_eq!(redact(&at_cap), at_cap);
+    }
+
+    #[test]
     fn f021_redact_alloc() {
         let _hold = test_secret_lock();
         // The finding saved no input bytes. An empty line is that input.
@@ -346,6 +396,15 @@ mod tests {
         let mut secrets = SessionSecrets { held: Vec::new() };
         secrets.hold(secret, 8);
         secrets
+    }
+
+    fn truncate_hits(id: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"truncate\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle))
+            .and_then(|rest| rest.trim().parse().ok())
+            .unwrap_or(0)
     }
 
     fn refuse_hits(id: &str) -> u64 {

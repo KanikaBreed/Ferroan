@@ -9,6 +9,8 @@
 //! A host name in that URL is looked up for at most 2 seconds.
 //! `[Network] ConsoleUser` turns on Tranquillity's remote console. Nothing is
 //! exported, and the console is not served, unless those settings are present.
+//! One resolver thread looks a host name up, and a log record past
+//! `log.record-bytes` is omitted rather than copied.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -44,8 +46,12 @@ pub enum LogError {
     Endpoint,
     #[error("OtlpEndpoint host is longer than 253 bytes")]
     Host,
+    #[error("OtlpEndpoint is longer than 2048 bytes")]
+    Size,
     #[error("OtlpEndpoint host lookup timed out")]
     Lookup,
+    #[error("OtlpEndpoint host lookup is already running")]
+    Busy,
     #[error("ConsoleAllowedOrigin is not a valid header value")]
     Origin,
     #[error("log directory: {0}")]
@@ -80,14 +86,17 @@ impl Settings {
         region_name: Option<&str>,
         region_id: Option<Uuid>,
     ) -> Result<Self, LogError> {
-        let otlp = config
+        let otlp = match config
             .get("Monitoring", "OtlpEndpoint")
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_owned);
-        if let Some(endpoint) = &otlp {
-            otlp::Endpoint::parse(endpoint)?;
-        }
+        {
+            Some(endpoint) => {
+                otlp::Endpoint::parse(endpoint)?;
+                Some(endpoint.to_owned())
+            }
+            None => None,
+        };
         let (categories, default_level) = categories(config);
         let console_user = config
             .get("Network", "ConsoleUser")
@@ -341,8 +350,19 @@ impl Hub {
     }
 
     fn emit(&self, event: &tracing::Level, target: &str, parts: Emitted<'_>) {
-        let message = one_line(parts.message);
-        let text = append_fields(&message, parts.fields);
+        let total = record_len(parts.message, parts.fields);
+        let omitted = total > redact::MAX_RECORD_BYTES;
+        if omitted {
+            redact::note_record_bytes(total);
+        }
+        let message_buf = if omitted {
+            redact::OMISSION.to_owned()
+        } else {
+            one_line(parts.message)
+        };
+        let fields: &[(String, String)] = if omitted { &[] } else { parts.fields };
+        let agent_for_line = if omitted { None } else { parts.agent_id };
+        let text = append_fields(&message_buf, fields);
         if matches!(*event, tracing::Level::ERROR | tracing::Level::WARN)
             && target != "ferroan::limit"
             && target != "ferroan::error"
@@ -357,7 +377,26 @@ impl Hub {
         );
         let plain = redact::redact(&plain);
         let sink = if self.json {
-            redact::redact(&json_line(self, &now, event, target, &message, &parts))
+            let line = json_line(
+                self,
+                &now,
+                event,
+                target,
+                &message_buf,
+                &Emitted {
+                    message: &message_buf,
+                    fields,
+                    agent_id: agent_for_line,
+                    trace_id: parts.trace_id,
+                    span_id: parts.span_id,
+                },
+            );
+            if line.len() > redact::MAX_RECORD_BYTES {
+                redact::note_record_bytes(line.len());
+                redact::redact(redact::OMISSION)
+            } else {
+                redact::redact(&line)
+            }
         } else {
             plain.clone()
         };
@@ -372,7 +411,7 @@ impl Hub {
             severity_text: level::label(event).to_owned(),
             body: redact::redact(&text),
             target: target.to_owned(),
-            agent_id: parts.agent_id.map(redact::redact),
+            agent_id: agent_for_line.map(redact::redact),
             trace_id: parts.trace_id.map(str::to_owned),
             span_id: parts.span_id.map(str::to_owned),
         });
@@ -509,7 +548,19 @@ fn append_fields(message: &str, fields: &[(String, String)]) -> String {
     text
 }
 
+fn record_len(message: &str, fields: &[(String, String)]) -> usize {
+    let mut total = message.len();
+    for (key, value) in fields {
+        total = total.saturating_add(1 + key.len() + 1 + value.len());
+    }
+    total
+}
+
 fn one_line(message: &str) -> String {
+    if message.len() > redact::MAX_RECORD_BYTES {
+        redact::note_record_bytes(message.len());
+        return redact::OMISSION.to_owned();
+    }
     if message.contains(['\n', '\r']) {
         message.replace(['\n', '\r'], " ")
     } else {
@@ -710,6 +761,78 @@ mod tests {
         config.set("Startup", "ConsolePrompt", "");
         let settings = Settings::from_config("ferroan-region", &config, None, None).expect("empty");
         assert_eq!(settings.console_prompt, "");
+    }
+
+    #[test]
+    fn an_ipv6_collector_without_a_port_is_accepted() {
+        let mut config = Config::default();
+        config.set("Monitoring", "OtlpEndpoint", "http://[::1]");
+        let settings = Settings::from_config("ferroan-region", &config, None, None).expect("ipv6");
+        assert_eq!(settings.otlp.as_deref(), Some("http://[::1]"));
+    }
+
+    #[test]
+    fn an_endpoint_past_the_byte_cap_is_not_kept() {
+        let mut config = Config::default();
+        let value = format!("http://{}", "a".repeat(3_000));
+        config.set("Monitoring", "OtlpEndpoint", &value);
+        let error = match Settings::from_config("ferroan-region", &config, None, None) {
+            Err(error) => error,
+            Ok(_) => panic!("endpoint was kept"),
+        };
+        assert!(matches!(error, LogError::Size));
+    }
+
+    #[test]
+    fn an_oversized_field_is_omitted_and_its_secret_is_not_written() {
+        let _hold = redact::test_secret_lock();
+        register_secret("loader-secret-value");
+        let huge = format!(
+            "loader-secret-value{}",
+            "n".repeat(redact::MAX_RECORD_BYTES)
+        );
+        let lines = capture(&sample(false), || {
+            tracing::error!(file = huge.as_str(), "asset loader: set file is empty");
+        });
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("asset loader: set file is empty"))
+        );
+        assert!(lines.iter().any(|line| line.contains("[omitted]")));
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("loader-secret-value"))
+        );
+        let json_lines = capture(&sample(true), || {
+            tracing::error!(file = huge.as_str(), "kept");
+        });
+        let event = json_lines
+            .iter()
+            .find(|line| line.contains("\"file\""))
+            .expect("event");
+        let value: serde_json::Value = serde_json::from_str(event).expect("json");
+        assert_eq!(value["message"], "kept");
+        assert_eq!(value["file"], "[omitted]");
+        assert!(
+            json_lines
+                .iter()
+                .all(|line| !line.contains("loader-secret-value"))
+        );
+    }
+
+    #[test]
+    fn an_oversized_formatted_message_is_omitted_whole() {
+        let _hold = redact::test_secret_lock();
+        register_secret("path-secret-value");
+        let huge = format!("path-secret-value{}", "m".repeat(redact::MAX_RECORD_BYTES));
+        let lines = capture(&sample(false), || {
+            tracing::error!("asset loader: set file {huge} does not exist");
+        });
+        assert!(lines.iter().any(|line| line.contains("[omitted]")));
+        assert!(lines.iter().all(|line| !line.contains("path-secret-value")));
+        assert!(lines.iter().all(|line| !line.contains("does not exist")));
     }
 
     #[test]

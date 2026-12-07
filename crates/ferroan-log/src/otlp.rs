@@ -3,21 +3,24 @@
 
 //! OTLP/HTTP JSON export. Nothing is sent unless `[Monitoring] OtlpEndpoint`
 //! is set. Records are dropped when the queue is full so the server never
-//! waits on the collector. A host name is looked up for at most [`DNS_WAIT`].
-//! A literal address is not looked up. A timed-out lookup is left to finish
-//! on its own thread so startup can return.
+//! waits on the collector. One resolver thread looks a host name up for at
+//! most [`DNS_WAIT`]. That slot stays held until the lookup returns. A literal
+//! address is not looked up.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use ferroan_diag::{self, Kind, OTLP_DNS, OTLP_HOST_BYTES, OTLP_QUEUE};
+use ferroan_diag::{
+    self, Kind, OTLP_DNS, OTLP_ENDPOINT_BYTES, OTLP_HOST_BYTES, OTLP_LOOKUPS, OTLP_QUEUE,
+};
 
 use crate::LogError;
 use crate::timefmt::stamp;
@@ -27,8 +30,42 @@ const BATCH: usize = 20;
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// `otlp.dns`. A name that does not resolve in this time refuses the endpoint.
 const DNS_WAIT: Duration = Duration::from_secs(2);
-/// `otlp.host-bytes`. A DNS name is at most 253 bytes (RFC 1035).
+/// `otlp.lookups`. One shared resolver thread, one lookup at a time (D6).
+const MAX_LOOKUPS: usize = 1;
+/// `otlp.host-bytes`. A DNS name is at most 253 bytes. One final root dot is
+/// not counted (RFC 1035 section 3.1) and is kept for the lookup.
 const MAX_HOST_BYTES: usize = 253;
+/// `otlp.endpoint-bytes`. Checked before the URL, the path or the host is copied.
+pub(crate) const MAX_ENDPOINT_BYTES: usize = 2048;
+
+type DnsJob = Box<dyn FnOnce() + Send>;
+
+/// Held from the moment a lookup is accepted until that lookup returns.
+static LOOKUP_HELD: AtomicBool = AtomicBool::new(false);
+
+struct LookupGuard;
+
+impl Drop for LookupGuard {
+    fn drop(&mut self) {
+        LOOKUP_HELD.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+fn lookup_slot_held() -> bool {
+    LOOKUP_HELD.load(Ordering::Acquire)
+}
+
+fn try_hold_lookup() -> Option<LookupGuard> {
+    if LOOKUP_HELD
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        Some(LookupGuard)
+    } else {
+        None
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Exporter {
@@ -350,16 +387,30 @@ impl Endpoint {
     }
 }
 
-fn system_lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
-    Ok((host, port).to_socket_addrs()?.collect())
+fn system_lookup(host: &str, port: u16) -> std::io::Result<SocketAddr> {
+    let mut addrs = (host, port).to_socket_addrs()?;
+    let found = addrs.next();
+    drop(addrs);
+    found.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no address"))
 }
 
 fn resolve(
     raw: &str,
     wait: Duration,
-    lookup: impl FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+    lookup: impl FnOnce(&str, u16) -> std::io::Result<SocketAddr> + Send + 'static,
 ) -> Result<Endpoint, LogError> {
     let text = raw.trim().trim_end_matches('/');
+    if text.len() > MAX_ENDPOINT_BYTES {
+        let observed = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        ferroan_diag::refuse(
+            OTLP_ENDPOINT_BYTES,
+            Kind::Hard,
+            MAX_ENDPOINT_BYTES as u64,
+            observed,
+            "otlp",
+        );
+        return Err(LogError::Size);
+    }
     let Some(rest) = text.strip_prefix("http://") else {
         return Err(LogError::Endpoint);
     };
@@ -372,19 +423,13 @@ fn resolve(
     if authority.is_empty() {
         return Err(LogError::Endpoint);
     }
-    let (host, port) = if let Some(host) = authority.strip_prefix('[') {
-        let (host, port) = host.split_once("]:").ok_or(LogError::Endpoint)?;
-        (host, port)
-    } else if let Some((host, port)) = authority.rsplit_once(':') {
-        (host, port)
-    } else {
-        (authority, "80")
-    };
+    let (host, port) = split_host_port(authority)?;
     if host.is_empty() {
         return Err(LogError::Endpoint);
     }
-    if host.len() > MAX_HOST_BYTES {
-        let observed = u64::try_from(host.len()).unwrap_or(u64::MAX);
+    let name_len = host.strip_suffix('.').unwrap_or(host).len();
+    if name_len > MAX_HOST_BYTES {
+        let observed = u64::try_from(name_len).unwrap_or(u64::MAX);
         ferroan_diag::refuse(
             OTLP_HOST_BYTES,
             Kind::Hard,
@@ -408,27 +453,74 @@ fn resolve(
     })
 }
 
+fn split_host_port(authority: &str) -> Result<(&str, &str), LogError> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some((host, port)) = rest.split_once("]:") {
+            return Ok((host, port));
+        }
+        let host = rest.strip_suffix(']').ok_or(LogError::Endpoint)?;
+        return Ok((host, "80"));
+    }
+    if let Some((host, port)) = authority.rsplit_once(':') {
+        return Ok((host, port));
+    }
+    Ok((authority, "80"))
+}
+
+fn worker_tx() -> Result<&'static mpsc::Sender<DnsJob>, LogError> {
+    static WORKER: OnceLock<mpsc::Sender<DnsJob>> = OnceLock::new();
+    if let Some(tx) = WORKER.get() {
+        return Ok(tx);
+    }
+    let (tx, rx) = mpsc::channel::<DnsJob>();
+    std::thread::Builder::new()
+        .name("ferroan-otlp-dns".to_owned())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                let _ = std::panic::catch_unwind(AssertUnwindSafe(job));
+            }
+        })
+        .map_err(|_| LogError::Endpoint)?;
+    // A racing starter keeps the stored sender. Dropping this one disconnects
+    // the spare resolver thread so it exits.
+    if let Err(spare) = WORKER.set(tx) {
+        drop(spare);
+    }
+    WORKER.get().ok_or(LogError::Endpoint)
+}
+
 fn lookup_addr(
     host: &str,
     port: u16,
     wait: Duration,
-    lookup: impl FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+    lookup: impl FnOnce(&str, u16) -> std::io::Result<SocketAddr> + Send + 'static,
 ) -> Result<SocketAddr, LogError> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, port));
     }
+    let Some(guard) = try_hold_lookup() else {
+        ferroan_diag::refuse(
+            OTLP_LOOKUPS,
+            Kind::Hard,
+            MAX_LOOKUPS as u64,
+            (MAX_LOOKUPS as u64).saturating_add(1),
+            "otlp",
+        );
+        return Err(LogError::Busy);
+    };
     let host = host.to_owned();
     let (tx, rx) = mpsc::channel();
-    // Detach the join handle. A resolver that does not return must not keep
-    // `parse` on the caller after `wait`.
-    std::thread::Builder::new()
-        .name("ferroan-otlp-dns".to_owned())
-        .spawn(move || {
-            let _ = tx.send(lookup(&host, port));
-        })
-        .map_err(|_| LogError::Endpoint)?;
+    let job: DnsJob = Box::new(move || {
+        let result = lookup(&host, port);
+        drop(guard);
+        let _ = tx.send(result);
+    });
+    let worker = worker_tx()?;
+    if worker.send(job).is_err() {
+        return Err(LogError::Endpoint);
+    }
     match rx.recv_timeout(wait) {
-        Ok(Ok(addrs)) => addrs.into_iter().next().ok_or(LogError::Endpoint),
+        Ok(Ok(addr)) => Ok(addr),
         Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => Err(LogError::Endpoint),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             let waited = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
@@ -443,6 +535,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -533,24 +626,48 @@ mod tests {
     #[test]
     fn the_production_lookup_bounds_are_stable() {
         assert_eq!(DNS_WAIT, Duration::from_secs(2));
+        assert_eq!(MAX_LOOKUPS, 1);
         assert_eq!(MAX_HOST_BYTES, 253);
+        assert_eq!(MAX_ENDPOINT_BYTES, 2048);
+        assert!(LogError::Size.to_string().contains("2048"));
     }
 
     #[test]
     fn a_literal_address_does_not_wait_on_dns() {
-        let endpoint =
-            resolve("http://127.0.0.1:4318", Duration::from_millis(20), stall).expect("ipv4");
+        let endpoint = resolve(
+            "http://127.0.0.1:4318",
+            Duration::from_millis(20),
+            refuse_lookup,
+        )
+        .expect("ipv4");
         assert_eq!(endpoint.addr.to_string(), "127.0.0.1:4318");
         assert_eq!(endpoint.host, "127.0.0.1:4318");
-        let endpoint =
-            resolve("http://[::1]:4318/", Duration::from_millis(20), stall).expect("ipv6");
+        let endpoint = resolve("http://127.0.0.1", Duration::from_millis(20), refuse_lookup)
+            .expect("ipv4 default port");
+        assert_eq!(endpoint.addr.to_string(), "127.0.0.1:80");
+        assert_eq!(endpoint.host, "127.0.0.1");
+        let endpoint = resolve(
+            "http://[::1]:4318/",
+            Duration::from_millis(20),
+            refuse_lookup,
+        )
+        .expect("ipv6");
         assert_eq!(endpoint.addr.to_string(), "[::1]:4318");
         assert_eq!(endpoint.host, "[::1]:4318");
         assert!(endpoint.prefix.is_empty());
+        let endpoint = resolve("http://[::1]", Duration::from_millis(20), refuse_lookup)
+            .expect("ipv6 default");
+        assert_eq!(endpoint.addr.to_string(), "[::1]:80");
+        assert_eq!(endpoint.host, "[::1]");
+        let endpoint = resolve("http://[::1]/v1", Duration::from_millis(20), refuse_lookup)
+            .expect("ipv6 path");
+        assert_eq!(endpoint.addr.to_string(), "[::1]:80");
+        assert_eq!(endpoint.prefix, "/v1");
     }
 
     #[test]
     fn a_host_longer_than_a_dns_name_is_refused() {
+        let _hold = resolver_lock();
         let before = refuse_hits("otlp.host-bytes");
         let host = "a".repeat(MAX_HOST_BYTES + 1);
         let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -560,7 +677,7 @@ mod tests {
             Duration::from_secs(1),
             move |_, _| {
                 flag.store(true, std::sync::atomic::Ordering::SeqCst);
-                Ok(Vec::new())
+                Ok(loopback(80))
             },
         );
         let error = must_err(error);
@@ -574,7 +691,7 @@ mod tests {
             |got, port| {
                 assert_eq!(got.len(), MAX_HOST_BYTES);
                 assert_eq!(port, 9);
-                Ok(vec!["127.0.0.1:9".parse().expect("addr")])
+                Ok(loopback(9))
             },
         )
         .expect("name at the cap");
@@ -582,7 +699,129 @@ mod tests {
     }
 
     #[test]
+    fn a_final_root_dot_is_not_counted_and_is_looked_up() {
+        let _hold = resolver_lock();
+        let bare = "a".repeat(MAX_HOST_BYTES);
+        let dotted = format!("{bare}.");
+        assert_eq!(dotted.len(), MAX_HOST_BYTES + 1);
+        let url = format!("http://{dotted}:9");
+        let endpoint = resolve(&url, Duration::from_secs(1), move |got, port| {
+            assert_eq!(got, dotted);
+            assert_eq!(port, 9);
+            Ok(loopback(9))
+        })
+        .expect("dotted name");
+        assert_eq!(endpoint.addr.to_string(), "127.0.0.1:9");
+        let over = format!("{}.", "a".repeat(MAX_HOST_BYTES + 1));
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&called);
+        let error = must_err(resolve(
+            &format!("http://{over}:9"),
+            Duration::from_secs(1),
+            move |_, _| {
+                flag.store(true, Ordering::SeqCst);
+                Ok(loopback(9))
+            },
+        ));
+        assert!(matches!(error, LogError::Host));
+        assert!(!called.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_endpoint_past_the_byte_cap_is_refused_before_lookup() {
+        let _hold = resolver_lock();
+        let host = "h.example";
+        let path_len = MAX_ENDPOINT_BYTES - "http://".len() - host.len() - 1;
+        let url = format!("http://{host}/{}", "p".repeat(path_len));
+        assert_eq!(url.len(), MAX_ENDPOINT_BYTES);
+        let endpoint = resolve(&url, Duration::from_secs(1), move |got, port| {
+            assert_eq!(got, host);
+            assert_eq!(port, 80);
+            Ok(loopback(80))
+        })
+        .expect("cap");
+        assert_eq!(endpoint.prefix.len(), path_len + 1);
+        let before = refuse_hits("otlp.endpoint-bytes");
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&called);
+        let error = must_err(resolve(
+            &format!("{url}x"),
+            Duration::from_secs(1),
+            move |_, _| {
+                flag.store(true, Ordering::SeqCst);
+                Ok(loopback(80))
+            },
+        ));
+        assert!(matches!(error, LogError::Size));
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(refuse_hits("otlp.endpoint-bytes") > before);
+    }
+
+    #[test]
+    fn a_second_lookup_is_refused_while_the_first_holds_the_slot() {
+        let _hold = resolver_lock();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let parked = std::sync::Arc::new(std::sync::Mutex::new(Some(release_rx)));
+        let slot = std::sync::Arc::clone(&parked);
+        let first = std::thread::spawn(move || {
+            resolve(
+                "http://stalled.test:9",
+                Duration::from_secs(5),
+                move |_host, _port| {
+                    let _ = started_tx.send(());
+                    if let Some(rx) = slot
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .take()
+                    {
+                        let _ = rx.recv();
+                    }
+                    Ok(loopback(9))
+                },
+            )
+        });
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("lookup started");
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&called);
+        let before = refuse_hits("otlp.lookups");
+        let began = Instant::now();
+        let error = must_err(resolve(
+            "http://second.test:9",
+            Duration::from_secs(2),
+            move |_host, _port| {
+                flag.store(true, Ordering::SeqCst);
+                Ok(loopback(9))
+            },
+        ));
+        assert!(matches!(error, LogError::Busy));
+        assert!(began.elapsed() < Duration::from_millis(500));
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(refuse_hits("otlp.lookups") > before);
+        let _ = release_tx.send(());
+        let finished = first.join().expect("first lookup");
+        if let Err(error) = &finished {
+            panic!("first lookup failed: {error}");
+        }
+        assert!(!lookup_slot_held());
+        let again = resolve(
+            "http://after.test:9",
+            Duration::from_secs(1),
+            |_host, port| {
+                assert_eq!(port, 9);
+                Ok(loopback(9))
+            },
+        );
+        if let Err(error) = &again {
+            panic!("later lookup failed: {error}");
+        }
+    }
+
+    #[test]
     fn f020_endpoint_parse_hang() {
+        let _hold = resolver_lock();
         let input = finding(&[
             0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x65, 0x78, 0x61, 0x2d, 0x70, 0x6c, 0x65,
             0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x70, 0x61, 0x74, 0x68, 0x70, 0x3a, 0x2f, 0x2f, 0x65,
@@ -593,7 +832,7 @@ mod tests {
         let slot = std::sync::Arc::clone(&seen);
         let endpoint = resolve(&input, Duration::from_secs(1), move |host, port| {
             *slot.lock().expect("host") = Some((host.to_owned(), port));
-            Ok(vec!["127.0.0.1:80".parse().expect("addr")])
+            Ok(loopback(80))
         })
         .expect("name");
         assert_eq!(
@@ -608,6 +847,7 @@ mod tests {
 
     #[test]
     fn f049_endpoint_parse_hang() {
+        let _hold = resolver_lock();
         let input = finding(&[
             0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x65, 0x78, 0x61, 0x2d, 0x70, 0x6c, 0x65,
             0x2e, 0x63, 0x6f, 0x6d, 0x3a, 0x38, 0x30,
@@ -616,7 +856,7 @@ mod tests {
         let slot = std::sync::Arc::clone(&seen);
         let endpoint = resolve(&input, Duration::from_secs(1), move |host, port| {
             *slot.lock().expect("host") = Some((host.to_owned(), port));
-            Ok(vec!["127.0.0.1:80".parse().expect("addr")])
+            Ok(loopback(80))
         })
         .expect("name");
         assert_eq!(
@@ -631,11 +871,37 @@ mod tests {
 
     fn assert_lookup_stops(input: &str) {
         let before = refuse_hits("otlp.dns");
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release = Release(Some(release_tx));
+        let parked = std::sync::Arc::new(std::sync::Mutex::new(Some(release_rx)));
+        let slot = std::sync::Arc::clone(&parked);
         let started = Instant::now();
-        let error = must_err(resolve(input, Duration::from_millis(50), stall));
+        let error = must_err(resolve(
+            input,
+            Duration::from_millis(50),
+            move |_host, _port| {
+                if let Some(rx) = slot
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take()
+                {
+                    let _ = rx.recv();
+                }
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "stalled"))
+            },
+        ));
         assert!(matches!(error, LogError::Lookup));
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(refuse_hits("otlp.dns") > before);
+        drop(release);
+        let wait = Instant::now();
+        while lookup_slot_held() {
+            assert!(
+                wait.elapsed() < Duration::from_secs(2),
+                "lookup slot stayed held"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn must_err(result: Result<Endpoint, LogError>) -> LogError {
@@ -649,11 +915,20 @@ mod tests {
         String::from_utf8(bytes.to_vec()).expect("finding")
     }
 
-    /// Blocks until the process ends. `recv` does not wake while the sender lives.
-    fn stall(_host: &str, _port: u16) -> std::io::Result<Vec<SocketAddr>> {
-        let (_held, rx) = mpsc::channel::<()>();
-        let _ = rx.recv();
-        Ok(Vec::new())
+    fn loopback(port: u16) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), port)
+    }
+
+    fn refuse_lookup(_host: &str, _port: u16) -> std::io::Result<SocketAddr> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "literal address must not be looked up",
+        ))
+    }
+
+    fn resolver_lock() -> ResolverTest {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        ResolverTest(LOCK.lock().unwrap_or_else(|poison| poison.into_inner()))
     }
 
     fn refuse_hits(id: &str) -> u64 {
@@ -663,5 +938,27 @@ mod tests {
             .find_map(|line| line.strip_prefix(&needle))
             .and_then(|rest| rest.trim().parse().ok())
             .unwrap_or(0)
+    }
+
+    struct Release(Option<mpsc::Sender<()>>);
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    struct ResolverTest(std::sync::MutexGuard<'static, ()>);
+
+    impl Drop for ResolverTest {
+        fn drop(&mut self) {
+            let _guard = &self.0;
+            let started = Instant::now();
+            while lookup_slot_held() && started.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 }

@@ -725,10 +725,20 @@ fn log_config_error(error: ferroan_log::LogError) -> RegionConfigError {
             "OtlpEndpoint",
             "host is longer than 253 bytes (otlp.host-bytes)",
         ),
+        ferroan_log::LogError::Size => value(
+            "Monitoring",
+            "OtlpEndpoint",
+            "is longer than 2048 bytes (otlp.endpoint-bytes)",
+        ),
         ferroan_log::LogError::Lookup => value(
             "Monitoring",
             "OtlpEndpoint",
             "host lookup timed out (otlp.dns)",
+        ),
+        ferroan_log::LogError::Busy => value(
+            "Monitoring",
+            "OtlpEndpoint",
+            "host lookup is already running (otlp.lookups)",
         ),
         ferroan_log::LogError::Origin => value(
             "Network",

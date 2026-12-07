@@ -1,6 +1,6 @@
 # Collector adapter
 
-Ferroan posts OTLP/HTTP JSON to `[Monitoring] OtlpEndpoint` when that key is set. A literal address is used as written. A host name is looked up for at most 2 seconds (`otlp.dns`). It does not speak to Loki, OpenSearch, SigNoz, Graylog or Splunk itself. This directory is the adapter: pick a file and give it to the OpenTelemetry Collector. The servers stay as they are.
+Ferroan posts OTLP/HTTP JSON to `[Monitoring] OtlpEndpoint` when that key is set. A literal address is used as written. A host name is looked up for at most 2 seconds on one shared resolver thread (`otlp.dns`, `otlp.lookups`). The URL is at most 2048 bytes (`otlp.endpoint-bytes`). It does not speak to Loki, OpenSearch, SigNoz, Graylog or Splunk itself. This directory is the adapter: pick a file and give it to the OpenTelemetry Collector. The servers stay as they are.
 
 `loki.yaml` is the compose example. It listens on `127.0.0.1:4318` (HTTP) and `127.0.0.1:4317` (gRPC), reads `*.log` under `/var/log/ferroan` (mount the container log files there), and forwards logs to Loki at `http://127.0.0.1:3100/otlp`. Traces and metrics go to the collector's debug exporter. Loki stores logs, so a login span is also copied into a log line `trace span=login trace_id=...` by Ferroan. That line is what shows up in Loki next to `login accepted`.
 
