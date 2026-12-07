@@ -354,21 +354,206 @@
     }
   ],
   "upload": {
-    "offer_llsd": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/11111111-1111-4111-8111-111111111111-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
-    "complete_llsd": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003E22222222-2222-4222-8222-222222222222\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
-    "uploader": "http://127.0.0.1:9000/11111111-1111-4111-8111-111111111111-BK",
-    "asset_id": "22222222-2222-4222-8222-222222222222",
-    "body_hex": "62616b652d626f6479",
-    "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
-    "asset": {
-      "name": "Baked Texture",
-      "type": 0,
-      "temporary": true,
-      "local": true,
-      "flags": 0,
-      "creator": "00000000-0000-0000-0000-000000000001",
-      "id": "22222222-2222-4222-8222-222222222222"
-    },
+    "registration": [
+      {
+        "setting": "localhost",
+        "local": true,
+        "local_path_is_uuid": true,
+        "listener_has_path": true,
+        "external": null
+      },
+      {
+        "setting": "",
+        "local": false,
+        "local_path_is_uuid": false,
+        "listener_has_path": false,
+        "external": null
+      },
+      {
+        "setting": "   ",
+        "local": false,
+        "local_path_is_uuid": false,
+        "listener_has_path": false,
+        "external": null
+      },
+      {
+        "setting": "http://bakes.example:8002/bake",
+        "local": false,
+        "local_path_is_uuid": false,
+        "listener_has_path": false,
+        "external": "http://bakes.example:8002/bake"
+      }
+    ],
+    "cases": [
+      {
+        "name": "same-address",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 1,
+        "asset": {
+          "name": "Baked Texture",
+          "description": "",
+          "type": 0,
+          "temporary": true,
+          "local": true,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+          "replace": false
+        },
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003E00000000-0000-0000-0000-00000000ba4e\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E"
+      },
+      {
+        "name": "other-address",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.2",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 401,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "mapped-address",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "::ffff:127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 401,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "empty-body",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 0,
+        "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 400,
+        "upload_content_type": null,
+        "uploader_kept": true,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "oversized-body",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 6000001,
+        "body_sha256": "e51b3593b4f2eb59cf304c4a9143e77296b37cb05340cc96021bf916c6f22ba6",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 413,
+        "upload_content_type": null,
+        "uploader_kept": true,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "limit-body",
+        "offer_method": "POST",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 6000000,
+        "body_sha256": "a973958be9796e1828804c04894509fdf6b70d2c77b62b49bd2cef25674c032b",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 200,
+        "upload_content_type": null,
+        "uploader_kept": false,
+        "cached": 1,
+        "asset": {
+          "name": "Baked Texture",
+          "description": "",
+          "type": 0,
+          "temporary": true,
+          "local": true,
+          "flags": 0,
+          "creator": "00000000-0000-0000-0000-000000000001",
+          "data_sha256": "a973958be9796e1828804c04894509fdf6b70d2c77b62b49bd2cef25674c032b",
+          "replace": false
+        },
+        "upload_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Enew_asset\u003C/key\u003E\u003Cstring\u003E00000000-0000-0000-0000-00000000ba4e\u003C/string\u003E\u003Ckey\u003Enew_inventory_item\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Ecomplete\u003C/string\u003E\u003Ckey\u003Enew_next_owner_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_group_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Enew_everyone_mask\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Einventory_item_flags\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E"
+      },
+      {
+        "name": "get-uploader",
+        "offer_method": "POST",
+        "upload_method": "GET",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 200,
+        "offer_content_type": null,
+        "offer_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Euploader\u003C/key\u003E\u003Cstring\u003Ehttp://127.0.0.1:9000/UPLOADER-BK\u003C/string\u003E\u003Ckey\u003Estate\u003C/key\u003E\u003Cstring\u003Eupload\u003C/string\u003E\u003Ckey\u003Eupload_price\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "uploaders_added": 1,
+        "max_data_size": 6000000,
+        "upload_status": 404,
+        "upload_content_type": null,
+        "uploader_kept": true,
+        "cached": 0,
+        "upload_body": null
+      },
+      {
+        "name": "get-offer",
+        "offer_method": "GET",
+        "upload_method": "POST",
+        "offer_from": "127.0.0.1",
+        "upload_from": "127.0.0.1",
+        "body_len": 9,
+        "body_sha256": "006be52794b72f2479a71e17e818e5617ce0ee0a51dcea78471d097b62822db8",
+        "offer_status": 404,
+        "offer_content_type": null,
+        "offer_body": null,
+        "uploaders_added": 0
+      }
+    ],
     "addresses": [
       {
         "stored": "127.0.0.1",
@@ -401,12 +586,7 @@
         "equal": false
       }
     ],
-    "inventory_item": "00000000-0000-0000-0000-000000000000",
-    "state_upload": "upload",
-    "state_complete": "complete",
-    "max_bytes": 6000000,
-    "empty_status": 400,
-    "empty_process_called": false
+    "max_bytes": 6000000
   },
   "validate": [
     {
@@ -2700,5 +2880,5 @@
       "stored": []
     }
   ],
-  "revision": "41f18f983bb2bfc82e033fed410d361ba57d5aa4"
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
 }

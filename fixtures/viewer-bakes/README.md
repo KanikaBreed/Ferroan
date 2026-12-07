@@ -1,5 +1,7 @@
 # Viewer bakes
 
-`cases.json` is the datagram from `LLClientView.SendWearables`, the datagram from `HandleAgentTextureCached`, the two `UploadBakedTexture` LLSD bodies, the `AssetBase` fields, `IPAddress.Equals`, the empty-body status from `SimpleBinaryHandler.Handle`, and `ValidateBakedTextureCache` on `SceneHelpers`.
+`cases.json` is the datagram from `LLClientView.SendWearables`, the datagram from `HandleAgentTextureCached`, the two-stage upload run in process, `IPAddress.Equals`, and `ValidateBakedTextureCache` on `SceneHelpers`.
 
-`cargo xtask viewer-bakes generate` writes it. `cargo xtask viewer-bakes verify` rebuilds it and requires the same bytes. The oracle calls those C# methods. It does not start a region. Rust tests replay the file.
+The upload section is `UploadBakedTextureModule` itself. `registration` is `RegisterCaps` for `localhost`, an empty value, whitespace and an external URL. Each entry of `cases` registers the cap with `Cap_UploadBakedTexture = localhost` on an unbound `BaseHttpServer`, calls the cap's own handler (the offer), then calls the `SimpleBinaryHandler` it added, which calls `BakedTextureUploader.process` (the upload). The offer's uploader id and the new asset id are random; the file has `UPLOADER` and `00000000-0000-0000-0000-00000000ba4e` in their place. The asset `process` caches is read from a recording `IAssetCache`. Bodies are recorded by length and SHA-256. The cases are a same-address upload, another address, the IPv4-mapped form of the same address, an empty body, one byte over `MaxDataSize`, exactly `MaxDataSize`, a GET on the uploader, and a GET on the cap.
+
+`cargo xtask viewer-bakes generate` writes it. `cargo xtask viewer-bakes verify` rebuilds it and requires the same bytes. The oracle calls those C# methods. It does not start a region. Rust tests replay the file. The live capture of the same steps for one account is [fixtures/bakes](../bakes/README.md).

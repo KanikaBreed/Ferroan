@@ -28,8 +28,6 @@ static class Program
 {
     static readonly UUID Agent = new UUID("00000000-0000-0000-0000-000000000001");
     static readonly UUID Session = new UUID("00000000-0000-0000-0000-000000000002");
-    static readonly UUID UploaderAsset = new UUID("22222222-2222-4222-8222-222222222222");
-    const string UploaderUrl = "http://127.0.0.1:9000/11111111-1111-4111-8111-111111111111-BK";
 
     static int Main(string[] args)
     {
@@ -283,38 +281,35 @@ static class Program
         return Convert.ToHexString(data, 0, length).ToLowerInvariant();
     }
 
+    /// <summary>
+    /// The two-stage upload as the region runs it: `UploadBakedTextureModule.RegisterCaps`
+    /// with `Cap_UploadBakedTexture = localhost`, the cap's own handler, then the
+    /// `SimpleBinaryHandler` it adds, which calls `BakedTextureUploader.process`.
+    /// The uploader id and the new asset id are random; they are replaced.
+    /// </summary>
     static JsonObject Upload()
     {
-        var offer = new LLSDAssetUploadResponse();
-        offer.uploader = UploaderUrl;
-        offer.state = "upload";
-        var complete = new LLSDAssetUploadComplete();
-        complete.new_asset = UploaderAsset.ToString();
-        complete.new_inventory_item = UUID.Zero;
-        complete.state = "complete";
-        byte[] body = Encoding.UTF8.GetBytes("bake-body");
-        var asset = new AssetBase(UploaderAsset, "Baked Texture", (sbyte)AssetType.Texture, Agent.ToString());
-        asset.Data = body;
-        asset.Temporary = true;
-        asset.Local = true;
+        var cases = new JsonArray
+        {
+            UploadCase("same-address", "POST", "POST", "127.0.0.1", "127.0.0.1", Encoding.UTF8.GetBytes("bake-body")),
+            UploadCase("other-address", "POST", "POST", "127.0.0.1", "127.0.0.2", Encoding.UTF8.GetBytes("bake-body")),
+            UploadCase("mapped-address", "POST", "POST", "127.0.0.1", "::ffff:127.0.0.1", Encoding.UTF8.GetBytes("bake-body")),
+            UploadCase("empty-body", "POST", "POST", "127.0.0.1", "127.0.0.1", Array.Empty<byte>()),
+            UploadCase("oversized-body", "POST", "POST", "127.0.0.1", "127.0.0.1", new byte[6000001]),
+            UploadCase("limit-body", "POST", "POST", "127.0.0.1", "127.0.0.1", new byte[6000000]),
+            UploadCase("get-uploader", "POST", "GET", "127.0.0.1", "127.0.0.1", Encoding.UTF8.GetBytes("bake-body")),
+            UploadCase("get-offer", "GET", "POST", "127.0.0.1", "127.0.0.1", Encoding.UTF8.GetBytes("bake-body"))
+        };
         JsonObject document = new JsonObject
         {
-            ["offer_llsd"] = LLSDHelpers.SerialiseLLSDReply(offer),
-            ["complete_llsd"] = LLSDHelpers.SerialiseLLSDReply(complete),
-            ["uploader"] = UploaderUrl,
-            ["asset_id"] = UploaderAsset.ToString(),
-            ["body_hex"] = Hex(body),
-            ["body_sha256"] = Convert.ToHexString(SHA256.HashData(body)).ToLowerInvariant(),
-            ["asset"] = new JsonObject
+            ["registration"] = new JsonArray
             {
-                ["name"] = asset.Name,
-                ["type"] = asset.Type,
-                ["temporary"] = asset.Temporary,
-                ["local"] = asset.Local,
-                ["flags"] = (int)asset.Flags,
-                ["creator"] = asset.CreatorID,
-                ["id"] = asset.ID
+                Registration("localhost"),
+                Registration(""),
+                Registration("   "),
+                Registration("http://bakes.example:8002/bake")
             },
+            ["cases"] = cases,
             ["addresses"] = new JsonArray
             {
                 Address("127.0.0.1", "127.0.0.1"),
@@ -324,32 +319,155 @@ static class Program
                 Address("127.0.0.1", "::1"),
                 Address("127.0.0.1", "::ffff:127.0.0.1")
             },
-            ["inventory_item"] = UUID.Zero.ToString(),
-            ["state_upload"] = "upload",
-            ["state_complete"] = "complete",
             ["max_bytes"] = 6000000
         };
-        int emptyStatus = EmptyUploadStatus(out bool emptyCalled);
-        document["empty_status"] = emptyStatus;
-        document["empty_process_called"] = emptyCalled;
         return document;
     }
 
-    /// <summary>
-    /// `SimpleBinaryHandler.Handle` answers 400 for an empty body and returns
-    /// before `process`, so the uploader stays registered.
-    /// </summary>
-    static int EmptyUploadStatus(out bool processCalled)
+    static readonly FieldInfo CacheField =
+        typeof(OpenSim.Region.ClientStack.LindenCaps.UploadBakedTextureModule)
+            .GetField("m_assetCache", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new InvalidOperationException("UploadBakedTextureModule has no m_assetCache");
+
+    static (OpenSim.Region.ClientStack.LindenCaps.UploadBakedTextureModule module, OracleServer server, OpenSim.Framework.Capabilities.Caps caps, BakeCache cache)
+        Region(string setting)
     {
-        processCalled = false;
-        bool called = false;
-        var handler = new SimpleBinaryHandler(
-            "POST", "/empty-BK", (IOSHttpRequest request, IOSHttpResponse response, byte[] data) => called = true);
-        handler.MaxDataSize = 6000000;
-        var http = new TestOSHttpResponse();
-        handler.Handle(new PostedBody("POST", new MemoryStream()), http);
-        processCalled = called;
-        return http.StatusCode;
+        var source = new IniConfigSource();
+        source.AddConfig("ClientStack.LindenCaps").Set("Cap_UploadBakedTexture", setting);
+        var module = new OpenSim.Region.ClientStack.LindenCaps.UploadBakedTextureModule();
+        module.Initialise(source);
+        var cache = new BakeCache();
+        CacheField.SetValue(module, cache);
+        var server = new OracleServer();
+        var caps = new OpenSim.Framework.Capabilities.Caps(server, "127.0.0.1", 9000, "/CAPS/oracle/", Agent, "Oracle");
+        module.RegisterCaps(Agent, caps);
+        return (module, server, caps, cache);
+    }
+
+    /// <summary>What `RegisterCaps` grants for one `Cap_UploadBakedTexture` value.</summary>
+    static JsonObject Registration(string setting)
+    {
+        var (_, server, caps, _) = Region(setting);
+        Hashtable details = caps.CapsHandlers.GetCapsDetails(false, new List<string> { "UploadBakedTexture" });
+        bool local = details.ContainsKey("UploadBakedTexture");
+        string path = local ? caps.CapsHandlers.GetCapsLocalPaths()["UploadBakedTexture"] : null;
+        caps.ExternalCapsHandlers.TryGetValue("UploadBakedTexture", out string external);
+        return new JsonObject
+        {
+            ["setting"] = setting,
+            ["local"] = local,
+            ["local_path_is_uuid"] = path != null && path.Length == 37 && path[0] == '/' && UUID.TryParse(path.Substring(1), out _),
+            ["listener_has_path"] = path != null && server.Find(path) != null,
+            ["external"] = external
+        };
+    }
+
+    static JsonObject UploadCase(string name, string offerMethod, string uploadMethod, string offerFrom, string uploadFrom, byte[] body)
+    {
+        var (_, server, caps, cache) = Region("localhost");
+        string capPath = caps.CapsHandlers.GetCapsLocalPaths()["UploadBakedTexture"];
+        ISimpleStreamHandler offerHandler = server.Find(capPath)
+            ?? throw new InvalidOperationException(name + ": the cap path is not on the listener");
+        int before = server.Count;
+        var offerReply = new TestOSHttpResponse();
+        offerHandler.Handle(new PostedBody(offerMethod, capPath, IPAddress.Parse(offerFrom), new MemoryStream()), offerReply);
+        var result = new JsonObject
+        {
+            ["name"] = name,
+            ["offer_method"] = offerMethod,
+            ["upload_method"] = uploadMethod,
+            ["offer_from"] = offerFrom,
+            ["upload_from"] = uploadFrom,
+            ["body_len"] = body.Length,
+            ["body_sha256"] = Convert.ToHexString(SHA256.HashData(body)).ToLowerInvariant(),
+            ["offer_status"] = offerReply.StatusCode,
+            ["offer_content_type"] = offerReply.ContentType
+        };
+        if (offerReply.RawBuffer == null)
+        {
+            result["offer_body"] = null;
+            result["uploaders_added"] = server.Count - before;
+            return result;
+        }
+        string offer = Encoding.UTF8.GetString(offerReply.RawBuffer);
+        const string open = "<key>uploader</key><string>";
+        int at = offer.IndexOf(open, StringComparison.Ordinal) + open.Length;
+        string uploader = offer.Substring(at, offer.IndexOf("</string>", at, StringComparison.Ordinal) - at);
+        const string prefix = "http://127.0.0.1:9000/";
+        if (!uploader.StartsWith(prefix, StringComparison.Ordinal) || !uploader.EndsWith("-BK", StringComparison.Ordinal)
+            || !UUID.TryParse(uploader.Substring(prefix.Length, uploader.Length - prefix.Length - 3), out _))
+            throw new InvalidOperationException(name + ": uploader URL has another shape: " + uploader);
+        string uploaderPath = uploader.Substring(prefix.Length - 1);
+        result["offer_body"] = offer.Replace(uploader, "http://127.0.0.1:9000/UPLOADER-BK");
+        result["uploaders_added"] = server.Count - before;
+        ISimpleStreamHandler binary = server.Find(uploaderPath)
+            ?? throw new InvalidOperationException(name + ": the uploader path is not on the listener");
+        result["max_data_size"] = ((SimpleBinaryHandler)binary).MaxDataSize;
+        var uploadReply = new TestOSHttpResponse();
+        binary.Handle(new PostedBody(uploadMethod, uploaderPath, IPAddress.Parse(uploadFrom), new MemoryStream(body)), uploadReply);
+        result["upload_status"] = uploadReply.StatusCode;
+        result["upload_content_type"] = uploadReply.ContentType;
+        result["uploader_kept"] = server.Find(uploaderPath) != null;
+        string complete = uploadReply.RawBuffer == null ? null : Encoding.UTF8.GetString(uploadReply.RawBuffer);
+        result["cached"] = cache.Cached.Count;
+        if (cache.Cached.Count > 1)
+            throw new InvalidOperationException(name + ": more than one asset cached");
+        if (cache.Cached.Count == 1)
+        {
+            AssetBase asset = cache.Cached[0];
+            string id = asset.ID;
+            if (complete == null || !complete.Contains("<string>" + id + "</string>", StringComparison.Ordinal))
+                throw new InvalidOperationException(name + ": the completion does not name the cached asset");
+            complete = complete.Replace(id, "00000000-0000-0000-0000-00000000ba4e");
+            result["asset"] = new JsonObject
+            {
+                ["name"] = asset.Name,
+                ["description"] = asset.Description,
+                ["type"] = asset.Type,
+                ["temporary"] = asset.Temporary,
+                ["local"] = asset.Local,
+                ["flags"] = (int)asset.Flags,
+                ["creator"] = asset.CreatorID,
+                ["data_sha256"] = Convert.ToHexString(SHA256.HashData(asset.Data)).ToLowerInvariant(),
+                ["replace"] = cache.Replace[0]
+            };
+        }
+        result["upload_body"] = complete;
+        return result;
+    }
+
+    /// <summary>A listener that never binds. It exposes its simple handlers by path.</summary>
+    sealed class OracleServer : BaseHttpServer
+    {
+        public OracleServer() : base(9000) { }
+
+        public ISimpleStreamHandler Find(string path)
+        {
+            return m_simpleStreamHandlers.TryGetValue(path, out ISimpleStreamHandler handler) ? handler : null;
+        }
+
+        public int Count => m_simpleStreamHandlers.Count;
+    }
+
+    /// <summary>The region's asset cache, reduced to the call `process` makes.</summary>
+    sealed class BakeCache : IAssetCache
+    {
+        public readonly List<AssetBase> Cached = new List<AssetBase>();
+        public readonly List<bool> Replace = new List<bool>();
+
+        public void Cache(AssetBase asset, bool replace = false)
+        {
+            Cached.Add(asset);
+            Replace.Add(replace);
+        }
+
+        public void CacheNegative(string id) => throw new NotSupportedException();
+        public bool Get(string id, out AssetBase asset) => throw new NotSupportedException();
+        public AssetBase GetCached(string id) => throw new NotSupportedException();
+        public bool GetFromMemory(string id, out AssetBase asset) => throw new NotSupportedException();
+        public bool Check(string id) => throw new NotSupportedException();
+        public void Expire(string id) => throw new NotSupportedException();
+        public void Clear() => throw new NotSupportedException();
     }
 
     static JsonObject Address(string stored, string request)
@@ -808,10 +926,14 @@ static class Program
     /// <summary>Enough of <see cref="IOSHttpRequest"/> for <see cref="SimpleBinaryHandler.Handle"/>.</summary>
     sealed class PostedBody : IOSHttpRequest
     {
-        public PostedBody(string method, Stream body)
+        public PostedBody(string method, string path, IPAddress from, Stream body)
         {
             HttpMethod = method;
             InputStream = body;
+            RawUrl = path;
+            UriPath = path;
+            Url = new Uri("http://127.0.0.1:9000" + path);
+            RemoteIPEndPoint = new IPEndPoint(from, 9);
         }
 
         public string[] AcceptTypes { get; } = Array.Empty<string>();
@@ -829,11 +951,11 @@ static class Program
         public Hashtable Query { get; } = new Hashtable();
         public HashSet<string> QueryFlags { get; } = new HashSet<string>();
         public Dictionary<string, string> QueryAsDictionary { get; } = new Dictionary<string, string>();
-        public string RawUrl { get; } = "/empty-BK";
-        public IPEndPoint RemoteIPEndPoint { get; } = new IPEndPoint(IPAddress.Loopback, 9);
-        public IPEndPoint LocalIPEndPoint { get; } = new IPEndPoint(IPAddress.Loopback, 80);
-        public Uri Url { get; } = new Uri("http://127.0.0.1/empty-BK");
-        public string UriPath { get; } = "/empty-BK";
+        public string RawUrl { get; }
+        public IPEndPoint RemoteIPEndPoint { get; }
+        public IPEndPoint LocalIPEndPoint { get; } = new IPEndPoint(IPAddress.Loopback, 9000);
+        public Uri Url { get; }
+        public string UriPath { get; }
         public string UserAgent { get; } = "viewer-bakes-oracle";
         public double ArrivalTS => 0;
     }

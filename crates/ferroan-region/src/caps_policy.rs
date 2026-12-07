@@ -190,6 +190,35 @@ Cap_GetAsset = localhost
             .map(|(_, target)| target.clone())
     }
 
+    /// `RegisterCaps` at the pin for each `Cap_UploadBakedTexture` value
+    /// (`fixtures/viewer-bakes/cases.json`, `upload.registration`).
+    #[test]
+    fn baked_upload_grants_follow_the_pinned_registration() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        );
+        let document: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rows = document["upload"]["registration"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let setting = row["setting"].as_str().unwrap();
+            let text =
+                format!("[ClientStack.LindenCaps]\nCap_UploadBakedTexture = \"{setting}\"\n");
+            let expected = if row["local"].as_bool().unwrap() {
+                assert!(row["local_path_is_uuid"].as_bool().unwrap());
+                assert!(row["listener_has_path"].as_bool().unwrap());
+                Some(CapTarget::Local)
+            } else {
+                row["external"]
+                    .as_str()
+                    .map(|url| CapTarget::External(url.to_owned()))
+            };
+            assert_eq!(baked_target(&text), expected, "{setting:?}");
+        }
+    }
+
     #[test]
     fn localhost_baked_upload_is_a_local_handler_without_asset_caps() {
         let text = "[ClientStack.LindenCaps]\nCap_UploadBakedTexture = localhost\n";

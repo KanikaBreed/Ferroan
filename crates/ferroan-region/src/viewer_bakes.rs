@@ -49,7 +49,9 @@ use ferroan_diag::{BAKES_LOCAL_ASSETS, BAKES_UPLOAD_BYTES, Kind};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-const LLSD_MIME: &str = "application/llsd+xml";
+/// `OSHttpResponse`'s content type. Neither `UploadBakedTexture` nor
+/// `BakedTextureUploader.process` sets one, so every answer carries it.
+const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 /// `BakedTextureUploader` timer interval.
 const UPLOAD_LIFETIME: Duration = Duration::from_secs(30);
 /// `SimpleBinaryHandler.MaxDataSize` on the baked uploader.
@@ -118,6 +120,16 @@ impl BakeUploads {
             .collect()
     }
 
+    /// The cached bake with this id, as `IAssetCache.Get` returns it.
+    pub fn local_asset(&self, id: Uuid) -> Option<LocalAsset> {
+        self.cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .find(|kept| kept.id == id)
+            .cloned()
+    }
+
     fn handle(&self, exchange: CapExchange) -> CapAnswer {
         let now = Instant::now();
         self.sweep(now);
@@ -129,8 +141,9 @@ impl BakeUploads {
     }
 
     fn offer(&self, exchange: &CapExchange, now: Instant, id: Uuid) -> CapAnswer {
+        // `UploadBakedTexture` answers any other method 404 from its own handler.
         if exchange.method != "POST" {
-            return CapAnswer::miss();
+            return status(StatusCode::NOT_FOUND, Vec::new());
         }
         let Some(routes) = self.routes() else {
             return status(StatusCode::BAD_REQUEST, Vec::new());
@@ -163,8 +176,10 @@ impl BakeUploads {
         let Some(slot) = pending.get(&exchange.path).cloned() else {
             return CapAnswer::miss();
         };
+        // `SimpleBinaryHandler.Handle` answers another method 404 and keeps
+        // the uploader.
         if exchange.method != "POST" {
-            return CapAnswer::miss();
+            return status(StatusCode::NOT_FOUND, Vec::new());
         }
         // `SimpleBinaryHandler.Handle` answers 400 for an empty body before
         // `process`, and the uploader stays registered.
@@ -208,7 +223,7 @@ impl BakeUploads {
         status(StatusCode::OK, complete_xml(&id_text))
     }
 
-    fn remember(&self, asset: LocalAsset) {
+    pub(crate) fn remember(&self, asset: LocalAsset) {
         let mut cache = self
             .cache
             .lock()
@@ -319,7 +334,7 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
     CapAnswer {
         handled: true,
         status,
-        content_type: LLSD_MIME.to_owned(),
+        content_type: DEFAULT_MIME.to_owned(),
         body,
         content_range: None,
     }
@@ -386,36 +401,123 @@ mod tests {
             .unwrap_or(0)
     }
 
-    #[test]
-    fn llsd_and_asset_fields_match_the_pinned_serializer() {
+    /// Each case is `UploadBakedTextureModule.RegisterCaps`, the cap's handler
+    /// and the `SimpleBinaryHandler` that calls `BakedTextureUploader.process`,
+    /// run in process at the pin. The same two requests go through
+    /// [`BakeUploads`] here.
+    #[tokio::test]
+    async fn every_pinned_upload_case_replays_through_the_handlers() {
+        use sha2::{Digest, Sha256};
         let document = fixture();
         let upload = &document["upload"];
-        assert_eq!(
-            offer_xml(upload["uploader"].as_str().unwrap()),
-            upload["offer_llsd"].as_str().unwrap().as_bytes()
-        );
-        assert_eq!(
-            complete_xml(upload["asset_id"].as_str().unwrap()),
-            upload["complete_llsd"].as_str().unwrap().as_bytes()
-        );
         assert_eq!(
             upload["max_bytes"].as_u64().unwrap(),
             MAX_UPLOAD_BYTES as u64
         );
-        let asset = &upload["asset"];
-        assert_eq!(asset["name"].as_str().unwrap(), "Baked Texture");
-        assert_eq!(asset["type"].as_i64().unwrap(), 0);
-        assert!(asset["temporary"].as_bool().unwrap());
-        assert!(asset["local"].as_bool().unwrap());
-        assert_eq!(asset["flags"].as_i64().unwrap(), 0);
-        assert_eq!(asset["creator"].as_str().unwrap(), agent().to_string());
-        assert_eq!(
-            asset["id"].as_str().unwrap(),
-            upload["asset_id"].as_str().unwrap()
-        );
-        assert_eq!(upload["state_upload"].as_str().unwrap(), "upload");
-        assert_eq!(upload["state_complete"].as_str().unwrap(), "complete");
-        assert_eq!(upload["inventory_item"].as_str().unwrap(), NIL_INVENTORY);
+        let cases = upload["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 8);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let (uploads, _registry) = bound();
+            let path_id = Uuid::from_u128(0x11);
+            let offer = uploads.offer(
+                &exchange(
+                    "UploadBakedTexture",
+                    "/seed",
+                    case["offer_method"].as_str().unwrap(),
+                    Some(ip(case["offer_from"].as_str().unwrap())),
+                    Vec::new(),
+                ),
+                Instant::now(),
+                path_id,
+            );
+            assert_eq!(
+                offer.status.as_u16() as u64,
+                case["offer_status"].as_u64().unwrap(),
+                "{name}"
+            );
+            let added = uploads.pending.lock().unwrap().len() as u64;
+            assert_eq!(added, case["uploaders_added"].as_u64().unwrap(), "{name}");
+            let Some(offer_body) = case["offer_body"].as_str() else {
+                assert!(offer.body.is_empty(), "{name}");
+                continue;
+            };
+            let uploader = format!("http://127.0.0.1:9000/{path_id}-BK");
+            assert_eq!(
+                String::from_utf8(offer.body)
+                    .unwrap()
+                    .replace(&uploader, "http://127.0.0.1:9000/UPLOADER-BK"),
+                offer_body,
+                "{name}"
+            );
+            assert_eq!(
+                case["max_data_size"].as_u64().unwrap(),
+                MAX_UPLOAD_BYTES as u64,
+                "{name}"
+            );
+            let length = case["body_len"].as_u64().unwrap() as usize;
+            let body = if length == 9 {
+                b"bake-body".to_vec()
+            } else {
+                vec![0; length]
+            };
+            let digest: String = Sha256::digest(&body)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(digest, case["body_sha256"].as_str().unwrap(), "{name}");
+            let path = format!("/{path_id}-BK");
+            let new_id = Uuid::from_u128(0x22);
+            let done = uploads.finish_upload(
+                &exchange(
+                    "UploadBakedTextureBody",
+                    &path,
+                    case["upload_method"].as_str().unwrap(),
+                    Some(ip(case["upload_from"].as_str().unwrap())),
+                    body.clone(),
+                ),
+                new_id,
+            );
+            assert!(done.handled, "{name}");
+            assert_eq!(
+                done.status.as_u16() as u64,
+                case["upload_status"].as_u64().unwrap(),
+                "{name}"
+            );
+            let kept = uploads.pending.lock().unwrap().contains_key(&path);
+            assert_eq!(kept, case["uploader_kept"].as_bool().unwrap(), "{name}");
+            match case["upload_body"].as_str() {
+                Some(expected) => assert_eq!(
+                    String::from_utf8(done.body)
+                        .unwrap()
+                        .replace(&new_id.to_string(), "00000000-0000-0000-0000-00000000ba4e"),
+                    expected,
+                    "{name}"
+                ),
+                None => assert!(done.body.is_empty(), "{name}"),
+            }
+            let stored = uploads.local_assets();
+            assert_eq!(
+                stored.len() as u64,
+                case["cached"].as_u64().unwrap(),
+                "{name}"
+            );
+            if let Some(asset) = case.get("asset") {
+                let kept = &stored[0];
+                assert_eq!(kept.id, new_id, "{name}");
+                assert_eq!(kept.name, asset["name"].as_str().unwrap(), "{name}");
+                assert_eq!(asset["description"].as_str().unwrap(), "", "{name}");
+                assert_eq!(kept.type_code as i64, asset["type"].as_i64().unwrap());
+                assert_eq!(kept.temporary, asset["temporary"].as_bool().unwrap());
+                assert_eq!(kept.local, asset["local"].as_bool().unwrap());
+                assert_eq!(kept.flags as i64, asset["flags"].as_i64().unwrap());
+                assert_eq!(kept.creator, asset["creator"].as_str().unwrap());
+                assert_eq!(kept.creator, agent().to_string());
+                assert_eq!(kept.data, body, "{name}");
+                assert!(!asset["replace"].as_bool().unwrap());
+                assert_eq!(uploads.local_asset(new_id).as_ref(), Some(kept));
+            }
+        }
         for row in upload["addresses"].as_array().unwrap() {
             let stored = ip(row["stored"].as_str().unwrap());
             let request = ip(row["request"].as_str().unwrap());
@@ -641,7 +743,10 @@ mod tests {
             Instant::now(),
             Uuid::from_u128(18),
         );
-        assert!(!opened.handled);
+        assert!(opened.handled);
+        assert_eq!(opened.status, StatusCode::NOT_FOUND);
+        assert_eq!(opened.content_type, DEFAULT_MIME);
+        assert!(uploads.pending.lock().unwrap().is_empty());
         let path_id = Uuid::from_u128(19);
         let peer = Some(ip("127.0.0.1"));
         uploads.offer(
@@ -654,7 +759,8 @@ mod tests {
             &exchange("UploadBakedTextureBody", &path, "GET", peer, Vec::new()),
             Uuid::from_u128(20),
         );
-        assert!(!skipped.handled);
+        assert!(skipped.handled);
+        assert_eq!(skipped.status, StatusCode::NOT_FOUND);
         let done = uploads.finish_upload(
             &exchange(
                 "UploadBakedTextureBody",
