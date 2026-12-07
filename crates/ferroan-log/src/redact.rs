@@ -272,14 +272,32 @@ fn query_value(
 
 const QUERY_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
 
-/// Credential member names, compared without case.
-const CREDENTIAL_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
+/// Credential member names, compared without case. The compound names are the
+/// password settings Pin9 reads (`HttpAuthPassword` through
+/// `BasicHttpAuthentication`, `DefaultEstateOwnerPassword`, `ConsolePass`,
+/// `ManagedStatsRemoteFetchPassword`, `CertPassword`, `outputCertPassword`,
+/// `RobustCertPassword`, and `RegionServer.ini.example`'s
+/// `ClientCertPassword` and `CACertPassword`). They are listed one by one: a
+/// suffix rule would also hide packet counts such as `ParcelBuyPass` and
+/// `ChatPass`.
+const CREDENTIAL_NAMES: &[&[u8]] = &[
+    b"password",
+    b"pass",
+    b"consolepass",
+    b"httpauthpassword",
+    b"defaultestateownerpassword",
+    b"managedstatsremotefetchpassword",
+    b"certpassword",
+    b"outputcertpassword",
+    b"robustcertpassword",
+    b"clientcertpassword",
+    b"cacertpassword",
+];
 
 /// Whether a JSON member name is a credential: one of [`CREDENTIAL_NAMES`]
-/// exactly, one of them after a `_`, `.` or `-` (`user_password`,
-/// `console.pass`), or one that starts a capitalized word (`HttpAuthPassword`,
-/// which Ferroan reads from `[Groups]`, and Pin9's `[Estates]
-/// DefaultEstateOwnerPassword`). `compass` and `bypass` are ordinary names.
+/// exactly, or one of them after a `_`, `.` or `-` (`user_password`,
+/// `console.pass`, `Groups.HttpAuthPassword`). `compass`, `bypass`,
+/// `ParcelBuyPass` and `ChatPass` are ordinary names.
 fn is_credential_name(key: &str) -> bool {
     let key = key.as_bytes();
     CREDENTIAL_NAMES.iter().any(|name| {
@@ -287,10 +305,7 @@ fn is_credential_name(key: &str) -> bool {
             return false;
         }
         let head = key.len() - name.len();
-        let suffix = &key[head..];
-        head == 0
-            || matches!(key[head - 1], b'_' | b'.' | b'-')
-            || (suffix[0].is_ascii_uppercase() && suffix[1].is_ascii_lowercase())
+        head == 0 || matches!(key[head - 1], b'_' | b'.' | b'-')
     })
 }
 
@@ -407,7 +422,13 @@ mod tests {
             "HttpAuthPassword",
             "DefaultEstateOwnerPassword",
             "ConsolePass",
-            "HTTPPassword",
+            "ManagedStatsRemoteFetchPassword",
+            "CertPassword",
+            "outputCertPassword",
+            "RobustCertPassword",
+            "ClientCertPassword",
+            "CACertPassword",
+            "Groups.HttpAuthPassword",
         ] {
             assert!(is_credential_name(name), "{name}");
         }
@@ -419,6 +440,9 @@ mod tests {
             "passwords",
             "BYPASS",
             "Compass",
+            "ParcelBuyPass",
+            "ChatPass",
+            "AllowSetPassword",
             "",
         ] {
             assert!(!is_credential_name(name), "{name}");

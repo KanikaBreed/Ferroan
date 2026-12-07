@@ -1298,6 +1298,8 @@ mod tests {
                 user_pass = "hidden-pass",
                 HttpAuthPassword = "groups-secret",
                 DefaultEstateOwnerPassword = "estate-secret",
+                ParcelBuyPass = 3,
+                ChatPass = 17,
                 "moved"
             );
         });
@@ -1312,6 +1314,8 @@ mod tests {
         assert_eq!(event["user_pass"], "[redacted]");
         assert_eq!(event["HttpAuthPassword"], "[redacted]");
         assert_eq!(event["DefaultEstateOwnerPassword"], "[redacted]");
+        assert_eq!(event["ParcelBuyPass"], "3");
+        assert_eq!(event["ChatPass"], "17");
         for hidden in [
             "two",
             "words",
