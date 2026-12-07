@@ -563,7 +563,7 @@ fn push_member<'a>(
     key: &'a str,
     value: &'a str,
 ) {
-    if used.iter().any(|existing| *existing == key) {
+    if used.contains(&key) {
         return;
     }
     used.push(key);
