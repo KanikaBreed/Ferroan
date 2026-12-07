@@ -291,6 +291,13 @@ fn resolve_include(config_dir: &Path, file: &str) -> Result<Vec<String>, ConfigE
         Some(index) => (&file[..index], &file[index..]),
         None => (file, ""),
     };
+    // `Path.GetFullPath` throws `ArgumentException` on a NUL in the prefix,
+    // whether or not the directories before it exist.
+    if prefix.contains('\0') {
+        return Err(ConfigError::IncludePath {
+            value: prefix.to_owned(),
+        });
+    }
     let combined = dotnet_combine(config_dir, prefix);
     let full = canonical_existing(&get_full_path(&combined));
     let pattern = format!("{full}{suffix}");
@@ -459,8 +466,14 @@ fn warning_list(values: Vec<String>) -> Vec<LoadWarning> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_dots;
+    use super::{normalize_dots, resolve_include};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn nul_in_the_include_prefix_is_refused() {
+        let error = resolve_include(Path::new("missing-dir"), "a\0b/*.ini").expect_err("nul");
+        assert_eq!(error.code(), "include-path");
+    }
 
     #[cfg(unix)]
     #[test]
