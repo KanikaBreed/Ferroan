@@ -83,7 +83,7 @@ These crates were checked on 17 November 2026; versions move.
 | Databases | sqlx 0.9 (MySQL, PostgreSQL, SQLite) |
 | Physics | oxijolt-sys 1.6.0 (Jolt 5.6 through joltc) |
 | Convex decomposition | PrimHullCells |
-| JPEG 2000 | j2k (pure Rust, encode and decode) |
+| JPEG 2000 | pnj2k 0.3 (pure Rust, no unsafe code; decode and encode, Part 1 and HTJ2K, with a Second Life texture encoder preset; [D159](DECISIONS.md)) |
 | 2D drawing | tiny-skia, plus a font crate (tiny-skia has no text) |
 | LLSD | serde-llsd, or our own crate |
 
