@@ -635,21 +635,26 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
     if request.method() == Method::OPTIONS {
         options()
     } else if path == "/" {
-        root()
+        root(request.headers().get(header::CONTENT_TYPE))
     } else {
         no_handler(request.headers().get(header::CONTENT_TYPE))
     }
 }
 
 /// `BaseHttpServer.HandleRequest` dispatches `/` before any path handler. A
-/// region registers no root `GET` handler, so every type reaches its switch.
-/// An empty body, or one that does not parse as XML-RPC, ends in
+/// region registers no root `GET` handler, so every type reaches its switch,
+/// which compares the whole `Content-Type` header. `application/json-rpc`
+/// goes to `HandleJsonRpcRequests`, which answers 200 even for a method
+/// nobody registered; its JSON error reply is not sent here. Every other type
+/// with an empty body, or one that does not parse as XML-RPC, ends in
 /// `HandleXmlRpcRequests`' 404 with no body and the connection closed. The
-/// XML-RPC methods, `application/llsd+xml` login and JSON-RPC that a full
-/// region listener answers at `/` are not served on this listener, so every
-/// root request gets that 404.
-fn root() -> Response {
-    response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new())
+/// XML-RPC methods and `application/llsd+xml` login a full region listener
+/// answers at `/` are not served on this listener, so those get that 404.
+fn root(content_type: Option<&axum::http::HeaderValue>) -> Response {
+    match content_type.map(axum::http::HeaderValue::as_bytes) {
+        Some(b"application/json-rpc") => response(StatusCode::OK, SEED_MIME, Vec::new()),
+        _ => response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new()),
+    }
 }
 
 /// `BaseHttpServer.HandleRequest` when no stream handler owns the path. The
@@ -1219,6 +1224,11 @@ mod tests {
             assert_eq!(seen, 404, "{content_type}");
             assert!(bytes.is_empty(), "{content_type}");
         }
+        // JSON-RPC at `/` is `HandleJsonRpcRequests`, 200 even for a method
+        // nobody registered.
+        let call = br#"{"jsonrpc":"2.0","id":"1","method":"no_such_method","params":{}}"#;
+        let (seen, _, _) = post(&format!("{base}/"), "application/json-rpc", call.to_vec()).await;
+        assert_eq!(seen, 200);
         serving.abort();
     }
 
