@@ -285,6 +285,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     )?;
     fetch.bind_uploader_routes(caps.uploader_routes());
     bakes.bind_routes(caps.uploader_routes());
+    fetch.bind_local_assets(Arc::clone(&bakes));
     // A full child share must leave room for queued roots as well as running ones.
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =

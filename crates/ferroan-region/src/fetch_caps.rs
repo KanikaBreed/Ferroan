@@ -147,6 +147,9 @@ pub struct FetchCaps {
     bad: Mutex<Vec<(Uuid, Instant)>>,
     upload: Mutex<Vec<PendingUpload>>,
     routes: std::sync::OnceLock<UploaderRoutes>,
+    /// Temporary local bakes. `RegionAssetConnector.Get` reads its cache
+    /// before the asset service, so a bake fetch never leaves the region.
+    local: std::sync::OnceLock<Arc<crate::viewer_bakes::BakeUploads>>,
     public_base: String,
 }
 
@@ -185,6 +188,7 @@ impl FetchCaps {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: config.server_uri.trim_end_matches('/').to_owned(),
         }
     }
@@ -192,6 +196,11 @@ impl FetchCaps {
     /// Register uploader paths on the agent that asked for them.
     pub fn bind_uploader_routes(&self, routes: UploaderRoutes) {
         let _ = self.routes.set(routes);
+    }
+
+    /// Serve the region's temporary local bakes ahead of the asset service.
+    pub fn bind_local_assets(&self, bakes: Arc<crate::viewer_bakes::BakeUploads>) {
+        let _ = self.local.set(bakes);
     }
 
     fn routes(&self) -> UploaderRoutes {
@@ -578,19 +587,26 @@ impl FetchCaps {
         let Ok(asset_id) = Uuid::parse_str(asset_text.trim()) else {
             return plain(StatusCode::BAD_REQUEST, Vec::new());
         };
-        let asset = match client.get(asset_id).await {
-            Ok(Some(asset)) => asset,
-            Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
-            Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+        let local = self
+            .local
+            .get()
+            .and_then(|bakes| bakes.local_asset(asset_id));
+        let (asset_type, data) = match local {
+            Some(bake) => (bake.type_code, bake.data),
+            None => match client.get(asset_id).await {
+                Ok(Some(asset)) => (asset.type_code, asset.data),
+                Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+                Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+            },
         };
-        if type_code == 57 && asset.type_code == 0 {
+        if data.is_empty() || (type_code == 57 && asset_type == 0) {
             return plain(StatusCode::NOT_FOUND, Vec::new());
         }
-        let (status, body, content_range) = slice_range(exchange.range.as_deref(), &asset.data);
+        let (status, body, content_range) = slice_range(exchange.range.as_deref(), &data);
         CapAnswer {
             handled: true,
             status,
-            content_type: content_type(asset.type_code).to_owned(),
+            content_type: content_type(asset_type).to_owned(),
             body: body.to_vec(),
             content_range,
         }
@@ -1262,6 +1278,61 @@ fn parse_range(header: Option<&str>) -> Option<(i32, i32)> {
 mod tests {
     use super::*;
 
+    /// `RegionAssetConnector.Get` reads the region cache first, so a bake
+    /// `BakedTextureUploader.process` cached is served without the asset
+    /// service. An id the cache lacks still goes to the service.
+    #[tokio::test]
+    async fn a_local_bake_is_served_ahead_of_the_asset_service() {
+        let caps = FetchCaps {
+            inventory: None,
+            assets: AssetClient::new("http://127.0.0.1:9", reqwest::Client::new()),
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            public_base: "http://127.0.0.1:9".into(),
+        };
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        let id = Uuid::from_u128(0xba4e);
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id,
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body".to_vec(),
+        });
+        caps.bind_local_assets(bakes);
+        let ask = |query: String, range: Option<&str>| CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query,
+            range: range.map(str::to_owned),
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        };
+        let whole = caps.asset(&ask(format!("texture_id={id}"), None)).await;
+        assert_eq!(whole.status, StatusCode::OK);
+        assert_eq!(whole.body, b"bake-body");
+        assert_eq!(whole.content_type, "image/x-j2c");
+        let part = caps
+            .asset(&ask(format!("texture_id={id}"), Some("bytes=0-3")))
+            .await;
+        assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+        assert_eq!(part.body, b"bake");
+        let material = caps.asset(&ask(format!("material_id={id}"), None)).await;
+        assert_eq!(material.status, StatusCode::NOT_FOUND);
+        let other = caps
+            .asset(&ask(format!("texture_id={}", Uuid::from_u128(7)), None))
+            .await;
+        assert_eq!(other.status, StatusCode::NOT_FOUND);
+    }
+
     #[test]
     fn ranges_follow_the_asset_handler() {
         let data = b"abcdefghijklmnopqrstuvwxyz";
@@ -1337,6 +1408,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: "http://127.0.0.1:9".into(),
         };
         let root = Uuid::parse_str("00000112-000f-0000-0000-000100bba000").unwrap();
@@ -1416,6 +1488,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: "http://127.0.0.1:9".into(),
         });
         let registry = ferroan_client::CapsRegistry::new("http://127.0.0.1:9/").unwrap();
@@ -1534,6 +1607,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1674,6 +1748,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
@@ -1741,6 +1816,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -1813,6 +1889,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -1878,6 +1955,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -1981,6 +2059,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2052,6 +2131,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2123,6 +2203,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let registry = ferroan_client::CapsRegistry::new(&format!("{caps_base}/")).unwrap();
@@ -2281,6 +2362,7 @@ mod tests {
             bad: Mutex::new(Vec::new()),
             upload: Mutex::new(Vec::new()),
             routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
             public_base: caps_base.clone(),
         });
         let mut grants = ferroan_client::CapGrantSet::default();
