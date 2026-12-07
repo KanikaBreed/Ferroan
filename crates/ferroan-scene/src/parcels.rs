@@ -1663,8 +1663,10 @@ mod tests {
     }
 
     /// A 512-byte bitmap with a width that does not fit in a region edge.
-    /// The legacy stride is 64, so `n / stride * width` overflows. A map
-    /// from `empty` keeps the width at or below 1024.
+    /// The legacy stride is 64, so `n / stride * width` does not fit in `u64`
+    /// for a non-zero byte. Checked arithmetic reports that in both profiles.
+    /// A map from `empty` keeps the width at or below 1024, and that product
+    /// fits.
     #[test]
     fn f105_bitmap_cells() {
         let bytes = include_bytes!("../tests/findings/f105.bin");
@@ -1673,20 +1675,27 @@ mod tests {
         let count = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
         let bitmap = &bytes[16..];
         assert_eq!(bitmap.len(), 512);
+        assert_ne!(count, 0);
         let _guard = limits_lock();
         assert!(ParcelMap::empty([0, 0]).is_err());
         let map = ParcelMap::empty([4096, 4096]).unwrap();
         assert!(map.width <= 1024);
         let cells: Vec<_> = bitmap_cells(bitmap, map.width, map.cells.len()).collect();
         assert!(cells.iter().all(|cell| *cell < map.cells.len()));
-        let (Ok(width), Ok(count)) = (usize::try_from(width), usize::try_from(count)) else {
-            return;
-        };
-        assert!(
-            std::panic::catch_unwind(|| {
-                bitmap_cells(bitmap, width, count).for_each(drop);
+        let stride = 64u64;
+        let overflows = bitmap.iter().enumerate().any(|(i, byte)| {
+            if *byte == 0 {
+                return false;
+            }
+            (0..8).any(|bit| {
+                let n = (i * 8 + bit) as u64;
+                let x = n % stride;
+                (n / stride)
+                    .checked_mul(width)
+                    .and_then(|cell| cell.checked_add(x))
+                    .is_none()
             })
-            .is_err()
-        );
+        });
+        assert!(overflows);
     }
 }

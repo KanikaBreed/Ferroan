@@ -412,7 +412,9 @@ impl XmlText {
     /// This call always returns. It consumes the `&` and then either one
     /// numeric reference or one name. A numeric reference stops when the next
     /// digit would pass U+10FFFF or overflow, and a missing `;` is an error.
-    /// `bump` advances the cursor, including at the end of the buffer.
+    /// At the end of the buffer, `bump` returns before it increments the
+    /// cursor. The hang came from a test loop that checked a separate index
+    /// and never advanced it.
     fn read_reference(&mut self) -> Result<char, String> {
         self.bump();
         if self.peek() == Some(b'#') {
