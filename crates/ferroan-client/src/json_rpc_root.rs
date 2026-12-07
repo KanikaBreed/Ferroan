@@ -61,6 +61,11 @@
 //!   reader lexes after its `]` does not throw. Anything after that token is
 //!   never read.
 //! - A top-level object is 200 whether it parses or throws.
+//! - A number that only `ulong` holds (2^63 to 2^64 - 1, no fraction or
+//!   exponent) is read as a boxed `ulong`, and `JsonMapper.ReadValue`'s
+//!   `(long)reader.Value` throws `InvalidCastException`: 500, at any depth.
+//!   That happens after the reader lexes the token that follows the number,
+//!   so a lexer error there, or the end of the body, still throws first.
 
 use axum::http::StatusCode;
 
@@ -68,8 +73,9 @@ use axum::http::StatusCode;
 /// JSON-RPC method is registered.
 pub(crate) fn status(body: &[u8]) -> StatusCode {
     match top_level(body) {
-        // `(OSDMap)new OSD()` and `(OSDMap)OSDArray` throw InvalidCastException.
-        Ok(Top::Nothing | Top::Array) => StatusCode::INTERNAL_SERVER_ERROR,
+        // `(OSDMap)new OSD()`, `(OSDMap)OSDArray` and `(long)(object)ulong`
+        // throw InvalidCastException.
+        Ok(Top::Nothing | Top::Array | Top::UnsignedCast) => StatusCode::INTERNAL_SERVER_ERROR,
         Ok(Top::Object) | Err(Thrown) => StatusCode::OK,
     }
 }
@@ -84,6 +90,8 @@ enum Top {
     Nothing,
     Array,
     Object,
+    /// `ReadValue` cast a `ulong` number to `long` before the value ended.
+    UnsignedCast,
 }
 
 /// `StreamReader(stream)`: UTF-8 unless a byte order mark names UTF-16 or
@@ -142,7 +150,10 @@ fn utf8(bytes: &[u8]) -> impl Iterator<Item = char> + Send + '_ {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Token {
     Char(char),
-    Number,
+    /// `unsigned` is `JsonReader.ProcessNumber` taking its `ulong` branch.
+    Number {
+        unsigned: bool,
+    },
     True,
     False,
     Null,
@@ -163,6 +174,9 @@ struct Lexer<I> {
     resume: u8,
     next: u8,
     ret: bool,
+    /// The number being lexed while it is digits only and fits `u64`; any
+    /// sign, fraction, exponent or overflow makes it `None`.
+    digits: Option<u64>,
 }
 
 impl<I: Iterator<Item = char>> Lexer<I> {
@@ -176,6 +190,7 @@ impl<I: Iterator<Item = char>> Lexer<I> {
             resume: 0,
             next: 1,
             ret: false,
+            digits: None,
         }
     }
 
@@ -219,8 +234,14 @@ impl<I: Iterator<Item = char>> Lexer<I> {
                 self.unget_char();
                 self.emit(1)
             }
-            '.' if fraction => self.go(5),
-            'e' | 'E' if exponent => self.go(7),
+            '.' if fraction => {
+                self.digits = None;
+                self.go(5)
+            }
+            'e' | 'E' if exponent => {
+                self.digits = None;
+                self.go(7)
+            }
             _ => false,
         }
     }
@@ -235,11 +256,20 @@ impl<I: Iterator<Item = char>> Lexer<I> {
                         continue;
                     }
                     return match c {
-                        '1'..='9' => self.go(3),
+                        '1'..='9' => {
+                            self.digits = c.to_digit(10).map(u64::from);
+                            self.go(3)
+                        }
                         '"' => self.emit(19),
                         ',' | ':' | '[' | ']' | '{' | '}' => self.emit(1),
-                        '-' => self.go(2),
-                        '0' => self.go(4),
+                        '-' => {
+                            self.digits = None;
+                            self.go(2)
+                        }
+                        '0' => {
+                            self.digits = Some(0);
+                            self.go(4)
+                        }
                         'f' => self.go(12),
                         'n' => self.go(16),
                         't' => self.go(9),
@@ -264,7 +294,10 @@ impl<I: Iterator<Item = char>> Lexer<I> {
             3 | 6 | 8 => {
                 while self.get_char() {
                     let Some(c) = self.current else { break };
-                    if c.is_ascii_digit() {
+                    if let Some(d) = c.to_digit(10) {
+                        self.digits = self
+                            .digits
+                            .and_then(|v| v.checked_mul(10)?.checked_add(u64::from(d)));
                         continue;
                     }
                     return self.number_end(c, state != 8, state == 3);
@@ -418,7 +451,12 @@ impl<I: Iterator<Item = char>> Lexer<I> {
                 // `fsm_return_table`; `Char` is the character itself.
                 let token = match state {
                     1 | 20 | 24 => self.current.map(Token::Char).ok_or(Thrown)?,
-                    3 | 4 | 6 | 8 => Token::Number,
+                    // `ProcessNumber`: `long.TryParse` first, then
+                    // `ulong.TryParse`; a negative number past `long` fails
+                    // both and becomes `Int` 0.
+                    3 | 4 | 6 | 8 => Token::Number {
+                        unsigned: self.digits.is_some_and(|v| v > i64::MAX.unsigned_abs()),
+                    },
                     11 => Token::True,
                     15 => Token::False,
                     18 => Token::Null,
@@ -471,7 +509,7 @@ fn terminal(token: Token) -> Result<Sym, Thrown> {
         Token::Char('{') => Sym::OpenObject,
         Token::Char('}') => Sym::CloseObject,
         Token::Char(_) => return Err(Thrown),
-        Token::Number => Sym::Number,
+        Token::Number { .. } => Sym::Number,
         Token::True => Sym::True,
         Token::False => Sym::False,
         Token::Null => Sym::Null,
@@ -519,6 +557,7 @@ fn top_level(body: &[u8]) -> Result<Top, Thrown> {
         return Ok(Top::Nothing);
     };
     let mut input = terminal(first)?;
+    let mut unsigned = matches!(first, Token::Number { unsigned: true });
     let top = match input {
         Sym::OpenArray => Top::Array,
         Sym::OpenObject => Top::Object,
@@ -527,8 +566,15 @@ fn top_level(body: &[u8]) -> Result<Top, Thrown> {
     let mut stack = vec![Sym::End, Sym::Text];
     let mut parser_return = false;
     let mut in_string = false;
+    // The value the current `Read` returns is a `ulong` number.
+    let mut cast_fails = false;
     loop {
         if parser_return {
+            // `JsonMapper.ReadValue` takes every value `Read` returns and
+            // unboxes a `Long` token with `(long)reader.Value`.
+            if cast_fails {
+                return Ok(Top::UnsignedCast);
+            }
             if stack.last() == Some(&Sym::End) {
                 return Ok(top);
             }
@@ -539,11 +585,16 @@ fn top_level(body: &[u8]) -> Result<Top, Thrown> {
         let symbol = stack.pop().ok_or(Thrown)?;
         // `ProcessSymbol`, for the flags that end a `Read`.
         match symbol {
+            Sym::Number => {
+                // `ProcessNumber(lexer.StringValue)`: the symbol is popped
+                // only when the input is that number.
+                cast_fails = unsigned;
+                parser_return = true;
+            }
             Sym::OpenArray
             | Sym::CloseArray
             | Sym::OpenObject
             | Sym::CloseObject
-            | Sym::Number
             | Sym::True
             | Sym::False
             | Sym::Null => parser_return = true,
@@ -561,12 +612,18 @@ fn top_level(body: &[u8]) -> Result<Top, Thrown> {
             match lexer.next_token()? {
                 Some(token) => {
                     input = terminal(token)?;
+                    unsigned = matches!(token, Token::Number { unsigned: true });
                     continue;
                 }
                 None => {
                     if stack.last() != Some(&Sym::End) {
                         // "Input doesn't evaluate to proper JSON text"
                         return Err(Thrown);
+                    }
+                    // A value is never followed directly by `End`, but C#
+                    // would still return it to `ReadValue`.
+                    if cast_fails {
+                        return Ok(Top::UnsignedCast);
                     }
                     return Ok(top);
                 }
@@ -588,5 +645,26 @@ mod tests {
         assert_eq!(status(&body), StatusCode::INTERNAL_SERVER_ERROR);
         body.pop();
         assert_eq!(status(&body), StatusCode::OK);
+    }
+
+    /// The fixture's `unsigned` cases are the C# evidence; these pin the
+    /// boundaries the lexer's digit count decides.
+    #[test]
+    fn only_numbers_past_long_fail_the_cast() {
+        let at = |n: &str| status(format!("{{\"a\":{n}}}").as_bytes());
+        assert_eq!(at("9223372036854775807"), StatusCode::OK);
+        assert_eq!(at("9223372036854775808"), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            at("18446744073709551615"),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(at("18446744073709551616"), StatusCode::OK);
+        assert_eq!(at("-9223372036854775809"), StatusCode::OK);
+        assert_eq!(at("9223372036854775808.0"), StatusCode::OK);
+        assert_eq!(at("9223372036854775808e0"), StatusCode::OK);
+        assert_eq!(
+            at("[[9223372036854775808]]"),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
     }
 }

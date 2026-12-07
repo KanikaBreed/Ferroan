@@ -3120,6 +3120,111 @@
       "reply": ""
     },
     {
+      "name": "unsigned-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:9223372036854775808,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "ulong-max-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:18446744073709551615,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "unsigned-in-params",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00221\u0022,\u0022method\u0022:\u0022no_such_method\u0022,\u0022params\u0022:{\u0022a\u0022:[18446744073709551615]}}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "long-max-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:9223372036854775807,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00229223372036854775807\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for no_such_method\u0022}}"
+    },
+    {
+      "name": "past-ulong-id",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:18446744073709551616,\u0022method\u0022:\u0022no_such_method\u0022}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00220\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for no_such_method\u0022}}"
+    },
+    {
+      "name": "negative-past-long",
+      "body": "{\u0022a\u0022:-9223372036854775809}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unsigned-real",
+      "body": "{\u0022a\u0022:9223372036854775808.0}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unsigned-exponent",
+      "body": "{\u0022a\u0022:9223372036854775808e0}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unsigned-then-bad-char",
+      "body": "{\u0022a\u0022:9223372036854775808 x}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "unsigned-then-number",
+      "body": "{\u0022a\u0022:9223372036854775808 1 }",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "unsigned-eof",
+      "body": "{\u0022a\u0022:9223372036854775808",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "unsigned-space-eof",
+      "body": "{\u0022a\u0022:9223372036854775808 ",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "unsigned-then-bad-member",
+      "body": "{\u0022a\u0022:9223372036854775808,\u0022b\u0022:}",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "bad-member-then-unsigned",
+      "body": "{\u0022a\u0022:,\u0022b\u0022:9223372036854775808}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002744\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "object-trailing-unsigned",
+      "body": "{} 9223372036854775808 ",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
       "name": "array-unclosed-object",
       "body": "[{]",
       "status": 200,
