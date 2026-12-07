@@ -90,6 +90,8 @@ A height change sets the 16 m patch taint. `check_terrain_updates` clears those 
 
 At startup the region takes its heightmap from `ferroan-scene`'s store module as `Scene.LoadWorldMap` does: the `terrain` row of the region store (SQLite, MySQL or PostgreSQL, the same store as prims and settings), else the `bakedterrain` row, else `[Terrain] InitialTerrain` (`pinhead-island` or `flat`), and it writes the missing `terrain` and `bakedterrain` rows in C#'s revision 23 form before the frame starts. Those two rows are the only region-store writes at startup; each is a delete and insert in one transaction, behind `store.rs`, and a SQLite file that does not exist gets the map in memory only.
 
+A stored height blob shorter than eight bytes is `TerrainError::Damaged` before the clipped read (TB88, D72). Pin9 logs that blob and returns. Initial terrain and a RAW32 member allocate their cell buffer only after `terrain.edge`. A parcel bitmap is read with the map width from `ParcelMap::empty`, which uses that same edge, or with the legacy stride of 64 when the clipped bitmap is 512 bytes. An OAR parcel bitmap is refused at `oar.parcel-bitmap-bytes` before `Grid::from_bytes`. Object XML spells a finite float from ASCII digits of that value. One character reference in an OAR document returns, including at the end of the buffer.
+
 ## Environment
 
 `environment.rs` stores and removes one `regionenvironment` row on the same three databases. Startup applies a stored document and does not write one.

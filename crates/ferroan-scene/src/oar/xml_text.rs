@@ -407,6 +407,12 @@ impl XmlText {
         }
     }
 
+    /// One character or entity reference.
+    ///
+    /// This call always returns. It consumes the `&` and then either one
+    /// numeric reference or one name. A numeric reference stops when the next
+    /// digit would pass U+10FFFF or overflow, and a missing `;` is an error.
+    /// `bump` advances the cursor, including at the end of the buffer.
     fn read_reference(&mut self) -> Result<char, String> {
         self.bump();
         if self.peek() == Some(b'#') {
@@ -1118,6 +1124,37 @@ mod tests {
             drive(&version).unwrap_err(),
             "Version number '2.0' is invalid. Line 1, position 16."
         );
+    }
+
+    /// 4096 bytes of `&#…;` at the root, then the same bytes inside one element.
+    /// A byte that is not `<` at the root returns at once. Inside the element
+    /// each reference is one call, and the read finishes.
+    #[test]
+    fn f035_read_char_ref() {
+        let bytes = include_bytes!("../../tests/findings/f035.bin");
+        assert_eq!(bytes.len(), 4096);
+        assert!(bytes.starts_with(b"&#530262;"));
+        let mut root = XmlText::new(bytes.to_vec());
+        let Err(err) = root.next_element() else {
+            panic!("root bytes returned an element");
+        };
+        assert!(err.contains("Data at the root level is invalid"), "{err}");
+        let mut wrapped = Vec::from(&b"<a>"[..]);
+        wrapped.extend_from_slice(bytes);
+        wrapped.extend_from_slice(b"</a>");
+        let mut reader = XmlText::new(wrapped);
+        let Ok(Some(element)) = reader.next_element() else {
+            panic!("wrapped bytes did not open an element");
+        };
+        match reader.read_content(&element) {
+            Ok(text) => assert!(!text.is_empty()),
+            Err(err) => assert!(
+                err.contains("numeric")
+                    || err.contains("invalid character")
+                    || err.contains("Invalid"),
+                "{err}"
+            ),
+        }
     }
 
     #[test]

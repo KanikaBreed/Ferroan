@@ -8,6 +8,10 @@
 //! least two digits. Infinities are U+221E. Two equal-length spellings at the
 //! same distance keep the even final digit. Scene does not depend on the
 //! grid-user crate that first checked this against `float.ToString`.
+//!
+//! `format_f32` and `format_f64` hand the scientific and fixed helpers an
+//! ASCII digit string from that value's own spelling. Those helpers are not
+//! a parser of archive text.
 
 /// en-US general spelling of one `double`, for `SoundGain`.
 pub(crate) fn format_f64(value: f64) -> String {
@@ -156,6 +160,13 @@ fn render(digits: &str, exponent: i32) -> String {
 }
 
 fn scientific(digits: &str, exponent: i32) -> String {
+    // `format_f32` returns before this for NaN, infinities and zero.
+    // `shortest_parts` of every other finite value has a digit, and
+    // `format_f64` takes its digits from the JSON spelling. Both are ASCII.
+    debug_assert!(
+        !digits.is_empty() && digits.is_ascii(),
+        "digits are the ASCII spelling of a finite value"
+    );
     let mut text = String::new();
     text.push(digits.as_bytes()[0] as char);
     if digits.len() > 1 {
@@ -169,6 +180,10 @@ fn scientific(digits: &str, exponent: i32) -> String {
 }
 
 fn fixed(digits: &str, exponent: i32) -> String {
+    debug_assert!(
+        digits.is_ascii(),
+        "digits are the ASCII spelling of a finite value"
+    );
     if exponent < 0 {
         let mut text = String::from("0.");
         let zeros = usize::try_from(-exponent - 1).unwrap_or(0);
@@ -472,4 +487,79 @@ fn big_sub(left: &Big, right: &Big) -> Big {
         limbs.push(current as u32);
     }
     Big { limbs }.normalized()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finite_digits_are_ascii(value: f32) {
+        let text = format_f32(value);
+        assert!(!text.is_empty(), "{value:?}");
+        if value.is_finite() && value != 0.0 {
+            let (digits, _) = shortest_parts(value.abs()).unwrap();
+            assert!(
+                !digits.is_empty() && digits.is_ascii(),
+                "{value:?} {digits}"
+            );
+        }
+    }
+
+    /// An empty digit string. `format_f32` never builds one.
+    #[test]
+    fn f096_scientific_index() {
+        assert!(std::panic::catch_unwind(|| scientific("", 0)).is_err());
+        for exp in 0u32..=255 {
+            for mant in [0u32, 1, 0x7f_ffff] {
+                for sign in [0u32, 1] {
+                    let bits = (sign << 31) | (exp << 23) | mant;
+                    finite_digits_are_ascii(f32::from_bits(bits));
+                }
+            }
+        }
+        finite_digits_are_ascii(f32::NAN);
+        finite_digits_are_ascii(f32::INFINITY);
+        finite_digits_are_ascii(f32::NEG_INFINITY);
+        assert_eq!(format_f32(0.0), "0");
+        assert_eq!(format_f32(-0.0), "-0");
+        assert_eq!(format_f32(1.0), "1");
+        assert_eq!(format_f32(25.0), "25");
+        assert_eq!(format_f32(f32::NAN), "NaN");
+        assert_eq!(format_f32(f32::INFINITY), "∞");
+        assert_eq!(format_f32(f32::NEG_INFINITY), "-∞");
+    }
+
+    /// The saved bytes are not a digit string. `from_utf8_lossy` inserts
+    /// U+FFFD, and the private helper indexes inside that scalar.
+    #[test]
+    fn f095_scientific_boundary() {
+        let bytes = include_bytes!("../tests/findings/f095.bin");
+        assert_eq!(bytes.len(), 627);
+        let digits = String::from_utf8_lossy(bytes);
+        assert!(std::panic::catch_unwind(|| scientific(&digits, 0)).is_err());
+        assert_eq!(format_f64(1.0), "1");
+        for exp in [0u64, 1, 52, 1022, 1023, 2046] {
+            for mant in [0u64, 1, (1u64 << 52) - 1] {
+                for sign in [0u64, 1] {
+                    let bits = (sign << 63) | (exp << 52) | mant;
+                    let value = f64::from_bits(bits);
+                    let text = format_f64(value);
+                    assert!(!text.is_empty(), "{bits:016x}");
+                }
+            }
+        }
+    }
+
+    /// Byte 0xF7 followed by `2365`. The lossy string is not ASCII, and the
+    /// exponent parsed from it is 0, so `fixed` slices the first scalar.
+    #[test]
+    fn f069_fixed_boundary() {
+        let bytes = [0xf7, b'2', b'3', b'6', b'5'];
+        let digits = String::from_utf8_lossy(&bytes);
+        let exponent = digits.parse::<i32>().unwrap_or(0);
+        assert_eq!(exponent, 0);
+        assert!(std::panic::catch_unwind(|| fixed(&digits, exponent)).is_err());
+        assert!(std::panic::catch_unwind(|| render(&digits, exponent)).is_err());
+        assert_eq!(format_f32(0.5), "0.5");
+    }
 }

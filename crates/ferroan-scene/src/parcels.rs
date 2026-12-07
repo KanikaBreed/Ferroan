@@ -468,6 +468,11 @@ pub(crate) fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
 
 /// ConvertBytesToLandBitmap clips the input first. A resulting 512 bytes
 /// has the legacy 64-cell stride even in a larger or rectangular region.
+///
+/// `width` is the map's cell width. [`ParcelMap::empty`] builds that map
+/// only after `terrain.edge`, so the width is 4..=1024. The stride is then
+/// never zero, and `n / stride * width` fits in `usize`. The only caller is
+/// [`ParcelMap::insert`], which passes `self.width` and `self.cells.len()`.
 fn bitmap_cells(
     bytes: &[u8],
     width: usize,
@@ -475,6 +480,7 @@ fn bitmap_cells(
 ) -> impl Iterator<Item = usize> + Clone + '_ {
     let len = bytes.len().min(count / 8);
     let stride = if len == 512 { 64 } else { width };
+    debug_assert!(len == 0 || width != 0);
     bytes[..len]
         .iter()
         .enumerate()
@@ -1628,6 +1634,59 @@ mod tests {
         assert_eq!(
             (estate.owner, estate.area, estate.claim_date),
             (owner, 14 * 16, 42)
+        );
+    }
+
+    /// Width 0 and a non-empty clipped bitmap. `empty` refuses that region
+    /// size. A 256 m map reads the same bytes with its own width.
+    #[test]
+    fn f093_bitmap_cells() {
+        let bytes = include_bytes!("../tests/findings/f093.bin");
+        assert_eq!(bytes.len(), 4096);
+        let width = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let bitmap = &bytes[12..];
+        assert_eq!(width, 0);
+        assert_ne!(count, 0);
+        assert!(
+            std::panic::catch_unwind(|| {
+                bitmap_cells(bitmap, width, count).for_each(drop);
+            })
+            .is_err()
+        );
+        let _guard = limits_lock();
+        assert!(ParcelMap::empty([0, 0]).is_err());
+        let map = ParcelMap::empty([256, 256]).unwrap();
+        assert_ne!(map.width, 0);
+        let cells: Vec<_> = bitmap_cells(bitmap, map.width, map.cells.len()).collect();
+        assert!(cells.iter().all(|cell| *cell < map.cells.len()));
+    }
+
+    /// A 512-byte bitmap with a width that does not fit in a region edge.
+    /// The legacy stride is 64, so `n / stride * width` overflows. A map
+    /// from `empty` keeps the width at or below 1024.
+    #[test]
+    fn f105_bitmap_cells() {
+        let bytes = include_bytes!("../tests/findings/f105.bin");
+        assert_eq!(bytes.len(), 528);
+        let width = u64::from_le_bytes(bytes[0..8].try_into().unwrap());
+        let count = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+        let bitmap = &bytes[16..];
+        assert_eq!(bitmap.len(), 512);
+        let _guard = limits_lock();
+        assert!(ParcelMap::empty([0, 0]).is_err());
+        let map = ParcelMap::empty([4096, 4096]).unwrap();
+        assert!(map.width <= 1024);
+        let cells: Vec<_> = bitmap_cells(bitmap, map.width, map.cells.len()).collect();
+        assert!(cells.iter().all(|cell| *cell < map.cells.len()));
+        let (Ok(width), Ok(count)) = (usize::try_from(width), usize::try_from(count)) else {
+            return;
+        };
+        assert!(
+            std::panic::catch_unwind(|| {
+                bitmap_cells(bitmap, width, count).for_each(drop);
+            })
+            .is_err()
         );
     }
 }

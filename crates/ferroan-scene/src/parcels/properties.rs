@@ -822,6 +822,11 @@ fn sample(heightmap: Option<&Heightmap>, x: i32, y: i32) -> f32 {
 }
 
 /// `ConvertLandBitmapToBytes`: Y outer, X inner, the low bit of each byte first.
+///
+/// `width` is the map's cell width. The cells exist only after `terrain.edge`
+/// (`ParcelMap::empty`). `parcel_properties` passes `cell_size`, which is
+/// `(0, 0)` when that width is 0, and this function then returns an empty
+/// bitmap. The byte length is `cells.len() / 8`.
 fn land_bitmap(cells: &[u32], width: usize, local_id: u32) -> Vec<u8> {
     if width == 0 {
         return Vec::new();
@@ -1850,6 +1855,29 @@ mod tests {
         map.set_estate(Some(ESTATE), Vec::new(), false);
         map.update_geometry(None);
         map
+    }
+
+    /// Width 1 and height `u32::MAX`. The reported size is that many `u32`s,
+    /// built before `land_bitmap`. An empty cell slice writes nothing, and a
+    /// 256 m map writes `cells.len() / 8` bytes.
+    #[test]
+    fn f052_land_bitmap() {
+        let bytes = [
+            0x01, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let width = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        let height = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        let local_id = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        assert_eq!((width, height, local_id), (1, u32::MAX as usize, 0));
+        let reported = width
+            .saturating_mul(height)
+            .saturating_mul(std::mem::size_of::<u32>());
+        assert_eq!(reported, 17_179_869_180);
+        assert!(land_bitmap(&[], 0, local_id).is_empty());
+        assert!(land_bitmap(&[], width, local_id).is_empty());
+        let map = super::super::ParcelMap::empty([256, 256]).unwrap();
+        let bitmap = land_bitmap(&map.cells, map.width, 1);
+        assert_eq!(bitmap.len(), map.cells.len() / 8);
     }
 
     fn set_cell(bitmap: &mut [u8], stride: usize, x: usize, y: usize) {
