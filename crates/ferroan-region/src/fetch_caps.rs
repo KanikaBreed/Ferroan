@@ -556,9 +556,6 @@ impl FetchCaps {
         if !matches!(exchange.method.as_str(), "GET" | "POST") {
             return CapAnswer::miss();
         }
-        let Some(client) = &self.assets else {
-            return plain(StatusCode::SERVICE_UNAVAILABLE, Vec::new());
-        };
         if exchange.query.is_empty() {
             return plain(StatusCode::BAD_REQUEST, Vec::new());
         }
@@ -587,16 +584,21 @@ impl FetchCaps {
         let Ok(asset_id) = Uuid::parse_str(asset_text.trim()) else {
             return plain(StatusCode::BAD_REQUEST, Vec::new());
         };
+        // `RegionAssetConnectorModule.Get` answers a cache hit before it asks
+        // the asset service, so a local bake needs no remote client.
         let local = self
             .local
             .get()
             .and_then(|bakes| bakes.local_asset(asset_id));
         let (asset_type, data) = match local {
             Some(bake) => (bake.type_code, bake.data),
-            None => match client.get(asset_id).await {
-                Ok(Some(asset)) => (asset.type_code, asset.data),
-                Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
-                Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+            None => match &self.assets {
+                None => return plain(StatusCode::SERVICE_UNAVAILABLE, Vec::new()),
+                Some(client) => match client.get(asset_id).await {
+                    Ok(Some(asset)) => (asset.type_code, asset.data),
+                    Ok(None) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+                    Err(_) => return plain(StatusCode::NOT_FOUND, Vec::new()),
+                },
             },
         };
         if data.is_empty() || (type_code == 57 && asset_type == 0) {
@@ -1331,6 +1333,53 @@ mod tests {
             .asset(&ask(format!("texture_id={}", Uuid::from_u128(7)), None))
             .await;
         assert_eq!(other.status, StatusCode::NOT_FOUND);
+    }
+
+    /// With no remote asset URI the local bakes still answer. Only a miss
+    /// needs the asset service, and with none it is 503.
+    #[tokio::test]
+    async fn a_local_bake_needs_no_asset_service() {
+        let caps = FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            public_base: "http://127.0.0.1:9".into(),
+        };
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        let id = Uuid::from_u128(0xba4e);
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id,
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body".to_vec(),
+        });
+        caps.bind_local_assets(bakes);
+        let ask = |query: String| CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query,
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        };
+        let hit = caps.asset(&ask(format!("texture_id={id}"))).await;
+        assert_eq!(hit.status, StatusCode::OK);
+        assert_eq!(hit.body, b"bake-body");
+        assert_eq!(hit.content_type, "image/x-j2c");
+        let miss = caps
+            .asset(&ask(format!("texture_id={}", Uuid::from_u128(7))))
+            .await;
+        assert_eq!(miss.status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[test]
