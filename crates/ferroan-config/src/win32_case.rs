@@ -24,9 +24,9 @@
 //! only at U+017F (Latin small letter long s): invariant upper is U+0053,
 //! ordinal upper keeps U+017F. Both keep U+0131 (dotless i).
 //!
-//! `tools/config-oracle` hashes all three mappings from .NET 10.0.14 into
-//! `fixtures/config/glob/casing.txt`, and the tests below hash these tables
-//! the same way. The unit mappings come from ICU on the host running .NET,
+//! `tools/config-oracle` hashes all three mappings from .NET 10.0 into
+//! `fixtures/config/glob/casing.txt` (10.0.14 and 10.0.15 agree), and the
+//! tests below hash these tables the same way. The unit mappings come from ICU on the host running .NET,
 //! so a Tranquillity host with a different ICU can differ in a letter added
 //! to Unicode since.
 

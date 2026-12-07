@@ -185,7 +185,7 @@ static class GlobFixtures
                 supplementaryCount++;
             }
         }
-        return "runtime " + Environment.Version + "\n"
+        return "runtime " + Environment.Version.ToString(2) + "\n"
             + $"invariant {invariantCount} {invariant.Hex()}\n"
             + $"ordinal {ordinalCount} {ordinalHash.Hex()}\n"
             + $"supplementary {supplementaryCount} {supplementary.Hex()}\n";
