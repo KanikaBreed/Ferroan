@@ -14,6 +14,7 @@
 
 mod catalog;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,6 +129,35 @@ fn lock() -> std::sync::MutexGuard<'static, State> {
     state().lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
+thread_local! {
+    static REPORTING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct ReportingGuard;
+
+impl Drop for ReportingGuard {
+    fn drop(&mut self) {
+        REPORTING.with(|flag| flag.set(false));
+    }
+}
+
+/// This thread is already inside a diagnostics record. A nested limit hit
+/// increments the counter and does not call the redactor again.
+fn enter_reporting() -> Option<ReportingGuard> {
+    REPORTING.with(|flag| {
+        if flag.replace(true) {
+            None
+        } else {
+            Some(ReportingGuard)
+        }
+    })
+}
+
+fn count_only(id: &'static str, action: &str) {
+    let mut guard = lock();
+    count_hit(&mut guard, id, action);
+}
+
 pub fn set_redactor(redactor: fn(&str) -> String) {
     lock().redactor = redactor;
 }
@@ -143,10 +173,8 @@ pub fn set_version(version: &str) {
 }
 
 pub fn set_configuration(text: &str) {
-    let redacted = {
-        let guard = lock();
-        (guard.redactor)(text)
-    };
+    let redactor = lock().redactor;
+    let redacted = redactor(text);
     lock().identity.config = one_line(&redacted);
 }
 
@@ -155,6 +183,13 @@ pub fn set_snapshot(snapshot: Arc<dyn Fn() -> String + Send + Sync>) {
 }
 
 pub fn hit(hit: &Hit<'_>) {
+    let _reporting = match enter_reporting() {
+        Some(guard) => guard,
+        None => {
+            count_only(hit.id, hit.action.label());
+            return;
+        }
+    };
     let mut agent = String::new();
     if let Some(id) = hit.agent_id.filter(|id| !id.is_empty()) {
         agent = format!(" agent_id={id}");
@@ -177,7 +212,7 @@ pub fn hit(hit: &Hit<'_>) {
         // A shared minute slot would hide the next refuse on the same id.
         record_open(hit.id, &message);
     } else {
-        record(hit.id, hit.action.label(), &message, Some(hit.id));
+        finish_record(hit.id, hit.action.label(), &message, Some(hit.id));
     }
 }
 
@@ -276,10 +311,11 @@ pub fn log_boundary(route: &str, message: &str) {
 pub fn log_malformed(route: &str, bytes: &[u8], error: &str) {
     let (ring_text, debug_text) = malformed_record(route, bytes, error);
     let key = format!("malformed:{route}");
+    let redactor = lock().redactor;
+    let redacted = redactor(&ring_text);
+    let hex_line = redactor(&debug_text);
     let emit = {
         let mut guard = lock();
-        let redacted = (guard.redactor)(&ring_text);
-        let hex_line = (guard.redactor)(&debug_text);
         take_log(&mut guard, &key, &redacted).map(|line| (line, hex_line))
     };
     if let Some((message, hex_line)) = emit {
@@ -391,9 +427,23 @@ fn action_label(action: &str) -> &'static str {
 }
 
 fn record(key: &str, action: &str, message: &str, count_id: Option<&'static str>) {
+    let _reporting = match enter_reporting() {
+        Some(guard) => guard,
+        None => {
+            if let Some(id) = count_id {
+                count_only(id, action);
+            }
+            return;
+        }
+    };
+    finish_record(key, action, message, count_id);
+}
+
+fn finish_record(key: &str, action: &str, message: &str, count_id: Option<&'static str>) {
+    let redactor = lock().redactor;
+    let redacted = redactor(message);
     let emit = {
         let mut guard = lock();
-        let redacted = (guard.redactor)(message);
         if let Some(id) = count_id {
             count_hit(&mut guard, id, action);
         }
@@ -409,9 +459,10 @@ fn record(key: &str, action: &str, message: &str, count_id: Option<&'static str>
 }
 
 fn record_open(catalog_id: &'static str, message: &str) {
+    let redactor = lock().redactor;
+    let redacted = redactor(message);
     let emit = {
         let mut guard = lock();
-        let redacted = (guard.redactor)(message);
         count_hit(&mut guard, catalog_id, "high-water");
         let line = clip(&redacted);
         push_ring(&mut guard, &line);
@@ -990,6 +1041,40 @@ mod tests {
         assert!(text.contains("server: ferroan-region"));
         assert!(text.contains("[redacted]"));
         assert!(!text.contains("secret-value"));
+    }
+
+    #[test]
+    fn a_redactor_that_reports_a_limit_does_not_stall() {
+        let _hold = hold();
+        reset();
+        set_redactor(|text| {
+            if text.contains("OVERSIZE-RECORD") {
+                hit(&Hit {
+                    id: HTTP_POST_BODY,
+                    kind: Kind::Hard,
+                    configured: 16,
+                    observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    action: Action::Truncate,
+                    route: "log",
+                    agent_id: None,
+                });
+                return "[omitted]".to_owned();
+            }
+            text.to_owned()
+        });
+        let huge = format!("OVERSIZE-RECORD{}", "x".repeat(64));
+        set_configuration(&huge);
+        log_boundary("log", &huge);
+        let text = render();
+        assert!(text.contains("[omitted]"));
+        assert!(!text.contains("OVERSIZE-RECORD"), "{text}");
+        let metrics = metrics();
+        assert!(
+            metrics.contains(
+                "ferroan_limit_hits_total{limit=\"http.post-body\",action=\"truncate\"} 2\n"
+            ),
+            "{metrics}"
+        );
     }
 
     #[test]

@@ -14,7 +14,8 @@
 //! overlapping replacement.
 //!
 //! A formatted record past [`MAX_RECORD_BYTES`] is replaced with
-//! [`OMISSION`] and is not copied. That is `log.record-bytes`.
+//! [`OMISSION`] and is not copied. A replacement or a scrub that would grow
+//! past that budget is not built either. That is `log.record-bytes`.
 
 use std::sync::Mutex;
 
@@ -146,9 +147,12 @@ fn release(secret: &str) {
 
 /// Replace secrets, query passwords and capability URLs in one formatted log line.
 ///
-/// The line is copied. Callers pass text this process already composed:
-/// `Hub::emit`, the login-span line, and the diagnostics redactor.
-/// `scrub_queries` and `scrub_capabilities` run only on that copy.
+/// The input is copied only when it already fits [`MAX_RECORD_BYTES`]. Each
+/// replacement and each scrub is measured first. A result that would grow past
+/// the budget is [`OMISSION`] and the larger string is not built. Callers pass
+/// text this process already composed: `Hub::emit`, the login-span line, and
+/// the diagnostics redactor. `scrub_queries` and `scrub_capabilities` run only
+/// on that copy.
 pub fn redact(text: &str) -> String {
     if text.len() > MAX_RECORD_BYTES {
         note_record_bytes(text.len());
@@ -157,31 +161,66 @@ pub fn redact(text: &str) -> String {
     let guard = SECRETS.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut out = text.to_owned();
     for secret in guard.iter() {
-        if out.contains(&secret.text) {
-            out = out.replace(&secret.text, REPLACEMENT);
+        if !out.contains(&secret.text) {
+            continue;
         }
+        let next = expanded_len(&out, &secret.text, REPLACEMENT);
+        if next > MAX_RECORD_BYTES {
+            drop(guard);
+            note_record_bytes(next);
+            return OMISSION.to_owned();
+        }
+        out = out.replace(&secret.text, REPLACEMENT);
     }
     drop(guard);
-    within_record(scrub_capabilities(&scrub_queries(&out)))
+    scrub_capabilities(&scrub_queries(&out))
 }
 
-fn within_record(text: String) -> String {
-    if text.len() > MAX_RECORD_BYTES {
-        note_record_bytes(text.len());
-        OMISSION.to_owned()
-    } else {
-        text
+fn expanded_len(text: &str, from: &str, to: &str) -> usize {
+    if from.is_empty() {
+        return text.len();
+    }
+    let count = text.matches(from).count();
+    text.len()
+        .saturating_sub(count.saturating_mul(from.len()))
+        .saturating_add(count.saturating_mul(to.len()))
+}
+
+fn collect_bounded(mut walk: impl FnMut(&mut dyn FnMut(&[u8])) -> usize) -> String {
+    let len = walk(&mut |_| {});
+    if len > MAX_RECORD_BYTES {
+        note_record_bytes(len);
+        return OMISSION.to_owned();
+    }
+    let mut out = Vec::with_capacity(len);
+    let written = walk(&mut |chunk| out.extend_from_slice(chunk));
+    if written != len || out.len() != len {
+        note_record_bytes(written.max(len));
+        return OMISSION.to_owned();
+    }
+    match String::from_utf8(out) {
+        Ok(text) => text,
+        Err(_) => {
+            note_record_bytes(len.saturating_add(1));
+            OMISSION.to_owned()
+        }
     }
 }
 
 /// Called only from `redact`, on the copy of one formatted log line.
 fn scrub_queries(text: &str) -> String {
+    collect_bounded(|piece| query_pieces(text, piece))
+}
+
+fn query_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
     let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut len = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if let Some(skip) = query_key(bytes, index) {
-            out.extend_from_slice(&bytes[index..skip]);
+            let key = &bytes[index..skip];
+            len = len.saturating_add(key.len());
+            piece(key);
             index = skip;
             let start = index;
             while index < bytes.len() && bytes[index] != b'&' && !bytes[index].is_ascii_whitespace()
@@ -189,14 +228,16 @@ fn scrub_queries(text: &str) -> String {
                 index += 1;
             }
             if start != index {
-                out.extend_from_slice(REPLACEMENT.as_bytes());
+                len = len.saturating_add(REPLACEMENT.len());
+                piece(REPLACEMENT.as_bytes());
             }
         } else {
-            out.push(bytes[index]);
+            len = len.saturating_add(1);
+            piece(&bytes[index..index + 1]);
             index += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    len
 }
 
 fn query_key(bytes: &[u8], index: usize) -> Option<usize> {
@@ -213,19 +254,25 @@ fn query_key(bytes: &[u8], index: usize) -> Option<usize> {
 
 /// Called only from `redact`, on the copy of one formatted log line.
 fn scrub_capabilities(text: &str) -> String {
+    collect_bounded(|piece| capability_pieces(text, piece))
+}
+
+fn capability_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
     let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut len = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if let Some(end) = capability_at(bytes, index) {
-            out.extend_from_slice(CAPABILITY.as_bytes());
+            len = len.saturating_add(CAPABILITY.len());
+            piece(CAPABILITY.as_bytes());
             index = end;
             continue;
         }
-        out.push(bytes[index]);
+        len = len.saturating_add(1);
+        piece(&bytes[index..index + 1]);
         index += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    len
 }
 
 fn capability_at(bytes: &[u8], index: usize) -> Option<usize> {
@@ -389,6 +436,52 @@ mod tests {
         assert_eq!(
             scrub_queries("password=secret&x=1"),
             "password=[redacted]&x=1"
+        );
+    }
+
+    #[test]
+    fn a_secret_replacement_that_would_pass_the_budget_is_omitted() {
+        let _hold = test_secret_lock();
+        let _lease = SessionSecrets::login(
+            "expand-session-aaaaaaaa",
+            "expand-secure-bbbbbbbb",
+            123_456,
+            "/CAPS/expand-secret-cccc/",
+        );
+        let unit = "123456";
+        let count = MAX_RECORD_BYTES / unit.len();
+        let line = unit.repeat(count);
+        assert!(line.len() <= MAX_RECORD_BYTES);
+        assert!(count * REPLACEMENT.len() > MAX_RECORD_BYTES);
+        let before = truncate_hits(LOG_RECORD_BYTES);
+        assert_eq!(redact(&line), OMISSION);
+        assert!(!redact("code 123456").contains("123456"));
+        assert!(truncate_hits(LOG_RECORD_BYTES) > before);
+    }
+
+    #[test]
+    fn a_query_or_capability_scrub_that_would_pass_the_budget_is_omitted() {
+        let _hold = test_secret_lock();
+        // A value runs to `&` or whitespace, and a capability URL runs to
+        // whitespace, so each copy is separated or the walk would see one span.
+        let unit = "pass=x&";
+        let count = MAX_RECORD_BYTES / unit.len();
+        let line = unit.repeat(count);
+        assert!(line.len() <= MAX_RECORD_BYTES);
+        assert!(count * "pass=[redacted]&".len() > MAX_RECORD_BYTES);
+        let before = truncate_hits(LOG_RECORD_BYTES);
+        assert_eq!(redact(&line), OMISSION);
+        assert_eq!(redact("pass=ab"), "pass=[redacted]");
+        let caps = "http://a/CAPS/ ";
+        let caps_count = MAX_RECORD_BYTES / caps.len();
+        let caps_line = caps.repeat(caps_count);
+        assert!(caps_line.len() <= MAX_RECORD_BYTES);
+        assert!(caps_count * "[redacted-capability] ".len() > MAX_RECORD_BYTES);
+        assert_eq!(redact(&caps_line), OMISSION);
+        assert!(truncate_hits(LOG_RECORD_BYTES) > before);
+        assert_eq!(
+            redact("see http://a/CAPS/seed"),
+            "see [redacted-capability]"
         );
     }
 

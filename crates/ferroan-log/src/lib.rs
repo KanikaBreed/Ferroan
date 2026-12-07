@@ -10,7 +10,8 @@
 //! `[Network] ConsoleUser` turns on Tranquillity's remote console. Nothing is
 //! exported, and the console is not served, unless those settings are present.
 //! One resolver thread looks a host name up, and a log record past
-//! `log.record-bytes` is omitted rather than copied.
+//! `log.record-bytes` is omitted rather than copied. A JSON line that does
+//! not fit stays one object whose message is `[omitted]`.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -27,7 +28,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
-use serde_json::json;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use uuid::Uuid;
@@ -377,7 +377,7 @@ impl Hub {
         );
         let plain = redact::redact(&plain);
         let sink = if self.json {
-            let line = json_line(
+            json_record(
                 self,
                 &now,
                 event,
@@ -390,13 +390,7 @@ impl Hub {
                     trace_id: parts.trace_id,
                     span_id: parts.span_id,
                 },
-            );
-            if line.len() > redact::MAX_RECORD_BYTES {
-                redact::note_record_bytes(line.len());
-                redact::redact(redact::OMISSION)
-            } else {
-                redact::redact(&line)
-            }
+            )
         } else {
             plain.clone()
         };
@@ -506,7 +500,7 @@ struct Emitted<'a> {
     span_id: Option<&'a str>,
 }
 
-fn json_line(
+fn json_record(
     hub: &Hub,
     now: &timefmt::Stamp,
     event: &tracing::Level,
@@ -514,27 +508,289 @@ fn json_line(
     message: &str,
     parts: &Emitted<'_>,
 ) -> String {
-    let mut map = serde_json::Map::new();
-    map.insert("time".to_owned(), json!(timefmt::stamp_str(&now.rfc3339)));
-    map.insert("level".to_owned(), json!(level::label(event)));
-    map.insert("target".to_owned(), json!(target));
-    map.insert("server".to_owned(), json!(hub.server));
+    let members = json_members(hub, now, event, target, message, parts);
+    let encoded = measure_json(&members);
+    if encoded <= redact::MAX_RECORD_BYTES
+        && let Some(written) = write_json_object(&members)
+        && let Some(redacted) = kept_json(written)
+    {
+        return redacted;
+    }
+    if encoded > redact::MAX_RECORD_BYTES {
+        redact::note_record_bytes(encoded);
+    }
+    json_omission(hub, now, event, target, parts.agent_id)
+}
+
+fn json_members<'a>(
+    hub: &'a Hub,
+    now: &'a timefmt::Stamp,
+    event: &tracing::Level,
+    target: &'a str,
+    message: &'a str,
+    parts: &'a Emitted<'a>,
+) -> Vec<(&'a str, &'a str)> {
+    let mut members = Vec::new();
+    let mut used = Vec::new();
+    push_member(
+        &mut members,
+        &mut used,
+        "time",
+        timefmt::stamp_str(&now.rfc3339),
+    );
+    push_member(&mut members, &mut used, "level", level::label(event));
+    push_member(&mut members, &mut used, "target", target);
+    push_member(&mut members, &mut used, "server", &hub.server);
     if let Some(name) = &hub.region_name {
-        map.insert("region_name".to_owned(), json!(name));
+        push_member(&mut members, &mut used, "region_name", name);
     }
     if let Some(id) = &hub.region_id {
-        map.insert("region_id".to_owned(), json!(id));
+        push_member(&mut members, &mut used, "region_id", id);
     }
-    map.insert("message".to_owned(), json!(message));
+    push_member(&mut members, &mut used, "message", message);
     if let Some(agent) = parts.agent_id {
-        map.insert("agent_id".to_owned(), json!(agent));
+        push_member(&mut members, &mut used, "agent_id", agent);
     }
     for (key, value) in parts.fields {
-        if !map.contains_key(key) {
-            map.insert(key.clone(), json!(one_line(value)));
+        push_member(&mut members, &mut used, key, value);
+    }
+    members
+}
+
+fn push_member<'a>(
+    members: &mut Vec<(&'a str, &'a str)>,
+    used: &mut Vec<&'a str>,
+    key: &'a str,
+    value: &'a str,
+) {
+    if used.iter().any(|existing| *existing == key) {
+        return;
+    }
+    used.push(key);
+    members.push((key, value));
+}
+
+fn json_omission(
+    hub: &Hub,
+    now: &timefmt::Stamp,
+    event: &tracing::Level,
+    target: &str,
+    agent_id: Option<&str>,
+) -> String {
+    let time = timefmt::stamp_str(&now.rfc3339);
+    let level = level::label(event);
+    let mut target_v = redact::OMISSION;
+    let mut server_v = redact::OMISSION;
+    let mut region_name_v = hub.region_name.as_deref().map(|_| redact::OMISSION);
+    let mut region_id_v = hub.region_id.as_deref().map(|_| redact::OMISSION);
+    let mut agent_v = agent_id.map(|_| redact::OMISSION);
+    if fits_members(&omission_members(
+        time,
+        level,
+        target,
+        server_v,
+        region_name_v,
+        region_id_v,
+        agent_v,
+    )) {
+        target_v = target;
+    }
+    if fits_members(&omission_members(
+        time,
+        level,
+        target_v,
+        hub.server.as_str(),
+        region_name_v,
+        region_id_v,
+        agent_v,
+    )) {
+        server_v = hub.server.as_str();
+    }
+    if let Some(name) = hub.region_name.as_deref()
+        && fits_members(&omission_members(
+            time,
+            level,
+            target_v,
+            server_v,
+            Some(name),
+            region_id_v,
+            agent_v,
+        ))
+    {
+        region_name_v = Some(name);
+    }
+    if let Some(id) = hub.region_id.as_deref()
+        && fits_members(&omission_members(
+            time,
+            level,
+            target_v,
+            server_v,
+            region_name_v,
+            Some(id),
+            agent_v,
+        ))
+    {
+        region_id_v = Some(id);
+    }
+    if let Some(agent) = agent_id
+        && fits_members(&omission_members(
+            time,
+            level,
+            target_v,
+            server_v,
+            region_name_v,
+            region_id_v,
+            Some(agent),
+        ))
+    {
+        agent_v = Some(agent);
+    }
+    let members = omission_members(
+        time,
+        level,
+        target_v,
+        server_v,
+        region_name_v,
+        region_id_v,
+        agent_v,
+    );
+    if let Some(line) = write_json_object(&members).and_then(kept_json) {
+        return line;
+    }
+    let fallback = omission_members(
+        time,
+        level,
+        redact::OMISSION,
+        redact::OMISSION,
+        hub.region_name.as_deref().map(|_| redact::OMISSION),
+        hub.region_id.as_deref().map(|_| redact::OMISSION),
+        agent_id.map(|_| redact::OMISSION),
+    );
+    write_json_object(&fallback)
+        .unwrap_or_else(|| format!("{{\"message\":\"{}\"}}", redact::OMISSION))
+}
+
+fn omission_members<'a>(
+    time: &'a str,
+    level: &'a str,
+    target: &'a str,
+    server: &'a str,
+    region_name: Option<&'a str>,
+    region_id: Option<&'a str>,
+    agent_id: Option<&'a str>,
+) -> Vec<(&'a str, &'a str)> {
+    let mut members = Vec::with_capacity(8);
+    members.push(("time", time));
+    members.push(("level", level));
+    members.push(("target", target));
+    members.push(("server", server));
+    if let Some(name) = region_name {
+        members.push(("region_name", name));
+    }
+    if let Some(id) = region_id {
+        members.push(("region_id", id));
+    }
+    members.push(("message", redact::OMISSION));
+    if let Some(agent) = agent_id {
+        members.push(("agent_id", agent));
+    }
+    members
+}
+
+fn fits_members(members: &[(&str, &str)]) -> bool {
+    measure_json(members) <= redact::MAX_RECORD_BYTES
+}
+
+fn kept_json(line: String) -> Option<String> {
+    let redacted = redact::redact(&line);
+    if redacted.len() <= redact::MAX_RECORD_BYTES && redacted.starts_with('{') {
+        Some(redacted)
+    } else {
+        None
+    }
+}
+
+struct JsonBuf<'a> {
+    buf: Option<&'a mut Vec<u8>>,
+    len: usize,
+}
+
+impl JsonBuf<'_> {
+    fn push(&mut self, byte: u8) {
+        self.len = self.len.saturating_add(1);
+        if let Some(buf) = self.buf.as_mut() {
+            buf.push(byte);
         }
     }
-    serde_json::Value::Object(map).to_string()
+
+    fn push_slice(&mut self, bytes: &[u8]) {
+        self.len = self.len.saturating_add(bytes.len());
+        if let Some(buf) = self.buf.as_mut() {
+            buf.extend_from_slice(bytes);
+        }
+    }
+}
+
+fn measure_json(members: &[(&str, &str)]) -> usize {
+    let mut counter = JsonBuf { buf: None, len: 0 };
+    fill_json(&mut counter, members);
+    counter.len
+}
+
+fn write_json_object(members: &[(&str, &str)]) -> Option<String> {
+    let len = measure_json(members);
+    if len > redact::MAX_RECORD_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(len);
+    let mut writer = JsonBuf {
+        buf: Some(&mut bytes),
+        len: 0,
+    };
+    fill_json(&mut writer, members);
+    if writer.len != len || bytes.len() != len {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+fn fill_json(out: &mut JsonBuf<'_>, members: &[(&str, &str)]) {
+    out.push(b'{');
+    for (index, (key, value)) in members.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        push_json_string(out, key);
+        out.push(b':');
+        push_json_string(out, value);
+    }
+    out.push(b'}');
+}
+
+fn push_json_string(out: &mut JsonBuf<'_>, text: &str) {
+    out.push(b'"');
+    for &byte in text.as_bytes() {
+        let byte = if byte == b'\n' || byte == b'\r' {
+            b' '
+        } else {
+            byte
+        };
+        match byte {
+            b'"' => out.push_slice(br#"\""#),
+            b'\\' => out.push_slice(br#"\\"#),
+            0x08 => out.push_slice(br#"\b"#),
+            b'\t' => out.push_slice(br#"\t"#),
+            0x0c => out.push_slice(br#"\f"#),
+            0x00..=0x1f => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_slice(br#"\u00"#);
+                out.push(HEX[(byte >> 4) as usize]);
+                out.push(HEX[(byte & 0x0f) as usize]);
+            }
+            _ => out.push(byte),
+        }
+    }
+    out.push(b'"');
 }
 
 fn append_fields(message: &str, fields: &[(String, String)]) -> String {
@@ -772,6 +1028,41 @@ mod tests {
     }
 
     #[test]
+    fn trailing_slashes_are_part_of_the_retained_endpoint() {
+        let base = "http://127.0.0.1";
+        let at_cap = format!(
+            "{base}{}",
+            "/".repeat(otlp::MAX_ENDPOINT_BYTES - base.len())
+        );
+        assert_eq!(at_cap.len(), otlp::MAX_ENDPOINT_BYTES);
+        let mut config = Config::default();
+        config.set("Monitoring", "OtlpEndpoint", &at_cap);
+        let settings = Settings::from_config("ferroan-region", &config, None, None).expect("cap");
+        assert_eq!(settings.otlp.as_deref(), Some(at_cap.as_str()));
+        let over = format!("{at_cap}/");
+        config.set("Monitoring", "OtlpEndpoint", &over);
+        assert!(matches!(
+            Settings::from_config("ferroan-region", &config, None, None),
+            Err(LogError::Size)
+        ));
+    }
+
+    #[test]
+    fn a_bracketed_ipv4_collector_is_refused() {
+        let mut config = Config::default();
+        config.set("Monitoring", "OtlpEndpoint", "http://[127.0.0.1]");
+        assert!(matches!(
+            Settings::from_config("ferroan-region", &config, None, None),
+            Err(LogError::Endpoint)
+        ));
+        config.set("Monitoring", "OtlpEndpoint", "http://[127.0.0.1]:4318");
+        assert!(matches!(
+            Settings::from_config("ferroan-region", &config, None, None),
+            Err(LogError::Endpoint)
+        ));
+    }
+
+    #[test]
     fn an_endpoint_past_the_byte_cap_is_not_kept() {
         let mut config = Config::default();
         let value = format!("http://{}", "a".repeat(3_000));
@@ -833,6 +1124,130 @@ mod tests {
         assert!(lines.iter().any(|line| line.contains("[omitted]")));
         assert!(lines.iter().all(|line| !line.contains("path-secret-value")));
         assert!(lines.iter().all(|line| !line.contains("does not exist")));
+    }
+
+    #[test]
+    fn json_encoding_matches_serde_for_escaped_text() {
+        let samples = [
+            "plain",
+            "quote\"here",
+            "back\\slash",
+            "line\nfeed\r",
+            "tab\tand\u{0001}",
+            "snow\u{2603}",
+            "",
+            "mix \"\\\n\u{0007}",
+        ];
+        for sample in samples {
+            let mut map = serde_json::Map::new();
+            map.insert(
+                "message".to_owned(),
+                serde_json::Value::String(one_line(sample)),
+            );
+            let expected = serde_json::Value::Object(map).to_string();
+            let written = write_json_object(&[("message", sample)]).expect("fits");
+            assert_eq!(written, expected, "{sample:?}");
+        }
+    }
+
+    #[test]
+    fn an_oversized_json_line_stays_one_object() {
+        let message = "m".repeat(16_350);
+        assert!(message.len() <= redact::MAX_RECORD_BYTES);
+        let lines = capture(&sample(true), || {
+            tracing::info!("{message}");
+        });
+        assert!(lines.iter().all(|line| !line.contains(&message)));
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.len() <= redact::MAX_RECORD_BYTES)
+        );
+        let event = lines
+            .iter()
+            .find(|line| line.contains("\"message\":\"[omitted]\""))
+            .expect("omission");
+        let value: serde_json::Value = serde_json::from_str(event).expect("json");
+        assert_eq!(value["message"], "[omitted]");
+        assert_eq!(value["level"], "INFO");
+        assert_eq!(value["server"], "ferroan-region");
+        assert_eq!(value["region_name"], "Test Region");
+        assert!(value["time"].as_str().unwrap().ends_with('Z'));
+        assert!(value["target"].is_string());
+        for line in &lines {
+            serde_json::from_str::<serde_json::Value>(line).expect("every line is json");
+        }
+    }
+
+    #[test]
+    fn a_json_line_whose_redaction_would_grow_stays_one_object() {
+        let _hold = redact::test_secret_lock();
+        let _lease = SessionSecrets::login(
+            "json-session-aaaaaaaa",
+            "json-secure-bbbbbbbb",
+            123_456,
+            "/CAPS/json-secret-cccc/",
+        );
+        let message = "123456 ".repeat(2_000);
+        assert!(message.len() + 512 <= redact::MAX_RECORD_BYTES);
+        assert!(message.len() + 2_000 * 4 > redact::MAX_RECORD_BYTES);
+        let lines = capture(&sample(true), || {
+            tracing::info!("{message}");
+        });
+        assert!(lines.iter().all(|line| !line.contains("123456")));
+        assert!(lines.iter().all(|line| line.starts_with('{')));
+        let event = lines
+            .iter()
+            .find(|line| line.contains("\"message\":\"[omitted]\""))
+            .expect("omission");
+        let value: serde_json::Value = serde_json::from_str(event).expect("json");
+        assert_eq!(value["message"], "[omitted]");
+        assert_eq!(value["level"], "INFO");
+        assert!(event.len() <= redact::MAX_RECORD_BYTES);
+    }
+
+    #[test]
+    fn json_escaping_that_would_pass_the_budget_stays_one_object() {
+        let message = "\"".repeat(10_000);
+        assert!(message.len() <= redact::MAX_RECORD_BYTES);
+        let lines = capture(&sample(true), || {
+            tracing::info!("{message}");
+        });
+        let event = lines
+            .iter()
+            .find(|line| line.contains("\"message\":\"[omitted]\""))
+            .expect("omission");
+        assert!(event.len() <= redact::MAX_RECORD_BYTES);
+        let value: serde_json::Value = serde_json::from_str(event).expect("json");
+        assert_eq!(value["message"], "[omitted]");
+        assert!(!event.contains("\\\"\\\"\\\""));
+    }
+
+    #[test]
+    fn an_oversized_diagnostics_line_is_omitted_without_stalling() {
+        let _hold = redact::test_secret_lock();
+        ferroan_diag::set_redactor(redact::redact);
+        let before = log_record_hits();
+        let huge = "d".repeat(redact::MAX_RECORD_BYTES + 1);
+        ferroan_diag::set_configuration(&huge);
+        ferroan_diag::log_boundary("log", &huge);
+        assert!(log_record_hits() > before);
+        let rendered = ferroan_diag::render();
+        assert!(rendered.contains("[omitted]"));
+        assert!(!rendered.contains(&huge[..32]));
+        ferroan_diag::set_redactor(|text| text.to_owned());
+    }
+
+    fn log_record_hits() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"truncate\"}} ",
+            ferroan_diag::LOG_RECORD_BYTES
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle))
+            .and_then(|rest| rest.trim().parse().ok())
+            .unwrap_or(0)
     }
 
     #[test]

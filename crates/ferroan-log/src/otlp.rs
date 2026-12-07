@@ -8,7 +8,7 @@
 //! address is not looked up.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -35,7 +35,9 @@ const MAX_LOOKUPS: usize = 1;
 /// `otlp.host-bytes`. A DNS name is at most 253 bytes. One final root dot is
 /// not counted (RFC 1035 section 3.1) and is kept for the lookup.
 const MAX_HOST_BYTES: usize = 253;
-/// `otlp.endpoint-bytes`. Checked before the URL, the path or the host is copied.
+/// `otlp.endpoint-bytes`. The whitespace-trimmed URL, including trailing
+/// slashes, is checked before those slashes are removed and before the URL,
+/// the path or the host is copied.
 pub(crate) const MAX_ENDPOINT_BYTES: usize = 2048;
 
 type DnsJob = Box<dyn FnOnce() + Send>;
@@ -399,9 +401,9 @@ fn resolve(
     wait: Duration,
     lookup: impl FnOnce(&str, u16) -> std::io::Result<SocketAddr> + Send + 'static,
 ) -> Result<Endpoint, LogError> {
-    let text = raw.trim().trim_end_matches('/');
-    if text.len() > MAX_ENDPOINT_BYTES {
-        let observed = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    let retained = raw.trim();
+    if retained.len() > MAX_ENDPOINT_BYTES {
+        let observed = u64::try_from(retained.len()).unwrap_or(u64::MAX);
         ferroan_diag::refuse(
             OTLP_ENDPOINT_BYTES,
             Kind::Hard,
@@ -411,6 +413,7 @@ fn resolve(
         );
         return Err(LogError::Size);
     }
+    let text = retained.trim_end_matches('/');
     let Some(rest) = text.strip_prefix("http://") else {
         return Err(LogError::Endpoint);
     };
@@ -455,11 +458,15 @@ fn resolve(
 
 fn split_host_port(authority: &str) -> Result<(&str, &str), LogError> {
     if let Some(rest) = authority.strip_prefix('[') {
-        if let Some((host, port)) = rest.split_once("]:") {
-            return Ok((host, port));
+        let (host, port) = if let Some((host, port)) = rest.split_once("]:") {
+            (host, port)
+        } else {
+            (rest.strip_suffix(']').ok_or(LogError::Endpoint)?, "80")
+        };
+        if host.parse::<Ipv6Addr>().is_err() {
+            return Err(LogError::Endpoint);
         }
-        let host = rest.strip_suffix(']').ok_or(LogError::Endpoint)?;
-        return Ok((host, "80"));
+        return Ok((host, port));
     }
     if let Some((host, port)) = authority.rsplit_once(':') {
         return Ok((host, port));
@@ -659,10 +666,59 @@ mod tests {
             .expect("ipv6 default");
         assert_eq!(endpoint.addr.to_string(), "[::1]:80");
         assert_eq!(endpoint.host, "[::1]");
+        let endpoint = resolve(
+            "http://[::ffff:127.0.0.1]",
+            Duration::from_millis(20),
+            refuse_lookup,
+        )
+        .expect("ipv4-mapped");
+        assert_eq!(endpoint.addr.to_string(), "[::ffff:127.0.0.1]:80");
+        assert_eq!(endpoint.host, "[::ffff:127.0.0.1]");
         let endpoint = resolve("http://[::1]/v1", Duration::from_millis(20), refuse_lookup)
             .expect("ipv6 path");
         assert_eq!(endpoint.addr.to_string(), "[::1]:80");
         assert_eq!(endpoint.prefix, "/v1");
+    }
+
+    #[test]
+    fn a_bracketed_host_that_is_not_ipv6_is_refused() {
+        for url in [
+            "http://[127.0.0.1]",
+            "http://[127.0.0.1]:80",
+            "http://[127.0.0.1]:4318",
+            "http://[::1%1]",
+        ] {
+            let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = std::sync::Arc::clone(&called);
+            let error = must_err(resolve(url, Duration::from_millis(20), move |_, _| {
+                flag.store(true, Ordering::SeqCst);
+                Ok(loopback(80))
+            }));
+            assert!(matches!(error, LogError::Endpoint), "{url}: {error}");
+            assert!(!called.load(Ordering::SeqCst), "{url} was looked up");
+        }
+    }
+
+    #[test]
+    fn trailing_slashes_count_toward_the_retained_url() {
+        let base = "http://127.0.0.1";
+        let at_cap = format!("{base}{}", "/".repeat(MAX_ENDPOINT_BYTES - base.len()));
+        assert_eq!(at_cap.len(), MAX_ENDPOINT_BYTES);
+        let endpoint = resolve(&at_cap, Duration::from_millis(20), refuse_lookup).expect("cap");
+        assert_eq!(endpoint.addr.to_string(), "127.0.0.1:80");
+        assert!(endpoint.prefix.is_empty());
+        let over = format!("{at_cap}/");
+        assert!(over.trim_end_matches('/').len() <= MAX_ENDPOINT_BYTES);
+        let before = refuse_hits("otlp.endpoint-bytes");
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&called);
+        let error = must_err(resolve(&over, Duration::from_millis(20), move |_, _| {
+            flag.store(true, Ordering::SeqCst);
+            Ok(loopback(80))
+        }));
+        assert!(matches!(error, LogError::Size));
+        assert!(!called.load(Ordering::SeqCst));
+        assert!(refuse_hits("otlp.endpoint-bytes") > before);
     }
 
     #[test]
