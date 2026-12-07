@@ -102,6 +102,10 @@ static class GlobFixtures
         File.WriteAllText(Path.Combine(directory, "walk.txt"), Walk());
     }
 
+    // A new, empty directory that nothing else owns. CreateTempSubdirectory
+    // uses mkdtemp, so it never reuses an existing path.
+    static string FreshRoot() => Directory.CreateTempSubdirectory("ferroan-glob-oracle-").FullName;
+
     // char.ToUpperInvariant and OrdinalCasing.ToUpper on every UTF-16 unit,
     // and CharUnicodeInfo.ToUpper on every supplementary scalar: the count of
     // changed entries and FNV-1a 64 of "XXXX YYYY\n" lines (hex, uppercase).
@@ -212,10 +216,7 @@ static class GlobFixtures
 
     static string Walk()
     {
-        string root = Path.Combine(Path.GetTempPath(), "ferroan-glob-oracle-" + Environment.ProcessId);
-        if (Directory.Exists(root))
-            Directory.Delete(root, true);
-        Directory.CreateDirectory(root);
+        string root = FreshRoot();
         try
         {
             foreach (string line in Tree)
@@ -253,6 +254,7 @@ static class GlobFixtures
         }
         finally
         {
+            // Only the directory FreshRoot created above.
             Directory.Delete(root, true);
         }
     }
