@@ -94,6 +94,8 @@ const PERM_EXPORT: u32 = 0x10000;
 const PERM_TRANSFER: u32 = 0x2000;
 const LLSD_MIME: &str = "application/llsd+xml";
 const TEXT: &str = "text/plain";
+/// `HttpResponse.DefaultContentType`, sent when a C# handler sets no type.
+const HTML_DEFAULT: &str = "text/html;charset=UTF-8";
 
 const QUERY_TYPES: &[(&str, i8)] = &[
     ("texture_id", 0),
@@ -490,9 +492,16 @@ impl FetchCaps {
     }
 
     async fn fetch_items(&self, exchange: &CapExchange, library: bool) -> CapAnswer {
-        // `SimpleOSDMapHandler.Handle` answers another method 404 itself.
+        // `SimpleOSDMapHandler.Handle` answers another method 404 itself and
+        // sets no type, so `HttpResponse` sends its default.
         if exchange.method != "POST" {
-            return plain(StatusCode::NOT_FOUND, Vec::new());
+            return CapAnswer {
+                handled: true,
+                status: StatusCode::NOT_FOUND,
+                content_type: HTML_DEFAULT.to_owned(),
+                body: Vec::new(),
+                content_range: None,
+            };
         }
         if library && (!self.library.is_loaded() || exchange.agent_id.is_nil()) {
             return plain(StatusCode::NOT_FOUND, Vec::new());
@@ -1617,6 +1626,11 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(response.status().as_u16(), 404, "{content_type}");
+            assert_eq!(
+                response.headers().get("content-type").unwrap(),
+                HTML_DEFAULT,
+                "{content_type}"
+            );
             assert!(response.bytes().await.unwrap().is_empty(), "{content_type}");
         }
         for content_type in [
