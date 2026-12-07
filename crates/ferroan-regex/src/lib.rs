@@ -23,12 +23,16 @@
 //! visited. `osMatchString` keeps only the successful entries of that walk.
 //! [`captures`] is that sequence for `Regex.Match` and `Match.NextMatch`. A
 //! balancing group is refused. [`replace`] applies the `$` substitutions of
-//! `Regex.Replace`. [`captures_timeout`] stops each search at 250 ms.
-//! [`is_match_timeout`] stops after the first match. [`replace_timeout`]
-//! shares one 250 ms across the whole replacement. [`captures`] and
-//! [`replace`] have no deadline. A null
-//! pattern is not representable here; the script wrapper turns a null pattern
-//! into an empty one before it compiles.
+//! `Regex.Replace`. [`captures`] and [`captures_timeout`] stop each search at
+//! 250 ms, and a timeout ends the match loop. [`is_match_timeout`] stops after
+//! the first match. [`replace`] and [`replace_timeout`] share one 250 ms
+//! across the whole replacement, and a timeout ends the replace loop. A
+//! subject, a replacement, the copied captures and the replacement text each
+//! stop at 65,536 UTF-16 code units before that text is stored. The gathered
+//! capture records, including a successful group whose value is empty, stop
+//! at 65,536 records. Those five bounds are Ferroan's. A null pattern is not
+//! representable here; the script wrapper turns a null pattern into an empty
+//! one before it compiles.
 
 use std::fmt;
 
@@ -57,6 +61,22 @@ pub const CLASS_DEPTH_LIMIT: u32 = 64;
 /// Most nodes on one path of the parse tree, counting the root and the leaf.
 /// .NET nests until the stack runs out.
 pub const TREE_DEPTH_LIMIT: u32 = 64;
+
+/// Most UTF-16 code units in a match subject. .NET has no subject cap.
+pub const SUBJECT_CHAR_LIMIT: u32 = 65_536;
+
+/// Most UTF-16 code units in a replacement. .NET has no replacement cap.
+pub const REPLACEMENT_CHAR_LIMIT: u32 = 65_536;
+
+/// Most UTF-16 code units copied into successful captures. .NET copies every group.
+pub const CAPTURE_CHAR_LIMIT: u32 = 65_536;
+
+/// Most successful capture records stored, including an empty group.
+/// .NET stores every successful group.
+pub const CAPTURE_RECORD_LIMIT: u32 = 65_536;
+
+/// Most UTF-16 code units in a replacement result. .NET has no result cap.
+pub const OUTPUT_CHAR_LIMIT: u32 = 65_536;
 
 /// One index of `foreach (Group g in match.Groups)`.
 ///

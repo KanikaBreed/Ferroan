@@ -15,9 +15,12 @@
 //! [`captures`] follows `Regex.Match` and `Match.NextMatch`. Each successful
 //! entry of `Match.Groups` is emitted in that order, as `Value` then `Index`.
 //! That is the sequence `osMatchString` pushes. A hole in the group walk is
-//! never successful. A balancing group is refused. [`captures_timeout`] stops
-//! each `Match` and `NextMatch` at 250 ms. [`is_match_timeout`] stops after
-//! the first match. [`captures`] has no deadline.
+//! never successful. A balancing group is refused. [`captures`] and
+//! [`captures_timeout`] stop each `Match` and `NextMatch` at 250 ms. A timeout
+//! ends that loop. [`is_match_timeout`] stops after the first match. A subject
+//! longer than 65,536 UTF-16 code units is refused before it is copied, and
+//! the copied captures stop at that same length. The list of stored records,
+//! including a successful group whose value is empty, stops at 65,536.
 //!
 //! The backtrack stack and the list of nodes still to match live on the heap.
 //! A choice stores one continuation index and the length of the capture undo
@@ -52,7 +55,7 @@ pub struct Capture {
 pub enum MatchError {
     /// The text `RegexParseException.Message` carries.
     Invalid { message: String },
-    /// A Ferroan parse bound.
+    /// A Ferroan bound. This is not a .NET message.
     Limit { id: &'static str },
     /// `Regex.Match` rejected `startat`. The text is .NET's message.
     Argument { message: String },
@@ -94,14 +97,22 @@ const TIMEOUT_MESSAGE: &str = "The Regex engine has timed out while trying to ma
 ///
 /// `start` is a UTF-16 index, the same index `Regex.Match(input, startat)`
 /// uses. The script wrapper's negative-start adjustment is not applied here.
+/// A pattern and a subject are outside input. This call uses the same 250 ms
+/// deadline as [`captures_timeout`]: each `Match` and `NextMatch` gets its own,
+/// and a timeout ends the loop.
 ///
 /// # Errors
 ///
 /// Returns [`MatchError::Invalid`] or [`MatchError::Limit`] when `pattern`
-/// does not parse, [`MatchError::Argument`] when `start` is past the subject,
-/// and [`MatchError::Unsupported`] when the pattern contains a balancing group.
+/// does not parse, [`MatchError::Limit`] when the subject, the copied
+/// captures or the stored record count pass their caps,
+/// [`MatchError::Argument`] when `start` is past the subject,
+/// [`MatchError::Unsupported`] when the pattern contains a balancing group,
+/// and [`MatchError::Timeout`] with `RegexMatchTimeoutException.Message`
+/// when a search passes 250 ms. An invalid pattern is reported before the
+/// subject length.
 pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Capture>, MatchError> {
-    collect(pattern, subject, start, None)
+    captures_timeout(pattern, subject, start)
 }
 
 /// Every successful group of every match, stopped at [`MATCH_TIMEOUT`].
@@ -112,8 +123,7 @@ pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Captur
 ///
 /// # Errors
 ///
-/// Returns the same errors as [`captures`], and [`MatchError::Timeout`] with
-/// `RegexMatchTimeoutException.Message` when a search passes 250 ms.
+/// Returns the same errors as [`captures`].
 pub fn captures_timeout(
     pattern: &str,
     subject: &str,
@@ -134,7 +144,7 @@ pub fn captures_timeout(
 /// `RegexMatchTimeoutException.Message` when the first search passes 250 ms.
 pub fn is_match_timeout(pattern: &str, subject: &str, start: usize) -> Result<bool, MatchError> {
     let (parsed, slots) = prepare(pattern)?;
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = encode_subject(subject)?;
     if start > units.len() {
         return Err(MatchError::Argument {
             message: START_MESSAGE.to_owned(),
@@ -151,7 +161,7 @@ fn collect(
     timeout: Option<Duration>,
 ) -> Result<Vec<Capture>, MatchError> {
     let parsed = parse(pattern).map_err(match_parse)?;
-    let units: Vec<u16> = subject.encode_utf16().collect();
+    let units = encode_subject(subject)?;
     if start > units.len() {
         return Err(MatchError::Argument {
             message: START_MESSAGE.to_owned(),
@@ -162,9 +172,11 @@ fn collect(
         return Err(MatchError::Unsupported);
     }
     let mut found = Vec::new();
+    let mut kept = 0u64;
     let mut pos = start;
     // `\G` is the end of the previous match. An empty match still ends there;
     // the next attempt starts one unit later so the search cannot loop.
+    // A timeout from this search ends the loop. Later matches are not run.
     let mut anchor = start;
     loop {
         let (deadline, started) = clock(timeout);
@@ -183,7 +195,7 @@ fn collect(
         match run.search(&parsed.tree, pos)? {
             None => break,
             Some(hit) => {
-                push_groups(&mut found, &parsed, &hit, &units);
+                push_groups(&mut found, &parsed, &hit, &units, &mut kept)?;
                 if hit.end == hit.start {
                     anchor = hit.end;
                     if hit.end >= units.len() {
@@ -288,6 +300,12 @@ impl SharedDeadline {
     }
 }
 
+/// One search for `Regex.Replace`.
+///
+/// `shared` is that call's deadline. [`crate::replace`](crate::replace::replace)
+/// and `replace_timeout` both pass [`MATCH_TIMEOUT`]. The deadline is read
+/// before the search and again every 1,024 steps. A timeout is returned to the
+/// replace loop, which stops. No public entry point passes a missing deadline.
 pub(crate) fn next_span(
     parsed: &Parsed,
     units: &[u16],
@@ -349,7 +367,52 @@ fn record_timeout(started: Instant, now: Instant) {
     );
 }
 
-fn push_groups(out: &mut Vec<Capture>, parsed: &Parsed, hit: &Hit, units: &[u16]) {
+/// UTF-16 length of `text`, without allocating a second copy.
+pub(crate) fn utf16_len(text: &str) -> u64 {
+    let mut count = 0u64;
+    for _ in text.encode_utf16() {
+        count = count.saturating_add(1);
+    }
+    count
+}
+
+pub(crate) fn char_limit(
+    id: &'static str,
+    configured: u64,
+    observed: u64,
+    route: &str,
+) -> MatchError {
+    ferroan_diag::refuse(id, ferroan_diag::Kind::Hard, configured, observed, route);
+    MatchError::Limit { id }
+}
+
+/// Copy `subject` only after its UTF-16 length is inside the cap.
+pub(crate) fn encode_subject(subject: &str) -> Result<Vec<u16>, MatchError> {
+    let observed = utf16_len(subject);
+    let configured = u64::from(crate::SUBJECT_CHAR_LIMIT);
+    if observed > configured {
+        return Err(char_limit(
+            ferroan_diag::REGEX_SUBJECT_CHARS,
+            configured,
+            observed,
+            "regex.subject",
+        ));
+    }
+    let mut units = Vec::new();
+    if let Ok(room) = usize::try_from(observed) {
+        units.reserve(room);
+    }
+    units.extend(subject.encode_utf16());
+    Ok(units)
+}
+
+fn push_groups(
+    out: &mut Vec<Capture>,
+    parsed: &Parsed,
+    hit: &Hit,
+    units: &[u16],
+    kept: &mut u64,
+) -> Result<(), MatchError> {
     let slots = slot_map(parsed.group_numbers());
     for group in parsed.enumerated_groups() {
         let EnumeratedGroup::Slot { number, .. } = group else {
@@ -367,11 +430,34 @@ fn push_groups(out: &mut Vec<Capture>, parsed: &Parsed, hit: &Hit, units: &[u16]
         let Ok(index) = i32::try_from(start) else {
             continue;
         };
+        let extra = u64::try_from(slice.len()).unwrap_or(u64::MAX);
+        let next = kept.saturating_add(extra);
+        let configured = u64::from(crate::CAPTURE_CHAR_LIMIT);
+        if next > configured {
+            return Err(char_limit(
+                ferroan_diag::REGEX_CAPTURE_CHARS,
+                configured,
+                next,
+                "regex.capture",
+            ));
+        }
+        let record_cap = u64::from(crate::CAPTURE_RECORD_LIMIT);
+        let records = u64::try_from(out.len()).unwrap_or(u64::MAX);
+        if records >= record_cap {
+            return Err(char_limit(
+                ferroan_diag::REGEX_CAPTURE_RECORDS,
+                record_cap,
+                records.saturating_add(1),
+                "regex.capture",
+            ));
+        }
         out.push(Capture {
             index,
             units: slice.to_vec(),
         });
+        *kept = next;
     }
+    Ok(())
 }
 
 struct Run<'a> {
