@@ -38,7 +38,7 @@ Other tools are not crates: the [live harness guide](tools/live/README.md), the 
 
 | Program | Replaces | Phase |
 | --- | --- | --- |
-| `ferroan-robust` | The rest of Robust: inventory, grid, login, hypergrid, money. Assets and user accounts are implemented | 1 |
+| `ferroan-robust` | The rest of Robust: inventory, grid, login, hypergrid, money. Several services already run (see the [crate guide](crates/ferroan-robust/README.md)) | 1 |
 | `ferroan-region` | The rest of the region simulator beyond grid login and one circuit | 2 |
 | `ferroan-tools` | OAR and IAR tools, migration helpers, admin utilities | 5 to 7 |
 
