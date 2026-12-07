@@ -472,6 +472,10 @@ fn decode_v2(plain: &[u8], width: i32, height: i32) -> Result<Heightmap, Terrain
 }
 
 fn read_clipped(plain: &[u8], width: i32, height: i32) -> Result<Vec<f32>, TerrainError> {
+    // `decode_v2` returns `TerrainError::Damaged` when `plain` is shorter
+    // than eight bytes. `gunzip` does the same unless `v2_complete` already
+    // saw a header. The two slices below are that header.
+    debug_assert!(plain.len() >= 8);
     let mut hm_x = i32::from_le_bytes(plain[0..4].try_into().map_err(|_| TerrainError::Damaged)?);
     let mut hm_y = i32::from_le_bytes(plain[4..8].try_into().map_err(|_| TerrainError::Damaged)?);
     if hm_x <= 0 || hm_y <= 0 {
@@ -631,5 +635,35 @@ mod tests {
             Heightmap::from_blob(22, &[0; 8], 15, 16),
             Err(TerrainError::Edge)
         ));
+    }
+
+    /// Two stored bytes. `from_blob` stops in `decode_v2` and in `gunzip`.
+    #[test]
+    fn f055_read_clipped() {
+        let bytes = [0xd3, 0x36];
+        assert!(matches!(
+            Heightmap::from_blob(REVISION_V2, &bytes, 256, 256),
+            Err(TerrainError::Damaged)
+        ));
+        assert!(matches!(
+            Heightmap::from_blob(REVISION_V2_GZIP, &bytes, 256, 256),
+            Err(TerrainError::Damaged)
+        ));
+        assert!(std::panic::catch_unwind(|| read_clipped(&bytes, 256, 256)).is_err());
+    }
+
+    /// Six stored bytes, still short of the eight-byte header.
+    #[test]
+    fn f056_read_clipped() {
+        let bytes = [0x10, 0x00, 0x02, 0x00, 0x00, 0x00];
+        assert!(matches!(
+            Heightmap::from_blob(REVISION_V2, &bytes, 256, 256),
+            Err(TerrainError::Damaged)
+        ));
+        assert!(matches!(
+            Heightmap::from_blob(REVISION_V2_GZIP, &bytes, 256, 256),
+            Err(TerrainError::Damaged)
+        ));
+        assert!(std::panic::catch_unwind(|| read_clipped(&bytes, 256, 256)).is_err());
     }
 }

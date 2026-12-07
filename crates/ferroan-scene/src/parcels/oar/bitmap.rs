@@ -59,10 +59,15 @@ impl Grid {
     }
 
     fn get(&self, x: usize, y: usize) -> bool {
+        // `from_bytes`, `to_bytes` and `remap` stay inside the grid.
+        debug_assert!(x < self.width && y < self.height);
         self.cells[y * self.width + x]
     }
 
     fn set(&mut self, x: usize, y: usize) {
+        // `from_bytes` uses `n % side` and returns once `y` leaves the square.
+        // `remap` checks the destination before it writes.
+        debug_assert!(x < self.width && y < self.height);
         self.cells[y * self.width + x] = true;
     }
 
@@ -260,4 +265,25 @@ pub(super) fn remap(base: &Grid, place: &Placement) -> (Grid, bool) {
         }
     }
     (out, empty)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ASCII `2 76 86 48`. `from_bytes` builds the square of the bit count.
+    /// `set(86, 48)` on a 2 by 76 grid is the private call that indexed 182.
+    #[test]
+    fn f084_grid_set() {
+        let bytes = b"2 76 86 48";
+        let grid = Grid::from_bytes(bytes);
+        assert_eq!(grid.size(), [8, 8]);
+        assert!(
+            std::panic::catch_unwind(|| {
+                let mut grid = Grid::new(2, 76);
+                grid.set(86, 48);
+            })
+            .is_err()
+        );
+    }
 }

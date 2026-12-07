@@ -86,7 +86,22 @@ fn spherical_factor(dx: f32, dy: f32, size: f32) -> f32 {
 
 /// `PinHeadIsland`: a 25 m bump of radius 50 on a 10 m shelf of radius 100,
 /// centred on the region, zero outside. The centre is the `float` half size.
+///
+/// [`InitialTerrain::generate`] has already accepted both sides through
+/// `check_edge` and set `len` to `width * height`. The buffer below is that
+/// many floats. A caller that skips the edge check can ask for a buffer the
+/// region never holds.
 fn pinhead_island(width: i32, height: i32, len: usize) -> Vec<f32> {
+    debug_assert!(
+        (16..=crate::height::MAX_EDGE).contains(&width)
+            && width % 16 == 0
+            && (16..=crate::height::MAX_EDGE).contains(&height)
+            && height % 16 == 0
+    );
+    debug_assert_eq!(
+        len,
+        (width as usize).checked_mul(height as usize).unwrap_or(0)
+    );
     let cx = width as f32 * 0.5;
     let cy = height as f32 * 0.5;
     let mut cells = vec![0.0; len];
@@ -189,5 +204,22 @@ mod tests {
         // 0.0004999999 scales to just under 0.5: BitDecrement(0.5) keeps it
         // at 0, a plain 0.5 would round it up.
         assert_eq!(round3_away(f32::from_bits(0x3a03_126e)), 0.0);
+    }
+
+    /// Width `i32::MAX` and height 100. `generate` refuses the edge before
+    /// the island buffer. The reported allocation was that buffer.
+    #[test]
+    fn f061_pinhead_island() {
+        let bytes = [0xff, 0xff, 0xff, 0x7f, 0x64, 0x00, 0x00, 0x00];
+        let width = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let height = i32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        assert_eq!((width, height), (i32::MAX, 100));
+        let _guard = crate::parcels::limits_lock();
+        let err = InitialTerrain::PinheadIsland
+            .generate(width, height)
+            .unwrap_err();
+        assert!(matches!(err, TerrainError::Edge));
+        let map = InitialTerrain::PinheadIsland.generate(16, 16).unwrap();
+        assert_eq!(map.cells().len(), 256);
     }
 }

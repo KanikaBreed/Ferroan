@@ -62,6 +62,10 @@ pub fn is_raw32_name(filename: &str) -> bool {
 }
 
 /// Decode one RAW32 blob the way `RAW32.LoadStream` fills a `TerrainChannel`.
+///
+/// [`trimmed_edge`] refuses a square above [`MAX_EDGE`] before the cell
+/// buffer is allocated. [`load_raw32_section`] allocates the section, which
+/// [`section_edge`] also caps at [`MAX_EDGE`], and does not allocate the file.
 pub fn load_raw32(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     let edge = trimmed_edge(bytes.len())?;
     let mut cells = vec![0.0; square(edge)?];
@@ -391,6 +395,28 @@ mod tests {
         assert_eq!(map.height(), 16);
         assert_eq!(map.cells()[0].to_bits(), 1.5f32.to_bits());
         let err = load_raw32_section(&bytes, 0, 1, -1, 1, 16, 16).unwrap_err();
+        assert!(matches!(err, TerrainError::Raw32));
+    }
+
+    /// 3,959,678,131,236 bytes, a square of 994,947 floats. No input was
+    /// saved. `trimmed_edge` reports `terrain.edge` and does not allocate it.
+    #[test]
+    fn f015_raw32() {
+        let reported: usize = 3_959_678_131_236;
+        assert_eq!(994_947usize * 994_947 * 4, reported);
+        let _guard = crate::parcels::limits_lock();
+        let err = trimmed_edge(reported).unwrap_err();
+        assert!(matches!(err, TerrainError::Edge));
+        assert!(matches!(load_raw32(&[]), Err(TerrainError::Raw32)));
+    }
+
+    /// 1,155,713,165,040 bytes. No input was saved. The section reader
+    /// allocates 16 by 16 and then finds the empty slice short.
+    #[test]
+    fn f016_raw32_section() {
+        let reported: u64 = 1_155_713_165_040;
+        assert_eq!(reported % 4, 0);
+        let err = load_raw32_section(&[], 0, 0, 1000, 1000, 16, 16).unwrap_err();
         assert!(matches!(err, TerrainError::Raw32));
     }
 }
