@@ -34,6 +34,8 @@ The asset service, the user-account service (including user aliases), the authen
 
 Asset, account, authentication and grid user each have a module directory with a store and a POST handler. The grid-user store speaks SQLite, MySQL and PostgreSQL, and `POST /griduser` serves it.
 
+A people-search query is one split pass and one UTF-16 count per word: linear in a query the `POST /accounts` body cap (`http.query-bytes`, 1 MiB) already bounds. The authorization id reader has no length-prefixed allocation under the same cap. The grid-user float spelling gives its scientific, fixed and bump helpers only the ASCII digits of the value's own spelling.
+
 Inventory, grid, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the Presence service on Null, MySQL and PostgreSQL, and the agent preferences service on SQLite, MySQL and PostgreSQL are implemented.
 
 ### Avatars and appearance

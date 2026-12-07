@@ -112,6 +112,10 @@ fn valid_root_attribute(attribute: &::xml::attribute::OwnedAttribute) -> bool {
 
 /// Pin8's XmlSerializer reads the first unqualified occurrence of each string
 /// property. Unknown and duplicate subtrees are skipped as complete XML.
+///
+/// The only caller caps the body at `ferroan_http::MAX_QUERY_BYTES` (1 MiB)
+/// before this runs, and there is no length-prefixed allocation here: `id`
+/// grows only with the document text itself.
 fn read_id(bytes: &[u8]) -> Result<String, ()> {
     use ::xml::common::XmlVersion;
     use ::xml::reader::{ParserConfig, XmlEvent};
@@ -228,6 +232,26 @@ fn plain(status: StatusCode) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F001: the finding's 7,551,394,890,338,711,588 bytes were the harness
+    /// generator's `vec![0; r.u64() as usize]`, built before `read_id` ran.
+    /// The generated test passed `read_id` an empty slice and ignored the
+    /// input; no input byte reaches the function. `read_id` has no
+    /// length-prefixed allocation, and its only caller caps the body at
+    /// `MAX_QUERY_BYTES`.
+    #[test]
+    fn f001_read_id_alloc() {
+        // The finding's actual call: an empty body is a parse error, and
+        // nothing is allocated for it.
+        assert!(read_id(&[]).is_err());
+        let doc = "<AuthorizationRequest><ID>11111111-1111-1111-1111-111111111111</ID></AuthorizationRequest>";
+        assert_eq!(read_id(doc.as_bytes()).expect("id").len(), 36);
+        // An id just under the caller's cap still parses, and grows with
+        // the text only.
+        let id = "x".repeat(ferroan_http::MAX_QUERY_BYTES - 128);
+        let doc = format!("<AuthorizationRequest><ID>{id}</ID></AuthorizationRequest>");
+        assert_eq!(read_id(doc.as_bytes()).expect("id").len(), id.len());
+    }
 
     #[test]
     fn a_captured_request_answers_the_captured_document() {
