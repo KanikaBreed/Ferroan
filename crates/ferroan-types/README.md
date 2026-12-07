@@ -44,7 +44,7 @@ Vectors and quaternions are `glam` 0.34 values. Each field is written on its own
 | `Permissions::to_bytes` | five little-endian masks: base, owner, group, everyone, next owner |
 | `apply_folded_permissions` | `PermissionsUtil.ApplyFoldedPermissions` |
 
-A buffer shorter than a fixed layout returns `WireError::Short`. A texture entry shorter than 16 bytes has no default face, and `to_bytes` of that value is empty. A texture entry or extra-parameter blob over 64 KiB returns `WireError::Limit`. OpenMetaverse does not apply that cap. A face bitfield stops after eight 7-bit groups; a 45-face mask fits in seven.
+A buffer shorter than a fixed layout returns `WireError::Short`. The fixed-field copy panics only when a caller skips that check. A texture entry shorter than 16 bytes has no default face, and `to_bytes` of that value is empty. A texture entry or extra-parameter blob over 64 KiB returns `WireError::Limit`. OpenMetaverse does not apply that cap. A face bitfield stops after eight 7-bit groups; a 45-face mask fits in seven.
 
 ## Differences kept to match OpenMetaverse
 

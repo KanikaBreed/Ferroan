@@ -150,7 +150,18 @@ fn trim_end_zeros(s: &str) -> String {
     }
 }
 
+/// Scientific form `d.ddde±dd`.
+///
+/// `digits` comes from [`shortest_parts`] of a non-zero finite value.
+/// [`format_real`] returns before that for NaN, infinities and zero. The
+/// debug spelling of every other finite value contains a digit, so `digits`
+/// is never empty on that path. XML, notation and `Llsd::to_osd_string` all
+/// go through [`format_real`].
 fn scientific(digits: &str, exp: i32) -> String {
+    debug_assert!(
+        !digits.is_empty(),
+        "shortest_parts yields at least one digit"
+    );
     let mut s = String::new();
     s.push(digits.as_bytes()[0] as char);
     if digits.len() > 1 {
@@ -269,5 +280,28 @@ mod tests {
         let collapsed = seconds_to_ticks(ticks_to_seconds(written));
         assert_ne!(written, collapsed);
         assert_eq!(format_date(collapsed), "2020-01-02T03:04:05.11Z");
+    }
+
+    #[test]
+    fn f012_scientific_index() {
+        // The finding saved no bytes. The private call was scientific on an
+        // empty digit string, which indexes the first byte.
+        let empty = "";
+        assert!(empty.is_empty());
+        assert!(std::panic::catch_unwind(|| scientific(empty, 10)).is_err());
+        for exp in 0u64..2047 {
+            for mant in [0u64, 1, (1 << 52) - 1] {
+                for sign in [0u64, 1] {
+                    let bits = (sign << 63) | (exp << 52) | mant;
+                    let value = f64::from_bits(bits);
+                    let text = format_real(value);
+                    assert!(!text.is_empty(), "{bits:016x}");
+                    if value.is_finite() && value != 0.0 {
+                        let (digits, _) = shortest_parts(value.abs());
+                        assert!(!digits.is_empty(), "{bits:016x}");
+                    }
+                }
+            }
+        }
     }
 }

@@ -48,6 +48,8 @@ Binary tags are `!`, `1`/`0`, `i` plus a big-endian i32, `r` plus a big-endian f
 
 A binary or notation parse may build at most 16 estimated bytes of tree per input byte, plus a 64 KiB floor, and never more than 128 MiB (`MAX_PARSED_BYTES`). `from_binary_local` keeps the per-byte rule and drops the fixed cap, for files the viewer wrote itself. An `IndexMap` is larger than Aurora's sorted map: an inventory-shaped document is about 9 estimated bytes of tree per input byte, still under the allowance of 16. Depth stops at 128 for binary and notation and at 256 for XML. Past a limit the parse returns `LlsdError::TooLarge` or `LlsdError::Invalid`. It does not panic.
 
+`format_real` returns before its scientific helper for NaN, infinities and zero. The debug spelling of every other finite value contains a digit, so a real in XML, notation or `to_osd_string` does not index an empty digit string.
+
 `llsd-fuzz` reads stdin and parses it as XML, binary and notation. It is a compile check (`cargo build -p ferroan-llsd --bin llsd-fuzz`), not a coverage-guided fuzzer.
 
 ## Not claimed
