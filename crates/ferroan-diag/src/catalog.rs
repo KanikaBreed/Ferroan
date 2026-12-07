@@ -232,5 +232,9 @@ pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
 
+/// Paths kept from one include glob: the matching files, and the matching
+/// directories at one level.
+pub const CONFIG_GLOB_MATCHES: &str = "config.glob-matches";
+
 /// Bytes in one substituted configuration value.
 pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";
