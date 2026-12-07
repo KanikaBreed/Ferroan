@@ -26,8 +26,9 @@ Tranquillity INI loading: Nini's parser, includes, and `${Section|key}` substitu
 
 - An `http` or `https` include is `remote-include`. It is not fetched.
 - `OpenSim.xml` is `xml-config`. It is not parsed.
-- Substitution stops after 4096 steps on one value (`limit`). Nini has no cap.
+- Substitution stops after 4096 steps on one value (`limit`). A substitution whose next string would pass 16 MiB is `limit` (`expansion bytes`, `config.expand-bytes`) and is not allocated. Nini has neither cap (TB251).
 - An INI over 16 MiB, more than 8192 sections, more than 8192 keys in one section, more than 10000 sources, or more than 10000 glob matches is `limit`.
+- A glob pattern over 4,096 bytes is `limit` (`glob pattern`, `config.glob-pattern`) before any directory is read. `Util.Glob` has no length cap. Inside the cap, `*` and `?` match in time proportional to the pattern length times the file name. A real include such as `addon-modules/*/config/*.ini` matches the same paths as before.
 - The region directory filter uses an ASCII case-insensitive `.ini` suffix. Tranquillity uses the culture's `ToLower()`. For the ASCII names in the shipped files the two agree.
 - Glob walks with `read_dir`. `*` matches a dotfile. The prefix before the first wildcard is canonicalized, so a Windows 8.3 name (`RUNNER~1`) or a symlink such as macOS `/var` becomes the directory name the walk will see. A symlink or junction found while walking counts as a directory or a file according to its target, which is what `Directory.GetDirectories` and `GetFiles` do. A broken link is skipped.
 - The grid directory pattern is case-sensitive `.ini` except on Windows, where both loaders compare ASCII case-insensitively. Tranquillity's grid `Directory.GetFiles(dir, "*.ini")` is case-sensitive on Linux.

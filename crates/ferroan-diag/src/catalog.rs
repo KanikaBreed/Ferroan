@@ -228,3 +228,9 @@ pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
+
+/// Bytes in one include-glob pattern.
+pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
+
+/// Bytes in one substituted configuration value.
+pub const CONFIG_EXPAND_BYTES: &str = "config.expand-bytes";

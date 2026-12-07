@@ -8,6 +8,9 @@
 //! `ConfigurationLoader` and `GridServerConfigSource` at the pinned
 //! Tranquillity revision. Fixtures from `tools/config-oracle` are the check:
 //! that program calls Nini and writes the resolved key/value set.
+//!
+//! An include pattern over 4,096 bytes, or a substitution that would grow
+//! past 16 MiB, is refused and reported through `ferroan-diag`.
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
