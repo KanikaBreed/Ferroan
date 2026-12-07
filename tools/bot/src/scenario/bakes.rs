@@ -191,7 +191,8 @@ async fn fetch(http: &reqwest::Client, session: &Session, asset: Uuid) -> Result
     Ok(bytes)
 }
 
-/// One HTTP exchange with the status kept. The body is bounded.
+/// One HTTP exchange with the status kept. The body is read through
+/// `read_limited`, which stops at `BODY_LIMIT` before buffering more.
 async fn exchange(
     http: &reqwest::Client,
     method: &'static str,
@@ -223,13 +224,17 @@ async fn exchange(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| error.without_url().to_string())?;
-    if bytes.len() > BODY_LIMIT {
-        return Err(format!("{method} reply is {} bytes", bytes.len()));
-    }
+    let bytes = match crate::body::read_limited(response, BODY_LIMIT).await {
+        Ok(bytes) => bytes,
+        Err(crate::body::BodyError::Transport) => {
+            return Err(format!("reading the {method} reply failed"));
+        }
+        Err(crate::body::BodyError::TooLarge(got)) => {
+            return Err(format!(
+                "{method} reply passed {BODY_LIMIT} bytes (at least {got})"
+            ));
+        }
+    };
     crate::trace::note_exchange(crate::trace::Exchange {
         method,
         url,
@@ -240,7 +245,7 @@ async fn exchange(
         response_type: response_type.as_deref(),
         response_body: &bytes,
     });
-    Ok((status, bytes.to_vec()))
+    Ok((status, bytes))
 }
 
 #[cfg(test)]
