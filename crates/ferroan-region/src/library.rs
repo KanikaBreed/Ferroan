@@ -425,6 +425,10 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
+/// Scan Nini sections. Every byte is safe: tag prefixes are matched on
+/// bytes, so a multi-byte character next to a tag cannot panic the scan
+/// (F038 F041 F042). Unknown or malformed tags are skipped, as the scan
+/// already skips every byte that is not `<`.
 fn parse_nini(text: &str) -> Vec<HashMap<String, String>> {
     let mut sections = Vec::new();
     let mut current: Option<HashMap<String, String>> = None;
@@ -435,15 +439,17 @@ fn parse_nini(text: &str) -> Vec<HashMap<String, String>> {
             index += 1;
             continue;
         }
-        let rest = &text[index..];
-        if rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("</Section") {
+        // `index` is a char boundary here: '<' is ASCII, never a UTF-8
+        // continuation byte. The prefix checks below stay on bytes; a
+        // fixed-width `str` slice could end inside a multi-byte character.
+        if tag_at(bytes, index, b"</Section") {
             if let Some(section) = current.take() {
                 sections.push(section);
             }
             index += 9;
             continue;
         }
-        if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case("<Section") {
+        if tag_at(bytes, index, b"<Section") {
             if let Some(section) = current.take() {
                 sections.push(section);
             }
@@ -451,17 +457,19 @@ fn parse_nini(text: &str) -> Vec<HashMap<String, String>> {
             index += 8;
             continue;
         }
-        if rest.len() >= 4
-            && rest[..4].eq_ignore_ascii_case("<Key")
-            && let Some(end) = rest.find('>')
+        if tag_at(bytes, index, b"<Key")
+            && let Some(offset) = bytes[index..].iter().position(|byte| *byte == b'>')
         {
-            let tag = &rest[..end];
+            let end = index + offset;
+            // Both ends are char boundaries: the slice starts at '<' and
+            // ends just before '>', which are ASCII.
+            let tag = &text[index..end];
             if let Some(section) = current.as_mut()
                 && let (Some(name), Some(value)) = (attr(tag, "Name"), attr(tag, "Value"))
             {
                 section.insert(name, decode_entities(&value));
             }
-            index += end + 1;
+            index = end + 1;
             continue;
         }
         index += 1;
@@ -472,7 +480,20 @@ fn parse_nini(text: &str) -> Vec<HashMap<String, String>> {
     sections
 }
 
+/// True when the ASCII tag `tag` sits at `index`, ignoring case.
+fn tag_at(bytes: &[u8], index: usize, tag: &[u8]) -> bool {
+    bytes.len() >= index + tag.len() && bytes[index..index + tag.len()].eq_ignore_ascii_case(tag)
+}
+
+/// The value of the `name` attribute in `tag`, quoted with `"` or `'`.
+///
+/// `name` is never empty: the only caller, [`parse_nini`], passes the
+/// literals "Name" and "Value" (F018). An empty `name` would make
+/// `find("")` match at every position and the loop below would never
+/// advance.
 fn attr(tag: &str, name: &str) -> Option<String> {
+    // F018: an empty key matches at every position and `from` never advances.
+    debug_assert!(!name.is_empty(), "attr: the name is a fixed literal");
     let lower = tag.to_ascii_lowercase();
     let key = name.to_ascii_lowercase();
     let mut from = 0;
@@ -613,6 +634,55 @@ mod tests {
         assert_eq!(quirk.asset_id, quirk.id);
         assert!(quirk.creation_date > 1_700_000_000);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// F038: `<N` plus a lossy replacement byte. The `</Section` prefix check
+    /// sliced `rest[..9]`, which ended inside the three-byte replacement.
+    #[test]
+    fn f038_parse_nini_multibyte() {
+        let input = include_bytes!("../tests/findings/f038.bin");
+        let text = String::from_utf8_lossy(input);
+        let sections = parse_nini(&strip_comments(&text));
+        assert!(sections.is_empty());
+    }
+
+    /// F041: random bytes with lossy replacements next to a `<`. The `<Key`
+    /// prefix check sliced `rest[..4]`, which could end inside a character.
+    #[test]
+    fn f041_parse_nini_random() {
+        let input = include_bytes!("../tests/findings/f041.bin");
+        let text = String::from_utf8_lossy(input);
+        let sections = parse_nini(&strip_comments(&text));
+        assert!(sections.is_empty());
+    }
+
+    /// F042: the same class as F041 at the `<Section` prefix, `rest[..8]`.
+    #[test]
+    fn f042_parse_nini_random() {
+        let input = include_bytes!("../tests/findings/f042.bin");
+        let text = String::from_utf8_lossy(input);
+        let sections = parse_nini(&strip_comments(&text));
+        assert!(sections.is_empty());
+    }
+
+    /// F018: `attr` with an empty name never advances, because `find("")`
+    /// matches at every position. The generated test extracted an empty name
+    /// from this input and called `attr` directly. The only caller,
+    /// `parse_nini`, passes the literals "Name" and "Value", so the
+    /// production path cannot reach the stuck loop.
+    #[test]
+    fn f018_attr_empty_name() {
+        let input = include_bytes!("../tests/findings/f018.bin");
+        let text = String::from_utf8_lossy(input);
+        assert_eq!(text, "<Key Name=\"\" Value=\"$\\S\">");
+        // An empty key matches at position 0 of any slice: the harness hang.
+        assert_eq!(text.find(""), Some(0));
+        // The production path through parse_nini completes and ignores a key
+        // outside a section.
+        assert!(parse_nini(&strip_comments(&text)).is_empty());
+        // The fixed keys parse_nini passes terminate and read the tag.
+        assert_eq!(attr(&text, "Name").as_deref(), Some(""));
+        assert_eq!(attr(&text, "Value").as_deref(), Some("$\\S"));
     }
 
     #[test]
