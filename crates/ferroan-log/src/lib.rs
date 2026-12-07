@@ -6,6 +6,7 @@
 //! Stdout and stderr are always on, so a container's logging driver can take
 //! them as they are. `LOGDIR` adds a UTC daily file. `LogFormat = json` writes
 //! one JSON object per line. `[Monitoring] OtlpEndpoint` exports OTLP/HTTP JSON.
+//! A host name in that URL is looked up for at most 2 seconds.
 //! `[Network] ConsoleUser` turns on Tranquillity's remote console. Nothing is
 //! exported, and the console is not served, unless those settings are present.
 
@@ -41,6 +42,10 @@ pub enum LogError {
     Format,
     #[error("OtlpEndpoint must be an http URL without credentials")]
     Endpoint,
+    #[error("OtlpEndpoint host is longer than 253 bytes")]
+    Host,
+    #[error("OtlpEndpoint host lookup timed out")]
+    Lookup,
     #[error("ConsoleAllowedOrigin is not a valid header value")]
     Origin,
     #[error("log directory: {0}")]

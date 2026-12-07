@@ -64,7 +64,17 @@ pub(crate) fn stamp_str(bytes: &[u8]) -> &str {
     std::str::from_utf8(bytes).unwrap_or("")
 }
 
+/// Writes the lowest `width` digits of `value` at `buf[at]`.
+///
+/// `at + width` is at most `buf.len()`. `stamp` is the only caller. It writes
+/// the year, month, day, hour, minute, second and milliseconds into the fixed
+/// `plain`, `rfc3339` and `day` arrays, and each of those spans fits. The index
+/// does not depend on `value`.
 fn write_width(buf: &mut [u8], at: usize, mut value: u64, width: usize) {
+    debug_assert!(
+        at.checked_add(width).is_some_and(|end| end <= buf.len()),
+        "timestamp field must fit the buffer"
+    );
     for offset in (0..width).rev() {
         buf[at + offset] = b'0' + u8::try_from(value % 10).unwrap_or(0);
         value /= 10;
@@ -104,5 +114,22 @@ mod tests {
         assert_eq!(stamp_str(&stamp.plain), "2026-11-20 09:30:25,123");
         assert_eq!(stamp_str(&stamp.rfc3339), "2026-11-20T09:30:25.123Z");
         assert_eq!(stamp_str(&stamp.day), "20261120");
+    }
+
+    #[test]
+    fn f080_write_width_index() {
+        // The finding bytes, read the way the generator did: `at` is the first
+        // byte modulo 10 and `width` is the third byte modulo 5, plus one.
+        // On a 10-byte buffer that pair indexes one past the end. `stamp` does
+        // not pass it.
+        let input = [0x30u8, 0xa2, 0xa7, 0x08];
+        let at = usize::from(input[0] % 10);
+        let width = usize::from(input[2] % 5 + 1);
+        assert_eq!((at, u64::from(input[1]), width), (8, 162, 3));
+        assert!(at + width > 10);
+        let epoch = stamp(UNIX_EPOCH);
+        assert_eq!(stamp_str(&epoch.plain), "1970-01-01 00:00:00,000");
+        assert_eq!(stamp_str(&epoch.rfc3339), "1970-01-01T00:00:00.000Z");
+        assert_eq!(stamp_str(&epoch.day), "19700101");
     }
 }

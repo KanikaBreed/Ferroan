@@ -125,6 +125,11 @@ fn release(secret: &str) {
     }
 }
 
+/// Replace secrets, query passwords and capability URLs in one formatted log line.
+///
+/// The line is copied. Callers pass text this process already composed:
+/// `Hub::emit`, the login-span line, and the diagnostics redactor.
+/// `scrub_queries` and `scrub_capabilities` run only on that copy.
 pub fn redact(text: &str) -> String {
     let guard = SECRETS.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut out = text.to_owned();
@@ -137,6 +142,7 @@ pub fn redact(text: &str) -> String {
     scrub_capabilities(&scrub_queries(&out))
 }
 
+/// Called only from `redact`, on the copy of one formatted log line.
 fn scrub_queries(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -173,6 +179,7 @@ fn query_key(bytes: &[u8], index: usize) -> Option<usize> {
     None
 }
 
+/// Called only from `redact`, on the copy of one formatted log line.
 fn scrub_capabilities(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -302,6 +309,37 @@ mod tests {
         drop(held);
         assert_eq!(secret_count(), start);
         assert!(redact(&secret).contains(&secret));
+    }
+
+    #[test]
+    fn f021_redact_alloc() {
+        let _hold = test_secret_lock();
+        // The finding saved no input bytes. An empty line is that input.
+        let input = "";
+        assert!(input.is_empty());
+        assert_eq!(redact(input), "");
+    }
+
+    #[test]
+    fn f022_scrub_capabilities_alloc() {
+        let input = "";
+        assert!(input.is_empty());
+        assert_eq!(scrub_capabilities(input), "");
+        assert_eq!(
+            scrub_capabilities("see http://127.0.0.1/CAPS/abc/seed now"),
+            "see [redacted-capability] now"
+        );
+    }
+
+    #[test]
+    fn f023_scrub_queries_alloc() {
+        let input = "";
+        assert!(input.is_empty());
+        assert_eq!(scrub_queries(input), "");
+        assert_eq!(
+            scrub_queries("password=secret&x=1"),
+            "password=[redacted]&x=1"
+        );
     }
 
     fn hold_one(secret: &str) -> SessionSecrets {

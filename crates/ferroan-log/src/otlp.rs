@@ -3,10 +3,12 @@
 
 //! OTLP/HTTP JSON export. Nothing is sent unless `[Monitoring] OtlpEndpoint`
 //! is set. Records are dropped when the queue is full so the server never
-//! waits on the collector.
+//! waits on the collector. A host name is looked up for at most [`DNS_WAIT`].
+//! A literal address is not looked up. A timed-out lookup is left to finish
+//! on its own thread so startup can return.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use ferroan_diag::{self, Kind, OTLP_QUEUE};
+use ferroan_diag::{self, Kind, OTLP_DNS, OTLP_HOST_BYTES, OTLP_QUEUE};
 
 use crate::LogError;
 use crate::timefmt::stamp;
@@ -23,6 +25,10 @@ use crate::timefmt::stamp;
 const QUEUE: usize = 256;
 const BATCH: usize = 20;
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// `otlp.dns`. A name that does not resolve in this time refuses the endpoint.
+const DNS_WAIT: Duration = Duration::from_secs(2);
+/// `otlp.host-bytes`. A DNS name is at most 253 bytes (RFC 1035).
+const MAX_HOST_BYTES: usize = 253;
 
 #[derive(Clone)]
 pub(crate) struct Exporter {
@@ -340,46 +346,95 @@ pub(crate) fn post(endpoint: &Endpoint, path: &str, body: &Value) -> Result<(), 
 
 impl Endpoint {
     pub(crate) fn parse(raw: &str) -> Result<Self, LogError> {
-        let text = raw.trim().trim_end_matches('/');
-        let Some(rest) = text.strip_prefix("http://") else {
-            return Err(LogError::Endpoint);
-        };
-        if rest.contains('@') || rest.is_empty() {
-            return Err(LogError::Endpoint);
-        }
-        let (authority, prefix) = rest
-            .split_once('/')
-            .map_or((rest, ""), |(host, path)| (host, path));
-        if authority.is_empty() {
-            return Err(LogError::Endpoint);
-        }
-        let (host, port) = if let Some(host) = authority.strip_prefix('[') {
-            let (host, port) = host.split_once("]:").ok_or(LogError::Endpoint)?;
-            (host, port)
-        } else if let Some((host, port)) = authority.rsplit_once(':') {
-            (host, port)
-        } else {
-            (authority, "80")
-        };
-        if host.is_empty() {
-            return Err(LogError::Endpoint);
-        }
-        let port: u16 = port.parse().map_err(|_| LogError::Endpoint)?;
-        let addr = (host, port)
-            .to_socket_addrs()
-            .map_err(|_| LogError::Endpoint)?
-            .next()
-            .ok_or(LogError::Endpoint)?;
-        let prefix = if prefix.is_empty() {
-            String::new()
-        } else {
-            format!("/{prefix}")
-        };
-        Ok(Self {
-            host: authority.to_owned(),
-            addr,
-            prefix,
+        resolve(raw, DNS_WAIT, system_lookup)
+    }
+}
+
+fn system_lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    Ok((host, port).to_socket_addrs()?.collect())
+}
+
+fn resolve(
+    raw: &str,
+    wait: Duration,
+    lookup: impl FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> Result<Endpoint, LogError> {
+    let text = raw.trim().trim_end_matches('/');
+    let Some(rest) = text.strip_prefix("http://") else {
+        return Err(LogError::Endpoint);
+    };
+    if rest.contains('@') || rest.is_empty() {
+        return Err(LogError::Endpoint);
+    }
+    let (authority, path) = rest
+        .split_once('/')
+        .map_or((rest, ""), |(host, path)| (host, path));
+    if authority.is_empty() {
+        return Err(LogError::Endpoint);
+    }
+    let (host, port) = if let Some(host) = authority.strip_prefix('[') {
+        let (host, port) = host.split_once("]:").ok_or(LogError::Endpoint)?;
+        (host, port)
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        (host, port)
+    } else {
+        (authority, "80")
+    };
+    if host.is_empty() {
+        return Err(LogError::Endpoint);
+    }
+    if host.len() > MAX_HOST_BYTES {
+        let observed = u64::try_from(host.len()).unwrap_or(u64::MAX);
+        ferroan_diag::refuse(
+            OTLP_HOST_BYTES,
+            Kind::Hard,
+            MAX_HOST_BYTES as u64,
+            observed,
+            "otlp",
+        );
+        return Err(LogError::Host);
+    }
+    let port: u16 = port.parse().map_err(|_| LogError::Endpoint)?;
+    let addr = lookup_addr(host, port, wait, lookup)?;
+    let prefix = if path.is_empty() {
+        String::new()
+    } else {
+        format!("/{path}")
+    };
+    Ok(Endpoint {
+        host: authority.to_owned(),
+        addr,
+        prefix,
+    })
+}
+
+fn lookup_addr(
+    host: &str,
+    port: u16,
+    wait: Duration,
+    lookup: impl FnOnce(&str, u16) -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+) -> Result<SocketAddr, LogError> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, port));
+    }
+    let host = host.to_owned();
+    let (tx, rx) = mpsc::channel();
+    // Detach the join handle. A resolver that does not return must not keep
+    // `parse` on the caller after `wait`.
+    std::thread::Builder::new()
+        .name("ferroan-otlp-dns".to_owned())
+        .spawn(move || {
+            let _ = tx.send(lookup(&host, port));
         })
+        .map_err(|_| LogError::Endpoint)?;
+    match rx.recv_timeout(wait) {
+        Ok(Ok(addrs)) => addrs.into_iter().next().ok_or(LogError::Endpoint),
+        Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => Err(LogError::Endpoint),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let waited = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX);
+            ferroan_diag::refuse(OTLP_DNS, Kind::Hard, waited, waited, "otlp");
+            Err(LogError::Lookup)
+        }
     }
 }
 
@@ -473,5 +528,140 @@ mod tests {
         assert!(joined.contains("login accepted"), "{joined}");
         assert!(joined.contains(trace_id), "{joined}");
         assert!(joined.contains("ferroan_process_up"), "{joined}");
+    }
+
+    #[test]
+    fn the_production_lookup_bounds_are_stable() {
+        assert_eq!(DNS_WAIT, Duration::from_secs(2));
+        assert_eq!(MAX_HOST_BYTES, 253);
+    }
+
+    #[test]
+    fn a_literal_address_does_not_wait_on_dns() {
+        let endpoint =
+            resolve("http://127.0.0.1:4318", Duration::from_millis(20), stall).expect("ipv4");
+        assert_eq!(endpoint.addr.to_string(), "127.0.0.1:4318");
+        assert_eq!(endpoint.host, "127.0.0.1:4318");
+        let endpoint =
+            resolve("http://[::1]:4318/", Duration::from_millis(20), stall).expect("ipv6");
+        assert_eq!(endpoint.addr.to_string(), "[::1]:4318");
+        assert_eq!(endpoint.host, "[::1]:4318");
+        assert!(endpoint.prefix.is_empty());
+    }
+
+    #[test]
+    fn a_host_longer_than_a_dns_name_is_refused() {
+        let before = refuse_hits("otlp.host-bytes");
+        let host = "a".repeat(MAX_HOST_BYTES + 1);
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&called);
+        let error = resolve(
+            &format!("http://{host}/v1"),
+            Duration::from_secs(1),
+            move |_, _| {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(Vec::new())
+            },
+        );
+        let error = must_err(error);
+        assert!(matches!(error, LogError::Host));
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(refuse_hits("otlp.host-bytes") > before);
+        let host = "a".repeat(MAX_HOST_BYTES);
+        let endpoint = resolve(
+            &format!("http://{host}:9"),
+            Duration::from_secs(1),
+            |got, port| {
+                assert_eq!(got.len(), MAX_HOST_BYTES);
+                assert_eq!(port, 9);
+                Ok(vec!["127.0.0.1:9".parse().expect("addr")])
+            },
+        )
+        .expect("name at the cap");
+        assert_eq!(endpoint.addr.to_string(), "127.0.0.1:9");
+    }
+
+    #[test]
+    fn f020_endpoint_parse_hang() {
+        let input = finding(&[
+            0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x65, 0x78, 0x61, 0x2d, 0x70, 0x6c, 0x65,
+            0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x70, 0x61, 0x74, 0x68, 0x70, 0x3a, 0x2f, 0x2f, 0x65,
+            0x78, 0x61, 0x6d, 0x70, 0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d, 0x2f, 0x70, 0x61, 0x74,
+            0x68,
+        ]);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = std::sync::Arc::clone(&seen);
+        let endpoint = resolve(&input, Duration::from_secs(1), move |host, port| {
+            *slot.lock().expect("host") = Some((host.to_owned(), port));
+            Ok(vec!["127.0.0.1:80".parse().expect("addr")])
+        })
+        .expect("name");
+        assert_eq!(
+            seen.lock().expect("host").as_ref(),
+            Some(&("exa-ple.com".to_owned(), 80))
+        );
+        assert_eq!(endpoint.host, "exa-ple.com");
+        assert_eq!(endpoint.prefix, "/pathp://example.com/path");
+        assert_eq!(endpoint.addr.to_string(), "127.0.0.1:80");
+        assert_lookup_stops(&input);
+    }
+
+    #[test]
+    fn f049_endpoint_parse_hang() {
+        let input = finding(&[
+            0x68, 0x74, 0x74, 0x70, 0x3a, 0x2f, 0x2f, 0x65, 0x78, 0x61, 0x2d, 0x70, 0x6c, 0x65,
+            0x2e, 0x63, 0x6f, 0x6d, 0x3a, 0x38, 0x30,
+        ]);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = std::sync::Arc::clone(&seen);
+        let endpoint = resolve(&input, Duration::from_secs(1), move |host, port| {
+            *slot.lock().expect("host") = Some((host.to_owned(), port));
+            Ok(vec!["127.0.0.1:80".parse().expect("addr")])
+        })
+        .expect("name");
+        assert_eq!(
+            seen.lock().expect("host").as_ref(),
+            Some(&("exa-ple.com".to_owned(), 80))
+        );
+        assert_eq!(endpoint.host, "exa-ple.com:80");
+        assert!(endpoint.prefix.is_empty());
+        assert_eq!(endpoint.addr.to_string(), "127.0.0.1:80");
+        assert_lookup_stops(&input);
+    }
+
+    fn assert_lookup_stops(input: &str) {
+        let before = refuse_hits("otlp.dns");
+        let started = Instant::now();
+        let error = must_err(resolve(input, Duration::from_millis(50), stall));
+        assert!(matches!(error, LogError::Lookup));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(refuse_hits("otlp.dns") > before);
+    }
+
+    fn must_err(result: Result<Endpoint, LogError>) -> LogError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("endpoint resolved"),
+        }
+    }
+
+    fn finding(bytes: &[u8]) -> String {
+        String::from_utf8(bytes.to_vec()).expect("finding")
+    }
+
+    /// Blocks until the process ends. `recv` does not wake while the sender lives.
+    fn stall(_host: &str, _port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        let (_held, rx) = mpsc::channel::<()>();
+        let _ = rx.recv();
+        Ok(Vec::new())
+    }
+
+    fn refuse_hits(id: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle))
+            .and_then(|rest| rest.trim().parse().ok())
+            .unwrap_or(0)
     }
 }
