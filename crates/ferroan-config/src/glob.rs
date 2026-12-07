@@ -66,10 +66,14 @@
 //! (`PathInternal.IsCaseSensitive`): one unit at a time with
 //! `char.ToUpperInvariant`, except a leading `*` with a literal tail, which is
 //! `EndsWith` with ordinal ignore-case and folds surrogate pairs. A Unix name
-//! is decoded from UTF-8 with U+FFFD for invalid bytes, as .NET decodes it. A
-//! directory is an entry .NET reports as one: on Unix the entry or the target
-//! of its symbolic link, on Windows the entry's directory attribute. Every
-//! other entry, including a broken link, is a file.
+//! is decoded from UTF-8 with U+FFFD for invalid bytes, as .NET decodes it,
+//! and that decoded text is the path returned and the directory listed at
+//! the next level: a directory whose name had invalid bytes is looked up
+//! under its U+FFFD form, which .NET reports as `DirectoryNotFoundException`
+//! and Ferroan as [`ConfigError::Io`]. A directory is an entry .NET reports
+//! as one: on Unix the entry or the target of its symbolic link (followed
+//! through the decoded path), on Windows the entry's directory attribute.
+//! Every other entry, including a broken link, is a file.
 //!
 //! The match takes time proportional to the expression length times the name
 //! length. A pattern longer than [`MAX_GLOB_PATTERN`] is refused before any
@@ -79,7 +83,7 @@
 //! includes that set the same key do not depend on directory enumeration
 //! order; `Util.Glob` returns them in that order.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 
@@ -314,11 +318,16 @@ fn list_matching(
             path: directory.display().to_string(),
             message: error.to_string(),
         })?;
-        let name = name_units(&entry.file_name());
-        if !match_expression(expression, &name, rules.ignore_case) {
+        let name = entry_name(&entry);
+        if !match_expression(expression, &name_units(&name), rules.ignore_case) {
             continue;
         }
-        if is_directory(&entry) != want_dirs {
+        // .NET builds the entry's path from the decoded name, returns it, and
+        // lists that path at the next level. Keep the same text here, so a
+        // Unix directory with invalid UTF-8 in its name is looked up under
+        // its U+FFFD form and is not found.
+        let path = directory.join(&name);
+        if is_directory(&entry, &path) != want_dirs {
             continue;
         }
         // The cap is the number of paths this list will keep. Check it before
@@ -337,9 +346,24 @@ fn list_matching(
                 what: "glob matches",
             });
         }
-        kept.push(entry.path());
+        kept.push(path);
     }
     Ok(())
+}
+
+/// The entry's name as .NET holds it. On Windows that is the UTF-16 name
+/// itself.
+#[cfg(windows)]
+fn entry_name(entry: &DirEntry) -> OsString {
+    entry.file_name()
+}
+
+/// The entry's name as .NET holds it: UTF-8 decoded with U+FFFD for each
+/// invalid sequence. `FileSystemEntry.FileName` and `FullPath` are that
+/// string, so it is the name matched, returned and listed next.
+#[cfg(not(windows))]
+fn entry_name(entry: &DirEntry) -> OsString {
+    OsString::from(entry.file_name().to_string_lossy().into_owned())
 }
 
 /// The name as the UTF-16 string .NET matches.
@@ -349,8 +373,8 @@ fn name_units(name: &OsStr) -> Vec<u16> {
     name.encode_wide().collect()
 }
 
-/// The name as the UTF-16 string .NET matches: UTF-8 decoded with U+FFFD for
-/// each invalid sequence.
+/// The name as the UTF-16 string .NET matches. [`entry_name`] has already
+/// replaced invalid UTF-8.
 #[cfg(not(windows))]
 fn name_units(name: &OsStr) -> Vec<u16> {
     name.to_string_lossy().encode_utf16().collect()
@@ -358,9 +382,10 @@ fn name_units(name: &OsStr) -> Vec<u16> {
 
 /// `FileSystemEntry.IsDirectory` on Windows: `FILE_ATTRIBUTE_DIRECTORY` of
 /// the entry itself, so a directory link or junction counts even when its
-/// target is gone.
+/// target is gone. The decoded path is not needed: Windows names are kept
+/// as UTF-16.
 #[cfg(windows)]
-fn is_directory(entry: &DirEntry) -> bool {
+fn is_directory(entry: &DirEntry, _path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
     entry
@@ -369,13 +394,15 @@ fn is_directory(entry: &DirEntry) -> bool {
 }
 
 /// `FileSystemEntry.IsDirectory` on Unix: a directory entry, or a symbolic
-/// link whose target is one. A failed `stat` is not a directory.
+/// link whose target is one. .NET follows the link through `FullPath`, the
+/// decoded path, so a link whose name had invalid UTF-8 is not found there
+/// and is a file. A failed `stat` is not a directory.
 #[cfg(not(windows))]
-fn is_directory(entry: &DirEntry) -> bool {
+fn is_directory(entry: &DirEntry, path: &Path) -> bool {
     match entry.file_type() {
         Ok(kind) if kind.is_dir() => true,
         Ok(kind) if kind.is_symlink() => {
-            std::fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_dir())
+            std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
         }
         _ => false,
     }
@@ -867,28 +894,79 @@ mod tests {
         assert!(walks >= 30, "{walks}");
     }
 
-    /// .NET decodes a Unix name from UTF-8 with U+FFFD for each invalid
-    /// sequence, so `bad\xff.ini` is `bad\u{FFFD}.ini` to the matcher.
+    /// Pin9 `Util.Glob` over names with invalid UTF-8 (`raw-names.txt`).
+    /// .NET decodes a Unix name with U+FFFD for each invalid sequence,
+    /// matches and returns that text, and lists the decoded directory path at
+    /// the next level. So `bad\xff.ini` is `bad\u{FFFD}.ini`, an empty
+    /// `empty\xff` directory is `DirectoryNotFoundException` (here
+    /// `ConfigError::Io`), `twin\xff` is read as the real `twin\u{FFFD}`, and
+    /// a link named `link\xff` is a file.
     #[cfg(target_os = "linux")]
     #[test]
-    fn invalid_utf8_name_is_matched_after_replacement() {
+    fn raw_names_match_util_glob_on_linux() {
         use std::os::unix::ffi::OsStrExt;
-        let dir = RemoveOnDrop(scratch_dir("utf8"));
-        let name = OsStr::from_bytes(b"bad\xff.ini");
-        std::fs::write(dir.0.join(name), b"x").expect("write");
-        let root = dir.0.to_str().expect("utf8 temp path");
-        let cases = [
-            ("*.ini", 1),
-            ("bad?.ini", 1),
-            ("bad?x.ini", 0),
-            ("bad\u{FFFD}.ini", 1),
-            ("*\u{FFFD}.ini", 1),
-            ("bad.ini", 0),
-        ];
-        for (pattern, count) in cases {
-            let found = glob_with(LINUX, &format!("{root}/{pattern}"), MAX_MATCHES).expect("glob");
-            assert_eq!(found.len(), count, "{pattern}");
+        let dir = RemoveOnDrop(scratch_dir("raw"));
+        let root = dir.0.to_str().expect("utf8 temp path").to_owned();
+        let text = fixture("raw-names.txt");
+        let mut walks = 0;
+        let mut errors = 0;
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            let raw = |spec: &str| dir.0.join(OsStr::from_bytes(&raw_bytes(spec)));
+            match (fields[0], fields[1]) {
+                ("tree", "d") => std::fs::create_dir(raw(fields[2])).expect("dir"),
+                ("tree", "f") => std::fs::write(raw(fields[2]), b"").expect("file"),
+                ("tree", "l") => {
+                    std::os::unix::fs::symlink(fields[3], raw(fields[2])).expect("link")
+                }
+                ("walk", _) => {
+                    let pattern = format!("{root}/{}", to_text(&decode(fields[1])));
+                    let result = glob_with(LINUX, &pattern, MAX_MATCHES);
+                    if let Some(exception) = fields.get(2).and_then(|item| item.strip_prefix('!')) {
+                        assert_eq!(exception, "DirectoryNotFoundException");
+                        let error = result.expect_err(fields[1]);
+                        assert_eq!(error.code(), "io", "{}", fields[1]);
+                        errors += 1;
+                    } else {
+                        let mut got: Vec<String> = result
+                            .expect("glob")
+                            .iter()
+                            .map(|path| {
+                                let text = path.to_str().expect("decoded path");
+                                text.strip_prefix(&format!("{root}/"))
+                                    .expect("in tree")
+                                    .to_owned()
+                            })
+                            .collect();
+                        got.sort();
+                        let want: Vec<String> = fields[2..]
+                            .iter()
+                            .map(|item| to_text(&decode(item)))
+                            .collect();
+                        assert_eq!(got, want, "{}", fields[1]);
+                    }
+                    walks += 1;
+                }
+                other => panic!("unknown row {other:?}"),
+            }
         }
+        assert!(walks >= 10 && errors >= 1, "{walks} {errors}");
+    }
+
+    /// A `raw-names.txt` path: `\xHH` is one byte, every other character is
+    /// UTF-8.
+    #[cfg(target_os = "linux")]
+    fn raw_bytes(spec: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut rest = spec;
+        while let Some(index) = rest.find("\\x") {
+            out.extend_from_slice(&rest.as_bytes()[..index]);
+            let hex = &rest[index + 2..index + 4];
+            out.push(u8::from_str_radix(hex, 16).expect("hex byte"));
+            rest = &rest[index + 4..];
+        }
+        out.extend_from_slice(rest.as_bytes());
+        out
     }
 
     #[test]
@@ -1036,7 +1114,9 @@ mod tests {
             "ferroan-glob-{label}-{}-{nanos}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&path).expect("temp dir");
+        // `create_dir` fails on an existing path, so `RemoveOnDrop` only ever
+        // removes a directory this test made.
+        std::fs::create_dir(&path).expect("fresh temp dir");
         path
     }
 

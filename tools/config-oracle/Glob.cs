@@ -12,6 +12,7 @@
 using System.Globalization;
 using System.IO.Enumeration;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Ferroan.ConfigOracle;
@@ -91,6 +92,41 @@ static class GlobFixtures
         "conf/x?y/*", "conf/x\"z.ini", "conf/broken.ini", "conf/link-*", "conf", "conf/", "*/a.ini",
     };
 
+    // A tree whose names .NET cannot write: "\xHH" in a path is one raw byte,
+    // every other character is UTF-8. Created through libc, in this order,
+    // and removed in reverse.
+    static readonly string[] RawTree =
+    {
+        "d\tinv1", "d\tinv1/empty\\xFF",
+        "d\tinv2", "d\tinv2/twin\uFFFD", "f\tinv2/twin\uFFFD/x.ini", "d\tinv2/twin\\xFF", "f\tinv2/twin\\xFF/y.ini",
+        "d\tinv3", "f\tinv3/bad\\xFF.ini",
+        "d\tinv4", "d\tinv4/sub", "f\tinv4/sub/z.ini", "l\tinv4/link\\xFF\tsub",
+    };
+
+    static readonly string[] RawPatterns =
+    {
+        "inv1/*/*.ini", "inv1/*", "inv2/*/*.ini", "inv3/*.ini", "inv3/bad?.ini", "inv3/bad?x.ini",
+        "inv3/*\uFFFD.ini", "inv3/bad\uFFFD.ini", "inv4/*/*.ini", "inv4/*",
+    };
+
+    [DllImport("libc", SetLastError = true)]
+    static extern int mkdir(byte[] path, uint mode);
+
+    [DllImport("libc", SetLastError = true)]
+    static extern int creat(byte[] path, uint mode);
+
+    [DllImport("libc", SetLastError = true)]
+    static extern int close(int fd);
+
+    [DllImport("libc", SetLastError = true)]
+    static extern int symlink(byte[] target, byte[] link);
+
+    [DllImport("libc", SetLastError = true)]
+    static extern int unlink(byte[] path);
+
+    [DllImport("libc", SetLastError = true)]
+    static extern int rmdir(byte[] path);
+
     public static void Write(string directory)
     {
         if (!OperatingSystem.IsLinux())
@@ -100,6 +136,7 @@ static class GlobFixtures
         File.WriteAllText(Path.Combine(directory, "matrix.txt"), Matrix());
         File.WriteAllText(Path.Combine(directory, "names.txt"), Names());
         File.WriteAllText(Path.Combine(directory, "walk.txt"), Walk());
+        File.WriteAllText(Path.Combine(directory, "raw-names.txt"), RawNames());
     }
 
     // A new, empty directory that nothing else owns. CreateTempSubdirectory
@@ -257,6 +294,105 @@ static class GlobFixtures
             // Only the directory FreshRoot created above.
             Directory.Delete(root, true);
         }
+    }
+
+    // Util.Glob over names with invalid UTF-8. .NET decodes them with U+FFFD,
+    // returns that text, and lists the decoded directory path at the next
+    // level. Each walk row is the sorted result, or "!" and the exception type.
+    static string RawNames()
+    {
+        string root = FreshRoot();
+        var created = new List<(char Kind, byte[] Path)>();
+        try
+        {
+            foreach (string line in RawTree)
+            {
+                string[] parts = line.Split('\t');
+                byte[] path = RawPath(root, parts[1]);
+                int result;
+                switch (parts[0])
+                {
+                    case "d": result = mkdir(path, 0x1ed); break;
+                    case "f":
+                        result = creat(path, 0x1a4);
+                        if (result >= 0)
+                            result = close(result);
+                        break;
+                    case "l": result = symlink(RawBytes(parts[2]), path); break;
+                    default: throw new InvalidOperationException("raw tree kind " + parts[0]);
+                }
+                if (result != 0)
+                    throw new InvalidOperationException($"creating {parts[1]} failed: errno {Marshal.GetLastPInvokeError()}");
+                created.Add((parts[0][0], path));
+            }
+            var text = new StringBuilder();
+            foreach (string line in RawTree)
+                text.Append("tree\t" + line + "\n");
+            foreach (string pattern in RawPatterns)
+            {
+                text.Append("walk\t" + Encode(pattern));
+                try
+                {
+                    var relative = new List<string>();
+                    foreach (string path in OpenSim.Framework.Util.Glob(root + "/" + pattern))
+                    {
+                        if (!path.StartsWith(root + "/", StringComparison.Ordinal))
+                            throw new InvalidOperationException("glob left the tree: " + path);
+                        relative.Add(path.Substring(root.Length + 1));
+                    }
+                    relative.Sort(StringComparer.Ordinal);
+                    foreach (string item in relative)
+                        text.Append("\t" + Encode(item));
+                }
+                catch (IOException error)
+                {
+                    text.Append("\t!" + error.GetType().Name);
+                }
+                text.Append('\n');
+            }
+            return text.ToString();
+        }
+        finally
+        {
+            // Remove what this run created, newest first, then the now empty
+            // root. Directory.Delete cannot name the raw entries.
+            for (int index = created.Count - 1; index >= 0; index--)
+            {
+                if (created[index].Kind == 'd')
+                    rmdir(created[index].Path);
+                else
+                    unlink(created[index].Path);
+            }
+            Directory.Delete(root, false);
+        }
+    }
+
+    static byte[] RawPath(string root, string spec)
+    {
+        byte[] prefix = Encoding.UTF8.GetBytes(root + "/");
+        byte[] rest = RawBytes(spec);
+        // RawBytes ends with the NUL libc needs.
+        return prefix.Concat(rest).ToArray();
+    }
+
+    // UTF-8 of the spec with each "\xHH" as one byte, NUL terminated.
+    static byte[] RawBytes(string spec)
+    {
+        var bytes = new List<byte>();
+        for (int index = 0; index < spec.Length; index++)
+        {
+            if (spec[index] == '\\' && index + 3 < spec.Length && spec[index + 1] == 'x')
+            {
+                bytes.Add(Convert.ToByte(spec.Substring(index + 2, 2), 16));
+                index += 3;
+                continue;
+            }
+            int length = char.IsHighSurrogate(spec[index]) ? 2 : 1;
+            bytes.AddRange(Encoding.UTF8.GetBytes(spec.Substring(index, length)));
+            index += length - 1;
+        }
+        bytes.Add(0);
+        return bytes.ToArray();
     }
 
     // Directory.GetFiles(path, pattern) normalizes the pattern with
