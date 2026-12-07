@@ -28,9 +28,11 @@
 //! the first match. [`replace`] and [`replace_timeout`] share one 250 ms
 //! across the whole replacement, and a timeout ends the replace loop. A
 //! subject, a replacement, the copied captures and the replacement text each
-//! stop at 65,536 UTF-16 code units before that text is stored. Those four
-//! bounds are Ferroan's. A null pattern is not representable here; the script
-//! wrapper turns a null pattern into an empty one before it compiles.
+//! stop at 65,536 UTF-16 code units before that text is stored. The gathered
+//! capture records, including a successful group whose value is empty, stop
+//! at 65,536 records. Those five bounds are Ferroan's. A null pattern is not
+//! representable here; the script wrapper turns a null pattern into an empty
+//! one before it compiles.
 
 use std::fmt;
 
@@ -68,6 +70,10 @@ pub const REPLACEMENT_CHAR_LIMIT: u32 = 65_536;
 
 /// Most UTF-16 code units copied into successful captures. .NET copies every group.
 pub const CAPTURE_CHAR_LIMIT: u32 = 65_536;
+
+/// Most successful capture records stored, including an empty group.
+/// .NET stores every successful group.
+pub const CAPTURE_RECORD_LIMIT: u32 = 65_536;
 
 /// Most UTF-16 code units in a replacement result. .NET has no result cap.
 pub const OUTPUT_CHAR_LIMIT: u32 = 65_536;

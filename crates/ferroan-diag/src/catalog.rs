@@ -177,6 +177,7 @@ pub const REGEX_MATCH_TIMEOUT: &str = "regex.match-timeout";
 pub const REGEX_SUBJECT_CHARS: &str = "regex.subject-chars";
 pub const REGEX_REPLACEMENT_CHARS: &str = "regex.replacement-chars";
 pub const REGEX_CAPTURE_CHARS: &str = "regex.capture-chars";
+pub const REGEX_CAPTURE_RECORDS: &str = "regex.capture-records";
 pub const REGEX_OUTPUT_CHARS: &str = "regex.output-chars";
 pub const ESTATE_LIST_ROWS: &str = "estate.list-rows";
 pub const ESTATE_TEXT_BYTES: &str = "estate.text-bytes";

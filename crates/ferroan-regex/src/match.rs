@@ -19,7 +19,8 @@
 //! [`captures_timeout`] stop each `Match` and `NextMatch` at 250 ms. A timeout
 //! ends that loop. [`is_match_timeout`] stops after the first match. A subject
 //! longer than 65,536 UTF-16 code units is refused before it is copied, and
-//! the copied captures stop at that same length.
+//! the copied captures stop at that same length. The list of stored records,
+//! including a successful group whose value is empty, stops at 65,536.
 //!
 //! The backtrack stack and the list of nodes still to match live on the heap.
 //! A choice stores one continuation index and the length of the capture undo
@@ -103,12 +104,13 @@ const TIMEOUT_MESSAGE: &str = "The Regex engine has timed out while trying to ma
 /// # Errors
 ///
 /// Returns [`MatchError::Invalid`] or [`MatchError::Limit`] when `pattern`
-/// does not parse, [`MatchError::Limit`] when the subject or the copied
-/// captures pass their caps, [`MatchError::Argument`] when `start` is past
-/// the subject, [`MatchError::Unsupported`] when the pattern contains a
-/// balancing group, and [`MatchError::Timeout`] with
-/// `RegexMatchTimeoutException.Message` when a search passes 250 ms. An
-/// invalid pattern is reported before the subject length.
+/// does not parse, [`MatchError::Limit`] when the subject, the copied
+/// captures or the stored record count pass their caps,
+/// [`MatchError::Argument`] when `start` is past the subject,
+/// [`MatchError::Unsupported`] when the pattern contains a balancing group,
+/// and [`MatchError::Timeout`] with `RegexMatchTimeoutException.Message`
+/// when a search passes 250 ms. An invalid pattern is reported before the
+/// subject length.
 pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Capture>, MatchError> {
     captures_timeout(pattern, subject, start)
 }
@@ -436,6 +438,16 @@ fn push_groups(
                 ferroan_diag::REGEX_CAPTURE_CHARS,
                 configured,
                 next,
+                "regex.capture",
+            ));
+        }
+        let record_cap = u64::from(crate::CAPTURE_RECORD_LIMIT);
+        let records = u64::try_from(out.len()).unwrap_or(u64::MAX);
+        if records >= record_cap {
+            return Err(char_limit(
+                ferroan_diag::REGEX_CAPTURE_RECORDS,
+                record_cap,
+                records.saturating_add(1),
                 "regex.capture",
             ));
         }

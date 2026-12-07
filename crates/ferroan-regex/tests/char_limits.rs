@@ -1,11 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! Subject, replacement, capture and output caps. .NET does not refuse these
-//! lengths. The boundaries are the Ferroan limits in `docs/LIMITS.md`.
+//! lengths, and it does not cap the number of stored capture records. The
+//! boundaries are the Ferroan limits in `docs/LIMITS.md`.
 
 use ferroan_regex::{
-    CAPTURE_CHAR_LIMIT, MatchError, OUTPUT_CHAR_LIMIT, REPLACEMENT_CHAR_LIMIT, SUBJECT_CHAR_LIMIT,
-    captures, is_match_timeout, replace,
+    CAPTURE_CHAR_LIMIT, CAPTURE_RECORD_LIMIT, MatchError, OUTPUT_CHAR_LIMIT,
+    REPLACEMENT_CHAR_LIMIT, SUBJECT_CHAR_LIMIT, captures, is_match_timeout, replace,
 };
 
 fn limit_id(error: MatchError) -> &'static str {
@@ -22,10 +23,11 @@ fn hit(id: &str) -> bool {
 }
 
 #[test]
-fn the_four_caps_are_65536_utf16_units() {
+fn the_caps_are_65536() {
     assert_eq!(SUBJECT_CHAR_LIMIT, 65_536);
     assert_eq!(REPLACEMENT_CHAR_LIMIT, 65_536);
     assert_eq!(CAPTURE_CHAR_LIMIT, 65_536);
+    assert_eq!(CAPTURE_RECORD_LIMIT, 65_536);
     assert_eq!(OUTPUT_CHAR_LIMIT, 65_536);
 }
 
@@ -69,6 +71,38 @@ fn two_copies_of_the_subject_trip_the_capture_cap() {
     let error = captures("(a*)", &at, 0).expect_err("captures");
     assert_eq!(limit_id(error), ferroan_diag::REGEX_CAPTURE_CHARS);
     assert!(hit(ferroan_diag::REGEX_CAPTURE_CHARS));
+}
+
+/// .NET 10.0.14 `Regex("a()")` on `"a"` returns the whole match and one empty
+/// group. `Regex("()")` on `"a"` returns four empty groups, at indexes
+/// 0, 0, 1, 1. Each `()` match is two successful groups, so a subject of
+/// 32,767 `a` characters is 65,536 records and the next character is refused.
+#[test]
+fn empty_captures_stop_at_the_record_cap() {
+    let one = captures("a()", "a", 0).expect("a()");
+    assert_eq!(one.len(), 2);
+    assert_eq!(one[0].index, 0);
+    assert_eq!(one[0].units, vec![u16::from(b'a')]);
+    assert_eq!(one[1].index, 1);
+    assert!(one[1].units.is_empty());
+
+    let empty = captures("()", "a", 0).expect("()");
+    assert_eq!(empty.len(), 4);
+    assert!(empty.iter().all(|item| item.units.is_empty()));
+    assert_eq!(
+        empty.iter().map(|item| item.index).collect::<Vec<_>>(),
+        vec![0, 0, 1, 1]
+    );
+
+    let cap = usize::try_from(CAPTURE_RECORD_LIMIT).expect("cap");
+    let at_len = cap / 2 - 1;
+    let found = captures("()", &"a".repeat(at_len), 0).expect("at the record cap");
+    assert_eq!(found.len(), cap);
+    assert!(found.iter().all(|item| item.units.is_empty()));
+
+    let error = captures("()", &"a".repeat(at_len + 1), 0).expect_err("records");
+    assert_eq!(limit_id(error), ferroan_diag::REGEX_CAPTURE_RECORDS);
+    assert!(hit(ferroan_diag::REGEX_CAPTURE_RECORDS));
 }
 
 #[test]
