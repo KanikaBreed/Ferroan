@@ -1,14 +1,34 @@
-// Copyright (c) 2026 Ferroan contributors
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+//
+// Copyright (c) .NET Foundation and Contributors
+//
+// Recorded from dotnet/runtime v10.0.14:
+//   char.ToUpperInvariant for the BMP
+//   System.Globalization.OrdinalCasing.ToUpper(Char) for the BMP
+//   System.Globalization.CharUnicodeInfo.ToUpper(UInt32) for supplementary scalars
+// Identity mappings are omitted.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `char.ToUpperInvariant` for non-ASCII UTF-16 units, from .NET 10.0.14.
+//! The two .NET 10.0.14 uppercase mappings `FileSystemName` uses when case is
+//! ignored (Windows and macOS hosts).
 //!
-//! `FileSystemName.MatchesWin32Expression` compares one unit at a time with
-//! `char.ToUpperInvariant` when case is ignored. A leading `*` whose tail has
-//! no wildcard uses `StringComparison.OrdinalIgnoreCase` instead. Those two
-//! agree on every unit except U+017F (Latin small letter long s): invariant
-//! upper is U+0053, and the ordinal comparison keeps U+017F distinct.
-//! ASCII letters are folded in code. Surrogate units are unchanged.
+//! `MatchesWin32Expression` compares one UTF-16 unit at a time with
+//! `char.ToUpperInvariant` ([`upper_invariant`]). A surrogate unit maps to
+//! itself there, so a letter outside the BMP is compared exactly. A leading
+//! `*` whose tail has no wildcard is `EndsWith` with
+//! `StringComparison.OrdinalIgnoreCase` instead: `OrdinalCasing` maps each
+//! unit ([`ordinal_upper`]) and each well-formed surrogate pair through
+//! `CharUnicodeInfo.ToUpper` ([`upper_scalar`]). The two unit mappings differ
+//! only at U+017F (Latin small letter long s): invariant upper is U+0053,
+//! ordinal upper keeps U+017F. Both keep U+0131 (dotless i).
+//!
+//! `tools/config-oracle` hashes all three mappings from .NET 10.0.14 into
+//! `fixtures/config/glob/casing.txt`, and the tests below hash these tables
+//! the same way. The unit mappings come from ICU on the host running .NET,
+//! so a Tranquillity host with a different ICU can differ in a letter added
+//! to Unicode since.
 
 /// Non-ASCII units whose invariant upper differs, sorted by the unit.
 pub(crate) const NON_ASCII_UPPER: &[(u16, u16)] = &[
@@ -1198,12 +1218,38 @@ pub(crate) fn upper_invariant(unit: u16) -> u16 {
     }
 }
 
-/// `StringComparison.OrdinalIgnoreCase` for one UTF-16 unit.
-pub(crate) fn ordinal_ignore_eq(left: u16, right: u16) -> bool {
-    if left == 0x017F || right == 0x017F {
-        return left == right;
+/// `OrdinalCasing.ToUpper(char)`: [`upper_invariant`] except U+017F.
+pub(crate) fn ordinal_upper(unit: u16) -> u16 {
+    if unit == 0x017F {
+        return unit;
     }
-    upper_invariant(left) == upper_invariant(right)
+    upper_invariant(unit)
+}
+
+/// Supplementary scalars whose `CharUnicodeInfo.ToUpper` differs, as runs
+/// `(first, last, upper - scalar)`. 282 scalars in 11 runs.
+const SUPPLEMENTARY_UPPER: &[(u32, u32, i32)] = &[
+    (0x10428, 0x1044F, -40),
+    (0x104D8, 0x104FB, -40),
+    (0x10597, 0x105A1, -39),
+    (0x105A3, 0x105B1, -39),
+    (0x105B3, 0x105B9, -39),
+    (0x105BB, 0x105BC, -39),
+    (0x10CC0, 0x10CF2, -64),
+    (0x10D70, 0x10D85, -32),
+    (0x118C0, 0x118DF, -32),
+    (0x16E60, 0x16E7F, -32),
+    (0x1E922, 0x1E943, -34),
+];
+
+/// `CharUnicodeInfo.ToUpper(uint)` for a scalar outside the BMP.
+pub(crate) fn upper_scalar(scalar: u32) -> u32 {
+    for (first, last, delta) in SUPPLEMENTARY_UPPER {
+        if (*first..=*last).contains(&scalar) {
+            return scalar.saturating_add_signed(*delta);
+        }
+    }
+    scalar
 }
 
 #[cfg(test)]
@@ -1218,11 +1264,7 @@ mod tests {
         assert!(NON_ASCII_UPPER.windows(2).all(|pair| pair[0].0 < pair[1].0));
         let mut hash = 14_695_981_039_346_656_037_u64;
         for (from, to) in NON_ASCII_UPPER {
-            for byte in from.to_le_bytes() {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(1_099_511_628_211);
-            }
-            for byte in to.to_le_bytes() {
+            for byte in from.to_le_bytes().into_iter().chain(to.to_le_bytes()) {
                 hash ^= u64::from(byte);
                 hash = hash.wrapping_mul(1_099_511_628_211);
             }
@@ -1230,9 +1272,78 @@ mod tests {
         assert_eq!(hash, 0x57b2_c09a_2b41_8b8a);
         assert_eq!(upper_invariant(0x00E9), 0x00C9);
         assert_eq!(upper_invariant(0x017F), 0x0053);
-        assert_eq!(upper_invariant(0x00B5), 0x039C);
-        assert!(ordinal_ignore_eq(0x00E9, 0x00C9));
-        assert!(!ordinal_ignore_eq(0x017F, 0x0073));
-        assert!(!ordinal_ignore_eq(0x017F, 0x0053));
+        assert_eq!(upper_invariant(0x0131), 0x0131);
+        assert_eq!(ordinal_upper(0x017F), 0x017F);
+        assert_eq!(upper_scalar(0x10428), 0x10400);
+        assert_eq!(upper_scalar(0x10400), 0x10400);
+    }
+
+    /// Every unit and every supplementary scalar, hashed as the oracle does.
+    #[test]
+    fn mappings_match_the_casing_fixture() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/config/glob/casing.txt");
+        let text = std::fs::read_to_string(&path).expect("fixtures/config/glob/casing.txt");
+        let expected: Vec<(String, usize, String)> = text
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split(' ');
+                let name = parts.next()?;
+                let count = parts.next()?.parse().ok()?;
+                let hash = parts.next()?;
+                Some((name.to_string(), count, hash.to_string()))
+            })
+            .collect();
+        let units = |map: fn(u16) -> u16| {
+            let mut hash = Fnv::default();
+            let mut count = 0;
+            for unit in 0..=u16::MAX {
+                let upper = map(unit);
+                if upper != unit {
+                    hash.add(&format!("{unit:04X} {upper:04X}\n"));
+                    count += 1;
+                }
+            }
+            (count, hash.hex())
+        };
+        let mut supplementary = Fnv::default();
+        let mut supplementary_count = 0;
+        for scalar in 0x1_0000..=0x10_FFFF_u32 {
+            let upper = upper_scalar(scalar);
+            if upper != scalar {
+                supplementary.add(&format!("{scalar:05X} {upper:05X}\n"));
+                supplementary_count += 1;
+            }
+        }
+        let (invariant_count, invariant) = units(upper_invariant);
+        let (ordinal_count, ordinal) = units(ordinal_upper);
+        let actual = vec![
+            ("invariant".to_string(), invariant_count, invariant),
+            ("ordinal".to_string(), ordinal_count, ordinal),
+            (
+                "supplementary".to_string(),
+                supplementary_count,
+                supplementary.hex(),
+            ),
+        ];
+        assert_eq!(actual, expected);
+    }
+
+    #[derive(Default)]
+    struct Fnv(Option<u64>);
+
+    impl Fnv {
+        fn add(&mut self, text: &str) {
+            let mut hash = self.0.unwrap_or(14_695_981_039_346_656_037);
+            for byte in text.bytes() {
+                hash ^= u64::from(byte);
+                hash = hash.wrapping_mul(1_099_511_628_211);
+            }
+            self.0 = Some(hash);
+        }
+
+        fn hex(&self) -> String {
+            format!("{:016x}", self.0.unwrap_or(14_695_981_039_346_656_037))
+        }
     }
 }

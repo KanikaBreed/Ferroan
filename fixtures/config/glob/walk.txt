@@ -1,0 +1,63 @@
+tree	d	conf
+tree	d	conf/sub
+tree	d	conf/Sub
+tree	d	conf/é
+tree	d	conf/x<y
+tree	d	addon-modules/m1/config
+tree	d	addon-modules/m2/config
+tree	f	conf/a.ini
+tree	f	conf/ab.ini
+tree	f	conf/noext
+tree	f	conf/One.INI
+tree	f	conf/one.ini
+tree	f	conf/🦊.ini
+tree	f	conf/x<z.ini
+tree	f	conf/xyz.ini
+tree	f	conf/a\\b.ini
+tree	f	conf/abc𐐀.ini
+tree	f	conf/Étage.ini
+tree	f	conf/.hidden.ini
+tree	f	conf/foo.
+tree	f	conf/a.b.c
+tree	f	conf/x"z.ini
+tree	f	conf/sub/x.ini
+tree	f	conf/Sub/y.ini
+tree	f	conf/é/z.ini
+tree	f	conf/x<y/w.ini
+tree	f	addon-modules/m1/config/m1.ini
+tree	f	addon-modules/m2/config/m2.ini
+tree	f	addon-modules/m2/config/readme.txt
+tree	l	conf/link-dir	sub
+tree	l	conf/link-file.ini	a.ini
+tree	l	conf/broken.ini	missing.ini
+walk	conf/*.ini	conf/.hidden.ini	conf/a.ini	conf/a\\b.ini	conf/ab.ini	conf/abc𐐀.ini	conf/broken.ini	conf/link-file.ini	conf/one.ini	conf/x"z.ini	conf/x<z.ini	conf/xyz.ini	conf/Étage.ini	conf/🦊.ini
+walk	conf/*	conf/.hidden.ini	conf/One.INI	conf/a.b.c	conf/a.ini	conf/a\\b.ini	conf/ab.ini	conf/abc𐐀.ini	conf/broken.ini	conf/foo.	conf/link-file.ini	conf/noext	conf/one.ini	conf/x"z.ini	conf/x<z.ini	conf/xyz.ini	conf/Étage.ini	conf/🦊.ini
+walk	conf/*.*	conf/.hidden.ini	conf/One.INI	conf/a.b.c	conf/a.ini	conf/a\\b.ini	conf/ab.ini	conf/abc𐐀.ini	conf/broken.ini	conf/foo.	conf/link-file.ini	conf/noext	conf/one.ini	conf/x"z.ini	conf/x<z.ini	conf/xyz.ini	conf/Étage.ini	conf/🦊.ini
+walk	conf/.	conf/.hidden.ini	conf/One.INI	conf/a.b.c	conf/a.ini	conf/a\\b.ini	conf/ab.ini	conf/abc𐐀.ini	conf/broken.ini	conf/foo.	conf/link-file.ini	conf/noext	conf/one.ini	conf/x"z.ini	conf/x<z.ini	conf/xyz.ini	conf/Étage.ini	conf/🦊.ini
+walk	conf/?.ini	conf/a.ini
+walk	conf/??.ini	conf/a.ini	conf/ab.ini	conf/🦊.ini
+walk	conf/x<z.ini	conf/x<z.ini
+walk	conf/a\\b.ini	conf/a\\b.ini
+walk	conf/*/*.ini	conf/Sub/y.ini	conf/link-dir/x.ini	conf/sub/x.ini	conf/x<y/w.ini	conf/é/z.ini
+walk	conf/./a.ini
+walk	conf/../conf/a.ini
+walk	conf//a.ini	conf/a.ini
+walk	addon-modules/*/config/*.ini	addon-modules/m1/config/m1.ini	addon-modules/m2/config/m2.ini
+walk	conf/*𐐨.ini
+walk	conf/*𐐀.ini	conf/abc𐐀.ini
+walk	conf/é*.ini
+walk	conf/*.INI	conf/One.INI
+walk	conf/link-dir/*	conf/link-dir/x.ini
+walk	conf/S*/*	conf/Sub/y.ini
+walk	conf/*.	conf/foo.	conf/noext
+walk	conf/foo*.	conf/foo.
+walk	conf/missing/*.ini
+walk	conf/a.ini/x
+walk	conf/x<?/*	conf/x<y/w.ini
+walk	conf/x?y/*	conf/x<y/w.ini
+walk	conf/x"z.ini	conf/x"z.ini
+walk	conf/broken.ini	conf/broken.ini
+walk	conf/link-*	conf/link-file.ini
+walk	conf
+walk	conf/
+walk	*/a.ini	conf/a.ini

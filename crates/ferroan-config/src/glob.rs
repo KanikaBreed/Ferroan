@@ -1,37 +1,117 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) .NET Foundation and Contributors
+//
+// Licensed to the .NET Foundation under one or more agreements.
+// The .NET Foundation licenses this file to you under the MIT license.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Framework/Util.cs (Util.Glob)
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   (the same method at OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a)
+// and from
+//   src/libraries/System.Private.CoreLib/src/System/IO/Enumeration/FileSystemName.cs
+//   src/libraries/System.Private.CoreLib/src/System/IO/Enumeration/FileSystemEnumerableFactory.cs
+//   src/libraries/System.Private.CoreLib/src/System/Globalization/OrdinalCasing.Icu.cs
+//   (CompareStringIgnoreCase)
+//   src/libraries/System.Private.CoreLib/src/System/String.Manipulation.cs
+//   (Split with RemoveEmptyEntries)
+//   dotnet/runtime v10.0.14
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `OpenSim.Framework.Util.Glob` at Tranquillity `713857f`.
+//! `OpenSim.Framework.Util.Glob` (Tranquillity Pin9 `41f18f983b`
+//! `Source/OpenSim.Framework/Util.cs:2733`, unchanged at Pin10 `7dbaf74d`),
+//! with the .NET 10.0.14 `Directory.GetDirectories` / `GetFiles` steps it
+//! relies on.
 //!
-//! The walk starts at the filesystem root (or the Windows drive root). Each
-//! path component is a `Directory.GetDirectories` / `GetFiles` pattern: `*`
-//! and `?` match inside that one component. `/` and `\` both separate
-//! components, including on Linux, so a component never contains `\`. The
-//! component match is .NET 10.0.14 `FileSystemName`. On Unix the pattern is
-//! passed through `EscapeExpression` before `TranslateWin32Expression`, so
-//! `<`, `>` and `"` stay literal. `?` then becomes a DOS question mark and
-//! consumes one UTF-16 code unit, so `??.ini` matches `a.ini`, `ab.ini` and
-//! a name whose first character is outside the BMP. On Windows the comparison
-//! uses `char.ToUpperInvariant`, except a leading `*` with a literal tail,
-//! which uses ordinal ignore-case. The match takes time proportional to the
-//! pattern length times the name length.
+//! The walk starts at the filesystem root. On Windows a pattern with a `:`
+//! starts at that volume's root, split as `Split(':', 2, RemoveEmptyEntries)`
+//! does; Ferroan's own `\\?\UNC\server\share\` form starts at that share.
+//! Components are split on `/`, and on Windows also on `\`. On Unix a `\` is
+//! part of the component and matches a literal backslash. Each component is a
+//! pattern for one directory level, normalized as
+//! `FileSystemEnumerableFactory.NormalizeInputs` does: `*`, `.` and `*.*` are
+//! `*`; on Unix `EscapeExpression` keeps `\`, `"`, `<` and `>` literal; then
+//! `FileSystemName.TranslateWin32Expression`. A NUL in a component, or on
+//! Windows a component such as `c:x`, is the `ArgumentException` .NET throws,
+//! returned when a directory is listed with it.
 //!
-//! A pattern longer than [`MAX_GLOB_PATTERN`] is refused before any directory
-//! is read (`config.glob-pattern`). Each retained file, and each retained
-//! directory at one level, stops at [`MAX_MATCHES`] before the path is stored
-//! (`config.glob-matches`). The returned paths are sorted by ordinal byte
-//! order so two includes that set the same key do not depend on directory
-//! enumeration. The shipped examples never make that matter: every include
-//! matches one file or none.
+//! [`match_expression`] is `FileSystemName.MatchPattern` with the DOS
+//! wildcards, on UTF-16 units: `?` consumes one unit, so a letter outside the
+//! BMP takes two. Case is ignored where .NET ignores it, on Windows and macOS
+//! (`PathInternal.IsCaseSensitive`): one unit at a time with
+//! `char.ToUpperInvariant`, except a leading `*` with a literal tail, which is
+//! `EndsWith` with ordinal ignore-case and folds surrogate pairs. A Unix name
+//! is decoded from UTF-8 with U+FFFD for invalid bytes, as .NET decodes it. A
+//! directory is an entry .NET reports as one: on Unix the entry or the target
+//! of its symbolic link, on Windows the entry's directory attribute. Every
+//! other entry, including a broken link, is a file.
+//!
+//! The match takes time proportional to the expression length times the name
+//! length. A pattern longer than [`MAX_GLOB_PATTERN`] is refused before any
+//! directory is read (`config.glob-pattern`). The files kept, and the
+//! directories kept at one level, stop at [`MAX_MATCHES`] before the path is
+//! stored (`config.glob-matches`). The returned paths are sorted, so two
+//! includes that set the same key do not depend on directory enumeration
+//! order; `Util.Glob` returns them in that order.
 
+use std::ffi::OsStr;
+use std::fs::DirEntry;
 use std::path::{Path, PathBuf};
 
 use crate::error::ConfigError;
+use crate::win32_case::{ordinal_upper, upper_invariant, upper_scalar};
 
 const MAX_MATCHES: usize = 10_000;
 
 /// Bytes in the whole pattern string passed to [`glob`].
 pub(crate) const MAX_GLOB_PATTERN: usize = 4_096;
+
+/// How `Directory.GetFiles` treats a pattern on one kind of host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Rules {
+    /// `Path.DirectorySeparatorChar` is `\`: drive split, `\` separates
+    /// components, no `EscapeExpression`, rooted-component check.
+    windows: bool,
+    /// `!PathInternal.IsCaseSensitive`: Windows, macOS, iOS and tvOS.
+    ignore_case: bool,
+}
+
+impl Rules {
+    const HOST: Self = Self {
+        windows: cfg!(windows),
+        ignore_case: cfg!(any(
+            windows,
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos"
+        )),
+    };
+}
 
 pub(crate) fn glob(pattern: &str) -> Result<Vec<PathBuf>, ConfigError> {
     if pattern.len() > MAX_GLOB_PATTERN {
@@ -46,25 +126,41 @@ pub(crate) fn glob(pattern: &str) -> Result<Vec<PathBuf>, ConfigError> {
             what: "glob pattern",
         });
     }
-    let (root, rest) = split_root(pattern);
-    let components: Vec<&str> = rest
-        .split(['/', '\\'])
-        .filter(|part| !part.is_empty())
-        .collect();
-    walk(&root, &components, MAX_MATCHES)
+    glob_with(Rules::HOST, pattern, MAX_MATCHES)
 }
 
-fn walk(root: &str, components: &[&str], limit: usize) -> Result<Vec<PathBuf>, ConfigError> {
+fn glob_with(rules: Rules, pattern: &str, limit: usize) -> Result<Vec<PathBuf>, ConfigError> {
+    let (root, rest) = split_root(rules, pattern);
+    let components: Vec<&str> = if rules.windows {
+        rest.split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .collect()
+    } else {
+        rest.split('/').filter(|part| !part.is_empty()).collect()
+    };
+    walk(rules, &root, &components, limit)
+}
+
+/// `Util.Glob`'s loop. Every directory kept at one level is listed with the
+/// next component; the last component lists files.
+fn walk(
+    rules: Rules,
+    root: &str,
+    components: &[&str],
+    limit: usize,
+) -> Result<Vec<PathBuf>, ConfigError> {
     let mut directories = vec![PathBuf::from(root)];
     let mut found = Vec::new();
     for (index, component) in components.iter().enumerate() {
-        let last = index + 1 == components.len();
+        if directories.is_empty() {
+            break;
+        }
+        let expression = normalize_expression(rules, component)?;
+        let want_dirs = index + 1 < components.len();
         let mut next = Vec::new();
         for directory in &directories {
-            if last {
-                list_matching(directory, component, false, limit, &mut found)?;
-            }
-            list_matching(directory, component, true, limit, &mut next)?;
+            let kept = if want_dirs { &mut next } else { &mut found };
+            list_matching(rules, directory, &expression, want_dirs, limit, kept)?;
         }
         directories = next;
     }
@@ -72,48 +168,142 @@ fn walk(root: &str, components: &[&str], limit: usize) -> Result<Vec<PathBuf>, C
     Ok(found)
 }
 
-fn split_root(pattern: &str) -> (String, &str) {
-    // `canonicalize` on Windows returns `\\?\C:\...`. The walk has to start
-    // at that root; a normal `C:` split rejects the `\\?\` prefix.
-    if let Some(rest) = strip_verbatim(pattern) {
-        return rest;
+/// The start of the walk and the rest of the pattern.
+fn split_root(rules: Rules, pattern: &str) -> (String, &str) {
+    if !rules.windows {
+        return ("/".to_owned(), pattern);
     }
-    if cfg!(windows)
-        && let Some((volume, rest)) = pattern.split_once(':')
-        && !volume.is_empty()
-        && !volume.contains(['/', '\\'])
-    {
-        return (format!("{volume}:\\"), rest);
+    // `canonicalize` on Windows returns `\\?\UNC\server\share\...` for a
+    // share. `Util.Glob` never sees that form; start at the share.
+    if let Some(found) = strip_verbatim_unc(pattern) {
+        return found;
     }
-    (std::path::MAIN_SEPARATOR.to_string(), pattern)
+    match split_volume(pattern) {
+        Some((volume, rest)) => (format!("{volume}:\\"), rest),
+        None => ("\\".to_owned(), pattern),
+    }
 }
 
-/// Splits a `\\?\C:\` or `\\?\UNC\server\share\` path into the root and the rest.
-fn strip_verbatim(pattern: &str) -> Option<(String, &str)> {
-    let after = pattern.strip_prefix(r"\\?\")?;
-    if let Some(unc) = after.strip_prefix(r"UNC\") {
-        let mut pieces = unc.split(['/', '\\']);
-        let server = pieces.next().filter(|part| !part.is_empty())?;
-        let share = pieces.next().filter(|part| !part.is_empty())?;
-        let prefix_len = r"\\?\UNC\".len() + server.len() + 1 + share.len();
-        let root = format!(r"\\?\UNC\{server}\{share}\");
-        return Some((root, pattern.get(prefix_len..).unwrap_or("")));
+/// `path.Split(new[] { ':' }, 2, StringSplitOptions.RemoveEmptyEntries)`
+/// when it returns two parts: the first non-empty piece before a `:`, and
+/// the rest after it and any `:` that directly follow.
+fn split_volume(pattern: &str) -> Option<(&str, &str)> {
+    let mut colons = pattern
+        .match_indices(':')
+        .map(|(index, _)| index)
+        .peekable();
+    let mut start = 0;
+    while let Some(colon) = colons.next() {
+        if colon > start {
+            let mut rest = colon + 1;
+            while colons.peek() == Some(&rest) {
+                rest += 1;
+                colons.next();
+            }
+            let tail = pattern.get(rest..).unwrap_or("");
+            return (!tail.is_empty()).then(|| (&pattern[start..colon], tail));
+        }
+        start = colon + 1;
     }
-    let mut chars = after.chars();
-    let letter = chars.next()?;
-    if !letter.is_ascii_alphabetic() || chars.next() != Some(':') {
+    None
+}
+
+/// Splits `\\?\UNC\server\share\rest` into the share root and the rest.
+fn strip_verbatim_unc(pattern: &str) -> Option<(String, &str)> {
+    let unc = pattern.strip_prefix(r"\\?\UNC\")?;
+    let mut pieces = unc.split(['/', '\\']);
+    let server = pieces.next().filter(|part| !part.is_empty())?;
+    let share = pieces.next().filter(|part| !part.is_empty())?;
+    let prefix_len = r"\\?\UNC\".len() + server.len() + 1 + share.len();
+    let root = format!(r"\\?\UNC\{server}\{share}\");
+    Some((root, pattern.get(prefix_len..).unwrap_or("")))
+}
+
+/// `FileSystemEnumerableFactory.NormalizeInputs` for `MatchType.Win32`, on
+/// one component (it never holds a separator, so `GetDirectoryName` is
+/// empty).
+fn normalize_expression(rules: Rules, component: &str) -> Result<Vec<u16>, ConfigError> {
+    let units: Vec<u16> = component.encode_utf16().collect();
+    normalize_units(rules, &units).ok_or_else(|| ConfigError::IncludePath {
+        value: component.to_owned(),
+    })
+}
+
+/// `None` is the `ArgumentException` .NET throws: a NUL, or on Windows a
+/// rooted component (`Path.IsPathRooted`, a drive letter and `:`).
+fn normalize_units(rules: Rules, component: &[u16]) -> Option<Vec<u16>> {
+    if component.contains(&0) {
         return None;
     }
-    let root = format!(r"\\?\{letter}:\");
-    Some((root, pattern.get(r"\\?\".len() + 2..).unwrap_or("")))
+    if rules.windows
+        && component.len() >= 2
+        && component[1] == u16::from(b':')
+        && u8::try_from(component[0]).is_ok_and(|byte| byte.is_ascii_alphabetic())
+    {
+        return None;
+    }
+    let star = [STAR];
+    if component.is_empty()
+        || component == star
+        || component == [DOT]
+        || component == [STAR, DOT, STAR]
+    {
+        return Some(star.to_vec());
+    }
+    if rules.windows {
+        Some(translate_win32(component))
+    } else {
+        Some(translate_win32(&escape_expression(component)))
+    }
+}
+
+/// `FileSystemName.EscapeExpression`: `\`, `"`, `<` and `>` get a `\`.
+fn escape_expression(component: &[u16]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(component.len().saturating_add(8));
+    for unit in component {
+        if matches!(*unit, ESCAPE | DOS_DOT | DOS_STAR | DOS_QM) {
+            out.push(ESCAPE);
+        }
+        out.push(*unit);
+    }
+    out
+}
+
+/// `FileSystemName.TranslateWin32Expression`. `?` becomes DOS question mark,
+/// a `.` before `?` or `*` becomes DOS dot, and a final `*.` becomes DOS star.
+fn translate_win32(expression: &[u16]) -> Vec<u16> {
+    if expression.is_empty() || expression == [STAR] || expression == [STAR, DOT, STAR] {
+        return vec![STAR];
+    }
+    let mut out: Vec<u16> = Vec::with_capacity(expression.len());
+    for (index, unit) in expression.iter().copied().enumerate() {
+        match unit {
+            DOT => {
+                let last = index + 1 == expression.len();
+                if index >= 1 && last && expression[index - 1] == STAR {
+                    if let Some(previous) = out.last_mut() {
+                        *previous = DOS_STAR;
+                    }
+                } else if !last && matches!(expression[index + 1], QUESTION | STAR) {
+                    out.push(DOS_DOT);
+                } else {
+                    out.push(DOT);
+                }
+            }
+            QUESTION => out.push(DOS_QM),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 fn list_matching(
+    rules: Rules,
     directory: &Path,
-    pattern: &str,
+    expression: &[u16],
     want_dirs: bool,
     limit: usize,
-    matched: &mut Vec<PathBuf>,
+    kept: &mut Vec<PathBuf>,
 ) -> Result<(), ConfigError> {
     let entries = std::fs::read_dir(directory).map_err(|error| ConfigError::Io {
         path: directory.display().to_string(),
@@ -124,29 +314,17 @@ fn list_matching(
             path: directory.display().to_string(),
             message: error.to_string(),
         })?;
-        let path = entry.path();
-        // `is_dir` and `is_file` follow the link, as `GetDirectories` and
-        // `GetFiles` do. `DirEntry::file_type` does not, so a symlink or a
-        // Windows junction would otherwise hide the directory. A broken link
-        // is neither, and is skipped.
-        if want_dirs {
-            if !path.is_dir() {
-                continue;
-            }
-        } else if !path.is_file() {
+        let name = name_units(&entry.file_name());
+        if !match_expression(expression, &name, rules.ignore_case) {
             continue;
         }
-        let Some(name) = path.file_name().and_then(|item| item.to_str()) else {
-            continue;
-        };
-        if !name_matches(pattern, name) {
+        if is_directory(&entry) != want_dirs {
             continue;
         }
         // The cap is the number of paths this list will keep. Check it before
         // the push so a wide directory never sits in memory past the budget.
-        // The same cap covers the files and each level of directories.
-        if matched.len() >= limit {
-            let observed = u64::try_from(matched.len().saturating_add(1)).unwrap_or(u64::MAX);
+        if kept.len() >= limit {
+            let observed = u64::try_from(kept.len().saturating_add(1)).unwrap_or(u64::MAX);
             let configured = u64::try_from(limit).unwrap_or(u64::MAX);
             ferroan_diag::refuse(
                 ferroan_diag::CONFIG_GLOB_MATCHES,
@@ -159,91 +337,48 @@ fn list_matching(
                 what: "glob matches",
             });
         }
-        matched.push(path);
+        kept.push(entry.path());
     }
     Ok(())
 }
 
-fn name_matches(pattern: &str, name: &str) -> bool {
-    name_matches_case(pattern, name, cfg!(windows))
+/// The name as the UTF-16 string .NET matches.
+#[cfg(windows)]
+fn name_units(name: &OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    name.encode_wide().collect()
 }
 
-fn name_matches_case(pattern: &str, name: &str, ignore_case: bool) -> bool {
-    let expression: Vec<u16> = translate_win32(pattern).encode_utf16().collect();
-    let name: Vec<u16> = name.encode_utf16().collect();
-    match_win32(&expression, &name, ignore_case)
-}
-
-/// `FileSystemName.TranslateWin32Expression`. `*.*` and an empty pattern are
-/// `*`. A `?` becomes `>` (DOS question mark). A `.` before `*` or `?` becomes
-/// `"` (DOS dot). A final `*.` becomes `<` (DOS star). On Unix,
-/// `EscapeExpression` runs first and keeps `\`, `"`, `<` and `>` literal.
-fn translate_win32(pattern: &str) -> String {
-    if pattern.is_empty() || pattern == "*" || pattern == "*.*" {
-        return "*".to_owned();
-    }
-    #[cfg(windows)]
-    {
-        translate_body(pattern)
-    }
-    #[cfg(not(windows))]
-    {
-        match escape_unix_literals(pattern) {
-            Some(escaped) => translate_body(&escaped),
-            None => translate_body(pattern),
-        }
-    }
-}
-
-/// `FileSystemName.EscapeExpression`. Only `*`, `?` and the DOS forms produced
-/// by translation stay wildcards. A component never contains `\` (it is a
-/// separator above), and the other three are legal in a Unix file name.
+/// The name as the UTF-16 string .NET matches: UTF-8 decoded with U+FFFD for
+/// each invalid sequence.
 #[cfg(not(windows))]
-fn escape_unix_literals(pattern: &str) -> Option<String> {
-    if !pattern
-        .chars()
-        .any(|ch| matches!(ch, '\\' | '"' | '<' | '>'))
-    {
-        return None;
-    }
-    let mut out = String::with_capacity(pattern.len().saturating_add(8));
-    for ch in pattern.chars() {
-        if matches!(ch, '\\' | '"' | '<' | '>') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    Some(out)
+fn name_units(name: &OsStr) -> Vec<u16> {
+    name.to_string_lossy().encode_utf16().collect()
 }
 
-fn translate_body(pattern: &str) -> String {
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut out = String::new();
-    let mut modified = false;
-    for (index, ch) in chars.iter().copied().enumerate() {
-        match ch {
-            '.' => {
-                modified = true;
-                let last = index + 1 == chars.len();
-                let prev_star = index > 0 && chars[index - 1] == '*';
-                let next = chars.get(index + 1).copied();
-                if last && prev_star {
-                    out.pop();
-                    out.push('<');
-                } else if matches!(next, Some('?' | '*')) {
-                    out.push('"');
-                } else {
-                    out.push('.');
-                }
-            }
-            '?' => {
-                modified = true;
-                out.push('>');
-            }
-            other => out.push(other),
+/// `FileSystemEntry.IsDirectory` on Windows: `FILE_ATTRIBUTE_DIRECTORY` of
+/// the entry itself, so a directory link or junction counts even when its
+/// target is gone.
+#[cfg(windows)]
+fn is_directory(entry: &DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    entry
+        .metadata()
+        .is_ok_and(|metadata| metadata.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0)
+}
+
+/// `FileSystemEntry.IsDirectory` on Unix: a directory entry, or a symbolic
+/// link whose target is one. A failed `stat` is not a directory.
+#[cfg(not(windows))]
+fn is_directory(entry: &DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if kind.is_dir() => true,
+        Ok(kind) if kind.is_symlink() => {
+            std::fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_dir())
         }
+        _ => false,
     }
-    if modified { out } else { pattern.to_owned() }
 }
 
 const STAR: u16 = b'*' as u16;
@@ -254,26 +389,22 @@ const DOS_DOT: u16 = b'"' as u16;
 const DOT: u16 = b'.' as u16;
 const ESCAPE: u16 = b'\\' as u16;
 
-/// Slow path of `MatchesWin32Expression`: `char.ToUpperInvariant` on each unit.
-fn unit_eq(pattern_unit: u16, name_unit: u16, ignore_case: bool) -> bool {
-    if ignore_case {
-        crate::win32_case::upper_invariant(pattern_unit)
-            == crate::win32_case::upper_invariant(name_unit)
-    } else {
-        pattern_unit == name_unit
-    }
+/// Where `MatchPattern` goes after looking at one expression character.
+enum Step {
+    /// `MatchZeroOrMore`: stay on this state, or move past it.
+    ZeroOrMore,
+    /// `MatchZero`: move past it without consuming.
+    Zero,
+    /// `NextExpressionCharacter`.
+    Next,
+    /// `ExpressionFinished`.
+    Finished,
 }
 
-fn has_extended_wildcard(expression: &[u16]) -> bool {
-    expression
-        .iter()
-        .any(|unit| matches!(*unit, DOS_DOT | DOS_STAR | DOS_QM | STAR | QUESTION))
-}
-
-/// `FileSystemName.MatchPattern` with extended wildcards. States are the same
-/// numbering: a `*` or DOS star has two states, and every other character has
-/// one. An empty name does not match, including `*`.
-fn match_win32(expression: &[u16], name: &[u16], ignore_case: bool) -> bool {
+/// `FileSystemName.MatchPattern` with `useExtendedWildcards`. A `*` or DOS
+/// star has states `2n` and `2n + 1`; every other character has `2n + 2`.
+/// An empty name or expression does not match.
+fn match_expression(expression: &[u16], name: &[u16], ignore_case: bool) -> bool {
     if expression.is_empty() || name.is_empty() {
         return false;
     }
@@ -281,131 +412,129 @@ fn match_win32(expression: &[u16], name: &[u16], ignore_case: bool) -> bool {
         if expression.len() == 1 {
             return true;
         }
-        let rest = &expression[1..];
-        if !has_extended_wildcard(rest) {
-            if name.len() < rest.len() {
+        let end = &expression[1..];
+        if !end
+            .iter()
+            .any(|unit| matches!(*unit, DOS_DOT | DOS_STAR | DOS_QM | STAR | QUESTION))
+        {
+            if name.len() < end.len() {
                 return false;
             }
-            let tail = &name[name.len() - rest.len()..];
-            return tail.iter().zip(rest.iter()).all(|(name_unit, expr_unit)| {
-                if ignore_case {
-                    crate::win32_case::ordinal_ignore_eq(*expr_unit, *name_unit)
-                } else {
-                    expr_unit == name_unit
-                }
-            });
+            let tail = &name[name.len() - end.len()..];
+            return if ignore_case {
+                equals_ordinal_ignore_case(tail, end)
+            } else {
+                tail == end
+            };
         }
     }
-    let Ok(max_state) = i32::try_from(expression.len().saturating_mul(2)) else {
-        return false;
-    };
-    let mut prior = vec![0i32; 16];
-    let mut current = vec![0i32; 16];
-    let mut match_count = 1usize;
-    let mut name_offset = 0usize;
-    let mut name_finished = false;
+    let max_state = expression.len() * 2;
+    let mut prior = vec![0usize; 16];
+    let mut current = vec![0usize; 16];
+    let mut match_count = 1;
+    let mut name_offset = 0;
     let mut name_char = 0u16;
+    let mut name_finished = false;
     while !name_finished {
         if name_offset < name.len() {
             name_char = name[name_offset];
             name_offset += 1;
-        } else if prior[match_count - 1] == max_state {
-            break;
         } else {
-            name_finished = true;
-        }
-        let mut prior_match = 0usize;
-        let mut current_match = 0usize;
-        let mut prior_match_count = 0usize;
-        while prior_match < match_count {
-            let state = prior[prior_match];
-            prior_match += 1;
-            let mut expression_offset = usize::try_from((state + 1) / 2).unwrap_or(0);
-            while expression_offset < expression.len() {
-                if current_match + 2 >= current.len() {
-                    let new_size = current.len().saturating_mul(2);
-                    current.resize(new_size, 0);
-                    prior.resize(new_size, 0);
-                }
-                let mut current_state =
-                    i32::try_from(expression_offset.saturating_mul(2)).unwrap_or(max_state);
-                let expression_char = expression[expression_offset];
-                if expression_char == STAR
-                    || (expression_char == DOS_STAR
-                        && dos_star_consumes(name, name_offset, name_char, name_finished))
-                {
-                    current[current_match] = current_state;
-                    current_match += 1;
-                    current[current_match] = current_state + 1;
-                    current_match += 1;
-                    expression_offset += 1;
-                    if expression_offset == expression.len() {
-                        current[current_match] = max_state;
-                        current_match += 1;
-                    }
-                    continue;
-                }
-                if expression_char == DOS_STAR {
-                    current[current_match] = current_state + 1;
-                    current_match += 1;
-                    expression_offset += 1;
-                    if expression_offset == expression.len() {
-                        current[current_match] = max_state;
-                        current_match += 1;
-                    }
-                    continue;
-                }
-                current_state += 2;
-                if expression_char == DOS_QM {
-                    if name_finished || name_char == DOT {
-                        expression_offset += 1;
-                        if expression_offset == expression.len() {
-                            current[current_match] = max_state;
-                            current_match += 1;
-                        }
-                        continue;
-                    }
-                    current[current_match] = current_state;
-                    current_match += 1;
-                    break;
-                }
-                if expression_char == DOS_DOT {
-                    if name_finished {
-                        expression_offset += 1;
-                        if expression_offset == expression.len() {
-                            current[current_match] = max_state;
-                            current_match += 1;
-                        }
-                        continue;
-                    }
-                    if name_char == DOT {
-                        current[current_match] = current_state;
-                        current_match += 1;
-                    }
-                    break;
-                }
-                let mut literal = expression_char;
-                let mut literal_state = current_state;
-                if literal == ESCAPE {
-                    expression_offset += 1;
-                    if expression_offset == expression.len() {
-                        current[current_match] = max_state;
-                        current_match += 1;
-                        break;
-                    }
-                    literal_state =
-                        i32::try_from(expression_offset.saturating_mul(2)).unwrap_or(max_state) + 2;
-                    literal = expression[expression_offset];
-                }
-                if name_finished {
-                    break;
-                }
-                if literal == QUESTION || unit_eq(literal, name_char, ignore_case) {
-                    current[current_match] = literal_state;
-                    current_match += 1;
-                }
+            if prior[match_count - 1] == max_state {
                 break;
             }
+            name_finished = true;
+        }
+        let mut prior_match = 0;
+        let mut current_match = 0;
+        let mut prior_match_count = 0;
+        while prior_match < match_count {
+            let mut expression_offset = prior[prior_match].div_ceil(2);
+            prior_match += 1;
+            while expression_offset < expression.len() {
+                let mut current_state = expression_offset * 2;
+                let mut expression_char = expression[expression_offset];
+                if current_match + 2 >= current.len() {
+                    let size = current.len() * 2;
+                    current.resize(size, 0);
+                    prior.resize(size, 0);
+                }
+                let step = if expression_char == STAR {
+                    Step::ZeroOrMore
+                } else if expression_char == DOS_STAR {
+                    // A `.` may be consumed only if it is not the last one.
+                    let not_last_period =
+                        !name_finished && name_char == DOT && name[name_offset..].contains(&DOT);
+                    if name_finished || name_char != DOT || not_last_period {
+                        Step::ZeroOrMore
+                    } else {
+                        Step::Zero
+                    }
+                } else {
+                    current_state += 2;
+                    if expression_char == DOS_QM {
+                        if name_finished || name_char == DOT {
+                            Step::Next
+                        } else {
+                            current[current_match] = current_state;
+                            current_match += 1;
+                            Step::Finished
+                        }
+                    } else if expression_char == DOS_DOT {
+                        if name_finished {
+                            Step::Next
+                        } else {
+                            if name_char == DOT {
+                                current[current_match] = current_state;
+                                current_match += 1;
+                            }
+                            Step::Finished
+                        }
+                    } else {
+                        let mut escaped_at_end = false;
+                        if expression_char == ESCAPE {
+                            expression_offset += 1;
+                            if expression_offset == expression.len() {
+                                current[current_match] = max_state;
+                                current_match += 1;
+                                escaped_at_end = true;
+                            } else {
+                                current_state = expression_offset * 2 + 2;
+                                expression_char = expression[expression_offset];
+                            }
+                        }
+                        if !escaped_at_end
+                            && !name_finished
+                            && (expression_char == QUESTION
+                                || units_equal(expression_char, name_char, ignore_case))
+                        {
+                            current[current_match] = current_state;
+                            current_match += 1;
+                        }
+                        Step::Finished
+                    }
+                };
+                match step {
+                    Step::ZeroOrMore => {
+                        current[current_match] = current_state;
+                        current[current_match + 1] = current_state + 1;
+                        current_match += 2;
+                    }
+                    Step::Zero => {
+                        current[current_match] = current_state + 1;
+                        current_match += 1;
+                    }
+                    Step::Next => {}
+                    Step::Finished => break,
+                }
+                expression_offset += 1;
+                if expression_offset == expression.len() {
+                    current[current_match] = max_state;
+                    current_match += 1;
+                }
+            }
+            // Skip prior states the states just added already cover, so the
+            // list stays increasing and without duplicates.
             if prior_match < match_count && prior_match_count < current_match {
                 while prior_match_count < current_match {
                     let previous_length = prior.len();
@@ -427,303 +556,427 @@ fn match_win32(expression: &[u16], name: &[u16], ignore_case: bool) -> bool {
     prior[match_count - 1] == max_state
 }
 
-/// DOS star consumes the current character when it is not the final `.`.
-fn dos_star_consumes(
-    name: &[u16],
-    name_offset: usize,
-    name_char: u16,
-    name_finished: bool,
-) -> bool {
-    if name_finished || name_char != DOT {
-        return true;
+/// The slow path's comparison: `char.ToUpperInvariant` on each unit.
+fn units_equal(expression_unit: u16, name_unit: u16, ignore_case: bool) -> bool {
+    if ignore_case {
+        upper_invariant(expression_unit) == upper_invariant(name_unit)
+    } else {
+        expression_unit == name_unit
     }
-    name[name_offset..].contains(&DOT)
+}
+
+fn is_high_surrogate(unit: u16) -> bool {
+    (0xD800..=0xDBFF).contains(&unit)
+}
+
+fn is_low_surrogate(unit: u16) -> bool {
+    (0xDC00..=0xDFFF).contains(&unit)
+}
+
+/// `OrdinalCasing.CompareStringIgnoreCase(...) == 0` on two slices of the
+/// same length. A high and low surrogate inside the slice are one scalar,
+/// compared through `CharUnicodeInfo.ToUpper`; a pair on one side only is
+/// unequal; any other unit goes through `OrdinalCasing.ToUpper`.
+fn equals_ordinal_ignore_case(left: &[u16], right: &[u16]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let length = left.len();
+    let pair_at = |units: &[u16], index: usize| {
+        is_high_surrogate(units[index]) && index + 1 < length && is_low_surrogate(units[index + 1])
+    };
+    let mut index = 0;
+    while index < length {
+        let (a, b) = (left[index], right[index]);
+        match (pair_at(left, index), pair_at(right, index)) {
+            (false, false) => {
+                if a != b && ordinal_upper(a) != ordinal_upper(b) {
+                    return false;
+                }
+                index += 1;
+            }
+            (true, true) => {
+                let (low_a, low_b) = (left[index + 1], right[index + 1]);
+                if (a, low_a) != (b, low_b)
+                    && upper_scalar(scalar(a, low_a)) != upper_scalar(scalar(b, low_b))
+                {
+                    return false;
+                }
+                index += 2;
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn scalar(high: u16, low: u16) -> u32 {
+    0x1_0000 + ((u32::from(high) - 0xD800) << 10) + (u32::from(low) - 0xDC00)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn verbatim_drive_and_unc_split() {
-        assert_eq!(
-            strip_verbatim(r"\\?\C:\Users\example\nested\*.ini"),
-            Some((r"\\?\C:\".to_string(), r"\Users\example\nested\*.ini"))
-        );
-        assert_eq!(
-            strip_verbatim(r"\\?\UNC\server\share\dir\*.ini"),
-            Some((r"\\?\UNC\server\share\".to_string(), r"\dir\*.ini"))
-        );
-        assert_eq!(strip_verbatim(r"C:\Users"), None);
+    const LINUX: Rules = Rules {
+        windows: false,
+        ignore_case: false,
+    };
+    const MACOS: Rules = Rules {
+        windows: false,
+        ignore_case: true,
+    };
+    const WINDOWS: Rules = Rules {
+        windows: true,
+        ignore_case: true,
+    };
+
+    fn rules_named(name: &str) -> Rules {
+        match name {
+            "linux" => LINUX,
+            "macos" => MACOS,
+            "windows" => WINDOWS,
+            other => panic!("unknown rule {other}"),
+        }
     }
 
-    /// 85 patterns (`a`, `.`, `*`, `?`, length 0 to 3) against 40 names
-    /// (`a`, `.`, `b`, length 0 to 3). The FNV-1a 64 of the
-    /// `pattern<TAB>name<TAB>0or1` lines is .NET 10.0.14
-    /// `FileSystemName.TranslateWin32Expression` plus `MatchesWin32Expression`
-    /// with `ignoreCase` false. The alphabet is lowercase, so the
-    /// case-insensitive hash is the same number and does not prove case.
+    fn hit(rules: Rules, pattern: &[u16], name: &[u16]) -> bool {
+        normalize_units(rules, pattern)
+            .is_some_and(|expression| match_expression(&expression, name, rules.ignore_case))
+    }
+
+    fn hit_str(rules: Rules, pattern: &str, name: &str) -> bool {
+        let pattern: Vec<u16> = pattern.encode_utf16().collect();
+        let name: Vec<u16> = name.encode_utf16().collect();
+        hit(rules, &pattern, &name)
+    }
+
+    fn fixture(name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/config/glob")
+            .join(name);
+        std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    }
+
+    /// Inverse of the oracle's `Encode`: `\\`, and `\u{XXXX}` for a lone
+    /// surrogate or a control unit.
+    fn decode(text: &str) -> Vec<u16> {
+        let mut out = Vec::new();
+        let mut chars = text.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '\\' {
+                let mut buffer = [0u16; 2];
+                out.extend_from_slice(ch.encode_utf16(&mut buffer));
+                continue;
+            }
+            match chars.next() {
+                Some('\\') => out.push(ESCAPE),
+                Some('u') => {
+                    let hex: String = chars.by_ref().skip(1).take_while(|ch| *ch != '}').collect();
+                    out.push(u16::from_str_radix(&hex, 16).expect("hex unit"));
+                }
+                other => panic!("bad escape {other:?} in {text}"),
+            }
+        }
+        out
+    }
+
+    #[cfg(target_os = "linux")]
+    fn to_text(units: &[u16]) -> String {
+        String::from_utf16(units).expect("valid UTF-16")
+    }
+
+    fn expand(alphabet: &[Vec<u16>], max_len: usize) -> Vec<Vec<u16>> {
+        let mut all = vec![Vec::new()];
+        let mut frontier = vec![Vec::new()];
+        for _ in 0..max_len {
+            let mut next = Vec::new();
+            for item in &frontier {
+                for unit in alphabet {
+                    let mut grown = item.clone();
+                    grown.extend_from_slice(unit);
+                    next.push(grown);
+                }
+            }
+            all.extend(next.iter().cloned());
+            frontier = next;
+        }
+        all
+    }
+
+    /// FNV-1a 64 of one `0` or `1` per pair, patterns outer, as the oracle.
+    fn digest(rules: Rules, patterns: &[Vec<u16>], names: &[Vec<u16>]) -> (usize, usize, String) {
+        let mut hash = 14_695_981_039_346_656_037_u64;
+        let mut hits = 0;
+        for pattern in patterns {
+            let expression = normalize_units(rules, pattern);
+            for name in names {
+                let matched = expression.as_deref().is_some_and(|expression| {
+                    match_expression(expression, name, rules.ignore_case)
+                });
+                hits += usize::from(matched);
+                hash ^= u64::from(if matched { b'1' } else { b'0' });
+                hash = hash.wrapping_mul(1_099_511_628_211);
+            }
+        }
+        (patterns.len() * names.len(), hits, format!("{hash:016x}"))
+    }
+
+    fn alphabet(line: &str, label: &str) -> (usize, Vec<Vec<u16>>) {
+        let rest = line.strip_prefix(label).expect(label).trim_start();
+        let mut fields = rest.split('\t');
+        let length = fields.next().expect("length").parse().expect("length");
+        (length, fields.map(decode).collect())
+    }
+
+    /// Every pattern up to three of `a A . * ? < " \ ſ 𐐨` against every name
+    /// up to three of `a A . S ſ 𐐀 𐐨` and a lone high surrogate, under the
+    /// Linux, macOS and Windows rules: .NET 10.0.14 `NormalizeInputs` (or its
+    /// Windows branch) and `MatchesWin32Expression`, hashed by the oracle.
     #[test]
-    fn win32_matrix_matches_dotnet_10() {
-        let patterns = expand(&["a", ".", "*", "?"], 3);
-        let names = expand(&["a", ".", "b"], 3);
-        assert_eq!(patterns.len(), 85);
-        assert_eq!(names.len(), 40);
-        let sensitive = matrix_hash(&patterns, &names, false);
-        let insensitive = matrix_hash(&patterns, &names, true);
-        assert_eq!(sensitive, 0xa6d9_5b03_49ac_1463);
-        assert_eq!(insensitive, 0xa6d9_5b03_49ac_1463);
+    fn matrix_matches_dotnet_for_every_host_rule() {
+        let text = fixture("matrix.txt");
+        let mut lines = text.lines();
+        let (pattern_len, pattern_alphabet) = alphabet(lines.next().expect("patterns"), "patterns");
+        let (name_len, name_alphabet) = alphabet(lines.next().expect("names"), "names");
+        let patterns = expand(&pattern_alphabet, pattern_len);
+        let names = expand(&name_alphabet, name_len);
+        let mut checked = 0;
+        for line in lines {
+            let fields: Vec<&str> = line.split(' ').collect();
+            let rules = rules_named(fields[0]);
+            let expected = (
+                fields[1].parse().expect("rows"),
+                fields[2].parse().expect("hits"),
+                fields[3].to_string(),
+            );
+            assert_eq!(digest(rules, &patterns, &names), expected, "{}", fields[0]);
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
+    }
+
+    /// Real include names and patterns, hashed, and the literal pairs the
+    /// reviews raised (`🦊`, `x<z`, `Étage`, Deseret `𐐀`/`𐐨`, `ſ`, `ı`).
+    #[test]
+    fn curated_names_match_dotnet_for_every_host_rule() {
+        let text = fixture("names.txt");
+        let mut names = Vec::new();
+        let mut patterns = Vec::new();
+        let (mut digests, mut cases) = (0, 0);
+        for line in text.lines() {
+            let fields: Vec<&str> = line.split('\t').collect();
+            match fields[0] {
+                "names" => names = fields[1..].iter().map(|item| decode(item)).collect(),
+                "patterns" => patterns = fields[1..].iter().map(|item| decode(item)).collect(),
+                "digest" => {
+                    let expected = (
+                        fields[2].parse().expect("rows"),
+                        fields[3].parse().expect("hits"),
+                        fields[4].to_string(),
+                    );
+                    let rules = rules_named(fields[1]);
+                    assert_eq!(digest(rules, &patterns, &names), expected, "{}", fields[1]);
+                    digests += 1;
+                }
+                "case" => {
+                    let rules = rules_named(fields[1]);
+                    let (pattern, name) = (decode(fields[2]), decode(fields[3]));
+                    assert_eq!(
+                        hit(rules, &pattern, &name),
+                        fields[4] == "1",
+                        "{} {} {}",
+                        fields[1],
+                        fields[2],
+                        fields[3]
+                    );
+                    cases += 1;
+                }
+                other => panic!("unknown row {other}"),
+            }
+        }
+        assert_eq!(digests, 3);
+        assert!(cases >= 90, "{cases}");
+    }
+
+    /// The reviews' cases, spelled out. Each is also a row in `names.txt`.
+    #[test]
+    fn review_cases() {
+        assert!(hit_str(LINUX, "*.*", "noext"));
+        assert!(hit_str(LINUX, "??.ini", "a.ini"));
+        assert!(!hit_str(LINUX, "?.ini", "🦊.ini"));
+        assert!(hit_str(LINUX, "??.ini", "🦊.ini"));
+        assert!(!hit_str(LINUX, "x<z.ini", "xyz.ini"));
+        assert!(hit_str(WINDOWS, "x<z.ini", "xyz.ini"));
+        assert!(!hit_str(LINUX, "*.ini", "One.INI"));
+        assert!(hit_str(MACOS, "*.ini", "One.INI"));
+        assert!(hit_str(WINDOWS, "é*.ini", "Étage.ini"));
+        // The leading-star tail folds the Deseret pair; the unit-by-unit
+        // path does not.
+        assert!(hit_str(WINDOWS, "*𐐨.ini", "abc𐐀.ini"));
+        assert!(hit_str(MACOS, "*𐐨.ini", "abc𐐀.ini"));
+        assert!(!hit_str(WINDOWS, "abc𐐨.ini", "abc𐐀.ini"));
+        assert!(!hit_str(WINDOWS, "*ſ.ini", "s.ini"));
+        assert!(hit_str(WINDOWS, "ſ*", "s.ini"));
+        assert!(hit_str(LINUX, ".", "noext"));
+    }
+
+    /// Pin9 `Util.Glob` on a real tree under Linux rules: a literal `\` in a
+    /// name, `.` as `*`, links to a directory and to a file, a broken link
+    /// (a file to .NET), `x<y` as a directory name, and the shipped
+    /// `addon-modules/*/config/*.ini` form.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn walk_matches_util_glob_on_linux() {
+        let dir = RemoveOnDrop(scratch_dir("walk"));
+        let root = dir.0.to_str().expect("utf8 temp path").to_owned();
+        let text = fixture("walk.txt");
+        let mut walks = 0;
+        for line in text.lines() {
+            let fields: Vec<String> = line
+                .split('\t')
+                .map(|item| to_text(&decode(item)))
+                .collect();
+            let path = || dir.0.join(&fields[2]);
+            match (fields[0].as_str(), fields[1].as_str()) {
+                ("tree", "d") => std::fs::create_dir_all(path()).expect("dir"),
+                ("tree", "f") => std::fs::write(path(), b"[Startup]\n").expect("file"),
+                ("tree", "l") => std::os::unix::fs::symlink(&fields[3], path()).expect("link"),
+                ("walk", _) => {
+                    let pattern = format!("{root}/{}", fields[1]);
+                    let mut got: Vec<Vec<u16>> = glob_with(LINUX, &pattern, MAX_MATCHES)
+                        .expect("glob")
+                        .iter()
+                        .map(|path| {
+                            let text = path.to_str().expect("utf8 path");
+                            let relative = text.strip_prefix(&format!("{root}/")).expect("in tree");
+                            relative.encode_utf16().collect()
+                        })
+                        .collect();
+                    got.sort();
+                    let want: Vec<Vec<u16>> = fields[2..]
+                        .iter()
+                        .map(|item| item.encode_utf16().collect())
+                        .collect();
+                    assert_eq!(got, want, "{}", fields[1]);
+                    walks += 1;
+                }
+                other => panic!("unknown row {other:?}"),
+            }
+        }
+        assert!(walks >= 30, "{walks}");
+    }
+
+    /// .NET decodes a Unix name from UTF-8 with U+FFFD for each invalid
+    /// sequence, so `bad\xff.ini` is `bad\u{FFFD}.ini` to the matcher.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn invalid_utf8_name_is_matched_after_replacement() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = RemoveOnDrop(scratch_dir("utf8"));
+        let name = OsStr::from_bytes(b"bad\xff.ini");
+        std::fs::write(dir.0.join(name), b"x").expect("write");
+        let root = dir.0.to_str().expect("utf8 temp path");
+        let cases = [
+            ("*.ini", 1),
+            ("bad?.ini", 1),
+            ("bad?x.ini", 0),
+            ("bad\u{FFFD}.ini", 1),
+            ("*\u{FFFD}.ini", 1),
+            ("bad.ini", 0),
+        ];
+        for (pattern, count) in cases {
+            let found = glob_with(LINUX, &format!("{root}/{pattern}"), MAX_MATCHES).expect("glob");
+            assert_eq!(found.len(), count, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn components_split_by_host() {
+        let unix = r"/conf/a\b.ini";
+        let (root, rest) = split_root(LINUX, unix);
+        assert_eq!((root.as_str(), rest), ("/", unix));
+        let (root, rest) = split_root(WINDOWS, r"C:\conf\x.ini");
+        assert_eq!((root.as_str(), rest), (r"C:\", r"\conf\x.ini"));
+        let (root, rest) = split_root(WINDOWS, r"\\?\C:\conf\x.ini");
+        assert_eq!((root.as_str(), rest), (r"\\?\C:\", r"\conf\x.ini"));
+        let (root, rest) = split_root(WINDOWS, r"\\?\UNC\server\share\dir\*.ini");
+        assert_eq!(
+            (root.as_str(), rest),
+            (r"\\?\UNC\server\share\", r"\dir\*.ini")
+        );
+        let (root, rest) = split_root(WINDOWS, r"\conf\x.ini");
+        assert_eq!((root.as_str(), rest), (r"\", r"\conf\x.ini"));
+    }
+
+    /// `"…".Split(new[] { ':' }, 2, StringSplitOptions.RemoveEmptyEntries)`
+    /// on .NET 10.0.14 for each input, where it returned two parts.
+    #[test]
+    fn volume_split_follows_string_split() {
+        assert_eq!(split_volume(r"C:\x"), Some(("C", r"\x")));
+        assert_eq!(split_volume(r"C::\x"), Some(("C", r"\x")));
+        assert_eq!(split_volume(r"::C:\x"), Some(("C", r"\x")));
+        assert_eq!(split_volume(r"C:x:\y"), Some(("C", r"x:\y")));
+        assert_eq!(split_volume("C:"), None);
+        assert_eq!(split_volume("C::"), None);
+        assert_eq!(split_volume(":x"), None);
+        assert_eq!(split_volume("x"), None);
+    }
+
+    /// `ArgumentException` cases: a NUL anywhere, and on Windows a component
+    /// `Path.IsPathRooted` accepts.
+    #[test]
+    fn invalid_components_are_refused() {
+        let nul: Vec<u16> = "a\0b".encode_utf16().collect();
+        assert_eq!(normalize_units(LINUX, &nul), None);
+        let rooted: Vec<u16> = "c:x".encode_utf16().collect();
+        assert_eq!(normalize_units(WINDOWS, &rooted), None);
+        assert!(normalize_units(LINUX, &rooted).is_some());
+        let dir = RemoveOnDrop(scratch_dir("nul"));
+        let root = dir.0.to_str().expect("utf8 temp path");
+        let error = walk(Rules::HOST, root, &["a\0b"], MAX_MATCHES).expect_err("nul");
+        assert_eq!(error.code(), "include-path");
+        // A component past a level with no directory is never listed.
+        assert!(
+            walk(Rules::HOST, root, &["missing", "a\0b"], MAX_MATCHES)
+                .expect("not reached")
+                .is_empty()
+        );
     }
 
     #[test]
     fn star_literal_run_matches_in_linear_time() {
-        let pattern = format!("{}X", "*a".repeat(15));
-        let name = "a".repeat(30);
         let started = std::time::Instant::now();
-        assert!(!name_matches(&pattern, &name));
-        assert!(started.elapsed() < std::time::Duration::from_millis(50));
-        assert!(name_matches(&"*a".repeat(15), &"a".repeat(15)));
-        assert!(!name_matches(&"*a".repeat(15), &"a".repeat(14)));
-        // `*` does not match an empty name. An empty pattern translates to
-        // `*`, so it matches `a` and does not match an empty name.
-        assert!(!name_matches("*", ""));
-        assert!(!name_matches("?", ""));
-        assert!(!name_matches("", ""));
-        assert!(name_matches("", "a"));
+        assert!(!hit_str(
+            LINUX,
+            &format!("{}X", "*a".repeat(15)),
+            &"a".repeat(30)
+        ));
+        // The longest pattern against a long name, both casings.
+        let pattern = format!("{}X", "*a".repeat(MAX_GLOB_PATTERN / 2 - 1));
+        let name = "a".repeat(255);
+        assert!(!hit_str(LINUX, &pattern, &name));
+        assert!(!hit_str(WINDOWS, &pattern, &name));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(hit_str(LINUX, &"*a".repeat(15), &"a".repeat(15)));
+        assert!(!hit_str(LINUX, &"*a".repeat(15), &"a".repeat(14)));
+        // `*` does not match an empty name.
+        assert!(!hit_str(LINUX, "*", ""));
+        assert!(!hit_str(LINUX, "?", ""));
     }
 
     #[test]
-    fn ascii_case_follows_the_host() {
-        if cfg!(windows) {
-            assert!(name_matches("A", "a"));
-        } else {
-            assert!(!name_matches("A", "a"));
-        }
-    }
-
-    /// `?` is one UTF-16 code unit. `é` is one unit and the fox is two, so
-    /// `?.ini` matches `é.ini` and not `🦊.ini`. `Directory.GetFiles` on .NET
-    /// 10.0.14 returned `a.ini` and `é.ini` for `?.ini`, and included `🦊.ini`
-    /// for `??.ini`.
-    #[test]
-    fn question_mark_matches_one_utf16_unit() {
-        assert!(name_matches("?.ini", "a.ini"));
-        assert!(name_matches("?.ini", "é.ini"));
-        assert!(!name_matches("?.ini", "🦊.ini"));
-        assert!(name_matches("??.ini", "🦊.ini"));
-        assert!(name_matches("??.ini", "a.ini"));
-        assert!(name_matches("??.ini", "é.ini"));
-    }
-
-    /// Unix `EscapeExpression` keeps `<`, `>` and `"` literal. With both
-    /// `x<z.ini` and `xyz.ini` present, `Directory.GetFiles` returned only
-    /// `x<z.ini`.
-    #[cfg(not(windows))]
-    #[test]
-    fn unix_dos_characters_stay_literal() {
-        assert!(name_matches("x<z.ini", "x<z.ini"));
-        assert!(!name_matches("x<z.ini", "xyz.ini"));
-        assert!(name_matches("x>z.ini", "x>z.ini"));
-        assert!(!name_matches("x>z.ini", "xyz.ini"));
-        assert!(name_matches("x\"z.ini", "x\"z.ini"));
-        assert!(!name_matches("x\"z.ini", "xyz.ini"));
-    }
-
-    /// On Windows those three characters are still the DOS wildcards.
-    /// `x<z.ini` matches `xyz.ini`. `"` is DOS dot, so `x"z.ini` does not.
-    #[cfg(windows)]
-    #[test]
-    fn windows_dos_characters_stay_wildcards() {
-        assert!(name_matches("x<z.ini", "x<z.ini"));
-        assert!(name_matches("x<z.ini", "xyz.ini"));
-        assert!(name_matches("x>z.ini", "xyz.ini"));
-        assert!(!name_matches("x\"z.ini", "xyz.ini"));
-    }
-
-    /// Windows ignore-case is `char.ToUpperInvariant`, not ASCII only.
-    /// `é*.ini` matches `Étage.ini`. A leading `*` with a literal tail uses
-    /// ordinal ignore-case, so `*ſ` does not match `s` and `ſ*` does.
-    #[test]
-    fn windows_case_follows_invariant_upper() {
-        assert!(name_matches_case("é*.ini", "Étage.ini", true));
-        assert!(!name_matches_case("é*.ini", "Étage.ini", false));
-        assert!(name_matches_case("é*.ini", "étage.ini", false));
-        assert!(name_matches_case("*.INI", "Étage.ini", true));
-        assert!(name_matches_case("ſ*", "s", true));
-        assert!(!name_matches_case("*ſ", "s", true));
-        assert!(name_matches_case("*ſ", "ſ", true));
-    }
-
-    const SAMPLE_NAMES: &[&str] = &[
-        ".hidden.ini",
-        "One.INI",
-        "a.ini",
-        "aXbYc",
-        "ab.ini",
-        "abc",
-        "config",
-        "noext",
-        "one.ini",
-        "skip.txt",
-        "two.ini",
-    ];
-
-    const ALL_SAMPLE_NAMES: &str =
-        ".hidden.ini,One.INI,a.ini,aXbYc,ab.ini,abc,config,noext,one.ini,skip.txt,two.ini";
-
-    /// `Directory.GetFiles` on Linux and macOS is case-sensitive. `*.*`
-    /// matches `noext`, and `??.ini` matches `a.ini` and `ab.ini`.
-    #[cfg(not(windows))]
-    #[test]
-    fn host_component_table() {
-        let cases = [
-            ("*.ini", ".hidden.ini,a.ini,ab.ini,one.ini,two.ini"),
-            ("*", ALL_SAMPLE_NAMES),
-            ("?.ini", "a.ini"),
-            ("one.*", "one.ini"),
-            ("*.*", ALL_SAMPLE_NAMES),
-            ("*one*", "one.ini"),
-            ("o*", "one.ini"),
-            ("*.INI", "One.INI"),
-            ("a*", "a.ini,aXbYc,ab.ini,abc"),
-            ("*c", "aXbYc,abc"),
-            ("a?c", "abc"),
-            ("???", "abc"),
-            ("config", "config"),
-            ("??.ini", "a.ini,ab.ini"),
-            ("*a*b*c", "aXbYc,abc"),
-            ("a*b*c", "aXbYc,abc"),
-        ];
-        assert_host_cases(&cases);
-        assert!(!name_matches("*.ini", "One.INI"));
-        assert!(name_matches("*.INI", "One.INI"));
-    }
-
-    /// `Directory.GetFiles` on Windows ignores case. `*.ini` therefore
-    /// includes `One.INI`, and `*.*` still matches every name.
-    #[cfg(windows)]
-    #[test]
-    fn windows_component_table() {
-        let cases = [
-            ("*.ini", ".hidden.ini,One.INI,a.ini,ab.ini,one.ini,two.ini"),
-            ("*", ALL_SAMPLE_NAMES),
-            ("?.ini", "a.ini"),
-            ("one.*", "One.INI,one.ini"),
-            ("*.*", ALL_SAMPLE_NAMES),
-            ("*one*", "One.INI,one.ini"),
-            ("o*", "One.INI,one.ini"),
-            ("*.INI", ".hidden.ini,One.INI,a.ini,ab.ini,one.ini,two.ini"),
-            ("a*", "a.ini,aXbYc,ab.ini,abc"),
-            ("*c", "aXbYc,abc"),
-            ("a?c", "abc"),
-            ("???", "abc"),
-            ("config", "config"),
-            ("??.ini", "a.ini,ab.ini"),
-            ("*a*b*c", "aXbYc,abc"),
-            ("a*b*c", "aXbYc,abc"),
-        ];
-        assert_host_cases(&cases);
-        assert!(name_matches("*.ini", "One.INI"));
-        assert!(name_matches("*.INI", "a.ini"));
-    }
-
-    fn assert_host_cases(cases: &[(&str, &str)]) {
-        for (pattern, expected) in cases {
-            let mut got: Vec<_> = SAMPLE_NAMES
-                .iter()
-                .copied()
-                .filter(|name| name_matches(pattern, name))
-                .collect();
-            got.sort_unstable();
-            let mut want: Vec<_> = expected
-                .split(',')
-                .filter(|item| !item.is_empty())
-                .collect();
-            want.sort_unstable();
-            assert_eq!(got, want, "{pattern}");
-        }
-    }
-
-    /// Literal `Directory.GetFiles` rows from .NET 10.0.14, both casings.
-    /// The extra names (`a.b.c`, `foo.`, `foo`) pin DOS star and DOS dot.
-    #[test]
-    fn win32_literals_follow_directory_get_files() {
-        let names = [
-            ".hidden.ini",
-            "One.INI",
-            "a.ini",
-            "aXbYc",
-            "a.b.c",
-            "ab.ini",
-            "abc",
-            "config",
-            "foo.",
-            "foo",
-            "noext",
-            "one.ini",
-            "skip.txt",
-            "two.ini",
-        ];
-        let sensitive = [
-            ("*.ini", ".hidden.ini,a.ini,ab.ini,one.ini,two.ini"),
-            (
-                "*",
-                ".hidden.ini,One.INI,a.ini,aXbYc,a.b.c,ab.ini,abc,config,foo.,foo,noext,one.ini,skip.txt,two.ini",
-            ),
-            (
-                "*.*",
-                ".hidden.ini,One.INI,a.ini,aXbYc,a.b.c,ab.ini,abc,config,foo.,foo,noext,one.ini,skip.txt,two.ini",
-            ),
-            (
-                "",
-                ".hidden.ini,One.INI,a.ini,aXbYc,a.b.c,ab.ini,abc,config,foo.,foo,noext,one.ini,skip.txt,two.ini",
-            ),
-            ("?.ini", "a.ini"),
-            ("one.*", "one.ini"),
-            ("*.INI", "One.INI"),
-            ("??.ini", "a.ini,ab.ini"),
-            ("???.ini", "a.ini,ab.ini,one.ini,two.ini"),
-            ("*.", "aXbYc,abc,config,foo.,foo,noext"),
-            ("foo*.", "foo.,foo"),
-            ("???", "abc,foo"),
-            ("?", ""),
-            ("a?", ""),
-            ("a.b.*", "a.b.c"),
-            ("*.c", "a.b.c"),
-            ("?.?.?", "a.b.c"),
-            ("*a*b*c", "aXbYc,abc,a.b.c"),
-            ("a*b*c", "aXbYc,abc,a.b.c"),
-        ];
-        let insensitive = [
-            ("*.ini", ".hidden.ini,One.INI,a.ini,ab.ini,one.ini,two.ini"),
-            ("*.INI", ".hidden.ini,One.INI,a.ini,ab.ini,one.ini,two.ini"),
-            ("one.*", "One.INI,one.ini"),
-            ("??.ini", "a.ini,ab.ini"),
-            ("???.ini", "One.INI,a.ini,ab.ini,one.ini,two.ini"),
-            (
-                "*.*",
-                ".hidden.ini,One.INI,a.ini,aXbYc,a.b.c,ab.ini,abc,config,foo.,foo,noext,one.ini,skip.txt,two.ini",
-            ),
-        ];
-        assert_cased(&names, &sensitive, false);
-        assert_cased(&names, &insensitive, true);
-    }
-
-    fn assert_cased(names: &[&str], cases: &[(&str, &str)], ignore_case: bool) {
-        for (pattern, expected) in cases {
-            let mut got: Vec<_> = names
-                .iter()
-                .copied()
-                .filter(|name| name_matches_case(pattern, name, ignore_case))
-                .collect();
-            got.sort_unstable();
-            let mut want: Vec<_> = expected
-                .split(',')
-                .filter(|item| !item.is_empty())
-                .collect();
-            want.sort_unstable();
-            assert_eq!(got, want, "{pattern} ignore_case={ignore_case}");
-        }
+    fn host_rules() {
+        assert_eq!(Rules::HOST.windows, cfg!(windows));
+        assert_eq!(
+            Rules::HOST.ignore_case,
+            cfg!(any(
+                windows,
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "tvos"
+            ))
+        );
     }
 
     #[test]
@@ -734,10 +987,10 @@ mod tests {
         for index in 0..2 {
             std::fs::write(dir.0.join(format!("{index}.ini")), b"x").expect("write");
         }
-        let kept = walk(root, &["*.ini"], 2).expect("two files");
+        let kept = walk(Rules::HOST, root, &["*.ini"], 2).expect("two files");
         assert_eq!(kept.len(), 2);
         std::fs::write(dir.0.join("extra.ini"), b"x").expect("write");
-        let error = walk(root, &["*.ini"], 2).expect_err("third file");
+        let error = walk(Rules::HOST, root, &["*.ini"], 2).expect_err("third file");
         assert_eq!(
             error,
             ConfigError::Limit {
@@ -760,12 +1013,12 @@ mod tests {
             std::fs::create_dir(&sub).expect("dir");
             std::fs::write(sub.join("a.ini"), b"x").expect("write");
         }
-        let kept = walk(root, &["*", "a.ini"], 2).expect("two directories");
+        let kept = walk(Rules::HOST, root, &["*", "a.ini"], 2).expect("two directories");
         assert_eq!(kept.len(), 2);
         let extra = dir.0.join("d-extra");
         std::fs::create_dir(&extra).expect("dir");
         std::fs::write(extra.join("a.ini"), b"x").expect("write");
-        let error = walk(root, &["*", "a.ini"], 2).expect_err("third directory");
+        let error = walk(Rules::HOST, root, &["*", "a.ini"], 2).expect_err("third directory");
         assert_eq!(
             error,
             ConfigError::Limit {
@@ -793,48 +1046,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn expand(alphabet: &[&str], max_len: usize) -> Vec<String> {
-        let mut all = vec![String::new()];
-        let mut frontier = vec![String::new()];
-        for _ in 0..max_len {
-            let mut next = Vec::new();
-            for item in &frontier {
-                for ch in alphabet {
-                    next.push(format!("{item}{ch}"));
-                }
-            }
-            all.extend(next.iter().cloned());
-            frontier = next;
-        }
-        all
-    }
-
-    fn matrix_hash(patterns: &[String], names: &[String], ignore_case: bool) -> u64 {
-        let mut hash = 14_695_981_039_346_656_037_u64;
-        for pattern in patterns {
-            for name in names {
-                let hit = u8::from(name_matches_case(pattern, name, ignore_case));
-                for byte in pattern.bytes() {
-                    hash ^= u64::from(byte);
-                    hash = hash.wrapping_mul(1_099_511_628_211);
-                }
-                hash ^= u64::from(b'\t');
-                hash = hash.wrapping_mul(1_099_511_628_211);
-                for byte in name.bytes() {
-                    hash ^= u64::from(byte);
-                    hash = hash.wrapping_mul(1_099_511_628_211);
-                }
-                hash ^= u64::from(b'\t');
-                hash = hash.wrapping_mul(1_099_511_628_211);
-                hash ^= u64::from(hit + b'0');
-                hash = hash.wrapping_mul(1_099_511_628_211);
-                hash ^= u64::from(b'\n');
-                hash = hash.wrapping_mul(1_099_511_628_211);
-            }
-        }
-        hash
     }
 
     #[test]
@@ -901,6 +1112,10 @@ mod tests {
                         what: "glob pattern",
                     }) => {
                         assert!(pattern.len() > MAX_GLOB_PATTERN);
+                    }
+                    Err(ConfigError::IncludePath { .. }) => {
+                        // `Directory.GetDirectories` throws on a NUL.
+                        assert!(pattern.contains('\0'));
                     }
                     Err(other) => panic!("{other}"),
                 }

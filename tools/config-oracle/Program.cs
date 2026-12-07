@@ -97,6 +97,7 @@ static class Program
             WriteOutcome(caseDir, first);
         }
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), string.Join("\n", manifest) + "\n");
+        GlobFixtures.Write(Path.Combine(directory, "glob"));
     }
 
     static void WriteOutcome(string caseDir, Outcome outcome)
@@ -221,7 +222,7 @@ static class Program
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "README.md", ".gitattributes", "manifest.txt" };
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "README.md", ".gitattributes", "manifest.txt", "glob" };
         foreach (string id in CaseList().Select(item => item.Id))
             allowed.Add(id);
         foreach (string entry in Directory.GetFileSystemEntries(directory))
@@ -231,6 +232,10 @@ static class Program
                 throw new InvalidOperationException("unexpected file in " + directory + ": " + name);
         }
         CopyFile(Path.Combine(scratch, "manifest.txt"), Path.Combine(directory, "manifest.txt"));
+        string globTarget = Path.Combine(directory, "glob");
+        if (Directory.Exists(globTarget))
+            Directory.Delete(globTarget, true);
+        CopyDirectory(Path.Combine(scratch, "glob"), globTarget);
         foreach (Case item in CaseList())
         {
             string from = Path.Combine(scratch, item.Id);
@@ -258,6 +263,7 @@ static class Program
     static void CompareTrees(string left, string right)
     {
         CompareFile(Path.Combine(left, "manifest.txt"), Path.Combine(right, "manifest.txt"));
+        CompareDirectory(Path.Combine(left, "glob"), Path.Combine(right, "glob"));
         foreach (Case item in CaseList())
             CompareDirectory(Path.Combine(left, item.Id), Path.Combine(right, item.Id));
     }

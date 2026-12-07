@@ -31,6 +31,9 @@ pub enum ConfigError {
     Limit { what: &'static str },
     /// A file or directory could not be read.
     Io { path: String, message: String },
+    /// An include glob component .NET refuses with `ArgumentException`: a
+    /// NUL, or on Windows a drive-rooted component such as `c:x`.
+    IncludePath { value: String },
 }
 
 impl ConfigError {
@@ -47,6 +50,7 @@ impl ConfigError {
             Self::XmlConfig => "xml-config",
             Self::Limit { .. } => "limit",
             Self::Io { .. } => "io",
+            Self::IncludePath { .. } => "include-path",
         }
     }
 
@@ -57,7 +61,7 @@ impl ConfigError {
             | Self::ExpandSelf { key }
             | Self::MissingMaster { name: key } => key,
             Self::ExpandSection { section } => section,
-            Self::RemoteInclude { value } => value,
+            Self::RemoteInclude { value } | Self::IncludePath { value } => value,
             Self::Io { message, .. } => message,
             _ => "",
         }
@@ -83,6 +87,9 @@ impl fmt::Display for ConfigError {
             Self::XmlConfig => formatter.write_str("XML configuration is not read"),
             Self::Limit { what } => write!(formatter, "configuration limit exceeded: {what}"),
             Self::Io { path, message } => write!(formatter, "could not read {path}: {message}"),
+            Self::IncludePath { value } => {
+                write!(formatter, "include path component is not valid: {value:?}")
+            }
         }
     }
 }
