@@ -23,3 +23,29 @@ The region ini normally sets `[Network] bind_ip_address = "127.0.0.1"`; proxied 
 `cargo xtask live run <scenario>|all` starts that region in the foreground with `--console basic` (the default `local` console reads keys and rejects a pipe, and the option is applied after the ini). After logins are enabled it creates the second account `Chat Bot` on that console, runs the bot scenarios, and stops the region it started. It refuses to run when a region from `live up` is already up; the explicit `live run assets --running` check uses that region instead and needs no second account. The chat password stays in memory. `live up` does not create the second account. `cargo xtask live record-twice` runs standalone `login` twice and compares those UDP captures per message type.
 
 `cargo xtask live run <scenario>|all|neighbour grid` starts GridServer and two regions. Accounts are created on the Robust console before the regions start, because a grid region cannot create the estate owner itself. The regions are `--background`. Their HTTP listeners are on `127.0.0.2` and `127.0.0.3`. Proxies on `127.0.0.1` record region-to-Robust and region-to-region HTTP. The bot logs in on Robust's address, `127.0.0.4`. Home-region UDP is the only datagram capture. The guide is [docs/LIVE.md](../../docs/LIVE.md).
+
+## Harness internals
+
+The harness controller records launch intent and process identity before waiting for standalone, grid or asset startup, allowing `live down` to recover interrupted launches. Each grid region owns its SQLite files; published standalone databases and sidecars are excluded from its linked runtime tree. Rust executable paths come from Cargo artifact messages, including custom target directories.
+
+Grid and asset capture proxies bound replies at 70 seconds to cover C#'s 58-second event polls, skip interim responses, and explicitly close their single-exchange connections. A failed exchange fails the run; shutdown drains accepted exchanges before checking the result. Grid shutdown marks each server's proxies just before stopping it, so a request that reaches a stopped region afterwards (the C# neighbour's CloseAgent to home after the bot logs out of it) is kept and reported, not failed; the same errors while that server is meant to be up still fail.
+
+Bot return teleports require fresh region evidence; diagnostic log tails redact secrets before truncation. Shared harness construction, example copying, redaction and run-root helpers keep standalone and grid behavior aligned.
+
+The grid harness schedules scenarios individually and waits for bounded GridUser/Presence logout state between them. This separates receipt of the viewer's LogoutReply from completion of asynchronous service cleanup before the account is reused; standalone scenario scheduling is unchanged.
+
+Grid parity and root-arrival fixture generation requires the configured Tranquillity revision in the probe report and its short commit in the C# arrival packet. The standalone two-login comparator verifies retransmissions within each circuit before it normalizes fields across circuits.
+
+## Ferrobot
+
+Ferrobot is the external second test client from [D17](../../docs/DECISIONS.md). The harness builds its pinned revision in scratch, starts it with isolated test credentials, drives its signed loopback HTTP API, and records region UDP and HTTP. Its dedicated standalone and grid scenarios require fresh arrival, a 120-second session with ping replies and completed event-queue polls, chat both ways, an incoming IM and SIGTERM logout. The Ferroan-region variant checks arrival, the session, local chat both ways and logout; region IM remains pending. Ferrobot is tracked for interrupted-run cleanup and is not a dependency of any Ferroan crate. Validation results are recorded in [TASKS.md](../../TASKS.md).
+
+## Informal viewer checks
+
+`cargo xtask live up grid --region ferroan` leaves C# Robust and the C# neighbour running with the Ferroan home region for informal viewer checks. It uses direct listeners rather than capture proxies, defaults to loopback, and retains the same process identity records for `live down` and interrupted-launch recovery. The CI smoke check starts this command, uses its printed login URL for two strict bot sessions, and verifies process and listener cleanup after shutdown. It runs in the grid services job. Region traffic and asset backends run on two other hosted runners, each with its own port block and scratch tree. The [required live check](../../docs/LIVE.md#what-ci-runs) depends on all three.
+
+## Crossing and parcel captures
+
+The grid harness captures riderless object crossings on two separate C# simulators. Each viewer edits the linkset from its own circuit. The [object-crossing fixtures](../../fixtures/object-cross/README.md) correlate the local IDs in the outbound XML with the viewer packets on the sending region. The seated capture keeps that object POST beside the rider's access check, agent transfer and `CrossedRegion`. The [seated-crossing fixtures](../../fixtures/seated-cross/README.md) record both directions with `EnableStandingRiderCrossing` off.
+
+The parcel arrival harness correlates the region's Land datagrams with its initial-data log and seed exchange on each circuit. The [Pin8 recording](../../fixtures/parcel-timing/README.md) supplies the timing reference for Q60c3.

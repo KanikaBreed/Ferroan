@@ -14,6 +14,10 @@ The C# behaviour comes from libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd3
 
 `tests/oracle_fixtures.rs` decodes every `family = llsd` fixture under `fixtures/oracle` and, where the fixture says the value round-trips, encodes it back to those bytes. Non-finite reals and a string that contains NUL are compared from the known source value even when OpenMetaverse does not round-trip them. Ordinary CI runs those Rust tests. The [Linux live workflow](../../.github/workflows/live.yml) supplies the pinned references and .NET SDK and runs `cargo xtask oracle verify` to compare the fixtures with fresh C# output.
 
+## Overview
+
+LLSD in XML, binary and notation, matching OpenMetaverse. Maps keep insertion order. Dates are tick counts, because one `f64` cannot hold both the XML text and the binary `AddSeconds` result.
+
 ## Encodings
 
 | Call | OpenMetaverse |

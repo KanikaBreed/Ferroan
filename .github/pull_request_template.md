@@ -13,7 +13,7 @@
 - [ ] Compatibility evidence against the C# server is included, or not applicable.
 - [ ] Viewer or live-grid checks are recorded, or listed as pending, or not applicable.
 - [ ] Ported files carry their original notices and C# source (docs/PORTING.md).
-- [ ] The docs match what was actually done. The queue coder updates TASKS.md; outside contributors leave TASKS.md and WORK_QUEUE.md to the manager.
+- [ ] The docs match what was actually done: the crate's README is updated, and ARCHITECTURE.md only if a crate was added, removed or changed purpose. The queue coder updates TASKS.md; outside contributors leave TASKS.md and WORK_QUEUE.md to the manager.
 - [ ] No passwords, grid credentials, private captures or personal paths are included.
 
 ## Still pending

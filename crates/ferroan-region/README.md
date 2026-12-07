@@ -2,6 +2,46 @@
 
 This first region process logs a bot in through C# Robust. It reads Tranquillity's region configuration using `ferroan-config`, registers with the grid service, accepts `QUERYACCESS` and `POST /agent/...` simulation requests, and serves one LLUDP circuit and its seed capability. Robust remains the viewer's login server. The HTTP listener sets `TCP_NODELAY` on every accepted socket. SIGTERM or Ctrl-C deregisters the region before closing its HTTP listener.
 
+## Overview
+
+### Grid registration and agents
+
+One region registered with C# Robust. Reads all region INI files through `ferroan-config`, registers/deregisters over the grid HTTP service, and accepts `QueryAccess`/`CreateAgent` with C#'s configured control-plane trust policy and Presence verification. Robust handles viewer login. The dispatcher serializes circuit generations and grid lifecycle writes per agent and reaps completed tasks even between admissions. Secure startup validates the required permissions modules (D75). Full-region bypass follows the configured permissions module, and the CreateAgent deadline includes account and Presence checks.
+
+### Roots and circuits
+
+Several roots use `ferroan-client` on the configured UDP/HTTP listeners, up to the root-agent bound. A root transition reports the session's region to Presence and its location to GridUser before the arrival packet. Logout of a root that is still the root releases the circuit and seed and reports to both services. A far hop, a demoted child and a fresh child that never became root do not.
+
+### Hops and child agents
+
+On a source hop, `SimulationClient` sends `QUERYACCESS` with the circuit's home URI, posts the child circuit and appearance, then puts `AgentData` with the source region id, always-run and the frame's live animation set and motion state (`CopyTo`). The region queues `TeleportFinish` with the destination handle and uses the connector's `CloseAgent` to remove a remote child. `DELETE /agent` closes that agent when the session matches. A neighbour registered by DNS name is resolved, IPv4 first.
+
+Q79b provides per-scene neighbour discovery and outbound child admission and position requests. `children.rs` owns each root generation's child destinations. A claim has a guard, and the admission waits 500 ms after the POST before it reports; viewer events follow only an announce. A far hop closes children outside the destination's view. A drive task reads child notices. An enable pass settles the 2 s gate once the neighbour lookup and the close and claim decisions are done, then posts, pauses 500 ms and puts in the background one neighbour at a time after the closes. A position pass sends one AgentPosition per simulator. The arrival pass is armed from SendInitialData for a root (TB155, D113). An inbound child `AgentPosition` shifts position and camera by `(source cell − this cell) × 256`, sets draw distance from `Far`, and replaces a nonempty seed map. The local connector answers true for a missing presence, a mismatched session, and a position read as zero plus that offset. God data on that update is not applied.
+
+### Movement and capabilities
+
+Walking follows the stored movement intent. When the client asks, the seed also grants the configured inventory and asset fetch capabilities and `NewFileAgentInventory`. User inventory and asset bytes come from Robust; the library is the in-process `DefaultLibrary` tree.
+
+### Storage at startup
+
+Startup loads every stored object for the region id from the `SimulationDataStore` or `DatabaseService` connection chosen by `StorageProvider` (SQLite, MySQL or PostgreSQL), keeps the groups, and logs the object count, the prim count and the load time. SQLite initializes missing settings with a persistent cache id. The handshake derives SimAccess from maturity and an empty terrain PBR set inherits the classic textures. MySQL and PostgreSQL read an existing region settings row; a missing row on those two backends stays at the handshake defaults and is not inserted. Their terrain rows are read and written as on SQLite (a NULL cell there is no row). A physics engine remains planned. Terrain layers and the no-bake avatar appearance packets are sent.
+
+### Groups for parcel decisions
+
+The region configuration supplies a read-only Groups V2 connector for parcel decisions: the Robust remote connector, or the Local SQLite connector on the os_groups tables. A store failure or a groups limit leaves the membership map empty, so every group cell reads as non-member. One lookup returns the viewer's complete group IDs and their unsigned power masks, including memberships with zero powers. The parcel overlay uses those group keys. It is queued on Land ahead of staged terrain when movement completes, and again at the initial-data gate only when teleport flags are zero.
+
+### Instant messages, dialogs and object mail
+
+Instant messages are decided for a local root, or for a child when the send is not root-only. A muted recipient stores nothing. Another region records the `grid_instant_message` decision; the XML-RPC client is still to come. An undelivered agent dialog can call a handler. Dialogs 25 and 250 trust loopback and the published address set. Offline storage and the viewer packet are later. Object mail is queued for a local prim and recorded for SMTP. A braced local part is not a prim id. A full throttle map drops keys idle for an hour before it refuses a new key. A prim that is not in this instance is the pin's unfinished cross-region arm. Script calls are later.
+
+### Script HTTP
+
+Script HTTP requests are filtered, throttled, and recorded. The host lookup and the IPv4 range test follow the outbound URL filter. An IPv4 host is rewritten to dotted decimal the way `System.Uri` does. An IPv6 literal is judged as the address it names. A URL's host stops at `?`, `#` or `\`, and userinfo is ignored. A full throttle map drops buckets that have refilled before it refuses a new key. Nothing is opened on the network. The script call is a later row.
+
+Inbound `/lslhttp/` and `/lslhttps/` requests are stored, polled, and answered from the script response. Percent-decoding reads two hex digits, and a raw query past `lsl-http.query-bytes` is refused before it is parsed. Query names that differ only by .NET 10.0.14 ordinal case share one entry, and the first spelling is kept. The fold is one scalar and does not expand, so Deseret small letters join their capitals and dotless `ı` stays apart from `I`. The listener does not open a socket. The script calls are a later row.
+
+## Details
+
 Each accepted circuit waits for its own agent’s previous generation to finish UDP, scene and grid cleanup. Per-agent lifecycle locks allow different agents to verify in parallel, a timing-only difference from Pin8's `m_newUserConnLock` around all `NewUserConnection` calls (`Scene.cs` 4316–4380). The dispatcher reaps completed tasks while idle and drains accepted generations on shutdown. Verification and serving share 122 slots, with at most 61 child places and at most 61 overlapping generations across agents. The UDP listener holds 61 early login endpoints and 128 queued datagrams per circuit. Refusals and drops are counted under the dispatch and UDP [limits](../../docs/LIMITS.md). Each avatar takes its local object ID from the region allocator before sending its first update.
 
 For an outbound teleport, `SimulationClient` asks the neighbour for access with the circuit's `HomeURI`. It sends a gzip child `CreateAgent` POST with the service URLs, falling back to plain JSON on a transport failure, an unsuccessful HTTP status or a literal `false` reply. At simulation service 0.8 the subsequent `AgentData` PUT is gzip. It carries the frame's always-run setting and the frame animator's default, implicit and additional animations and motion state (`CopyTo`), read when the hop starts: C# freezes the movement animation while the avatar is in transit. A fresh login starts with STAND, sequence 1, on the surface. An inbound `AgentData`'s animations ride with its pose to the frame, which applies them (`CopyFrom`) when the child becomes root. The connector can encode an active group for a crossing and the viewer god level when enabled. Pin8 ordinary teleports omit the group fields, and the current region leaves the viewer god UI off. A remote child is closed with `DELETE`. Request and reply bodies each have a 1 MiB limit. HTTP failure reasons include the response status and reason phrase. A transport failure gives the viewer a fixed reason (D74).

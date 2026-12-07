@@ -6,6 +6,10 @@ sqlx pools for the three databases Tranquillity ships: SQLite, MySQL (MySqlConne
 
 The versions come from `Source/OpenSim.Data/Migration.cs` and the `Resources/*.migrations` files (plus SQLite's old-style `001_GridUserStore.sql`) in the pinned Tranquillity checkout `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Pin10). Pin5 adds SQLite `UserAccount` version 5 (`UserCountry`) and a new SQLite `os_groups_Store` version 2, and raises MySQL and PostgreSQL `UserAccount` and `os_groups_Store`. Pin6 raises PostgreSQL `MuteListStore` to version 2. Pin7 changes no migration file. Pin8 raises `RegionStore` to SQLite 48, MySQL 71 and PostgreSQL 62: two indexes, `landaccesslist` by `LandUUID` and `land` by `RegionUUID` (#507). No column changes. Pin9 changes only the Jolt module and no migration file. Pin10 adds a SQLite `IM_Store` version 1 (`im_offline`, OpenSim-NGC #533, so a SQLite standalone keeps offline messages) and changes no MySQL or PostgreSQL migration. A test re-reads that checkout when `FERROAN_REF` (default `~/Git/reference`) is present and its `HEAD` is that revision. A checkout at another revision is skipped, so a stale local reference does not fail the suite. Ordinary CI has no checkout and uses the committed table and SQLite files under `fixtures/db/sqlite/`. The [Linux live workflow](../../.github/workflows/live.yml) has the pinned checkout and runs `cargo xtask schema verify` against C#; it does not rerun this Rust catalog-source test.
 
+## Overview
+
+sqlx pools for SQLite, MySQL and PostgreSQL. Checks Tranquillity's `migrations` versions and refuses to start when they differ. Does not migrate. Sessions use the server zone or Npgsql's `Timezone=` (D104).
+
 ## Connection strings
 
 The parser accepts the forms in Tranquillity's shipped INI examples.

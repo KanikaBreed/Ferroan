@@ -18,6 +18,12 @@ Vectors and quaternions are `glam` 0.34 values. Each field is written on its own
 
 `REFERENCE_TRANQUILLITY_REVISION` stays `713857f10b8e91a639a967d4354a4682b080793c`.
 
+## Overview
+
+UUID, vectors, quaternions, colours, texture entries, extra parameters, prim shape fields and permission masks in OpenMetaverse and Tranquillity packet order. The Tranquillity revision constant stays: `REFERENCE_TRANQUILLITY_REVISION` is the `develop` commit the first ports followed, and each ported file records its own revision.
+
+`ferroan-types` stores vectors and quaternions as `glam` 0.34 values (`Vec2`, `Vec3`, `DVec3`, `Vec4`, `Quat`), the same major version Aurora's `aurora-prim` uses. A `glam` value is not copied onto the wire: each field is written little-endian, which is what OpenMetaverse's `GetBytes` does. `Color4` is a plain struct. Its packet form is four quantized bytes, not a vector.
+
 ## What the bytes are
 
 | Call | OpenMetaverse |

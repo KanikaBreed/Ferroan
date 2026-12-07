@@ -2,6 +2,12 @@
 
 Record, redact and replay a Tranquillity session. The file format, the commands and the session steps are in [docs/CAPTURES.md](../../docs/CAPTURES.md).
 
+## Overview
+
+The capture file, the HTTP logging proxy, and redaction. The proxy sets `TCP_NODELAY` on the accepted socket and on the upstream connection, and its capture writer queue is bounded (`capture.writer-queue`). The capture check re-encodes a server packet with its quaternion bytes kept, and redaction keeps them too. UDP recording is the local Tranquillity patch in [docs/CAPTURES.md](../../docs/CAPTURES.md).
+
+## Details
+
 `http-proxy` appends each plain HTTP request and response. `check` and `replay` require every UDP datagram to decode and encode back to the same bytes. `redact` runs that check, then replaces session, agent, circuit, name and address fields with fixed placeholders.
 
 `http-proxy --reply-timeout-secs 70` gives an upstream reply up to 70 seconds, including its body; the default is 70 and the allowed range is 1–300 seconds. This accommodates Tranquillity's 58-second event-queue hold. Request reads, connects and writes remain bounded at five seconds. A timeout fails the exchange rather than returning a partial body. The proxy handles one exchange per connection, sets `TCP_NODELAY` on the accepted socket and the upstream connection, and forwards `Connection: close` to both endpoints. Captures retain the original request and response headers received from those endpoints, before that hop-specific rewrite.

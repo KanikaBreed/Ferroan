@@ -26,6 +26,38 @@ The routes follow `Source/OpenSim.Server.Handlers/Asset/` at Tranquillity `71385
 
 XML bytes are `ServerUtils.SerializeResult`: UTF-8 BOM, LF, two-space indentation, no newline after the root. The comparisons are `fixtures/asset`, written by `cargo xtask asset`. Flag text is the `[Flags]` names (`Normal`, `Maptile Rewritable`). A value with a bit outside `Normal`, `Maptile`, `Rewritable` and `Collectable` makes `XmlSerializer` throw; Ferroan writes the decimal number so the row can still be fetched. `SHA1` is omitted. `CreationDate` is `0001-01-01T00:00:00`.
 
+## Overview
+
+### Services
+
+The asset service, the user-account service (including user aliases), the authentication and authorization services, the grid-user service, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
+
+Asset, account, authentication and grid user each have a module directory with a store and a POST handler. The grid-user store speaks SQLite, MySQL and PostgreSQL, and `POST /griduser` serves it.
+
+Inventory, grid, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the Presence service on Null, MySQL and PostgreSQL, and the agent preferences service on SQLite, MySQL and PostgreSQL are implemented.
+
+### Avatars and appearance
+
+The XBakes connector stores each region upload verbatim under `[BakedTextureService] BaseDirectory` and serves it through `GET /bakes/<id>`. The appearance service answers `GET /texture/<agent>/<channel>/<uuid>` with `image/x-j2c` when that agent's `Bake:<Index>` row is that uuid and the asset service holds the bytes. Every other result from that handler is an empty 404, and the handler does not write the avatar index. The typed avatar service converts stored rows to ordered wearable layers, attachment points and visual parameters. It shares the constructor visual parameters with the region client. The raw avatar service handles five `POST /avatar` forms over the Q27a stores. An appearance save replaces stale appearance keys and preserves omitted bake-index rows. If MySQL refuses an appearance row during that save, the service clears the partial appearance and keeps the bake index.
+
+### Agent preferences
+
+The agent preferences service serves getagentprefs, setagentprefs and getagentlang on POST /agentprefs over the SQLite, MySQL and PostgreSQL AgentPrefs tables. Ids follow OpenMetaverse UUID syntax. Hover height uses the runtime general spelling: the reply is `1E+09` for `1E9` and `1E+20` for `1E20`, while the stored double spells exponent 9 as `1000000000`. MySQL's `DOUBLE(30, 27)` column rejects `1E9` and `1E20` and leaves the previous row. PostgreSQL stores the service language-public flag as false and pads AccessPrefs and Language. A shard header on that route is refused unless AllowllHTTPRequestIn is true.
+
+### Presence stores
+
+Its Null implementation shares session rows across instances in a process. Both SQL providers read detached rows from the v4 table. MySQL replaces rows by session ID and PostgreSQL updates the supplied columns using the unique session index and preserves fetched timestamps down to the microsecond.
+
+### Authorization and authentication
+
+Authorization reads `POST /authorization` with the pure-Rust `xml` event reader (MIT) to distinguish text, CDATA and namespaced elements under the HTTP size and depth limits. It opens no database. Web-key authentication clears the matching principal and key in one database update before issuing a token (D79).
+
+### Asset stores
+
+FSAssets publishes content through a spool. A bounded writer moves it into the hash tree. File reads can fall back to the base copy while the spool needs repair (D76).
+
+XAsset metadata ids can share one immutable data row. MySQL checks its content hash before the write transaction, then commits the metadata if another store has already inserted the same hash. This also works under MariaDB snapshot isolation with SELECT and INSERT on the data table ([D43](../../docs/DECISIONS.md)).
+
 ## Store
 
 SQLite, MySQL and PostgreSQL, on a database Tranquillity already migrated: AssetStore version 6, 10 or 9. This crate does not create the schema and does not run migrations. The HTTP handler still calls `store_new`, which skips a row that already exists. `store_data` is the plugin `StoreAsset` success path: SQLite updates the row, MySQL `REPLACE`s it (and resets both timestamps), and PostgreSQL updates the mutable columns and leaves `asset_flags` and the timestamps alone. PostgreSQL stamps those times with the local clock read as UTC, which is what `PGSQLAssetData` does. Neither `Get` updates `access_time`.
@@ -69,7 +101,7 @@ Ordinary CI compares the committed asset XML and SQLite fixtures in Rust tests. 
 P1.2 through P1.12 follow the user-account layout.
 
 1. One module directory under `crates/ferroan-services/src/<service>/`: `mod.rs`, `model.rs`, `store.rs`, `service.rs`, `http.rs`, `open.rs`, and `commands.rs` when the C# service registers console commands.
-2. The store speaks SQLite through `ferroan_db::Pool` and parameterised sqlx queries. It does not run migrations and it does not keep a shared column-name cache. The asset store and the authentication store also speak MySQL and PostgreSQL. The authentication live compare stays on SQLite. The grid-user store speaks SQLite, MySQL and PostgreSQL and has no HTTP handler. `cargo xtask griduser cross` compares its rows with the pinned plugins. The avatar service serves `getavatar`, `setavatar`, `resetavatar`, `setitems` and `removeitems` on `POST /avatar` over SQLite, MySQL or PostgreSQL. `setavatar` replaces stale appearance rows and keeps omitted names starting with the case-sensitive prefix `Bake`. A refused store clears the appearance while leaving the bake index in place. Explicit item operations address individual names and reset removes every row for the principal. `cargo xtask avatar cross` compares its rows with the pinned plugins. The agent preferences service serves `getagentprefs`, `setagentprefs` and `getagentlang` on `POST /agentprefs`. `cargo xtask agentprefs cross` compares its rows with the pinned plugins. A later service still starts on SQLite.
+2. The store speaks SQLite through `ferroan_db::Pool` and parameterised sqlx queries. It does not run migrations and it does not keep a shared column-name cache. The asset store and the authentication store also speak MySQL and PostgreSQL. The authentication live compare stays on SQLite. The grid-user store speaks SQLite, MySQL and PostgreSQL behind `POST /griduser`. `cargo xtask griduser cross` compares its rows with the pinned plugins. The avatar service serves `getavatar`, `setavatar`, `resetavatar`, `setitems` and `removeitems` on `POST /avatar` over SQLite, MySQL or PostgreSQL. `setavatar` replaces stale appearance rows and keeps omitted names starting with the case-sensitive prefix `Bake`. A refused store clears the appearance while leaving the bake index in place. Explicit item operations address individual names and reset removes every row for the principal. `cargo xtask avatar cross` compares its rows with the pinned plugins. The agent preferences service serves `getagentprefs`, `setagentprefs` and `getagentlang` on `POST /agentprefs`. `cargo xtask agentprefs cross` compares its rows with the pinned plugins. A later service still starts on SQLite.
 3. HTTP is a POST of a ServerUtils form. Parse it with `ferroan_http::parse_query_string`. Reply with `ferroan_http::build_xml_response` and content type `application/xml`, except the fixed Failure bytes the handler uses.
 4. `ferroan-robust` mounts that router only when the ini section is present. An asset-only ini still starts.
 5. `cargo xtask live compare <service>` starts the C# connector and `ferroan-robust` against copies of the same SQLite fixture, sends the same forms, and compares the HTTP after folding fields that are the current time.

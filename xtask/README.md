@@ -1,0 +1,41 @@
+# xtask
+
+Repository tasks, run as `cargo xtask <task>` ([D13](../docs/DECISIONS.md)). `cargo xtask check` is the check every change runs; [docs/TESTING.md](../docs/TESTING.md) lists the others. The module comments in `xtask/src/main.rs` describe each task.
+
+## Tasks
+
+Repository tasks: `cargo xtask check`, `oracle`, `schema`, `config`, `http`, `asset`, `access`, `permissions`, `griduser cross`, `avatar cross` and `live`. Each live scenario is a row of `SCENARIOS` in `tools/bot/src/register.rs`.
+
+## Oracles
+
+The oracles build task-owned clones of the `docs/REFERENCES.md` pins under `.scratch/oracle-sources` (`oracle_reference`). The five `jolt` tasks build the `OpenSim-Tranquillity-jolt` row (Pin9) in `.scratch/oracle-sources/OpenSim-Tranquillity-jolt`; everything else builds the main `OpenSim-Tranquillity` row (Pin10, D157).
+
+## Service comparisons
+
+`griduser cross` compares GridUser rows with the pinned plugins and does not start a server. `avatar cross` compares avatar rows with the pinned plugins. `avatar bakes-generate` and `avatar bakes-verify` capture and check XBakes HTTP, console replies and files. `appearance service-generate` and `appearance service-verify` capture and check the viewer bake GET on SQLite. `avatar service-verify` replays all five forms on the pinned loopback server. `avatar appearance-generate` records typed reads and writes from Pin8, and `avatar appearance-verify` compares them with the fixture.
+
+## Live runs
+
+Each `live run` records one localhost request latency with the accepted socket's `TCP_NODELAY` off and one with it on. `live run` starts one region. `live run … grid` starts GridServer and two neighbouring regions. Every grid run prints each server process's `VmRSS` at idle, after each bot login and after logout, with its `VmHWM` peak (`xtask/src/memory.rs`), and `live memory` compares the C# and Ferroan region processes on the empty region and the 500-part store with bots logged in, plus four C# regions in one process (`xtask/src/memory_run.rs`).
+
+## Live comparisons
+
+`live compare assets` compares C# and Ferroan asset HTTP, and `live assets` is that same command. `live compare accounts` compares user-account HTTP the same way, and `live accounts` is that same command. `live compare auth` compares authentication HTTP the same way, and `live auth` is that same command.
+
+`live compare avatar` compares avatar HTTP the same way, and `live avatar` is that same command.
+
+The FSAssets live comparison runs both HTTP services with separate file stores and compares the catalog rows and published content after ordinary and forced imports. `live compare griduser`, `live compare agentprefs` and `live compare presence` fold the current time and compare those HTTP forms with the C# connectors. An impossible calendar day stays as written. A hop identifies the owner from the destination’s full avatar update and checks the landing height before logout. The owner’s `LastPosition` Z may differ by up to 0.05 m between runs. All other folded fields and rows must match exactly.
+
+`--rust griduser` and `--rust agentprefs` point login and the regions at `ferroan-robust` on separate SQLite files. On SQLite, `--rust presence` leaves presence in the C# process. MySQL and PostgreSQL presence compares share one table, and login stays in C#.
+
+## Rust services in a C# grid
+
+`live run … grid --rust assets` serves assets from `ferroan-robust` on SQLite while C# Robust keeps the other services. `live run login grid --rust accounts` does the same for user accounts, through the C# remote connector, and `--rust assets,accounts` serves both from one process. `live run login grid --rust auth` serves authentication from `ferroan-robust` on its own AuthStore file. C# login stays on `PasswordAuthenticationService` and opens that same file, because `LLLoginService` passes two arguments and `AuthenticationServicesConnector` has no matching constructor. The harness posts `setpassword` itself, because that connector's `SetPassword` returns false.
+
+`live run login grid --rust avatar` serves avatars from `ferroan-robust` on its own Avatar file. C# login and the account service use `AvatarServicesConnector`. C# Robust does not open that file. Before a C# login the harness stores Pin9's default visual parameters with the first byte set to 200. `live run login grid` records that `AvatarAppearance` body, and `--rust avatar` requires both login circuits to match those bytes and that recorded body. XBakes stays off.
+
+`live up --assets ferroan` leaves a C# region and `ferroan-robust` running on a seeded asset store; `live run assets --running` checks that setup and `live down` stops both.
+
+## Phase gate
+
+`cargo xtask live gate` checks the Phase 2 manifest, compares each pass with the shipped baseline and its measured values, including an archive asset separate from its cache mode, and does not start a region.

@@ -4,6 +4,10 @@ Reads Tranquillity's INI files the way Tranquillity does: Nini 0.9.2.16 for the 
 
 Nini's source is not in this repository. `tools/config-oracle` calls the `nini-core` 0.9.2.16 package (X11 licence) and `OpenSim.Framework.Util.Glob`, and writes the resolved key/value set under `fixtures/config/`. The Rust tests compare against that set.
 
+## Overview
+
+Tranquillity INI loading: Nini's parser, includes, and `${Section|key}` substitution. The region and grid loaders keep their different include order.
+
 ## What matches
 
 - `;` starts a comment. `#` does not: a line that begins with `#` is a parse error, and `#` after a value stays in the value.

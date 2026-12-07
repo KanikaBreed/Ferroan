@@ -62,7 +62,7 @@ Add checks for the behavior changed: captured-traffic fixtures, `ferroan-bot` sc
 
 Every other agent works on one GitHub issue labelled `agent-ready` that its human has claimed ([HUMANS.md](HUMANS.md)). Such an agent works only on that issue, does not take queue items, and does not edit TASKS.md or WORK_QUEUE.md: it puts its evidence in the PR, and the manager updates the task row when the PR merges. It never merges its own PR or enables auto-merge. If the issue's brief is wrong or too big, it stops and says so on the issue.
 
-Keep commands runnable and paths real. Mark planned crates and features as planned. Update [ARCHITECTURE.md](ARCHITECTURE.md) and the relevant guides with each implementation change.
+Keep commands runnable and paths real. Mark planned crates and features as planned. With each implementation change, update the crate's README (`crates/<crate>/README.md`, `tools/<tool>/README.md` or `xtask/README.md`) and the relevant guides. Change the crate's line in [ARCHITECTURE.md](ARCHITECTURE.md) only when a crate is added, removed or changes purpose.
 
 ## 9. Commits, PRs and review
 
