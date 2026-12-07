@@ -1,22 +1,35 @@
-// Copyright (c) 2026 the Aurora Viewer contributors
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Adapted from Aurora Viewer crates/aurora-llsd/src/xml.rs
-//   Aurora-Viewer/Aurora-Viewer @ 48cb76e830a13965ac080128bb874afedda86d69
-// Originally LGPL 2.1, from the Second Life viewer's XML LLSD reader.
-//
+// Written fresh for Ferroan (Q405, the MIT relicense clean rewrite). The
+// behaviour callers rely on was taken from the public API and from black-box
+// runs of the previous reader over the repository's XML fixtures. Contains
+// no Aurora Viewer code.
+
 //! Minimal, allocation-light XML reader used for LLSD+XML and XML-RPC.
 //!
 //! Supports elements, attributes, text, CDATA, comments, processing
 //! instructions, DOCTYPE skipping and the predefined/numeric entities.
 //! It is intentionally strict about structure but tolerant about whitespace.
+//!
+//! The tree keeps what scene, OAR and XML-RPC readers need: element names as
+//! written (with any prefix), attributes in order, and text. Text, CDATA
+//! sections and the text around comments and processing instructions join
+//! into one [`Node::Text`]; whitespace-only text is kept. An entity that is
+//! not one of the five predefined ones or a valid character reference stays
+//! as written. Bytes that are not UTF-8 become U+FFFD. Strict XML checks that
+//! no caller needs (name characters, duplicate attributes, `<` in attribute
+//! values, control characters) are not made; `from_xml` applies
+//! OpenMetaverse's stricter rules itself.
 
-use ferroan_diag::{self, Kind, LLSD_XML_DEPTH};
 use std::fmt;
 
+use ferroan_diag::{Kind, LLSD_XML_DEPTH};
+
+/// Deepest element nesting a parse follows (`llsd.xml-depth`).
 const MAX_DEPTH: usize = 256;
 
+/// Where and why a document could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XmlError {
     pub pos: usize,
@@ -25,12 +38,13 @@ pub struct XmlError {
 
 impl fmt::Display for XmlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "XML error at byte {}: {}", self.pos, self.msg)
+        write!(f, "{} at byte {}", self.msg, self.pos)
     }
 }
 
 impl std::error::Error for XmlError {}
 
+/// One element with its attributes and content.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Element {
     pub name: String,
@@ -40,6 +54,7 @@ pub struct Element {
     pub self_closing: bool,
 }
 
+/// Element content: a child element or a run of text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Element(Element),
@@ -47,281 +62,100 @@ pub enum Node {
 }
 
 impl Element {
+    /// The value of the first attribute called `name`.
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs
             .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
     }
 
     /// Iterate child elements, skipping text nodes.
     pub fn elements(&self) -> impl Iterator<Item = &Element> {
-        self.children.iter().filter_map(|n| match n {
-            Node::Element(e) => Some(e),
+        self.children.iter().filter_map(|node| match node {
+            Node::Element(el) => Some(el),
             Node::Text(_) => None,
         })
     }
 
+    /// The first child element called `name`.
     pub fn child(&self, name: &str) -> Option<&Element> {
-        self.elements().find(|e| e.name == name)
+        self.elements().find(|el| el.name == name)
     }
 
     /// Concatenated text content of direct text children.
     pub fn text(&self) -> String {
-        let mut s = String::new();
-        for n in &self.children {
-            if let Node::Text(t) = n {
-                s.push_str(t);
+        let mut out = String::new();
+        for node in &self.children {
+            if let Node::Text(text) = node {
+                out.push_str(text);
             }
         }
-        s
-    }
-}
-
-struct Parser<'a> {
-    src: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn err(&self, msg: &'static str) -> XmlError {
-        XmlError { pos: self.pos, msg }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.src.get(self.pos).copied()
-    }
-
-    fn starts_with(&self, s: &[u8]) -> bool {
-        self.src[self.pos..].starts_with(s)
-    }
-
-    fn skip_ws(&mut self) {
-        while let Some(c) = self.peek() {
-            if c.is_ascii_whitespace() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-    }
-
-    fn skip_until(&mut self, pat: &[u8]) -> Result<(), XmlError> {
-        while self.pos < self.src.len() {
-            if self.starts_with(pat) {
-                self.pos += pat.len();
-                return Ok(());
-            }
-            self.pos += 1;
-        }
-        Err(self.err("unterminated construct"))
-    }
-
-    /// Skip prolog items: declarations, comments, PIs, doctype, whitespace.
-    fn skip_misc(&mut self) -> Result<(), XmlError> {
-        loop {
-            self.skip_ws();
-            if self.starts_with(b"<?") {
-                self.skip_until(b"?>")?;
-            } else if self.starts_with(b"<!--") {
-                self.skip_until(b"-->")?;
-            } else if self.starts_with(b"<!DOCTYPE") || self.starts_with(b"<!doctype") {
-                // Handle optional internal subset.
-                let mut depth = 0i32;
-                while let Some(c) = self.peek() {
-                    self.pos += 1;
-                    match c {
-                        b'[' => depth += 1,
-                        b']' => depth -= 1,
-                        b'>' if depth <= 0 => break,
-                        _ => {}
-                    }
-                }
-            } else {
-                return Ok(());
-            }
-        }
-    }
-
-    fn name(&mut self) -> Result<String, XmlError> {
-        let start = self.pos;
-        while let Some(c) = self.peek() {
-            if c.is_ascii_whitespace() || c == b'>' || c == b'/' || c == b'=' {
-                break;
-            }
-            self.pos += 1;
-        }
-        if start == self.pos {
-            return Err(self.err("expected name"));
-        }
-        Ok(String::from_utf8_lossy(&self.src[start..self.pos]).into_owned())
-    }
-
-    fn element(&mut self, depth: usize) -> Result<Element, XmlError> {
-        if depth > MAX_DEPTH {
-            ferroan_diag::refuse(
-                LLSD_XML_DEPTH,
-                Kind::Hard,
-                MAX_DEPTH as u64,
-                depth as u64,
-                "llsd",
-            );
-            return Err(self.err("nesting too deep"));
-        }
-        if self.peek() != Some(b'<') {
-            return Err(self.err("expected '<'"));
-        }
-        self.pos += 1;
-        let name = self.name()?;
-        let mut el = Element {
-            name,
-            ..Default::default()
-        };
-        // attributes
-        loop {
-            self.skip_ws();
-            match self.peek() {
-                Some(b'/') => {
-                    self.pos += 1;
-                    if self.peek() != Some(b'>') {
-                        return Err(self.err("expected '>' after '/'"));
-                    }
-                    self.pos += 1;
-                    el.self_closing = true;
-                    return Ok(el);
-                }
-                Some(b'>') => {
-                    self.pos += 1;
-                    break;
-                }
-                Some(_) => {
-                    let k = self.name()?;
-                    self.skip_ws();
-                    if self.peek() != Some(b'=') {
-                        return Err(self.err("expected '='"));
-                    }
-                    self.pos += 1;
-                    self.skip_ws();
-                    let q = self.peek().ok_or_else(|| self.err("eof in attribute"))?;
-                    if q != b'"' && q != b'\'' {
-                        return Err(self.err("expected quote"));
-                    }
-                    self.pos += 1;
-                    let start = self.pos;
-                    while self.peek().is_some_and(|c| c != q) {
-                        self.pos += 1;
-                    }
-                    if self.peek().is_none() {
-                        return Err(self.err("eof in attribute value"));
-                    }
-                    let raw = &self.src[start..self.pos];
-                    self.pos += 1;
-                    el.attrs.push((k, unescape(raw)));
-                }
-                None => return Err(self.err("eof in tag")),
-            }
-        }
-        // content
-        let mut text = Vec::new();
-        loop {
-            if self.pos >= self.src.len() {
-                return Err(self.err("eof in element content"));
-            }
-            if self.starts_with(b"</") {
-                flush_text(&mut text, &mut el);
-                self.pos += 2;
-                let end = self.name()?;
-                if end != el.name {
-                    return Err(self.err("mismatched end tag"));
-                }
-                self.skip_ws();
-                if self.peek() != Some(b'>') {
-                    return Err(self.err("expected '>'"));
-                }
-                self.pos += 1;
-                return Ok(el);
-            } else if self.starts_with(b"<![CDATA[") {
-                self.pos += 9;
-                let start = self.pos;
-                self.skip_until(b"]]>")?;
-                text.extend_from_slice(&self.src[start..self.pos - 3]);
-            } else if self.starts_with(b"<!--") {
-                self.skip_until(b"-->")?;
-            } else if self.starts_with(b"<?") {
-                self.skip_until(b"?>")?;
-            } else if self.peek() == Some(b'<') {
-                flush_text(&mut text, &mut el);
-                let child = self.element(depth + 1)?;
-                el.children.push(Node::Element(child));
-            } else {
-                let start = self.pos;
-                while self.peek().is_some_and(|c| c != b'<') {
-                    self.pos += 1;
-                }
-                let decoded = unescape(&self.src[start..self.pos]);
-                text.extend_from_slice(decoded.as_bytes());
-            }
-        }
-    }
-}
-
-fn flush_text(text: &mut Vec<u8>, el: &mut Element) {
-    if !text.is_empty() {
-        let s = String::from_utf8_lossy(text).into_owned();
-        el.children.push(Node::Text(s));
-        text.clear();
+        out
     }
 }
 
 /// Decode XML entities in raw text.
+///
+/// `&lt;`, `&gt;`, `&amp;`, `&quot;`, `&apos;` and decimal or hex character
+/// references (including `&#0;`) are replaced. Anything else after `&`,
+/// including a lone `&`, is kept as written. Invalid UTF-8 becomes U+FFFD.
 pub fn unescape(raw: &[u8]) -> String {
-    if !raw.contains(&b'&') {
-        return String::from_utf8_lossy(raw).into_owned();
-    }
-    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'&'
-            && let Some(end) = raw[i..].iter().position(|&c| c == b';')
-        {
-            let ent = &raw[i + 1..i + end];
-            let rep: Option<char> = match ent {
-                b"amp" => Some('&'),
-                b"lt" => Some('<'),
-                b"gt" => Some('>'),
-                b"quot" => Some('"'),
-                b"apos" => Some('\''),
-                _ if ent.first() == Some(&b'#') => {
-                    let s = std::str::from_utf8(&ent[1..]).unwrap_or("");
-                    let v = if let Some(h) = s.strip_prefix('x').or_else(|| s.strip_prefix('X')) {
-                        u32::from_str_radix(h, 16).ok()
-                    } else {
-                        s.parse::<u32>().ok()
-                    };
-                    v.and_then(char::from_u32)
-                }
-                _ => None,
-            };
-            if let Some(c) = rep {
-                let mut buf = [0u8; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
-                i += end + 1;
-                continue;
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.iter().position(|&b| b == b'&') {
+        out.push_str(&String::from_utf8_lossy(&rest[..amp]));
+        rest = &rest[amp..];
+        match entity(rest) {
+            Some((c, used)) => {
+                out.push(c);
+                rest = &rest[used..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
             }
         }
-        out.push(raw[i]);
-        i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out.push_str(&String::from_utf8_lossy(rest));
+    out
+}
+
+/// The character an entity at the start of `raw` stands for, and its length.
+fn entity(raw: &[u8]) -> Option<(char, usize)> {
+    let semi = raw.iter().take(12).position(|&b| b == b';')?;
+    let name = &raw[1..semi];
+    let c = match name {
+        b"lt" => '<',
+        b"gt" => '>',
+        b"amp" => '&',
+        b"quot" => '"',
+        b"apos" => '\'',
+        [b'#', b'x' | b'X', hex @ ..] => char_ref(hex, 16)?,
+        [b'#', dec @ ..] => char_ref(dec, 10)?,
+        _ => return None,
+    };
+    Some((c, semi + 1))
+}
+
+fn char_ref(digits: &[u8], radix: u32) -> Option<char> {
+    if digits.is_empty() || !digits.iter().all(|b| char::from(*b).is_digit(radix)) {
+        return None;
+    }
+    let text = std::str::from_utf8(digits).ok()?;
+    char::from_u32(u32::from_str_radix(text, radix).ok()?)
 }
 
 /// Escape text for inclusion in XML content or attribute values.
+///
+/// All five predefined entities are written: `&lt;`, `&gt;`, `&amp;`,
+/// `&quot;` and `&apos;`.
 pub fn escape(s: &str, out: &mut String) {
     for c in s.chars() {
         match c {
-            '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
             _ => out.push(c),
@@ -330,30 +164,248 @@ pub fn escape(s: &str, out: &mut String) {
 }
 
 /// Parse a complete XML document and return its root element.
+///
+/// Whatever follows the root element is not read.
 pub fn parse(src: &[u8]) -> Result<Element, XmlError> {
-    let mut p = document_start(src)?;
+    let mut p = Parser::new(src);
+    p.prolog()?;
     p.element(0)
 }
 
 /// Parse one document, rejecting trailing data or a second root.
+///
+/// After the root only whitespace, comments and processing instructions may
+/// follow.
 pub fn parse_document(src: &[u8]) -> Result<Element, XmlError> {
-    let mut p = document_start(src)?;
+    let mut p = Parser::new(src);
+    p.prolog()?;
     let root = p.element(0)?;
-    p.skip_misc()?;
-    if p.pos != src.len() {
-        return Err(p.err("trailing data"));
+    p.misc()?;
+    if p.pos < p.src.len() {
+        return Err(p.fail("content after the root element"));
     }
     Ok(root)
 }
 
-fn document_start(src: &[u8]) -> Result<Parser<'_>, XmlError> {
-    let mut p = Parser { src, pos: 0 };
-    // Skip UTF-8 BOM
-    if p.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        p.pos = 3;
+struct Parser<'a> {
+    src: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn new(src: &'a [u8]) -> Self {
+        let pos = if src.starts_with(b"\xef\xbb\xbf") {
+            3
+        } else {
+            0
+        };
+        Parser { src, pos }
     }
-    p.skip_misc()?;
-    Ok(p)
+
+    fn fail(&self, msg: &'static str) -> XmlError {
+        XmlError { pos: self.pos, msg }
+    }
+
+    fn rest(&self) -> &'a [u8] {
+        &self.src[self.pos.min(self.src.len())..]
+    }
+
+    fn starts(&self, text: &[u8]) -> bool {
+        self.rest().starts_with(text)
+    }
+
+    fn skip_white(&mut self) {
+        while self.src.get(self.pos).is_some_and(u8::is_ascii_whitespace) {
+            self.pos += 1;
+        }
+    }
+
+    /// Move past the next `end`, or fail with `msg` if there is none.
+    fn skip_past(&mut self, end: &[u8], msg: &'static str) -> Result<&'a [u8], XmlError> {
+        let rest = self.rest();
+        let at = find(rest, end).ok_or_else(|| self.fail(msg))?;
+        self.pos += at + end.len();
+        Ok(&rest[..at])
+    }
+
+    /// Whitespace, comments and processing instructions (and an XML
+    /// declaration anywhere among them).
+    fn misc(&mut self) -> Result<(), XmlError> {
+        loop {
+            self.skip_white();
+            if self.starts(b"<!--") {
+                self.pos += 4;
+                self.skip_past(b"-->", "unterminated comment")?;
+            } else if self.starts(b"<?") {
+                self.skip_past(b"?>", "unterminated processing instruction")?;
+            } else {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Everything before the root element, including a DOCTYPE.
+    fn prolog(&mut self) -> Result<(), XmlError> {
+        loop {
+            self.misc()?;
+            if !self.starts(b"<!DOCTYPE") {
+                break;
+            }
+            self.doctype()?;
+        }
+        if !self.starts(b"<") {
+            return Err(self.fail(if self.pos >= self.src.len() {
+                "no root element"
+            } else {
+                "text before the root element"
+            }));
+        }
+        Ok(())
+    }
+
+    /// `<!DOCTYPE …>`, with any `[…]` internal subset, skipped unread: it
+    /// ends at the first `>` outside brackets. Quotes are not tracked.
+    fn doctype(&mut self) -> Result<(), XmlError> {
+        let mut depth = 0usize;
+        while let Some(&b) = self.src.get(self.pos) {
+            self.pos += 1;
+            match b {
+                b'[' => depth += 1,
+                b']' => depth = depth.saturating_sub(1),
+                b'>' if depth == 0 => return Ok(()),
+                _ => {}
+            }
+        }
+        Err(self.fail("unterminated DOCTYPE"))
+    }
+
+    /// A name: everything up to whitespace, `/`, `>` or `=`.
+    fn name(&mut self) -> Result<String, XmlError> {
+        let start = self.pos;
+        while let Some(&b) = self.src.get(self.pos) {
+            if b.is_ascii_whitespace() || matches!(b, b'/' | b'>' | b'=') {
+                break;
+            }
+            self.pos += 1;
+        }
+        if self.pos == start {
+            return Err(self.fail("expected a name"));
+        }
+        Ok(String::from_utf8_lossy(&self.src[start..self.pos]).into_owned())
+    }
+
+    /// One element, starting at its `<`.
+    fn element(&mut self, depth: usize) -> Result<Element, XmlError> {
+        if depth >= MAX_DEPTH {
+            ferroan_diag::refuse(
+                LLSD_XML_DEPTH,
+                Kind::Hard,
+                MAX_DEPTH as u64,
+                depth as u64 + 1,
+                "llsd.xml",
+            );
+            return Err(self.fail("elements nested too deeply"));
+        }
+        self.pos += 1;
+        let mut el = Element {
+            name: self.name()?,
+            ..Element::default()
+        };
+        loop {
+            self.skip_white();
+            match self.src.get(self.pos) {
+                Some(b'>') => {
+                    self.pos += 1;
+                    break;
+                }
+                Some(b'/') => {
+                    if self.src.get(self.pos + 1) != Some(&b'>') {
+                        return Err(self.fail("expected '>' after '/'"));
+                    }
+                    self.pos += 2;
+                    el.self_closing = true;
+                    return Ok(el);
+                }
+                Some(_) => {
+                    let attr = self.attribute()?;
+                    el.attrs.push(attr);
+                }
+                None => return Err(self.fail("unterminated start tag")),
+            }
+        }
+        self.content(&mut el, depth)?;
+        Ok(el)
+    }
+
+    /// `name = "value"` or `name = 'value'`.
+    fn attribute(&mut self) -> Result<(String, String), XmlError> {
+        let name = self.name()?;
+        self.skip_white();
+        if self.src.get(self.pos) != Some(&b'=') {
+            return Err(self.fail("expected '=' after an attribute name"));
+        }
+        self.pos += 1;
+        self.skip_white();
+        let quote = match self.src.get(self.pos) {
+            Some(&q @ (b'"' | b'\'')) => q,
+            _ => return Err(self.fail("attribute value without quotes")),
+        };
+        self.pos += 1;
+        let raw = self.skip_past(&[quote], "unterminated attribute value")?;
+        Ok((name, unescape(raw)))
+    }
+
+    /// Children and text up to this element's end tag.
+    fn content(&mut self, el: &mut Element, depth: usize) -> Result<(), XmlError> {
+        let mut text = String::new();
+        loop {
+            let rest = self.rest();
+            let lt = rest.iter().position(|&b| b == b'<').ok_or(XmlError {
+                pos: self.src.len(),
+                msg: "unclosed element",
+            })?;
+            text.push_str(&unescape(&rest[..lt]));
+            self.pos += lt;
+            if self.starts(b"</") {
+                self.pos += 2;
+                let name = self.name()?;
+                self.skip_white();
+                if self.src.get(self.pos) != Some(&b'>') {
+                    return Err(self.fail("expected '>' to close an end tag"));
+                }
+                self.pos += 1;
+                if name != el.name {
+                    return Err(self.fail("end tag does not match its start tag"));
+                }
+                flush(&mut text, el);
+                return Ok(());
+            } else if self.starts(b"<!--") {
+                self.pos += 4;
+                self.skip_past(b"-->", "unterminated comment")?;
+            } else if self.starts(b"<![CDATA[") {
+                self.pos += 9;
+                let raw = self.skip_past(b"]]>", "unterminated CDATA section")?;
+                text.push_str(&String::from_utf8_lossy(raw));
+            } else if self.starts(b"<?") {
+                self.skip_past(b"?>", "unterminated processing instruction")?;
+            } else {
+                flush(&mut text, el);
+                let child = self.element(depth + 1)?;
+                el.children.push(Node::Element(child));
+            }
+        }
+    }
+}
+
+/// End the current run of text, keeping it unless it is empty.
+fn flush(text: &mut String, el: &mut Element) {
+    if !text.is_empty() {
+        el.children.push(Node::Text(std::mem::take(text)));
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[cfg(test)]
@@ -361,19 +413,78 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_simple_doc() {
-        let doc = br#"<?xml version="1.0"?><!-- c --><a x="1 &amp; 2"><b>t&lt;x&#65;</b><c/><![CDATA[<raw>]]></a>"#;
-        let e = parse(doc).unwrap();
-        assert_eq!(e.name, "a");
-        assert_eq!(e.attr("x"), Some("1 & 2"));
-        assert_eq!(e.child("b").unwrap().text(), "t<xA");
-        assert!(e.child("c").unwrap().children.is_empty());
-        assert_eq!(e.text(), "<raw>");
+    fn text_cdata_and_comments_join_into_one_run() {
+        let root = parse(b"<a x=\"1\" y='2'>t<b/>u<![CDATA[<c>]]>v<!--c-->w<?pi?>z</a>").unwrap();
+        assert_eq!(root.attr("x"), Some("1"));
+        assert_eq!(root.attr("y"), Some("2"));
+        assert_eq!(root.children.len(), 3);
+        assert_eq!(root.children[0], Node::Text("t".into()));
+        assert!(root.child("b").unwrap().self_closing);
+        assert_eq!(root.children[2], Node::Text("u<c>vwz".into()));
+        assert_eq!(root.text(), "tu<c>vwz");
     }
 
     #[test]
-    fn rejects_mismatch() {
-        assert!(parse(b"<a><b></a>").is_err());
-        assert!(parse(b"<a>").is_err());
+    fn whitespace_is_kept_and_empty_runs_are_not() {
+        let root = parse(b"<a> <b></b> <c><![CDATA[]]></c></a>").unwrap();
+        assert_eq!(root.children.len(), 4);
+        assert!(root.child("b").unwrap().children.is_empty());
+        assert!(!root.child("b").unwrap().self_closing);
+        assert!(root.child("c").unwrap().children.is_empty());
+    }
+
+    #[test]
+    fn entities() {
+        assert_eq!(
+            unescape(b"&lt;&gt;&amp;&quot;&apos;&#65;&#x42;&#0;"),
+            "<>&\"'AB\0"
+        );
+        assert_eq!(
+            unescape(b"&bogus; & &#xZZ; &#xD800;"),
+            "&bogus; & &#xZZ; &#xD800;"
+        );
+        assert_eq!(unescape(b"\xff"), "\u{fffd}");
+        let mut out = String::new();
+        escape("a<b>&\"'", &mut out);
+        assert_eq!(out, "a&lt;b&gt;&amp;&quot;&apos;");
+    }
+
+    #[test]
+    fn prolog_and_trailing_content() {
+        let doc =
+            b"\xef\xbb\xbf <?xml version=\"1.0\"?><!-- c --><!DOCTYPE a [<!ENTITY e \">\">]><a/>";
+        assert_eq!(parse(doc).unwrap().name, "a");
+        assert!(parse(b"<a/>tail").is_ok());
+        assert!(parse_document(b"<a/>tail").is_err());
+        assert!(parse_document(b"<a/><b/>").is_err());
+        assert!(parse_document(b"<a/> <!-- c --> <?p?> ").is_ok());
+        assert!(parse(b"text<a/>").is_err());
+        assert!(parse(b"").is_err());
+    }
+
+    #[test]
+    fn structural_errors() {
+        for bad in [
+            &b"<a><b></a>"[..],
+            b"<a></b>",
+            b"<a b=1/>",
+            b"<a/ >",
+            b"< a/>",
+            b"<a></ a>",
+            b"<a>",
+            b"<a b=\"x",
+            b"<a><!-- x</a>",
+        ] {
+            assert!(parse(bad).is_err(), "{:?}", String::from_utf8_lossy(bad));
+        }
+        assert!(parse(b"<a></a >").is_ok());
+    }
+
+    #[test]
+    fn depth_is_bounded() {
+        let deep = "<a>".repeat(MAX_DEPTH + 1) + &"</a>".repeat(MAX_DEPTH + 1);
+        assert!(parse(deep.as_bytes()).is_err());
+        let fine = "<a>".repeat(MAX_DEPTH) + &"</a>".repeat(MAX_DEPTH);
+        assert!(parse(fine.as_bytes()).is_ok());
     }
 }

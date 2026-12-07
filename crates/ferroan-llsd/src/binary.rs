@@ -1,163 +1,168 @@
-// Copyright (c) 2026 the Aurora Viewer contributors
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2006-2016, openmetaverse.co
+// All rights reserved.
+//
+// - Redistribution and use in source and binary forms, with or without
+//   modification, are permitted provided that the following conditions are met:
+//
+// - Redistributions of source code must retain the above copyright notice, this
+//   list of conditions and the following disclaimer.
+// - Neither the name of the openmetaverse.co nor the names
+//   of its contributors may be used to endorse or promote products derived from
+//   this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+//
+// Written for Ferroan from the C# sources
+//   OpenMetaverse.StructuredData/LLSD/BinaryLLSD.cs
+//   OpenMetaverse.StructuredData/StructuredData.cs (OSD.AsBinary)
+//   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// This file is a clean rewrite for the MIT relicense (Q405) and contains no
+// Aurora Viewer code.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// Adapted from Aurora Viewer crates/aurora-llsd/src/binary.rs
-//   Aurora-Viewer/Aurora-Viewer @ 48cb76e830a13965ac080128bb874afedda86d69
-// Originally LGPL 2.1, from the Second Life viewer's llcommon/llsdserialize.cpp.
-//
-//! LLSD binary format (`application/llsd+binary`), as used by mesh asset headers.
 
-use ferroan_diag::{self, Kind, LLSD_BINARY_DEPTH};
+//! LLSD binary format (`application/llsd+binary`), as used by mesh asset headers.
+//!
+//! One marker byte per value. Integers and reals are big-endian; dates are a
+//! little-endian `f64` of seconds since the Unix epoch, as `OSDDate.AsBinary`
+//! writes them. Strings, URIs, binaries, arrays and maps carry a big-endian
+//! `i32` length or count. Whitespace may stand before any value marker,
+//! because `ParseLLSDBinaryElement` skips it.
+
+use ferroan_diag::{Kind, LLSD_BINARY_DEPTH};
 
 use crate::number::{seconds_to_ticks, ticks_to_seconds};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
-use uuid::Uuid;
 
+/// The header `SerializeLLSDBinary(value, true)` writes, followed by a newline.
+const HEADER: &[u8] = b"<?llsd/binary?>";
+
+/// The spaced header, which `DeserializeLLSDBinary` looks for first.
+const SPACED_HEADER: &[u8] = b"<? llsd/binary ?>";
+
+/// Deepest nesting of arrays and maps a parse follows (`llsd.binary-depth`).
 const MAX_DEPTH: usize = 128;
-/// OpenMetaverse writes this, then a newline. The spaced form is the other
-/// header it accepts, and it is also Aurora's `<? LLSD/Binary ?>` ignoring case.
-const HEADER_COMPACT: &[u8] = b"<?llsd/binary?>";
-const HEADER_SPACED: &[u8] = b"<? llsd/binary ?>";
 
-/// Smallest encoding of one map entry: `k`, the key length and a one-byte value.
-const MIN_MAP_ENTRY_BYTES: usize = 6;
+/// `DateTime.MaxValue.Ticks + 1`: a date at or past this does not exist.
+const DATETIME_TICK_SPAN: i64 = 3_155_378_976_000_000_000;
 
-struct Reader<'a> {
+/// `DateTime`'s `MaxSeconds`: the most seconds `AddSeconds` accepts.
+const MAX_SECONDS: f64 = 315_537_897_600.0;
+
+/// `new DateTime(1970, 1, 1).Ticks`: where the Unix epoch sits in that span.
+const UNIX_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+
+/// The C# stream the parser reads: a position over the input that can be
+/// stepped back, as `SkipWhiteSpace`, `FindByte` and `FindString` do.
+struct Stream<'a> {
     data: &'a [u8],
     pos: usize,
-    budget: Budget,
 }
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], LlsdError> {
+impl Stream<'_> {
+    /// `Stream.ReadByte`: the next byte, or `None` at the end without moving.
+    fn read_byte(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    /// `Seek(-1, Current)`.
+    fn step_back(&mut self) {
+        self.pos = self.pos.saturating_sub(1);
+    }
+
+    /// `SkipWhiteSpace`: read while the byte is a space, tab, LF or CR, then
+    /// step back one. At the end of the input nothing was read, yet the step
+    /// back still happens, so the last byte is read again.
+    fn skip_white_space(&mut self) {
+        while let Some(b) = self.read_byte() {
+            if b == 0 || !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                break;
+            }
+        }
+        if self.pos > 0 {
+            self.step_back();
+        }
+    }
+
+    /// `FindByte`: consume `want` if it is next.
+    fn find_byte(&mut self, want: u8) -> bool {
+        match self.read_byte() {
+            Some(b) if b == want => true,
+            Some(_) => {
+                self.step_back();
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// `FindString`: match `text` ignoring ASCII case. The C# loop reads one
+    /// byte past a full match and then steps back one, so a match that ends
+    /// the input leaves its last byte unread. A NUL byte ends the search.
+    fn find_string(&mut self, text: &[u8]) -> bool {
+        let start = self.pos;
+        let mut matched = 0;
+        while let Some(b) = self.read_byte() {
+            if b == 0 || matched == text.len() {
+                break;
+            }
+            if !b.eq_ignore_ascii_case(&text[matched]) {
+                self.pos = start;
+                return false;
+            }
+            matched += 1;
+        }
+        if matched == text.len() {
+            self.step_back();
+            true
+        } else {
+            self.pos = start;
+            false
+        }
+    }
+
+    /// `ConsumeBytes`: exactly `n` bytes, or the end-of-stream error.
+    fn take(&mut self, n: usize) -> Result<&[u8], LlsdError> {
         let end = self.pos.checked_add(n).ok_or(LlsdError::Eof)?;
-        if end > self.data.len() {
-            return Err(LlsdError::Eof);
-        }
-        let s = &self.data[self.pos..end];
+        let bytes = self.data.get(self.pos..end).ok_or(LlsdError::Eof)?;
         self.pos = end;
-        Ok(s)
+        Ok(bytes)
     }
 
-    fn u8(&mut self) -> Result<u8, LlsdError> {
-        Ok(self.take(1)?[0])
+    fn take_array<const N: usize>(&mut self) -> Result<[u8; N], LlsdError> {
+        let bytes = self.take(N)?;
+        let mut out = [0u8; N];
+        out.copy_from_slice(bytes);
+        Ok(out)
     }
 
-    fn u32_be(&mut self) -> Result<u32, LlsdError> {
-        let b = self.take(4)?;
-        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    /// A big-endian `i32` count or length (`Utils.BytesToIntBig`).
+    fn read_i32(&mut self) -> Result<i32, LlsdError> {
+        Ok(i32::from_be_bytes(self.take_array()?))
     }
 
-    fn remaining(&self) -> usize {
-        self.data.len().saturating_sub(self.pos)
-    }
-
-    fn len(&mut self) -> Result<usize, LlsdError> {
-        let n = self.u32_be()? as usize;
-        if n > self.remaining() {
+    /// A length, then that many bytes. C# allocates `new byte[length]`
+    /// first, so a negative length throws.
+    fn read_counted(&mut self, budget: &mut Budget) -> Result<&[u8], LlsdError> {
+        let len = usize::try_from(self.read_i32()?)
+            .map_err(|_| LlsdError::Invalid("negative length in binary LLSD"))?;
+        if len > self.data.len() - self.pos {
             return Err(LlsdError::Eof);
         }
-        Ok(n)
-    }
-
-    /// A count of items that each take at least `min_bytes`, followed by a
-    /// one-byte closing tag: a count the rest of the input cannot hold is
-    /// refused before anything is reserved for it.
-    fn count(&mut self, min_bytes: usize) -> Result<usize, LlsdError> {
-        let n = self.u32_be()? as usize;
-        let needed = n
-            .checked_mul(min_bytes)
-            .and_then(|b| b.checked_add(1))
-            .ok_or(LlsdError::Eof)?;
-        if needed > self.remaining() {
-            return Err(LlsdError::Eof);
-        }
-        Ok(n)
-    }
-
-    /// A length-prefixed payload, charged to the budget before it is copied.
-    fn payload(&mut self) -> Result<&'a [u8], LlsdError> {
-        let n = self.len()?;
-        self.budget.charge(n)?;
-        self.take(n)
-    }
-
-    fn string(&mut self) -> Result<String, LlsdError> {
-        let raw = self.payload()?;
-        let s = String::from_utf8_lossy(raw).into_owned();
-        // invalid bytes grow into U+FFFD
-        self.budget.charge(s.len().saturating_sub(raw.len()))?;
-        Ok(s)
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Llsd, LlsdError> {
-        if depth > MAX_DEPTH {
-            ferroan_diag::refuse(
-                LLSD_BINARY_DEPTH,
-                Kind::Hard,
-                MAX_DEPTH as u64,
-                depth as u64,
-                "llsd",
-            );
-            return Err(LlsdError::Invalid("nesting too deep"));
-        }
-        let t = self.u8()?;
-        Ok(match t {
-            b'!' => Llsd::Undef,
-            b'1' => Llsd::Boolean(true),
-            b'0' => Llsd::Boolean(false),
-            b'i' => Llsd::Integer(self.u32_be()? as i32),
-            b'r' => {
-                let b = self.take(8)?;
-                let mut a = [0u8; 8];
-                a.copy_from_slice(b);
-                Llsd::Real(f64::from_be_bytes(a))
-            }
-            b'd' => {
-                let b = self.take(8)?;
-                let mut a = [0u8; 8];
-                a.copy_from_slice(b);
-                Llsd::Date(seconds_to_ticks(f64::from_le_bytes(a)))
-            }
-            b'u' => Llsd::Uuid(Uuid::from_slice(self.take(16)?).unwrap_or(Uuid::nil())),
-            b's' => Llsd::String(self.string()?),
-            b'l' => Llsd::Uri(self.string()?),
-            b'b' => Llsd::Binary(self.payload()?.to_vec()),
-            b'[' => {
-                // every element takes at least one byte; the slots are
-                // charged here, the elements only for their own heap
-                let n = self.count(1)?;
-                self.budget.charge_values(n)?;
-                let mut a = Vec::with_capacity(n);
-                for _ in 0..n {
-                    a.push(self.value(depth + 1)?);
-                }
-                if self.u8()? != b']' {
-                    return Err(LlsdError::Invalid("missing ']'"));
-                }
-                Llsd::Array(a)
-            }
-            b'{' => {
-                let n = self.count(MIN_MAP_ENTRY_BYTES)?;
-                let mut m = Map::new();
-                for _ in 0..n {
-                    let k = self.u8()?;
-                    if k != b'k' {
-                        return Err(LlsdError::Invalid("expected map key"));
-                    }
-                    self.budget.charge(MAP_ENTRY_COST)?;
-                    let key = self.string()?;
-                    let v = self.value(depth + 1)?;
-                    m.insert(key, v);
-                }
-                if self.u8()? != b'}' {
-                    return Err(LlsdError::Invalid("missing '}'"));
-                }
-                Llsd::Map(m)
-            }
-            _ => return Err(LlsdError::Invalid("unknown binary type tag")),
-        })
+        budget.charge(len)?;
+        self.take(len)
     }
 }
 
@@ -168,117 +173,117 @@ impl<'a> Reader<'a> {
 /// far larger than its encoding.
 /// Past that, the parse fails with [`LlsdError::TooLarge`].
 pub fn from_binary(data: &[u8]) -> Result<(Llsd, usize), LlsdError> {
-    parse(data, Budget::for_input(data.len())).map(|(v, used, _)| (v, used))
+    parse(data, Budget::for_input(data.len()))
 }
 
 /// [`from_binary`] for files the viewer wrote itself (the inventory cache,
 /// the saved environment): the same per-byte rule, without the fixed cap,
 /// which a large inventory exceeds.
 pub fn from_binary_local(data: &[u8]) -> Result<(Llsd, usize), LlsdError> {
-    parse(data, Budget::for_local_input(data.len())).map(|(v, used, _)| (v, used))
+    parse(data, Budget::for_local_input(data.len()))
 }
 
-/// The value, the bytes consumed and the budget left.
-fn parse(data: &[u8], budget: Budget) -> Result<(Llsd, usize, Budget), LlsdError> {
-    let mut r = Reader {
-        data,
-        pos: skip_header(data),
-        budget,
-    };
-    r.budget.charge(VALUE_COST)?;
-    let v = r.value(0)?;
-    Ok((v, r.pos, r.budget))
-}
-
-/// `SkipWhiteSpace`, then `FindString` for either binary header.
-///
-/// `FindString` reads one byte past a match and steps back. When the header
-/// is the whole buffer, that step lands on the final `>` and the value does
-/// not parse. Every framed fixture has a newline after the header, so the
-/// step lands on that newline and whitespace skips it.
-fn skip_header(data: &[u8]) -> usize {
-    let pos = skip_ws(data, 0);
-    for header in [HEADER_COMPACT, HEADER_SPACED] {
-        if starts_with_ignore_ascii_case(data, pos, header) {
-            let mut end = pos + header.len();
-            if end >= data.len() && end > pos {
-                end -= 1;
-            }
-            return skip_ws(data, end);
-        }
+/// `DeserializeLLSDBinary`: whitespace, an optional header in either form
+/// (ASCII case ignored), whitespace, then one value. Bytes after the value
+/// are left unread; the count consumed says where the value ended.
+fn parse(data: &[u8], mut budget: Budget) -> Result<(Llsd, usize), LlsdError> {
+    let mut stream = Stream { data, pos: 0 };
+    stream.skip_white_space();
+    if !stream.find_string(SPACED_HEADER) {
+        stream.find_string(HEADER);
     }
-    pos
+    stream.skip_white_space();
+    budget.charge(VALUE_COST)?;
+    let value = element(&mut stream, &mut budget, 0)?;
+    Ok((value, stream.pos))
 }
 
-fn skip_ws(data: &[u8], mut pos: usize) -> usize {
-    while pos < data.len() && matches!(data[pos], b' ' | b'\t' | b'\n' | b'\r') {
-        pos += 1;
+/// `ParseLLSDBinaryElement`.
+fn element(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
+    s.skip_white_space();
+    let marker = s.read_byte().ok_or(LlsdError::Eof)?;
+    Ok(match marker {
+        b'!' => Llsd::Undef,
+        b'1' => Llsd::Boolean(true),
+        b'0' => Llsd::Boolean(false),
+        b'i' => Llsd::Integer(s.read_i32()?),
+        b'r' => Llsd::Real(f64::from_be_bytes(s.take_array()?)),
+        b'u' => Llsd::Uuid(uuid::Uuid::from_bytes(s.take_array()?)),
+        b'b' => Llsd::Binary(s.read_counted(budget)?.to_vec()),
+        b's' => Llsd::String(String::from_utf8_lossy(s.read_counted(budget)?).into_owned()),
+        b'l' => Llsd::Uri(String::from_utf8_lossy(s.read_counted(budget)?).into_owned()),
+        b'd' => Llsd::Date(date_ticks(f64::from_le_bytes(s.take_array()?))?),
+        b'[' => array(s, budget, deeper(depth)?)?,
+        b'{' => map(s, budget, deeper(depth)?)?,
+        _ => return Err(LlsdError::Invalid("unknown binary LLSD type marker")),
+    })
+}
+
+/// One level further into arrays and maps, within `llsd.binary-depth`.
+fn deeper(depth: usize) -> Result<usize, LlsdError> {
+    let next = depth + 1;
+    if next > MAX_DEPTH {
+        ferroan_diag::refuse(
+            LLSD_BINARY_DEPTH,
+            Kind::Hard,
+            MAX_DEPTH as u64,
+            next as u64,
+            "llsd.binary",
+        );
+        return Err(LlsdError::Invalid("binary LLSD nested too deeply"));
     }
-    pos
+    Ok(next)
 }
 
-fn starts_with_ignore_ascii_case(data: &[u8], pos: usize, header: &[u8]) -> bool {
-    let Some(got) = data.get(pos..pos + header.len()) else {
-        return false;
-    };
-    got.eq_ignore_ascii_case(header)
-}
-
-fn write(v: &Llsd, out: &mut Vec<u8>) {
-    match v {
-        Llsd::Undef => out.push(b'!'),
-        Llsd::Boolean(b) => out.push(if *b { b'1' } else { b'0' }),
-        Llsd::Integer(i) => {
-            out.push(b'i');
-            out.extend_from_slice(&i.to_be_bytes());
-        }
-        Llsd::Real(r) => {
-            out.push(b'r');
-            out.extend_from_slice(&r.to_be_bytes());
-        }
-        Llsd::Date(d) => {
-            out.push(b'd');
-            out.extend_from_slice(&ticks_to_seconds(*d).to_le_bytes());
-        }
-        Llsd::Uuid(u) => {
-            out.push(b'u');
-            out.extend_from_slice(u.as_bytes());
-        }
-        Llsd::String(s) => {
-            out.push(b's');
-            out.extend_from_slice(&(s.len() as u32).to_be_bytes());
-            out.extend_from_slice(s.as_bytes());
-        }
-        Llsd::Uri(s) => {
-            out.push(b'l');
-            out.extend_from_slice(&(s.len() as u32).to_be_bytes());
-            out.extend_from_slice(s.as_bytes());
-        }
-        Llsd::Binary(b) => {
-            out.push(b'b');
-            out.extend_from_slice(&(b.len() as u32).to_be_bytes());
-            out.extend_from_slice(b);
-        }
-        Llsd::Array(a) => {
-            out.push(b'[');
-            out.extend_from_slice(&(a.len() as u32).to_be_bytes());
-            for e in a {
-                write(e, out);
-            }
-            out.push(b']');
-        }
-        Llsd::Map(m) => {
-            out.push(b'{');
-            out.extend_from_slice(&(m.len() as u32).to_be_bytes());
-            for (k, e) in m {
-                out.push(b'k');
-                out.extend_from_slice(&(k.len() as u32).to_be_bytes());
-                out.extend_from_slice(k.as_bytes());
-                write(e, out);
-            }
-            out.push(b'}');
-        }
+/// `Utils.Epoch.AddSeconds(seconds)`. `AddSeconds` throws for more seconds
+/// than `DateTime` spans and for a result outside its range, and that ends
+/// the parse. NaN passes the range check and adds nothing.
+fn date_ticks(seconds: f64) -> Result<i64, LlsdError> {
+    if seconds.abs() > MAX_SECONDS {
+        return Err(LlsdError::Invalid("binary LLSD date out of range"));
     }
+    let ticks = seconds_to_ticks(seconds);
+    match ticks.checked_add(UNIX_EPOCH_TICKS) {
+        Some(t) if (0..DATETIME_TICK_SPAN).contains(&t) => Ok(ticks),
+        _ => Err(LlsdError::Invalid("binary LLSD date out of range")),
+    }
+}
+
+/// `ParseLLSDBinaryArray`: a count, that many values, then `]`. A negative
+/// count reads no values.
+fn array(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
+    let count = s.read_i32()?;
+    let mut items = Vec::new();
+    for _ in 0..count.max(0) {
+        budget.charge_values(1)?;
+        items.push(element(s, budget, depth)?);
+    }
+    if !s.find_byte(b']') {
+        return Err(LlsdError::Invalid(
+            "binary LLSD array without its end marker",
+        ));
+    }
+    Ok(Llsd::Array(items))
+}
+
+/// `ParseLLSDBinaryMap`: a count, then that many `k`, key length, key bytes
+/// and value, then `}`. A repeated key replaces the earlier value in place.
+fn map(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
+    let count = s.read_i32()?;
+    let mut entries = Map::new();
+    for _ in 0..count.max(0) {
+        if !s.find_byte(b'k') {
+            return Err(LlsdError::Invalid("binary LLSD map without a key marker"));
+        }
+        let key = String::from_utf8_lossy(s.read_counted(budget)?).into_owned();
+        budget.charge(MAP_ENTRY_COST)?;
+        let value = element(s, budget, depth)?;
+        entries.insert(key, value);
+    }
+    if !s.find_byte(b'}') {
+        return Err(LlsdError::Invalid("binary LLSD map without its end marker"));
+    }
+    Ok(Llsd::Map(entries))
 }
 
 /// The value only. Mesh headers and `SerializeLLSDBinary(value, false)` use this.
@@ -290,164 +295,211 @@ pub fn to_binary(v: &Llsd) -> Vec<u8> {
 
 /// `SerializeLLSDBinary(value, true)`: `<?llsd/binary?>` and a newline, then the value.
 pub fn to_binary_framed(v: &Llsd) -> Vec<u8> {
-    let mut out = b"<?llsd/binary?>\n".to_vec();
+    let mut out = Vec::with_capacity(HEADER.len() + 1);
+    out.extend_from_slice(HEADER);
+    out.push(b'\n');
     write(v, &mut out);
     out
+}
+
+/// A length or count as OpenMetaverse writes it. A Rust value never holds
+/// more than `i32::MAX` items that LLSD could carry; past that the count
+/// saturates rather than wrapping.
+fn push_count(n: usize, out: &mut Vec<u8>) {
+    let n = i32::try_from(n).unwrap_or(i32::MAX);
+    out.extend_from_slice(&n.to_be_bytes());
+}
+
+fn push_counted(marker: u8, bytes: &[u8], out: &mut Vec<u8>) {
+    out.push(marker);
+    push_count(bytes.len(), out);
+    out.extend_from_slice(bytes);
+}
+
+/// `SerializeLLSDBinaryElement`.
+fn write(v: &Llsd, out: &mut Vec<u8>) {
+    match v {
+        Llsd::Undef => out.push(b'!'),
+        Llsd::Boolean(b) => out.push(if *b { b'1' } else { b'0' }),
+        Llsd::Integer(n) => {
+            out.push(b'i');
+            out.extend_from_slice(&n.to_be_bytes());
+        }
+        Llsd::Real(r) => {
+            out.push(b'r');
+            out.extend_from_slice(&r.to_be_bytes());
+        }
+        Llsd::Uuid(u) => {
+            out.push(b'u');
+            out.extend_from_slice(u.as_bytes());
+        }
+        Llsd::String(text) => push_counted(b's', text.as_bytes(), out),
+        Llsd::Binary(bytes) => push_counted(b'b', bytes, out),
+        Llsd::Date(ticks) => {
+            out.push(b'd');
+            out.extend_from_slice(&ticks_to_seconds(*ticks).to_le_bytes());
+        }
+        Llsd::Uri(text) => push_counted(b'l', text.as_bytes(), out),
+        Llsd::Array(items) => {
+            out.push(b'[');
+            push_count(items.len(), out);
+            for item in items {
+                write(item, out);
+            }
+            out.push(b']');
+        }
+        Llsd::Map(entries) => {
+            out.push(b'{');
+            push_count(entries.len(), out);
+            for (key, value) in entries {
+                push_counted(b'k', key.as_bytes(), out);
+                write(value, out);
+            }
+            out.push(b'}');
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llsd_map;
 
-    #[test]
-    fn roundtrip() {
-        let v = llsd_map! { "high_lod" => llsd_map!{"offset" => 0, "size" => 1234}, "x" => 1.5, "u" => Uuid::from_u128(7) };
-        let b = to_binary(&v);
-        let (back, used) = from_binary(&b).unwrap();
-        assert_eq!(used, b.len());
-        assert_eq!(v, back);
+    fn read(bytes: &[u8]) -> Result<(Llsd, usize), LlsdError> {
+        from_binary(bytes)
     }
 
-    /// `[`, a count, `count` one-byte values and `]`.
-    fn array_of(count: usize, value: &[u8]) -> Vec<u8> {
-        let mut b = vec![b'['];
-        b.extend_from_slice(&(count as u32).to_be_bytes());
-        for _ in 0..count {
-            b.extend_from_slice(value);
+    #[test]
+    fn headers_are_optional_and_either_form_is_read() {
+        let value = [b'i', 0, 0, 0, 5];
+        for head in [
+            &b""[..],
+            b"<?llsd/binary?>\n",
+            b"<? llsd/binary ?>\n",
+            b"  <?LLSD/Binary?>\r\n",
+        ] {
+            let mut bytes = head.to_vec();
+            bytes.extend_from_slice(&value);
+            let (got, used) = read(&bytes).unwrap();
+            assert_eq!(got, Llsd::Integer(5), "{head:?}");
+            assert_eq!(used, bytes.len(), "{head:?}");
         }
-        b.push(b']');
-        b
     }
 
     #[test]
-    fn nesting_past_the_limit_is_an_error() {
-        let mut body = Vec::new();
-        for _ in 0..200 {
-            body.push(b'[');
-            body.extend_from_slice(&1u32.to_be_bytes());
-        }
-        body.push(b'!');
-        body.extend(std::iter::repeat_n(b']', 200));
-        assert!(matches!(from_binary(&body), Err(LlsdError::Invalid(_))));
-    }
-
-    #[test]
-    fn the_tree_stays_within_its_budget() {
-        // 32 bytes of tree per input byte: a few thousand still parse...
-        let (v, _) = from_binary(&array_of(1000, b"!")).unwrap();
-        assert_eq!(v.len(), 1000);
-        // ...a megabyte of them is twice the per-byte allowance
+    fn a_header_that_ends_the_input_leaves_its_last_byte_unread() {
+        // FindString steps back over the byte after the match even at the end,
+        // so the closing '>' is read as a type marker.
         assert!(matches!(
-            from_binary(&array_of(1 << 20, b"!")),
-            Err(LlsdError::TooLarge)
-        ));
-        assert!(matches!(
-            from_binary(&array_of(1 << 20, b"1")),
-            Err(LlsdError::TooLarge)
+            read(b"<?llsd/binary?>"),
+            Err(LlsdError::Invalid(_))
         ));
     }
 
     #[test]
-    fn counts_the_input_cannot_hold_are_refused() {
-        // an array of 2^32-1 items in 9 bytes: refused before any reservation
-        let mut b = vec![b'['];
-        b.extend_from_slice(&u32::MAX.to_be_bytes());
-        b.extend_from_slice(b"!!!]");
-        assert!(matches!(from_binary(&b), Err(LlsdError::Eof)));
-        // each map entry takes at least 6 bytes
-        let mut m = vec![b'{'];
-        m.extend_from_slice(&3u32.to_be_bytes());
-        m.extend_from_slice(b"k\0\0\0\0!k\0\0\0\0!}");
-        assert!(matches!(from_binary(&m), Err(LlsdError::Eof)));
-    }
-
-    #[test]
-    fn real_shaped_data_parses_within_budget() {
-        // a mesh-like LOD: big blobs, domains of reals, named keys
-        let blob = Llsd::Binary(vec![7u8; 1 << 20]);
-        let face = llsd_map! {
-            "Position" => blob.clone(),
-            "TriangleList" => blob,
-            "PositionDomain" => llsd_map!{"Min" => Llsd::Array(vec![Llsd::Real(-0.5); 3]), "Max" => Llsd::Array(vec![Llsd::Real(0.5); 3])},
-        };
-        let b = to_binary(&Llsd::Array(vec![face; 4]));
-        assert_eq!(from_binary(&b).unwrap().0.len(), 4);
-        // many small maps with named keys and integers
-        let rows = (0..20_000)
-            .map(|i| llsd_map! {"offset" => i, "size" => i * 2, "name" => format!("joint{i}")})
-            .collect::<Vec<_>>();
+    fn whitespace_before_any_value_is_skipped_but_not_before_keys() {
+        let spaced = b"[\0\0\0\x02 1\n0]";
         assert_eq!(
-            from_binary(&to_binary(&Llsd::Array(rows))).unwrap().0.len(),
-            20_000
+            read(spaced).unwrap().0,
+            Llsd::Array(vec![Llsd::Boolean(true), Llsd::Boolean(false)])
         );
-    }
-
-    /// A document shaped like the viewer's inventory cache
-    /// (`Inventory::save_cache`): `{version, folders, items}`, `count` items
-    /// of 23 fields with short keys, built from one encoded item.
-    fn inventory_cache(count: usize) -> Vec<u8> {
-        let u = Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
-        let item = to_binary(&llsd_map! {
-            "id" => u, "parent" => u, "name" => "Wooden chair (copy)", "desc" => "",
-            "asset_type" => 6, "inv_type" => 6, "asset_id" => u, "flags" => 0,
-            "favorite" => false, "thumbnail" => Uuid::nil(), "base_mask" => -1, "owner_mask" => -1,
-            "last_owner" => u, "group_id" => Uuid::nil(), "group_owned" => false,
-            "sale_type" => 0, "sale_price" => 10, "creator" => u, "created_at" => 1_700_000_000,
-            "owner" => u, "group_mask" => 0, "everyone_mask" => 0, "next_owner_mask" => 581632,
-        });
-        let head = to_binary(&llsd_map! {"version" => 3, "folders" => Llsd::Array(vec![])});
-        // splice an "items" entry into the map: one more key, then the array
-        let mut b = vec![b'{'];
-        b.extend_from_slice(&3u32.to_be_bytes());
-        b.extend_from_slice(&head[5..head.len() - 1]);
-        b.push(b'k');
-        b.extend_from_slice(&5u32.to_be_bytes());
-        b.extend_from_slice(b"items[");
-        b.extend_from_slice(&(count as u32).to_be_bytes());
-        for _ in 0..count {
-            b.extend_from_slice(&item);
-        }
-        b.extend_from_slice(b"]}");
-        b
+        assert!(read(b"{\0\0\0\x01 k\0\0\0\x01a1}").is_err());
+        let value_spaced = read(b"{\0\0\0\x01k\0\0\0\x01a 1}").unwrap().0;
+        assert_eq!(value_spaced.get("a"), &Llsd::Boolean(true));
     }
 
     #[test]
-    fn inventory_cache_shape_stays_far_under_the_per_byte_rule() {
-        let doc = inventory_cache(2000);
-        let (v, used, left) = parse(&doc, Budget::for_local_input(doc.len())).unwrap();
-        assert_eq!(used, doc.len());
-        assert_eq!(v["items"].len(), 2000);
-        assert_eq!(v["version"].as_i32(), 3);
-        let spent = Budget::for_local_input(doc.len()).left - left.left;
-        let ratio = spent as f64 / doc.len() as f64;
-        println!(
-            "inventory cache: {} bytes per item, {ratio:.2} bytes of tree per byte",
-            doc.len() / 2000
+    fn trailing_bytes_are_left_and_counted_out() {
+        let (got, used) = read(b"i\0\0\0\x07rest").unwrap();
+        assert_eq!(got, Llsd::Integer(7));
+        assert_eq!(used, 5);
+    }
+
+    #[test]
+    fn short_or_negative_lengths_are_errors() {
+        assert!(matches!(read(b"i\0\0\0"), Err(LlsdError::Eof)));
+        assert!(read(b"s\xff\xff\xff\xff").is_err());
+        assert!(matches!(read(b"s\x7f\xff\xff\xff"), Err(LlsdError::Eof)));
+        assert!(read(b"").is_err());
+        assert!(read(b"z").is_err());
+    }
+
+    #[test]
+    fn a_negative_count_is_an_empty_container() {
+        assert_eq!(
+            read(b"[\xff\xff\xff\xff]").unwrap().0,
+            Llsd::Array(Vec::new())
         );
-        assert!(ratio < 12.0, "{ratio}");
+        assert_eq!(read(b"{\xff\xff\xff\xff}").unwrap().0, Llsd::new_map());
     }
 
     #[test]
-    fn the_viewers_own_files_have_no_fixed_cap() {
-        // 100,000 items: about 300 MB of estimated tree, over the cap
-        let doc = inventory_cache(100_000);
-        assert!(matches!(from_binary(&doc), Err(LlsdError::TooLarge)));
-        let (v, used) = from_binary_local(&doc).unwrap();
-        assert_eq!(used, doc.len());
-        assert_eq!(v["items"].len(), 100_000);
-        // the per-byte rule still holds there
-        assert!(matches!(
-            from_binary_local(&array_of(1 << 20, b"!")),
-            Err(LlsdError::TooLarge)
-        ));
+    fn a_repeated_key_keeps_its_first_position() {
+        let bytes =
+            b"{\0\0\0\x03k\0\0\0\x01ai\0\0\0\x01k\0\0\0\x01bi\0\0\0\x02k\0\0\0\x01ai\0\0\0\x03}";
+        let got = read(bytes).unwrap().0;
+        let keys: Vec<&str> = got.as_map().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(got.get("a"), &Llsd::Integer(3));
     }
 
     #[test]
-    fn truncated_is_error() {
-        let b = to_binary(&llsd_map! {"a" => "hello"});
-        for n in 0..b.len() {
-            assert!(from_binary(&b[..n]).is_err());
+    fn invalid_utf8_is_replaced() {
+        let got = read(b"s\0\0\0\x02\xc3\x28").unwrap().0;
+        assert_eq!(got, Llsd::String("\u{fffd}(".into()));
+    }
+
+    #[test]
+    fn dates_outside_datetime_are_errors() {
+        let mut bytes = vec![b'd'];
+        bytes.extend_from_slice(&f64::MAX.to_le_bytes());
+        assert!(read(&bytes).is_err());
+        let mut bytes = vec![b'd'];
+        bytes.extend_from_slice(&(-62_135_596_801.0f64).to_le_bytes());
+        assert!(read(&bytes).is_err());
+        let mut bytes = vec![b'd'];
+        bytes.extend_from_slice(&(-62_135_596_800.0f64).to_le_bytes());
+        assert!(read(&bytes).is_ok());
+        let mut nan = vec![b'd'];
+        nan.extend_from_slice(&f64::NAN.to_le_bytes());
+        assert_eq!(read(&nan).unwrap().0, Llsd::Date(0));
+    }
+
+    #[test]
+    fn nesting_past_the_limit_is_refused() {
+        let mut deep = Vec::new();
+        for _ in 0..=MAX_DEPTH {
+            deep.extend_from_slice(b"[\0\0\0\x01");
         }
+        deep.push(b'!');
+        deep.extend(std::iter::repeat_n(b']', MAX_DEPTH + 1));
+        assert!(matches!(read(&deep), Err(LlsdError::Invalid(_))));
+        assert!(read(&deep[5..deep.len() - 1]).is_ok());
+    }
+
+    #[test]
+    fn a_huge_count_fails_on_the_budget_or_the_input() {
+        let mut bytes = b"[\x7f\xff\xff\xff".to_vec();
+        bytes.extend(std::iter::repeat_n(b'!', 100));
+        assert!(read(&bytes).is_err());
+        let mut many = b"[\0\x10\0\0".to_vec();
+        many.extend(std::iter::repeat_n(b'!', 0x10_0000));
+        many.push(b']');
+        assert!(matches!(read(&many), Err(LlsdError::TooLarge)));
+        // The local reader keeps the per-byte rule; only the fixed cap goes.
+        assert!(matches!(from_binary_local(&many), Err(LlsdError::TooLarge)));
+    }
+
+    #[test]
+    fn the_writer_puts_dates_little_endian_and_counts_big_endian() {
+        let value = crate::llsd_map! { "d" => Llsd::Date(15_779_342_450_000_000) };
+        let bytes = to_binary(&value);
+        assert_eq!(&bytes[..5], b"{\0\0\0\x01");
+        assert_eq!(&bytes[5..11], b"k\0\0\0\x01d");
+        assert_eq!(bytes[11], b'd');
+        assert_eq!(
+            f64::from_le_bytes(bytes[12..20].try_into().unwrap()),
+            1_577_934_245.0
+        );
+        assert_eq!(to_binary_framed(&Llsd::Undef), b"<?llsd/binary?>\n!");
     }
 }

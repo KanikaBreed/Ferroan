@@ -44,31 +44,97 @@ fn ticks_from_parts(secs: i64, nanos: u32) -> i64 {
         .saturating_add((nanos as i64) / 100)
 }
 
-/// Read a date string the way the XML and notation parsers do.
+/// `DateTime.TryParse` for the ISO 8601 forms LLSD carries, as ticks since
+/// the Unix epoch: `yyyy-MM-dd`, then optionally `T` or a space and
+/// `HH:mm`, `:ss` and fraction digits, then optionally `Z` or an offset
+/// `±HH:mm`. After `T` each time field takes two digits; after a space one
+/// is enough, as .NET reads them. The month and day take one or two. More
+/// than seven fraction digits round half to even to whole ticks. A time with no zone is taken as UTC (the C# server
+/// reads it as local time and runs in UTC). Surrounding white space is
+/// allowed. Other forms .NET also reads (`1/2/2020`, month names) are not.
 ///
 /// The fraction in the text is kept (`.12` is 120 ms). It is not passed
 /// through `AddSeconds`, which would turn that same instant into 119 ms.
-pub(crate) fn parse_date(s: &str) -> i64 {
-    let s = s.trim();
-    if s.is_empty() {
-        return 0;
+pub(crate) fn parse_date_text(text: &str) -> Option<i64> {
+    use chrono::{NaiveDate, NaiveTime};
+
+    let s = text.trim();
+    let (date, rest) = s.split_at(s.find(['T', ' ']).unwrap_or(s.len()));
+    let mut parts = date.splitn(3, '-');
+    let year: i32 = number_field(parts.next()?, 4, 4)?;
+    let month: u32 = number_field(parts.next()?, 1, 2)?;
+    let day: u32 = number_field(parts.next()?, 1, 2)?;
+    let day = NaiveDate::from_ymd_opt(year, month, day)?;
+    if year < 1 {
+        return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return ticks_from_parts(dt.timestamp(), dt.timestamp_subsec_nanos());
+    let mut time = NaiveTime::MIN;
+    let mut offset_seconds = 0i64;
+    let mut fraction_ticks = 0i64;
+    if !rest.is_empty() {
+        let rest = &rest[1..];
+        let zone_at = rest.find(['Z', '+', '-']).unwrap_or(rest.len());
+        let (clock, zone) = rest.split_at(zone_at);
+        let (hms, fraction) = clock
+            .split_once('.')
+            .map_or((clock, None), |(a, b)| (a, Some(b)));
+        // After `T` the ISO form wants two digits in each time field;
+        // after a space one is enough.
+        let min = if s[date.len()..].starts_with('T') {
+            2
+        } else {
+            1
+        };
+        let mut fields = hms.splitn(3, ':');
+        let hour: u32 = number_field(fields.next()?, min, 2)?;
+        let minute: u32 = number_field(fields.next()?, min, 2)?;
+        let second: u32 = match fields.next() {
+            Some(sec) => number_field(sec, min, 2)?,
+            None if fraction.is_none() => 0,
+            None => return None,
+        };
+        fraction_ticks = match fraction {
+            None => 0,
+            Some(f)
+                if (1..=FRACTION_DIGITS).contains(&f.len())
+                    && f.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                // Read as a fraction and rounded half to even to whole ticks.
+                let value: f64 = format!("0.{f}").parse().ok()?;
+                (value * TICKS_PER_SECOND as f64).round_ties_even() as i64
+            }
+            Some(_) => return None,
+        };
+        time = NaiveTime::from_hms_opt(hour, minute, second)?;
+        offset_seconds = match zone {
+            "" | "Z" => 0,
+            _ => {
+                let sign = if zone.starts_with('-') { -1 } else { 1 };
+                let (h, m) = zone[1..].split_once(':').unwrap_or((&zone[1..], "0"));
+                let h: i64 = number_field(h, 1, 2)?;
+                let m: i64 = number_field(m, 1, 2)?;
+                if h > 14 || m > 59 {
+                    return None;
+                }
+                sign * (h * 3600 + m * 60)
+            }
+        };
     }
-    // People API dates: "2010-04-16T21:34:02+00:00Z" (offset and Z).
-    if let Some(t) = s
-        .strip_suffix('Z')
-        .filter(|t| t.len() > 6 && matches!(t.as_bytes()[t.len() - 6], b'+' | b'-'))
-        && let Ok(dt) = DateTime::parse_from_rfc3339(t)
-    {
-        return ticks_from_parts(dt.timestamp(), dt.timestamp_subsec_nanos());
+    let utc = day.and_time(time).and_utc();
+    let secs = utc.timestamp() - offset_seconds;
+    ticks_from_parts(secs, 0).checked_add(fraction_ticks)
+}
+
+/// The most fraction digits a date may carry; .NET reads any number, this
+/// bound only keeps the text small.
+const FRACTION_DIGITS: usize = 32;
+
+/// A run of `min` to `max` ASCII digits.
+fn number_field<T: std::str::FromStr>(text: &str, min: usize, max: usize) -> Option<T> {
+    if !(min..=max).contains(&text.len()) || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
     }
-    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f") {
-        let u = dt.and_utc();
-        return ticks_from_parts(u.timestamp(), u.timestamp_subsec_nanos());
-    }
-    0
+    text.parse().ok()
 }
 
 /// `OSDDate.AsString`.
@@ -207,6 +273,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dates_read_the_iso_forms_try_parse_reads() {
+        let at = |s: &str| parse_date_text(s);
+        assert_eq!(at("2020-01-02T03:04:05Z"), Some(15_779_342_450_000_000));
+        assert_eq!(at(" 2020-01-02 03:04:05 "), Some(15_779_342_450_000_000));
+        assert_eq!(at("2020-01-02"), Some(15_779_232_000_000_000));
+        assert_eq!(
+            at("2020-01-02T03:04:05.5+02:00"),
+            Some(15_779_270_455_000_000)
+        );
+        assert_eq!(
+            at("2020-01-02T03:04:05.1234567Z"),
+            Some(15_779_342_451_234_567)
+        );
+        assert_eq!(at("1970-01-01T00:00:00Z"), Some(0));
+        // Read by .NET (C# probe, 7 Dec 2026): more fraction digits round,
+        // a space allows one-digit time fields.
+        assert_eq!(
+            at("2020-01-02T03:04:05.12345678Z"),
+            Some(15_779_342_451_234_568)
+        );
+        assert_eq!(at("2020-01-02 3:4"), Some(15_779_342_400_000_000));
+        assert_eq!(at("2020-1-2T03:04:05Z"), Some(15_779_342_450_000_000));
+        for bad in [
+            "",
+            "bogus",
+            "2010-04-16T21:34:02+00:00Z",
+            "2020-13-01",
+            "2020-02-30",
+            "2020-01-02T24:00:00",
+            "2020-01-02T3:04:05.12Z",
+            "2020-01-02T03:4:05Z",
+            "2020-01-02T03Z",
+            "2020-01-02 003:04:05",
+        ] {
+            assert_eq!(at(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn general_format_matches_en_us_icu() {
         let cases: &[(u64, &str)] = &[
             (0x0000_0000_0000_0000, "0"),
@@ -275,7 +380,7 @@ mod tests {
             );
             assert_eq!(format_date(ticks), *text);
         }
-        let written = parse_date("2020-01-02T03:04:05.12Z");
+        let written = parse_date_text("2020-01-02T03:04:05.12Z").unwrap();
         assert_eq!(format_date(written), "2020-01-02T03:04:05.12Z");
         let collapsed = seconds_to_ticks(ticks_to_seconds(written));
         assert_ne!(written, collapsed);

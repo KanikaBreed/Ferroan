@@ -1,436 +1,593 @@
-// Copyright (c) 2026 the Aurora Viewer contributors
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) 2006-2016, openmetaverse.co
+// All rights reserved.
+//
+// - Redistribution and use in source and binary forms, with or without
+//   modification, are permitted provided that the following conditions are met:
+//
+// - Redistributions of source code must retain the above copyright notice, this
+//   list of conditions and the following disclaimer.
+// - Neither the name of the openmetaverse.co nor the names
+//   of its contributors may be used to endorse or promote products derived from
+//   this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+// ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+// LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+// POSSIBILITY OF SUCH DAMAGE.
+//
+// Written for Ferroan from the C# sources
+//   OpenMetaverse.StructuredData/LLSD/NotationLLSD.cs
+//   OpenMetaverse.StructuredData/StructuredData.cs (OSD.AsString)
+//   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
+// This file is a clean rewrite for the MIT relicense (Q405) and contains no
+// Aurora Viewer code.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// Adapted from Aurora Viewer crates/aurora-llsd/src/notation.rs
-//   Aurora-Viewer/Aurora-Viewer @ 48cb76e830a13965ac080128bb874afedda86d69
-// Originally LGPL 2.1, from the Second Life viewer's llcommon/llsdserialize.cpp.
-//
+
 //! LLSD notation format (`application/llsd+notation`), as carried by the
 //! GLTF material override payload of `GenericStreamingMessage`.
 //!
-//! Port of `LLSDNotationParser` (llcommon/llsdserialize.cpp, originally
-//! LGPL 2.1): same tokens, delimiters and string escapes. Parsing stops after
-//! the first value; trailing bytes (the sender's NUL) are ignored.
+//! `DeserializeLLSDNotation(byte[])` reads through a `StreamReader`, so the
+//! input is UTF-8 unless it starts with a UTF-16 or UTF-32 byte order mark,
+//! and lengths count UTF-16 units. Parsing stops after the first value;
+//! whatever follows (the sender's NUL) is left unread.
 
-use ferroan_diag::{self, Kind, LLSD_NOTATION_DEPTH};
+use base64::Engine as _;
+use ferroan_diag::{Kind, LLSD_NOTATION_DEPTH};
 
+use crate::dotnet::{from_base64, hex_nibble, parse_double, parse_uuid};
+use crate::number::{format_date, format_real, parse_date_text};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
-use uuid::Uuid;
 
+/// Deepest nesting of arrays and maps a parse follows (`llsd.notation-depth`).
 const MAX_DEPTH: usize = 128;
 
-struct Parser<'a> {
-    data: &'a [u8],
+/// What `DeserializeLLSDNotationStart` skips after a leading `<`: the length
+/// of `<? llsd/notation ?>`, whatever those characters are.
+const HEADER_LEN: usize = 19;
+
+/// A `TextReader` over UTF-16 units: `peek` and `read` return -1 at the end.
+struct Reader {
+    units: Vec<u16>,
     pos: usize,
-    budget: Budget,
 }
 
-impl<'a> Parser<'a> {
-    fn peek(&self) -> Option<u8> {
-        self.data.get(self.pos).copied()
+impl Reader {
+    fn peek(&self) -> i32 {
+        self.units.get(self.pos).map_or(-1, |&u| i32::from(u))
     }
 
-    fn next(&mut self) -> Result<u8, LlsdError> {
-        let c = self.peek().ok_or(LlsdError::Eof)?;
-        self.pos += 1;
-        Ok(c)
+    fn read(&mut self) -> i32 {
+        let c = self.peek();
+        if c >= 0 {
+            self.pos += 1;
+        }
+        c
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], LlsdError> {
-        let end = self.pos.checked_add(n).ok_or(LlsdError::Eof)?;
-        let s = self.data.get(self.pos..end).ok_or(LlsdError::Eof)?;
+    /// `Read(buffer, 0, n)`: up to `n` units.
+    fn read_block(&mut self, n: usize) -> &[u16] {
+        let end = self.pos.saturating_add(n).min(self.units.len());
+        let block = &self.units[self.pos..end];
         self.pos = end;
-        Ok(s)
+        block
     }
 
-    fn skip_space(&mut self) {
-        while self.peek().is_some_and(|c| c.is_ascii_whitespace()) {
-            self.pos += 1;
-        }
-    }
-
-    /// Bytes while `f` holds (number and word tokens).
-    fn take_while(&mut self, f: impl Fn(u8) -> bool) -> &'a [u8] {
-        let start = self.pos;
-        while self.peek().is_some_and(&f) {
-            self.pos += 1;
-        }
-        &self.data[start..self.pos]
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Llsd, LlsdError> {
-        if depth == 0 {
-            ferroan_diag::refuse(
-                LLSD_NOTATION_DEPTH,
-                Kind::Hard,
-                MAX_DEPTH as u64,
-                (MAX_DEPTH as u64).saturating_add(1),
-                "llsd",
-            );
-            return Err(LlsdError::Invalid("notation nested too deeply"));
-        }
-        self.skip_space();
-        let c = self.peek().ok_or(LlsdError::Eof)?;
-        Ok(match c {
-            b'{' => self.map(depth - 1)?,
-            b'[' => self.array(depth - 1)?,
-            b'!' => {
-                self.pos += 1;
-                Llsd::Undef
-            }
-            b'0' => {
-                self.pos += 1;
-                Llsd::Boolean(false)
-            }
-            b'1' => {
-                self.pos += 1;
-                Llsd::Boolean(true)
-            }
-            b'f' | b'F' | b't' | b'T' => {
-                // single letter, or the whole word (false / FALSE / true / TRUE)
-                let word = self.take_while(|c| c.is_ascii_alphabetic());
-                match word {
-                    b"f" | b"F" | b"false" | b"FALSE" => Llsd::Boolean(false),
-                    b"t" | b"T" | b"true" | b"TRUE" => Llsd::Boolean(true),
-                    _ => return Err(LlsdError::Invalid("notation boolean")),
-                }
-            }
-            b'i' => {
-                self.pos += 1;
-                let s = self.take_while(|c| c.is_ascii_digit() || c == b'-' || c == b'+');
-                let v = std::str::from_utf8(s)
-                    .ok()
-                    .and_then(|s| s.parse::<i64>().ok())
-                    .ok_or(LlsdError::Invalid("notation integer"))?;
-                // istream >> S32 fails (and LL drops the value) out of range
-                Llsd::Integer(i32::try_from(v).map_err(|_| LlsdError::Invalid("notation integer"))?)
-            }
-            b'r' => {
-                self.pos += 1;
-                let s = self
-                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.'));
-                let v = std::str::from_utf8(s)
-                    .ok()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .ok_or(LlsdError::Invalid("notation real"))?;
-                // NaN and the infinity symbol fail in OpenMetaverse ("Can't parse real value").
-                if !v.is_finite() {
-                    return Err(LlsdError::Invalid("notation real"));
-                }
-                Llsd::Real(v)
-            }
-            b'u' => {
-                self.pos += 1;
-                let s = self.take(36)?;
-                let id = std::str::from_utf8(s)
-                    .ok()
-                    .and_then(|s| Uuid::parse_str(s).ok())
-                    .ok_or(LlsdError::Invalid("notation uuid"))?;
-                Llsd::Uuid(id)
-            }
-            b'"' | b'\'' | b's' => Llsd::String(self.string()?),
-            b'l' => {
-                self.pos += 1;
-                let d = self.next()?;
-                let uri = self.delimited(d)?;
-                self.budget.charge(uri.len())?;
-                Llsd::Uri(uri)
-            }
-            b'd' => {
-                self.pos += 1;
-                let d = self.next()?;
-                Llsd::Date(crate::number::parse_date(&self.delimited(d)?))
-            }
-            b'b' => {
-                // decoded payloads are never longer than their text
-                let bin = self.binary()?;
-                self.budget.charge(bin.len())?;
-                Llsd::Binary(bin)
-            }
-            _ => return Err(LlsdError::Invalid("notation: unexpected character")),
-        })
-    }
-
-    fn map(&mut self, depth: usize) -> Result<Llsd, LlsdError> {
-        self.next()?; // '{'
-        let mut m = Map::new();
+    /// `PeekAndSkipWhitespace`: a NUL stops the skip like the end does.
+    fn peek_skip_white(&mut self) -> i32 {
         loop {
-            // keys and values may be separated by spaces, ':' and ','
-            while self
-                .peek()
-                .is_some_and(|c| c.is_ascii_whitespace() || c == b',')
-            {
+            let c = self.peek();
+            if c > 0 && is_white(c) {
                 self.pos += 1;
-            }
-            match self.peek().ok_or(LlsdError::Eof)? {
-                b'}' => {
-                    self.pos += 1;
-                    return Ok(Llsd::Map(m));
-                }
-                b'"' | b'\'' | b's' => {
-                    self.budget.charge(MAP_ENTRY_COST)?;
-                    let key = self.string()?;
-                    while self
-                        .peek()
-                        .is_some_and(|c| c.is_ascii_whitespace() || c == b':')
-                    {
-                        self.pos += 1;
-                    }
-                    let v = self.value(depth)?;
-                    m.insert(key, v);
-                }
-                _ => return Err(LlsdError::Invalid("notation map key")),
+            } else {
+                return c;
             }
         }
     }
 
-    fn array(&mut self, depth: usize) -> Result<Llsd, LlsdError> {
-        self.next()?; // '['
-        let mut a = Vec::new();
-        loop {
-            while self
-                .peek()
-                .is_some_and(|c| c.is_ascii_whitespace() || c == b',')
-            {
-                self.pos += 1;
-            }
-            if self.peek().ok_or(LlsdError::Eof)? == b']' {
-                self.pos += 1;
-                return Ok(Llsd::Array(a));
-            }
-            // grow by doubling, charging the slots before reserving them
-            if a.len() == a.capacity() {
-                let more = a.capacity().max(4);
-                self.budget.charge_values(more)?;
-                a.reserve_exact(more);
-            }
-            a.push(self.value(depth)?);
-        }
+    /// `ReadAndSkipWhitespace`.
+    fn read_skip_white(&mut self) -> i32 {
+        let c = self.peek_skip_white();
+        self.read();
+        c
     }
 
-    /// `"..."`, `'...'` (escaped) or `s(len)"raw"` (deserialize_string),
-    /// charged to the budget.
-    fn string(&mut self) -> Result<String, LlsdError> {
-        let s = match self.next()? {
-            d @ (b'"' | b'\'') => self.delimited(d)?,
-            b's' => {
-                let raw = self.sized()?;
-                String::from_utf8_lossy(raw).into_owned()
-            }
-            _ => return Err(LlsdError::Invalid("notation string")),
-        };
-        self.budget.charge(s.len())?;
-        Ok(s)
-    }
-
-    /// `(len)"raw bytes"` after the type letter.
-    fn sized(&mut self) -> Result<&'a [u8], LlsdError> {
-        if self.next()? != b'(' {
-            return Err(LlsdError::Invalid("notation sized value"));
-        }
-        let n = self.take_while(|c| c != b')');
-        let len: usize = std::str::from_utf8(n)
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .ok_or(LlsdError::Invalid("notation size"))?;
-        self.next()?; // ')'
-        if !matches!(self.next()?, b'"' | b'\'') {
-            return Err(LlsdError::Invalid("notation sized value"));
-        }
-        let raw = self.take(len)?;
-        if !matches!(self.next()?, b'"' | b'\'') {
-            return Err(LlsdError::Invalid("notation sized value"));
-        }
-        Ok(raw)
-    }
-
-    /// Escaped string up to `delim` (deserialize_string_delim).
-    fn delimited(&mut self, delim: u8) -> Result<String, LlsdError> {
-        let mut out = Vec::new();
-        loop {
-            let c = self.next()?;
-            // Read() == 0 ends the loop and still returns the text so far.
-            // 'a\0b' is therefore the string "a".
-            if c == 0 {
+    /// `BufferCharactersEqual`: consume the rest of `word` while it matches,
+    /// and say how far it got.
+    fn match_word(&mut self, word: &str) -> usize {
+        let mut matched = 1;
+        for expected in word.bytes().skip(1) {
+            if self.peek() != i32::from(expected) {
                 break;
             }
-            if c == delim {
-                break;
-            }
-            if c != b'\\' {
-                out.push(c);
-                continue;
-            }
-            let e = self.next()?;
-            out.push(match e {
-                b'a' => 0x07,
-                b'b' => 0x08,
-                b'f' => 0x0C,
-                b'n' => b'\n',
-                b'r' => b'\r',
-                b't' => b'\t',
-                b'v' => 0x0B,
-                b'x' => {
-                    let hi = hex_nybble(self.next()?);
-                    let lo = hex_nybble(self.next()?);
-                    (hi << 4) | lo
+            self.pos += 1;
+            matched += 1;
+        }
+        matched
+    }
+}
+
+fn is_white(c: i32) -> bool {
+    matches!(u8::try_from(c), Ok(b' ' | b'\t' | b'\n' | b'\r'))
+}
+
+/// `Char.IsDigit`, for ASCII digits. .NET also counts the other Unicode
+/// decimal digits; nothing here reads them.
+fn is_digit(c: i32) -> bool {
+    matches!(u8::try_from(c), Ok(b'0'..=b'9'))
+}
+
+fn is(c: i32, ch: u8) -> bool {
+    c == i32::from(ch)
+}
+
+/// `new StreamReader(stream)`: the byte order mark picks the encoding, and
+/// bytes that are not valid in it become U+FFFD.
+fn decode(data: &[u8]) -> Vec<u16> {
+    fn wide(rest: &[u8], width: usize, big: bool) -> Vec<u16> {
+        let text: String = if width == 2 {
+            let units = rest.as_chunks::<2>().0.iter().map(|&pair| {
+                if big {
+                    u16::from_be_bytes(pair)
+                } else {
+                    u16::from_le_bytes(pair)
                 }
-                other => other,
             });
-        }
-        Ok(String::from_utf8_lossy(&out).into_owned())
-    }
-
-    /// `b(len)"raw"`, `b16"hex"` or `b64"base64"` (parseBinary).
-    fn binary(&mut self) -> Result<Vec<u8>, LlsdError> {
-        self.next()?; // 'b'
-        match self.peek().ok_or(LlsdError::Eof)? {
-            b'(' => Ok(self.sized()?.to_vec()),
-            b'1' => {
-                if self.take(3)? != b"16\"" {
-                    return Err(LlsdError::Invalid("notation binary"));
-                }
-                let hex = self.take_while(|c| c != b'"');
-                self.next()?;
-                Ok(hex
-                    .chunks(2)
-                    .map(|p| (hex_nybble(p[0]) << 4) | p.get(1).map_or(0, |&c| hex_nybble(c)))
-                    .collect())
-            }
-            b'6' => {
-                if self.take(3)? != b"64\"" {
-                    return Err(LlsdError::Invalid("notation binary"));
-                }
-                let text = self.take_while(|c| c != b'"');
-                self.next()?;
-                base64_decode(text).ok_or(LlsdError::Invalid("notation base64"))
-            }
-            _ => Err(LlsdError::Invalid("notation binary")),
-        }
-    }
-}
-
-/// hex_as_nybble: anything else counts as 0.
-fn hex_nybble(c: u8) -> u8 {
-    match c {
-        b'0'..=b'9' => c - b'0',
-        b'a'..=b'f' => c - b'a' + 10,
-        b'A'..=b'F' => c - b'A' + 10,
-        _ => 0,
-    }
-}
-
-fn base64_decode(text: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let mut acc = 0u32;
-    let mut bits = 0;
-    for &c in text {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            c if c.is_ascii_whitespace() => continue,
-            _ => return None,
+            char::decode_utf16(units)
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect()
+        } else {
+            rest.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&quad| {
+                    let n = if big {
+                        u32::from_be_bytes(quad)
+                    } else {
+                        u32::from_le_bytes(quad)
+                    };
+                    char::from_u32(n).unwrap_or(char::REPLACEMENT_CHARACTER)
+                })
+                .collect()
         };
-        acc = (acc << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        if !rest.len().is_multiple_of(width) {
+            units.push(0xfffd);
         }
+        units
     }
-    Some(out)
+    match data {
+        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).encode_utf16().collect(),
+        [0xff, 0xfe, 0, 0, rest @ ..] => wide(rest, 4, false),
+        [0, 0, 0xfe, 0xff, rest @ ..] => wide(rest, 4, true),
+        [0xff, 0xfe, rest @ ..] => wide(rest, 2, false),
+        [0xfe, 0xff, rest @ ..] => wide(rest, 2, true),
+        _ => String::from_utf8_lossy(data).encode_utf16().collect(),
+    }
 }
 
 /// Parse the first LLSD notation value of `data`, within the same budget
 /// of estimated heap as [`crate::from_binary`].
+///
+/// Empty input, or only whitespace, is undef. A leading `<` skips the 19
+/// characters of a `<? llsd/notation ?>` header without checking them.
 pub fn from_notation(data: &[u8]) -> Result<Llsd, LlsdError> {
-    let mut p = Parser {
-        data,
+    let mut budget = Budget::for_input(data.len());
+    let mut r = Reader {
+        units: decode(data),
         pos: 0,
-        budget: Budget::for_input(data.len()),
     };
-    p.budget.charge(VALUE_COST)?;
-    p.skip_space();
-    // DeserializeLLSDNotationStart: a leading '<' skips 19 bytes
-    // (`<? llsd/notation ?>`) without checking them.
-    if p.peek() == Some(b'<') {
-        let n = 19.min(p.data.len().saturating_sub(p.pos));
-        p.pos += n;
+    let c = r.peek_skip_white();
+    if c < 0 {
+        return Ok(Llsd::Undef);
     }
-    p.value(MAX_DEPTH)
+    if is(c, b'<') {
+        r.read_block(HEADER_LEN);
+    }
+    budget.charge(VALUE_COST)?;
+    element(&mut r, &mut budget, 0)
 }
 
-/// One-line LLSD notation of a value, like LLSDNotationFormatter without
-/// pretty printing (map keys and strings single-quoted with the
-/// serialize_string escapes, `r` reals, `d"…"` dates, `b64"…"` binaries).
+fn bad(why: &'static str) -> LlsdError {
+    LlsdError::Invalid(why)
+}
+
+/// `DeserializeLLSDNotationElement`.
+fn element(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
+    let c = r.read_skip_white();
+    let Ok(marker) = u8::try_from(c) else {
+        return if c < 0 {
+            Ok(Llsd::Undef)
+        } else {
+            Err(bad("unknown notation type marker"))
+        };
+    };
+    match marker {
+        b'!' => Ok(Llsd::Undef),
+        b'1' => Ok(Llsd::Boolean(true)),
+        b'0' => Ok(Llsd::Boolean(false)),
+        b't' => word(r, "true", true),
+        b'T' => word(r, "TRUE", true),
+        b'f' => word(r, "false", false),
+        b'F' => word(r, "FALSE", false),
+        b'i' => Ok(integer(r)),
+        b'r' => real(r),
+        b'u' => {
+            let text = r.read_block(36);
+            if text.len() < 36 {
+                return Err(LlsdError::Eof);
+            }
+            parse_uuid(text)
+                .map(Llsd::Uuid)
+                .ok_or(bad("invalid notation UUID"))
+        }
+        b'b' => binary(r, budget),
+        b's' => sized_string(r, budget),
+        b'\'' | b'"' => {
+            let text = delimited(r, marker)?;
+            budget.charge(text.len())?;
+            Ok(Llsd::String(text))
+        }
+        b'l' => {
+            if r.read() < 0 {
+                return Err(LlsdError::Eof);
+            }
+            let text = delimited(r, b'"')?;
+            budget.charge(text.len())?;
+            Ok(Llsd::Uri(text))
+        }
+        b'd' => {
+            if r.read() < 0 {
+                return Err(LlsdError::Eof);
+            }
+            let text = delimited(r, b'"')?;
+            parse_date_text(&text)
+                .map(Llsd::Date)
+                .ok_or(bad("invalid notation date"))
+        }
+        b'[' => array(r, budget, deeper(depth)?),
+        b'{' => map(r, budget, deeper(depth)?),
+        _ => Err(bad("unknown notation type marker")),
+    }
+}
+
+/// One level further into arrays and maps, within `llsd.notation-depth`.
+fn deeper(depth: usize) -> Result<usize, LlsdError> {
+    let next = depth + 1;
+    if next > MAX_DEPTH {
+        ferroan_diag::refuse(
+            LLSD_NOTATION_DEPTH,
+            Kind::Hard,
+            MAX_DEPTH as u64,
+            next as u64,
+            "llsd.notation",
+        );
+        return Err(bad("notation nested too deeply"));
+    }
+    Ok(next)
+}
+
+/// A boolean spelled with a letter: the rest of the word may follow in full
+/// or not at all, but a partial word is an error (`tr` is, `t` and `tx` are
+/// not; `x` is left unread).
+fn word(r: &mut Reader, full: &str, value: bool) -> Result<Llsd, LlsdError> {
+    let matched = r.match_word(full);
+    if matched > 1 && matched < full.len() {
+        return Err(bad("partial notation boolean"));
+    }
+    Ok(Llsd::Boolean(value))
+}
+
+/// `DeserializeLLSDNotationInteger`: an optional `-`, then ASCII digits in
+/// wrapping 32-bit arithmetic. No digits is 0.
+fn integer(r: &mut Reader) -> Llsd {
+    let negative = is(r.peek(), b'-');
+    if negative {
+        r.read();
+    }
+    let mut n: i32 = 0;
+    while is_digit(r.peek()) {
+        let digit = r.read() - i32::from(b'0');
+        n = n.wrapping_mul(10).wrapping_add(digit);
+    }
+    Llsd::Integer(if negative { n.wrapping_neg() } else { n })
+}
+
+/// `DeserializeLLSDNotationReal`: a sign, then digits, points, exponent
+/// letters and signs, parsed as `Utils.TryParseDouble` does.
+fn real(r: &mut Reader) -> Result<Llsd, LlsdError> {
+    let mut text = String::new();
+    let c = r.peek();
+    if is(c, b'-') || is(c, b'+') {
+        text.push(char::from(c as u8));
+        r.read();
+    }
+    loop {
+        let c = r.peek();
+        match u8::try_from(c) {
+            Ok(b @ (b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')) => {
+                text.push(char::from(b));
+                r.read();
+            }
+            _ => break,
+        }
+    }
+    parse_double(&text)
+        .map(Llsd::Real)
+        .ok_or(bad("notation real does not parse"))
+}
+
+/// `b64"…"` is base64 (`Convert.FromBase64String`). `b(` (raw) and any
+/// other base are errors. A `b` not followed by a digit is empty binary,
+/// and the next character is left unread.
+fn binary(r: &mut Reader, budget: &mut Budget) -> Result<Llsd, LlsdError> {
+    let c = r.peek();
+    if c < 0 {
+        return Err(LlsdError::Eof);
+    }
+    if is(c, b'(') {
+        return Err(bad("raw notation binary is not supported"));
+    }
+    if !is_digit(c) {
+        return Ok(Llsd::Binary(Vec::new()));
+    }
+    let base = r.read_block(2);
+    if base.len() < 2 {
+        return Err(LlsdError::Eof);
+    }
+    if base != [u16::from(b'6'), u16::from(b'4')] {
+        return Err(bad("notation binary base is not 64"));
+    }
+    if r.read() < 0 {
+        return Err(LlsdError::Eof);
+    }
+    let text = delimited(r, b'"')?;
+    let bytes = from_base64(&text).ok_or(bad("notation binary is not base64"))?;
+    budget.charge(bytes.len())?;
+    Ok(Llsd::Binary(bytes))
+}
+
+/// `s(n)"…"`: `GetLengthInBrackets`, then one opening character, `n` UTF-16
+/// units taken as they are, and one closing character. The characters
+/// around the text are not checked.
+fn sized_string(r: &mut Reader, budget: &mut Budget) -> Result<Llsd, LlsdError> {
+    if is(r.peek_skip_white(), b'(') {
+        r.read();
+    }
+    let mut digits = String::new();
+    let mut c = r.read();
+    while c > 0 && is_digit(c) {
+        digits.push(char::from(c as u8));
+        c = r.read();
+    }
+    if c < 0 {
+        return Err(LlsdError::Eof);
+    }
+    let len: usize = digits
+        .parse::<i32>()
+        .ok()
+        .and_then(|n| usize::try_from(n).ok())
+        .ok_or(bad("notation string length does not parse"))?;
+    if r.read() < 0 {
+        return Err(LlsdError::Eof);
+    }
+    if len > r.units.len() - r.pos {
+        return Err(LlsdError::Eof);
+    }
+    budget.charge(len)?;
+    let text = String::from_utf16_lossy(r.read_block(len));
+    if r.read() < 0 {
+        return Err(LlsdError::Eof);
+    }
+    Ok(Llsd::String(text))
+}
+
+/// `GetStringDelimitedBy`: up to `delim`, with backslash escapes (`\a \b \f
+/// \n \r \t \v`, `\xHH`, and any other character as itself). A NUL ends
+/// the text without an error. The end of input before `delim` is an error;
+/// C# loops there without end.
+fn delimited(r: &mut Reader, delim: u8) -> Result<String, LlsdError> {
+    let mut out: Vec<u16> = Vec::new();
+    loop {
+        let c = r.read();
+        if c < 0 {
+            return Err(LlsdError::Eof);
+        }
+        if c == 0 || is(c, delim) {
+            break;
+        }
+        if !is(c, b'\\') {
+            out.push(c as u16);
+            continue;
+        }
+        let e = r.read();
+        if e < 0 {
+            return Err(LlsdError::Eof);
+        }
+        if e == 0 {
+            break;
+        }
+        let unit = match u8::try_from(e) {
+            Ok(b'x') => {
+                let mut byte = 0u8;
+                for _ in 0..2 {
+                    let h = r.read();
+                    if h < 0 {
+                        return Err(LlsdError::Eof);
+                    }
+                    if h == 0 {
+                        return Ok(String::from_utf16_lossy(&out));
+                    }
+                    let nibble = hex_nibble(h as u16).ok_or(bad("bad notation hex escape"))?;
+                    byte = byte << 4 | nibble;
+                }
+                u16::from(byte)
+            }
+            Ok(b'a') => 0x07,
+            Ok(b'b') => 0x08,
+            Ok(b'f') => 0x0c,
+            Ok(b'n') => u16::from(b'\n'),
+            Ok(b'r') => u16::from(b'\r'),
+            Ok(b't') => u16::from(b'\t'),
+            Ok(b'v') => 0x0b,
+            _ => e as u16,
+        };
+        out.push(unit);
+    }
+    Ok(String::from_utf16_lossy(&out))
+}
+
+/// `DeserializeLLSDNotationArray`: values separated by `,` up to `]`. After
+/// each value one character is read: `,` and `]` act, anything else is
+/// dropped. A NUL where a value would start ends the array without `]`.
+fn array(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
+    let mut items = Vec::new();
+    let mut c;
+    loop {
+        c = r.peek_skip_white();
+        if c <= 0 {
+            break;
+        }
+        if is(c, b']') {
+            r.read();
+            break;
+        }
+        budget.charge_values(1)?;
+        items.push(element(r, budget, depth)?);
+        c = r.read_skip_white();
+        if c < 0 {
+            return Err(LlsdError::Eof);
+        }
+        if is(c, b']') {
+            break;
+        }
+    }
+    if c < 0 {
+        return Err(LlsdError::Eof);
+    }
+    Ok(Llsd::Array(items))
+}
+
+/// `DeserializeLLSDNotationMap`: string keys, `:`, values, separated by `,`
+/// up to `}`, read the same way as arrays. A repeated key replaces the
+/// earlier value in place.
+fn map(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
+    let mut entries = Map::new();
+    let mut c;
+    loop {
+        c = r.peek_skip_white();
+        if c <= 0 {
+            break;
+        }
+        if is(c, b'}') {
+            r.read();
+            break;
+        }
+        let Llsd::String(key) = element(r, budget, depth)? else {
+            return Err(bad("notation map key is not a string"));
+        };
+        if !is(r.read_skip_white(), b':') {
+            return Err(bad("notation map key without ':'"));
+        }
+        budget.charge(MAP_ENTRY_COST)?;
+        let value = element(r, budget, depth)?;
+        entries.insert(key, value);
+        c = r.read_skip_white();
+        if c < 0 {
+            return Err(LlsdError::Eof);
+        }
+        if is(c, b'}') {
+            break;
+        }
+    }
+    if c < 0 {
+        return Err(LlsdError::Eof);
+    }
+    Ok(Llsd::Map(entries))
+}
+
+/// One-line LLSD notation of a value, as `SerializeLLSDNotation` writes it:
+/// `t`/`f`, `i` and `r` numbers, `u` UUIDs, single-quoted strings and keys,
+/// `b64"…"`, `d"…"`, and `l"…"` with the URI text unescaped.
 pub fn to_notation(v: &Llsd) -> String {
     let mut out = String::new();
-    write_value(v, &mut out);
+    write(v, &mut out);
     out
 }
 
 /// OpenMetaverse escapes only the delimiter and the backslash. Newlines and NULs stay raw.
-fn write_string(s: &str, out: &mut String) {
-    out.push('\'');
-    for c in s.chars() {
-        match c {
-            '\'' => out.push_str("\\'"),
-            '\\' => out.push_str("\\\\"),
-            c => out.push(c),
+fn push_escaped(text: &str, delim: char, out: &mut String) {
+    for c in text.chars() {
+        if c == delim || c == '\\' {
+            out.push('\\');
         }
+        out.push(c);
     }
-    out.push('\'');
 }
 
-fn write_value(v: &Llsd, out: &mut String) {
-    use base64::Engine;
+fn write(v: &Llsd, out: &mut String) {
     match v {
         Llsd::Undef => out.push('!'),
-        // trueNotationValueTwo / falseNotationValueTwo: the letters, not 1 and 0.
         Llsd::Boolean(b) => out.push(if *b { 't' } else { 'f' }),
-        Llsd::Integer(i) => out.push_str(&format!("i{i}")),
-        Llsd::Real(r) => {
+        Llsd::Integer(n) => {
+            out.push('i');
+            out.push_str(&n.to_string());
+        }
+        Llsd::Real(x) => {
             out.push('r');
-            out.push_str(&crate::number::format_real(*r));
+            out.push_str(&format_real(*x));
         }
-        Llsd::String(s) => write_string(s, out),
-        Llsd::Uuid(u) => out.push_str(&format!("u{u}")),
-        Llsd::Date(d) => out.push_str(&format!("d\"{}\"", crate::number::format_date(*d))),
-        Llsd::Uri(u) => {
-            // Double quotes, and the URI text is not escaped.
-            out.push('l');
-            out.push('"');
-            out.push_str(u);
+        Llsd::Uuid(u) => {
+            out.push('u');
+            out.push_str(&u.to_string());
+        }
+        Llsd::String(text) => {
+            out.push('\'');
+            push_escaped(text, '\'', out);
+            out.push('\'');
+        }
+        Llsd::Binary(bytes) => {
+            out.push_str("b64\"");
+            out.push_str(&base64::engine::general_purpose::STANDARD.encode(bytes));
             out.push('"');
         }
-        Llsd::Binary(b) => out.push_str(&format!(
-            "b64\"{}\"",
-            base64::engine::general_purpose::STANDARD.encode(b)
-        )),
-        Llsd::Array(a) => {
+        Llsd::Date(ticks) => {
+            out.push_str("d\"");
+            out.push_str(&format_date(*ticks));
+            out.push('"');
+        }
+        Llsd::Uri(text) => {
+            out.push_str("l\"");
+            out.push_str(text);
+            out.push('"');
+        }
+        Llsd::Array(items) => {
             out.push('[');
-            for (i, x) in a.iter().enumerate() {
+            for (i, item) in items.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                write_value(x, out);
+                write(item, out);
             }
             out.push(']');
         }
-        Llsd::Map(m) => {
+        Llsd::Map(entries) => {
             out.push('{');
-            for (i, (k, x)) in m.iter().enumerate() {
+            for (i, (key, value)) in entries.iter().enumerate() {
                 if i > 0 {
                     out.push(',');
                 }
-                write_string(k, out);
-                out.push(':');
-                write_value(x, out);
+                out.push('\'');
+                push_escaped(key, '\'', out);
+                out.push_str("':");
+                write(value, out);
             }
             out.push('}');
         }
@@ -441,122 +598,165 @@ fn write_value(v: &Llsd, out: &mut String) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn gltf_override_payload() {
-        let msg = b"{'id':i305419896,'te':[i0,i2],'od':[{'bc':[r1,r0.5,r0.5,r1],'tex':[!,!,!,uffffffff-ffff-ffff-ffff-ffffffffffff],'ti':[{'s':[r2,r2]}]},{'mf':r0,'ds':1}]}\0";
-        let v = from_notation(msg).unwrap();
-        assert_eq!(v.get("id").as_i32(), 305419896);
-        assert_eq!(v.get("te").as_array().len(), 2);
-        let od = v.get("od");
-        assert_eq!(od.at(0).get("bc").at(1), &Llsd::Real(0.5));
-        assert!(od.at(0).get("tex").at(0).is_undef());
-        assert_eq!(
-            od.at(0).get("tex").at(3),
-            &Llsd::Uuid(Uuid::from_u128(u128::MAX))
-        );
-        assert_eq!(od.at(0).get("ti").at(0).get("s").at(1), &Llsd::Real(2.0));
-        assert_eq!(od.at(1).get("mf"), &Llsd::Real(0.0));
-        assert_eq!(od.at(1).get("ds"), &Llsd::Boolean(true));
+    fn read(text: &str) -> Result<Llsd, LlsdError> {
+        from_notation(text.as_bytes())
     }
 
     #[test]
-    fn writes_what_it_reads() {
-        // a teleport history line (LLTeleportHistoryPersistentItem::toLLSD)
-        let mut m = Map::new();
-        m.insert(
-            "title".into(),
-            Llsd::String("Place d'Aurora, Aurora \\ Démo\n".into()),
-        );
-        m.insert(
-            "global_pos".into(),
-            Llsd::Array(vec![
-                Llsd::Real(256140.5),
-                Llsd::Real(256120.0),
-                Llsd::Real(25.0),
-            ]),
-        );
-        m.insert(
-            "date".into(),
-            Llsd::Date(1_760_000_000 * 10_000_000 + 2_500_000),
-        );
-        m.insert("slurl".into(), Llsd::String(String::new()));
-        m.insert(
-            "n".into(),
-            Llsd::Array(vec![Llsd::Undef, Llsd::Boolean(true), Llsd::Integer(-3)]),
-        );
-        m.insert("id".into(), Llsd::Uuid(Uuid::from_u128(7)));
-        m.insert("bin".into(), Llsd::Binary(vec![0, 255, 7]));
-        let v = Llsd::Map(m);
-        let text = to_notation(&v);
-        assert_eq!(from_notation(text.as_bytes()).unwrap(), v);
+    fn empty_input_and_a_short_header_are_undef() {
+        assert_eq!(read("").unwrap(), Llsd::Undef);
+        assert_eq!(read(" \n ").unwrap(), Llsd::Undef);
+        assert_eq!(read("<? llsd/notation ?>").unwrap(), Llsd::Undef);
+        assert_eq!(read("<short").unwrap(), Llsd::Undef);
+        assert_eq!(read("<xxxxxxxxxxxxxxxxx>i5").unwrap(), Llsd::Integer(5));
     }
 
     #[test]
-    fn scalars_and_strings() {
-        assert_eq!(from_notation(b" i-42").unwrap(), Llsd::Integer(-42));
-        assert_eq!(from_notation(b"r-1.5e2").unwrap(), Llsd::Real(-150.0));
-        assert_eq!(from_notation(b"true").unwrap(), Llsd::Boolean(true));
-        assert_eq!(from_notation(b"F").unwrap(), Llsd::Boolean(false));
+    fn booleans_take_a_whole_word_or_one_letter() {
+        for (text, want) in [
+            ("t", true),
+            ("true", true),
+            ("tx", true),
+            ("TRUE", true),
+            ("F", false),
+            ("false", false),
+            ("1", true),
+            ("0", false),
+        ] {
+            assert_eq!(read(text).unwrap(), Llsd::Boolean(want), "{text}");
+        }
+        for text in ["tr", "tru", "fa", "FALS"] {
+            assert!(read(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn integers_wrap_and_take_only_a_minus() {
+        assert_eq!(read("i").unwrap(), Llsd::Integer(0));
+        assert_eq!(read("i-").unwrap(), Llsd::Integer(0));
+        assert_eq!(read("i+5").unwrap(), Llsd::Integer(0));
+        assert_eq!(read("i99999999999").unwrap(), Llsd::Integer(1_215_752_191));
+        assert_eq!(read("i-2147483648").unwrap(), Llsd::Integer(i32::MIN));
+    }
+
+    #[test]
+    fn reals_follow_try_parse_double() {
+        assert_eq!(read("r1e999").unwrap(), Llsd::Real(f64::INFINITY));
+        assert_eq!(read("r.5").unwrap(), Llsd::Real(0.5));
+        for text in ["r", "rNaN", "r1e", "r--1"] {
+            assert!(read(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn strings_stop_at_nul_and_need_their_delimiter() {
+        assert_eq!(read("'a\0b'").unwrap(), Llsd::String("a".into()));
         assert_eq!(
-            from_notation(b"\"a\\\"b\\x41\\n\"").unwrap(),
-            Llsd::String("a\"bA\n".into())
+            read(r"'a\'b\nc\x41\q'").unwrap(),
+            Llsd::String("a'b\ncAq".into())
+        );
+        assert!(read("'abc").is_err());
+        assert!(read(r"'a\x4").is_err());
+        assert!(read(r"'a\xzz'").is_err());
+    }
+
+    #[test]
+    fn sized_strings_count_utf16_units() {
+        assert_eq!(read("s(3)\"abc\"").unwrap(), Llsd::String("abc".into()));
+        assert_eq!(
+            read("s(2)\"\u{1f682}\"").unwrap(),
+            Llsd::String("\u{1f682}".into())
         );
         assert_eq!(
-            from_notation(b"s(3)\"x'y\"").unwrap(),
-            Llsd::String("x'y".into())
+            read("s(1)\"\u{1f682}\"").unwrap(),
+            Llsd::String("\u{fffd}".into())
         );
+        // Without brackets the character after the digits is taken as the
+        // end of the length, and the next one as the opening quote.
+        assert_eq!(read("s3\"abcd\"").unwrap(), Llsd::String("bcd".into()));
+        assert!(read("s3\"abc\"").is_err());
+        assert!(read("s(3)\"ab\"").is_err());
+        assert!(read("s(99999999999)\"\"").is_err());
+        assert!(read("s()\"\"").is_err());
+    }
+
+    #[test]
+    fn binary_is_base64_only() {
+        assert_eq!(read("b64\"AQID\"").unwrap(), Llsd::Binary(vec![1, 2, 3]));
+        assert_eq!(read("b\"x\"").unwrap(), Llsd::Binary(Vec::new()));
+        for text in ["b64\"AQI\"", "b16\"0102\"", "b(3)\"abc\"", "b", "b6"] {
+            assert!(read(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn uuids_dates_and_uris() {
         assert_eq!(
-            from_notation(b"b(2)\"\x01\x02\"").unwrap(),
-            Llsd::Binary(vec![1, 2])
-        );
-        assert_eq!(
-            from_notation(b"b16\"0aFF\"").unwrap(),
-            Llsd::Binary(vec![10, 255])
-        );
-        assert_eq!(
-            from_notation(b"b64\"AQID\"").unwrap(),
-            Llsd::Binary(vec![1, 2, 3])
-        );
-        assert_eq!(
-            from_notation(b"{ \"k\" : [ ] , s(1)\"z\":! }")
+            read("u97f4aeca88a142a1b385b97b18abb255    ")
                 .unwrap()
-                .get("k"),
-            &Llsd::Array(vec![])
+                .as_uuid()
+                .to_string(),
+            "97f4aeca-88a1-42a1-b385-b97b18abb255"
+        );
+        assert!(read("ubogus").is_err());
+        assert!(read("d\"bogus\"").is_err());
+        assert!(read("d\"\"").is_err());
+        assert_eq!(
+            read("d\"2020-01-02T03:04:05Z\"").unwrap(),
+            Llsd::Date(15_779_342_450_000_000)
+        );
+        assert_eq!(read("l\"a\\\"b\"").unwrap(), Llsd::Uri("a\"b".into()));
+    }
+
+    #[test]
+    fn containers_drop_odd_separators() {
+        let two = Llsd::Array(vec![Llsd::Integer(1), Llsd::Integer(2)]);
+        assert_eq!(read("[i1;i2]").unwrap(), two);
+        assert_eq!(read("[ i1 , i2 ]").unwrap(), two);
+        assert_eq!(read("[i1,\0").unwrap(), Llsd::Array(vec![Llsd::Integer(1)]));
+        for text in [
+            "[i1 i2]", "[,]", "[i1,", "[i1", "{'a'i1}", "{i1:i2}", "{'a':i1",
+        ] {
+            assert!(read(text).is_err(), "{text}");
+        }
+        let map = read("{'a':i1,\"b\":i2,s(1)\"a\":i3}").unwrap();
+        let keys: Vec<&str> = map.as_map().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(map.get("a"), &Llsd::Integer(3));
+    }
+
+    #[test]
+    fn byte_order_marks_pick_the_encoding() {
+        assert_eq!(from_notation(b"\xef\xbb\xbfi5").unwrap(), Llsd::Integer(5));
+        assert_eq!(
+            from_notation(b"\xff\xfei\x005\x00").unwrap(),
+            Llsd::Integer(5)
+        );
+        assert_eq!(
+            from_notation(b"\xfe\xff\x00i\x005").unwrap(),
+            Llsd::Integer(5)
         );
     }
 
     #[test]
-    fn the_tree_stays_within_its_budget() {
-        let run = |n: usize| {
-            let mut t = vec![b'['];
-            t.resize(n + 1, b'!');
-            t.push(b']');
-            t
+    fn nesting_past_the_limit_is_refused() {
+        let deep = "[".repeat(MAX_DEPTH + 1) + &"]".repeat(MAX_DEPTH + 1);
+        assert!(read(&deep).is_err());
+        let fine = "[".repeat(MAX_DEPTH) + &"]".repeat(MAX_DEPTH);
+        assert!(read(&fine).is_ok());
+    }
+
+    #[test]
+    fn the_writer_matches_serialize_llsd_notation() {
+        let value = crate::llsd_map! {
+            "it's" => Llsd::Array(vec![Llsd::Boolean(true), Llsd::Undef, Llsd::Real(-0.0)]),
+            "s" => "a'b\\c\nd",
+            "u" => Llsd::Uri("x\"y".into()),
+            "b" => Llsd::Binary(vec![0, 1, 0xff]),
         };
-        assert_eq!(from_notation(&run(1000)).unwrap().len(), 1000);
-        assert!(matches!(
-            from_notation(&run(1 << 20)),
-            Err(LlsdError::TooLarge)
-        ));
-        // named keys and real values stay well inside it
-        let doc = (0..20_000)
-            .map(|i| format!("'k{i}':r{i}.5"))
-            .collect::<Vec<_>>()
-            .join(",");
         assert_eq!(
-            from_notation(format!("{{{doc}}}").as_bytes())
-                .unwrap()
-                .len(),
-            20_000
+            to_notation(&value),
+            "{'it\\'s':[t,!,r-0],'s':'a\\'b\\\\c\nd','u':l\"x\"y\",'b':b64\"AAH/\"}"
         );
-    }
-
-    #[test]
-    fn malformed_is_an_error() {
-        assert!(from_notation(b"{'a':").is_err());
-        assert!(from_notation(b"[i1,").is_err());
-        assert!(from_notation(b"i99999999999").is_err());
-        assert!(from_notation(b"s(100)\"short\"").is_err());
-        assert!(from_notation(b"?").is_err());
     }
 }

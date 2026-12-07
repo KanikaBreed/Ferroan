@@ -23,112 +23,762 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 // POSSIBILITY OF SUCH DAMAGE.
 //
-// XML binary decoding follows OpenMetaverse.StructuredData/LLSD/XmlLLSD.cs
+// Written for Ferroan from the C# sources
+//   OpenMetaverse.StructuredData/LLSD/XmlLLSD.cs
+//   OpenMetaverse.StructuredData/StructuredData.cs (OSD.AsString)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
-//
-// Copyright (c) 2026 the Aurora Viewer contributors
-// Copyright (c) 2026 Ferroan contributors
+// with the XmlTextReader behaviour that code relies on checked against
+// .NET 10 through the C# oracle. This file is a clean rewrite for the MIT
+// relicense (Q405) and contains no Aurora Viewer code.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// Adapted from Aurora Viewer crates/aurora-llsd/src/xml_llsd.rs
-//   Aurora-Viewer/Aurora-Viewer @ 48cb76e830a13965ac080128bb874afedda86d69
-// Originally LGPL 2.1, from the Second Life viewer's llcommon/llsdserialize.cpp.
-//
+
 //! LLSD <-> XML (`application/llsd+xml`).
+//!
+//! [`from_xml`] reads the way `DeserializeLLSDXml` drives an `XmlTextReader`:
+//! one node at a time, stopping one node after the value, so nothing later
+//! in the input is looked at. The first element is skipped whatever its
+//! name, and the value is the element after it. [`to_xml`] writes the bytes
+//! `SerializeLLSDXmlToBytes` writes.
 
-use crate::number::{self, format_date, parse_date};
-use crate::xml::{self, Element};
+use base64::Engine as _;
+
+use crate::dotnet::{DOTNET_NAN, from_base64, parse_double, parse_uuid};
+use crate::number::{format_date, format_real, parse_date_text, push_ascii_low};
+use crate::xml::{Element, Node, XmlError};
 use crate::{Llsd, LlsdError, Map};
-use base64::Engine;
-use uuid::Uuid;
 
-fn decode_binary(el: &Element) -> Result<Vec<u8>, LlsdError> {
-    // ParseLLSDXmlElement checks IsEmptyElement before examining encoding.
-    if el.self_closing {
-        return Ok(Vec::new());
-    }
-    if el.attr("encoding").is_some_and(|value| value != "base64") {
-        return Err(LlsdError::InvalidBinary("unsupported encoding"));
-    }
-    // ReadString().Trim() accepts Unicode whitespace at the edges, whereas
-    // Convert.FromBase64String ignores only these four ASCII characters inside.
-    let text = el.text();
-    let compact: Vec<u8> = text
-        .trim()
-        .bytes()
-        .filter(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-        .collect();
-    // .NET requires padding but accepts nonzero unused bits in the last sextet.
-    let config = base64::engine::general_purpose::GeneralPurposeConfig::new()
-        .with_decode_allow_trailing_bits(true);
-    let engine = base64::engine::GeneralPurpose::new(&base64::alphabet::STANDARD, config);
-    engine
-        .decode(compact)
-        .map_err(|_| LlsdError::InvalidBinary("invalid base64"))
+/// Deepest element nesting [`from_xml`] follows (`llsd.xml-depth`).
+const MAX_DEPTH: usize = 256;
+
+/// Why `DeserializeLLSDXml` would have caught an exception.
+#[derive(Debug)]
+enum Fail {
+    /// A character XML does not allow, or bytes that are not UTF-8. The
+    /// document reads as undef.
+    Char,
+    /// A `<binary>` value with another encoding or invalid base64. The
+    /// document reads as undef.
+    Binary,
+    /// Not well-formed XML.
+    Xml(XmlError),
+    /// Well-formed, but not LLSD `ParseLLSDXmlElement` accepts.
+    Llsd(&'static str),
 }
 
-/// Convert a parsed XML value element (e.g. `<map>`) into LLSD.
-pub fn from_xml_element(el: &Element) -> Result<Llsd, LlsdError> {
-    let text = || el.text();
-    Ok(match el.name.as_str() {
-        "llsd" => match el.elements().next() {
-            Some(c) => from_xml_element(c)?,
-            None => Llsd::Undef,
-        },
-        "undef" => Llsd::Undef,
-        "boolean" => {
-            let t = text();
-            let t = t.trim();
-            Llsd::Boolean(t == "1" || t.eq_ignore_ascii_case("true"))
+/// The node an `XmlTextReader` stands on.
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    /// Before the first read, or at the end of the document.
+    None,
+    Declaration,
+    /// Text of XML white space only, with no entity in it.
+    Whitespace(String),
+    Text(String),
+    CData(String),
+    Comment,
+    Instruction,
+    Start {
+        local: String,
+        attrs: Vec<(String, String)>,
+        empty: bool,
+    },
+    End {
+        local: String,
+    },
+}
+
+impl Tok {
+    /// `XmlNodeType` Text, CDATA, Whitespace or SignificantWhitespace.
+    fn text(&self) -> Option<&str> {
+        match self {
+            Tok::Whitespace(t) | Tok::Text(t) | Tok::CData(t) => Some(t),
+            _ => None,
         }
-        "integer" => {
-            let t = text();
-            let t = t.trim();
-            Llsd::Integer(
-                t.parse::<i32>()
-                    .or_else(|_| t.parse::<f64>().map(|f| f as i32))
-                    .unwrap_or(0),
-            )
-        }
-        "real" => {
-            let t = text();
-            let t = t.trim();
-            Llsd::Real(match t {
-                // Double.NaN is the quiet NaN with the sign bit set.
-                "nan" | "NaN" => f64::from_bits(0xfff8_0000_0000_0000),
-                "inf" | "+inf" | "infinity" => f64::INFINITY,
-                "-inf" | "-infinity" => f64::NEG_INFINITY,
-                _ => t.parse().unwrap_or(0.0),
+    }
+
+    fn is_end(&self, name: &str) -> bool {
+        matches!(self, Tok::End { local } if local == name)
+    }
+}
+
+/// An open element: its name as written, and how many namespace prefixes
+/// were declared before it.
+struct Open {
+    name: String,
+    scope: usize,
+}
+
+/// A pull reader with the `XmlTextReader` rules LLSD documents meet:
+/// Namespaces on, DTDs ignored, no line-end or attribute normalization, and
+/// character references not range-checked.
+struct Reader<'a> {
+    src: &'a [u8],
+    pos: usize,
+    started: bool,
+    root_seen: bool,
+    open: Vec<Open>,
+    prefixes: Vec<String>,
+    tok: Tok,
+}
+
+fn is_white(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// XML 1.0 `Char`.
+fn is_xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..)
+}
+
+fn is_name_start(c: char) -> bool {
+    matches!(c,
+        ':' | 'A'..='Z' | '_' | 'a'..='z' | '\u{c0}'..='\u{d6}' | '\u{d8}'..='\u{f6}'
+        | '\u{f8}'..='\u{2ff}' | '\u{370}'..='\u{37d}' | '\u{37f}'..='\u{1fff}'
+        | '\u{200c}'..='\u{200d}' | '\u{2070}'..='\u{218f}' | '\u{2c00}'..='\u{2fef}'
+        | '\u{3001}'..='\u{d7ff}' | '\u{f900}'..='\u{fdcf}' | '\u{fdf0}'..='\u{fffd}'
+        | '\u{10000}'..='\u{effff}')
+}
+
+fn is_name_char(c: char) -> bool {
+    is_name_start(c)
+        || matches!(c, '-' | '.' | '0'..='9' | '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+}
+
+impl<'a> Reader<'a> {
+    fn new(src: &'a [u8]) -> Self {
+        // One NUL as the last byte reads as the end of the data, as the
+        // terminator `XmlTextReader` keeps after its decoded characters.
+        let src = src.strip_suffix(b"\0").unwrap_or(src);
+        // A UTF-8 sequence cut short by the end of the input is dropped, as
+        // the .NET decoder drops it when the stream ends.
+        let src = (1..=3)
+            .filter_map(|back| src.len().checked_sub(back))
+            .find(|&start| {
+                matches!(std::str::from_utf8(&src[start..]),
+                    Err(e) if e.valid_up_to() == 0 && e.error_len().is_none())
             })
+            .map_or(src, |start| &src[..start]);
+        Reader {
+            src,
+            pos: 0,
+            started: false,
+            root_seen: false,
+            open: Vec::new(),
+            prefixes: Vec::new(),
+            tok: Tok::None,
         }
-        "string" => Llsd::String(text()),
-        "uuid" => Llsd::Uuid(Uuid::parse_str(text().trim()).unwrap_or(Uuid::nil())),
-        "date" => Llsd::Date(parse_date(&text())),
-        "uri" => Llsd::Uri(text()),
-        "binary" => Llsd::Binary(decode_binary(el)?),
-        "array" => {
-            let mut a = Vec::new();
-            for c in el.elements() {
-                a.push(from_xml_element(c)?);
+    }
+
+    fn xml(&self, msg: &'static str) -> Fail {
+        Fail::Xml(XmlError { pos: self.pos, msg })
+    }
+
+    fn starts(&self, text: &[u8]) -> bool {
+        self.src[self.pos..].starts_with(text)
+    }
+
+    fn at_end(&self) -> bool {
+        self.pos >= self.src.len()
+    }
+
+    /// The character at the cursor and its length in bytes, or `None` at
+    /// the end. Bytes that are not UTF-8 fail as a bad character, as the
+    /// throwing UTF-8 decoder `XmlTextReader` uses does.
+    fn peek_char(&self) -> Result<Option<(char, usize)>, Fail> {
+        let rest = &self.src[self.pos..];
+        let Some(&first) = rest.first() else {
+            return Ok(None);
+        };
+        if first < 0x80 {
+            return Ok(Some((char::from(first), 1)));
+        }
+        let width = match first {
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => return Err(Fail::Char),
+        };
+        let bytes = rest.get(..width).ok_or(Fail::Char)?;
+        let text = std::str::from_utf8(bytes).map_err(|_| Fail::Char)?;
+        let c = text.chars().next().ok_or(Fail::Char)?;
+        Ok(Some((c, width)))
+    }
+
+    /// Take one character XML allows.
+    fn take_char(&mut self) -> Result<char, Fail> {
+        let (c, width) = self
+            .peek_char()?
+            .ok_or_else(|| self.xml("unexpected end of file"))?;
+        if !is_xml_char(c) {
+            return Err(Fail::Char);
+        }
+        self.pos += width;
+        Ok(c)
+    }
+
+    fn skip_white(&mut self) -> bool {
+        let start = self.pos;
+        while matches!(self.src.get(self.pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+        self.pos > start
+    }
+
+    /// An XML name, at most one `:` and not at either end.
+    fn name(&mut self) -> Result<String, Fail> {
+        let mut out = String::new();
+        match self.peek_char()? {
+            Some((c, width)) if is_name_start(c) => {
+                out.push(c);
+                self.pos += width;
             }
-            Llsd::Array(a)
+            _ => return Err(self.xml("expected a name")),
         }
-        "map" => {
-            let mut m = Map::new();
-            let mut key: Option<String> = None;
-            for c in el.elements() {
-                if c.name == "key" {
-                    key = Some(c.text());
-                } else if let Some(k) = key.take() {
-                    m.insert(k, from_xml_element(c)?);
-                } else {
-                    return Err(LlsdError::Invalid("map value without key"));
+        while let Some((c, width)) = self.peek_char()? {
+            if !is_name_char(c) {
+                break;
+            }
+            out.push(c);
+            self.pos += width;
+        }
+        if out.matches(':').count() > 1 || out.starts_with(':') || out.ends_with(':') {
+            return Err(self.xml("bad qualified name"));
+        }
+        Ok(out)
+    }
+
+    /// Text up to `<` (or the end of an attribute value at `quote`), with
+    /// entities expanded. Returns the text and whether an entity was in it.
+    fn chars_until(&mut self, quote: Option<u8>) -> Result<(String, bool), Fail> {
+        let mut out = String::new();
+        let mut entity = false;
+        loop {
+            match self.src.get(self.pos) {
+                None => return Ok((out, entity)),
+                Some(b'<') if quote.is_none() => return Ok((out, entity)),
+                Some(b'<') => return Err(self.xml("'<' in an attribute value")),
+                Some(&b) if Some(b) == quote => return Ok((out, entity)),
+                Some(b'&') => {
+                    out.push(self.entity()?);
+                    entity = true;
+                }
+                Some(b']') if quote.is_none() && self.starts(b"]]>") => {
+                    return Err(self.xml("']]>' in text"));
+                }
+                Some(_) => out.push(self.take_char()?),
+            }
+        }
+    }
+
+    /// `&lt;` and the other four, or a character reference. A reference to
+    /// any Unicode scalar is allowed (`&#0;` too); a named entity is not,
+    /// because the DTD that could declare it is ignored.
+    fn entity(&mut self) -> Result<char, Fail> {
+        self.pos += 1;
+        let semi = self.src[self.pos..]
+            .iter()
+            .take(16)
+            .position(|&b| b == b';')
+            .ok_or_else(|| self.xml("unterminated entity reference"))?;
+        let body = &self.src[self.pos..self.pos + semi];
+        let c = match body {
+            b"lt" => Some('<'),
+            b"gt" => Some('>'),
+            b"amp" => Some('&'),
+            b"quot" => Some('"'),
+            b"apos" => Some('\''),
+            [b'#', b'x', hex @ ..] => number_ref(hex, 16),
+            [b'#', dec @ ..] => number_ref(dec, 10),
+            _ => None,
+        };
+        let c = c.ok_or_else(|| self.xml("undeclared entity or bad character reference"))?;
+        self.pos += semi + 1;
+        Ok(c)
+    }
+
+    /// Move past `end`, checking every character on the way.
+    fn chars_past(&mut self, end: &[u8]) -> Result<String, Fail> {
+        let mut out = String::new();
+        loop {
+            if self.starts(end) {
+                self.pos += end.len();
+                return Ok(out);
+            }
+            if self.at_end() {
+                return Err(self.xml("unexpected end of file"));
+            }
+            out.push(self.take_char()?);
+        }
+    }
+
+    /// `XmlTextReader.Read`: move to the next node.
+    fn read(&mut self) -> Result<(), Fail> {
+        if !self.started {
+            self.started = true;
+            if self.src.starts_with(b"\xef\xbb\xbf") {
+                self.pos = 3;
+            }
+            if self.starts(b"<?xml")
+                && matches!(
+                    self.src.get(self.pos + 5),
+                    Some(b' ' | b'\t' | b'\n' | b'\r')
+                )
+            {
+                self.chars_past(b"?>")?;
+                self.tok = Tok::Declaration;
+                return Ok(());
+            }
+        }
+        loop {
+            if self.at_end() {
+                if !self.open.is_empty() {
+                    return Err(self.xml("unexpected end of file inside an element"));
+                }
+                if !self.root_seen {
+                    return Err(self.xml("root element is missing"));
+                }
+                self.tok = Tok::None;
+                return Ok(());
+            }
+            if self.src[self.pos] != b'<' {
+                return self.text();
+            }
+            if self.starts(b"</") {
+                return self.end_tag();
+            }
+            if self.starts(b"<!--") {
+                self.pos += 4;
+                self.comment()?;
+                self.tok = Tok::Comment;
+                return Ok(());
+            }
+            if self.starts(b"<![CDATA[") {
+                if self.open.is_empty() {
+                    return Err(self.xml("CDATA outside the root element"));
+                }
+                self.pos += 9;
+                let text = self.chars_past(b"]]>")?;
+                self.tok = Tok::CData(text);
+                return Ok(());
+            }
+            if self.starts(b"<!DOCTYPE") {
+                if self.root_seen {
+                    return Err(self.xml("DOCTYPE after the root element"));
+                }
+                self.doctype()?;
+                continue;
+            }
+            if self.starts(b"<?") {
+                self.pos += 2;
+                let target = self.name()?;
+                if target.eq_ignore_ascii_case("xml") {
+                    return Err(self.xml("XML declaration not at the start"));
+                }
+                if !self.starts(b"?>") && !self.skip_white() {
+                    return Err(self.xml("bad processing instruction"));
+                }
+                self.chars_past(b"?>")?;
+                self.tok = Tok::Instruction;
+                return Ok(());
+            }
+            if self.starts(b"<!") {
+                return Err(self.xml("unexpected markup"));
+            }
+            return self.start_tag();
+        }
+    }
+
+    fn comment(&mut self) -> Result<(), Fail> {
+        loop {
+            if self.starts(b"--") {
+                if self.starts(b"-->") {
+                    self.pos += 3;
+                    return Ok(());
+                }
+                return Err(self.xml("'--' in a comment"));
+            }
+            if self.at_end() {
+                return Err(self.xml("unterminated comment"));
+            }
+            self.take_char()?;
+        }
+    }
+
+    /// Skipped with `DtdProcessing.Ignore`: no node is reported.
+    fn doctype(&mut self) -> Result<(), Fail> {
+        let mut depth = 0usize;
+        let mut quote = None;
+        while !self.at_end() {
+            let b = self.src[self.pos];
+            self.take_char()?;
+            match (quote, b) {
+                (Some(q), _) if b == q => quote = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') => quote = Some(b),
+                (None, b'[') => depth += 1,
+                (None, b']') => depth = depth.saturating_sub(1),
+                (None, b'>') if depth == 0 => return Ok(()),
+                _ => {}
+            }
+        }
+        Err(self.xml("unterminated DOCTYPE"))
+    }
+
+    fn text(&mut self) -> Result<(), Fail> {
+        if self.open.is_empty() {
+            // Outside the root only white space may stand. A character XML
+            // does not allow is reported before that; a NUL reads as the end
+            // of the data, so the root is missing.
+            let start = self.pos;
+            loop {
+                match self.peek_char()? {
+                    None => break,
+                    Some(('<', _)) => break,
+                    Some(('\0', _)) => return Err(self.xml("root element is missing")),
+                    Some((c, _)) if !is_xml_char(c) => return Err(Fail::Char),
+                    Some((c, width)) if is_white(c) => self.pos += width,
+                    Some(_) => return Err(self.xml("data at the root level")),
                 }
             }
-            Llsd::Map(m)
+            let text = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
+            self.tok = Tok::Whitespace(text);
+            return Ok(());
         }
-        _ => return Err(LlsdError::Invalid("unknown LLSD element")),
-    })
+        let (text, entity) = self.chars_until(None)?;
+        self.tok = if !entity && text.chars().all(is_white) {
+            Tok::Whitespace(text)
+        } else {
+            Tok::Text(text)
+        };
+        Ok(())
+    }
+
+    fn start_tag(&mut self) -> Result<(), Fail> {
+        if self.root_seen && self.open.is_empty() {
+            return Err(self.xml("multiple root elements"));
+        }
+        if self.open.len() >= MAX_DEPTH {
+            ferroan_diag::refuse(
+                ferroan_diag::LLSD_XML_DEPTH,
+                ferroan_diag::Kind::Hard,
+                MAX_DEPTH as u64,
+                self.open.len() as u64 + 1,
+                "llsd.xml",
+            );
+            return Err(self.xml("elements nested too deeply"));
+        }
+        self.pos += 1;
+        let name = self.name()?;
+        let scope = self.prefixes.len();
+        let mut attrs: Vec<(String, String)> = Vec::new();
+        let empty = loop {
+            let spaced = self.skip_white();
+            if self.starts(b"/>") {
+                self.pos += 2;
+                break true;
+            }
+            if self.starts(b">") {
+                self.pos += 1;
+                break false;
+            }
+            if self.at_end() {
+                return Err(self.xml("unterminated start tag"));
+            }
+            if !spaced {
+                return Err(self.xml("attributes must be separated by white space"));
+            }
+            let key = self.name()?;
+            self.skip_white();
+            if !self.starts(b"=") {
+                return Err(self.xml("expected '=' after an attribute name"));
+            }
+            self.pos += 1;
+            self.skip_white();
+            let quote = match self.src.get(self.pos) {
+                Some(&q @ (b'"' | b'\'')) => q,
+                _ => return Err(self.xml("attribute value without quotes")),
+            };
+            self.pos += 1;
+            let (value, _) = self.chars_until(Some(quote))?;
+            if self.at_end() {
+                return Err(self.xml("unterminated attribute value"));
+            }
+            self.pos += 1;
+            if attrs.iter().any(|(k, _)| *k == key) {
+                return Err(self.xml("duplicate attribute"));
+            }
+            if let Some(prefix) = key.strip_prefix("xmlns:") {
+                self.prefixes.push(prefix.to_owned());
+            }
+            attrs.push((key, value));
+        };
+        for qualified in std::iter::once(&name).chain(attrs.iter().map(|(k, _)| k)) {
+            if let Some((prefix, _)) = qualified.split_once(':')
+                && prefix != "xml"
+                && prefix != "xmlns"
+                && !self.prefixes.iter().any(|p| p == prefix)
+            {
+                return Err(self.xml("undeclared namespace prefix"));
+            }
+        }
+        let local = local_name(&name).to_owned();
+        self.root_seen = true;
+        if empty {
+            self.prefixes.truncate(scope);
+        } else {
+            self.open.push(Open { name, scope });
+        }
+        self.tok = Tok::Start {
+            local,
+            attrs,
+            empty,
+        };
+        Ok(())
+    }
+
+    fn end_tag(&mut self) -> Result<(), Fail> {
+        self.pos += 2;
+        let name = self.name()?;
+        self.skip_white();
+        if !self.starts(b">") {
+            return Err(self.xml("expected '>' to close an end tag"));
+        }
+        self.pos += 1;
+        let open = self
+            .open
+            .pop()
+            .ok_or_else(|| self.xml("end tag without a start tag"))?;
+        if open.name != name {
+            return Err(self.xml("end tag does not match its start tag"));
+        }
+        self.prefixes.truncate(open.scope);
+        self.tok = Tok::End {
+            local: local_name(&name).to_owned(),
+        };
+        Ok(())
+    }
+
+    /// The reader's `SkipWhitespace`: past comments, white space and the
+    /// XML declaration (not past processing instructions).
+    fn skip_whitespace(&mut self) -> Result<(), Fail> {
+        while matches!(
+            self.tok,
+            Tok::Comment | Tok::Whitespace(_) | Tok::Declaration
+        ) {
+            self.read()?;
+        }
+        Ok(())
+    }
+
+    /// `XmlReader.ReadString`: on an element, step into it (an empty one
+    /// gives "" and stays put); then join text, CDATA and white space until
+    /// some other node.
+    fn read_string(&mut self) -> Result<String, Fail> {
+        if let Tok::Start { empty, .. } = self.tok {
+            if empty {
+                return Ok(String::new());
+            }
+            self.read()?;
+            if matches!(self.tok, Tok::End { .. }) {
+                return Ok(String::new());
+            }
+        }
+        let mut out = String::new();
+        while let Some(text) = self.tok.text() {
+            out.push_str(text);
+            self.read()?;
+        }
+        Ok(out)
+    }
+
+    fn attr(&self, name: &str) -> Option<&str> {
+        match &self.tok {
+            Tok::Start { attrs, .. } => attrs
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str()),
+            _ => None,
+        }
+    }
+}
+
+fn number_ref(digits: &[u8], radix: u32) -> Option<char> {
+    if digits.is_empty() || !digits.iter().all(|b| char::from(*b).is_digit(radix)) {
+        return None;
+    }
+    let text = std::str::from_utf8(digits).ok()?;
+    char::from_u32(u32::from_str_radix(text, radix).ok()?)
+}
+
+fn local_name(qualified: &str) -> &str {
+    qualified
+        .split_once(':')
+        .map_or(qualified, |(_, local)| local)
+}
+
+/// `Int32.TryParse` with the integer style: white space around, a sign,
+/// decimal digits; anything else, or overflow, is 0.
+fn parse_int(text: &str) -> i32 {
+    text.trim_matches(|c: char| matches!(c, '\t'..='\r' | ' '))
+        .parse()
+        .unwrap_or(0)
+}
+
+/// `ParseLLSDXmlElement`.
+fn element(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
+    r.skip_whitespace()?;
+    let (kind, empty) = match &r.tok {
+        Tok::Start { local, empty, .. } => (local.clone(), *empty),
+        _ => return Err(Fail::Llsd("expected an element")),
+    };
+    if empty && kind != "map" && kind != "array" && is_value_name(&kind) {
+        let value = empty_value(&kind);
+        r.read()?;
+        return Ok(value);
+    }
+    let value = match kind.as_str() {
+        "undef" => {
+            r.read()?;
+            r.skip_whitespace()?;
+            Llsd::Undef
+        }
+        "boolean" => {
+            r.read()?;
+            let text = r.read_string()?;
+            let text = text.trim();
+            Llsd::Boolean(text == "true" || text == "1")
+        }
+        "integer" => {
+            r.read()?;
+            Llsd::Integer(parse_int(r.read_string()?.trim()))
+        }
+        "real" => {
+            r.read()?;
+            let text = r.read_string()?.trim().to_lowercase();
+            Llsd::Real(if text == "nan" {
+                DOTNET_NAN
+            } else {
+                parse_double(&text).unwrap_or(0.0)
+            })
+        }
+        "uuid" => {
+            r.read()?;
+            let text: Vec<u16> = r.read_string()?.encode_utf16().collect();
+            Llsd::Uuid(parse_uuid(&text).unwrap_or_default())
+        }
+        "date" => {
+            r.read()?;
+            Llsd::Date(parse_date_text(r.read_string()?.trim()).unwrap_or(0))
+        }
+        "string" => {
+            r.read()?;
+            Llsd::String(r.read_string()?)
+        }
+        "binary" => {
+            if r.attr("encoding").is_some_and(|e| e != "base64") {
+                return Err(Fail::Binary);
+            }
+            r.read()?;
+            Llsd::Binary(from_base64(r.read_string()?.trim()).ok_or(Fail::Binary)?)
+        }
+        "uri" => {
+            r.read()?;
+            Llsd::Uri(r.read_string()?)
+        }
+        "map" => return map(r),
+        "array" => return array(r),
+        _ => {
+            // C# steps past the element before it finds no end tag there.
+            r.read()?;
+            return Err(Fail::Llsd("unknown LLSD element"));
+        }
+    };
+    if !r.tok.is_end(&kind) {
+        return Err(Fail::Llsd("expected the element's end tag"));
+    }
+    r.read()?;
+    Ok(value)
+}
+
+fn is_value_name(kind: &str) -> bool {
+    matches!(
+        kind,
+        "undef"
+            | "boolean"
+            | "integer"
+            | "real"
+            | "uuid"
+            | "date"
+            | "string"
+            | "binary"
+            | "uri"
+            | "map"
+            | "array"
+    )
+}
+
+/// What a self-closing value element reads as. A self-closing `<binary/>`
+/// is empty before its encoding attribute is looked at.
+fn empty_value(kind: &str) -> Llsd {
+    match kind {
+        "boolean" => Llsd::Boolean(false),
+        "integer" => Llsd::Integer(0),
+        "real" => Llsd::Real(0.0),
+        "uuid" => Llsd::Uuid(uuid::Uuid::nil()),
+        "date" => Llsd::Date(0),
+        "string" => Llsd::String(String::new()),
+        "binary" => Llsd::Binary(Vec::new()),
+        "uri" => Llsd::Uri(String::new()),
+        "map" => Llsd::new_map(),
+        "array" => Llsd::new_array(),
+        _ => Llsd::Undef,
+    }
+}
+
+/// `ParseLLSDXmlMap`: `<key>` and a value, repeated, up to `</map>`.
+fn map(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
+    let mut entries = Map::new();
+    let empty = matches!(r.tok, Tok::Start { empty: true, .. });
+    r.read()?;
+    if empty {
+        return Ok(Llsd::Map(entries));
+    }
+    loop {
+        r.skip_whitespace()?;
+        if r.tok.is_end("map") {
+            r.read()?;
+            return Ok(Llsd::Map(entries));
+        }
+        if !matches!(&r.tok, Tok::Start { local, .. } if local == "key") {
+            return Err(Fail::Llsd("expected <key>"));
+        }
+        let key = r.read_string()?;
+        if !r.tok.is_end("key") {
+            return Err(Fail::Llsd("expected </key>"));
+        }
+        r.read()?;
+        let value = element(r)?;
+        entries.insert(key, value);
+    }
+}
+
+/// `ParseLLSDXmlArray`: values up to `</array>`.
+fn array(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
+    let mut items = Vec::new();
+    let empty = matches!(r.tok, Tok::Start { empty: true, .. });
+    r.read()?;
+    if empty {
+        return Ok(Llsd::Array(items));
+    }
+    loop {
+        r.skip_whitespace()?;
+        if r.tok.is_end("array") {
+            r.read()?;
+            return Ok(Llsd::Array(items));
+        }
+        items.push(element(r)?);
+    }
 }
 
 /// Parse an `<llsd>` XML document.
@@ -140,22 +790,153 @@ pub fn from_xml_element(el: &Element) -> Result<Llsd, LlsdError> {
 /// Invalid binary values likewise invalidate the entire document, including
 /// when nested in an array or map. Other existing structural errors remain
 /// errors in this API; the C# public decoder catches all parsing exceptions.
+///
+/// Only what C# reads is checked: the first element (its name is not
+/// checked), the value, and the one node after the value. A document whose
+/// first element holds no value is undef. A root named after an LLSD value
+/// (`<map>`, `<integer>` …) is read as that value, not as a wrapper.
 pub fn from_xml(src: &[u8]) -> Result<Llsd, LlsdError> {
-    if src
-        .iter()
-        .any(|b| *b < 0x20 && !matches!(*b, b'\t' | b'\n' | b'\r'))
-    {
-        return Ok(Llsd::Undef);
-    }
-    let root = xml::parse(src)?;
-    match from_xml_element(&root) {
-        Err(LlsdError::InvalidBinary(_)) => Ok(Llsd::Undef),
-        result => result,
+    let mut r = Reader::new(src);
+    let result = (|| {
+        r.read()?;
+        r.skip_whitespace()?;
+        if matches!(&r.tok, Tok::Start { local, .. } if is_value_name(local)) {
+            // A bare value with no wrapper, which Ferroan's callers parse
+            // (event-queue elements, stored fragments). C# would read this
+            // root as the wrapper too.
+            return element(&mut r);
+        }
+        r.read()?;
+        r.skip_whitespace()?;
+        if matches!(r.tok, Tok::None | Tok::End { .. }) {
+            // The first element closed with no value in it.
+            return Ok(Llsd::Undef);
+        }
+        element(&mut r)
+    })();
+    match result {
+        Ok(value) => Ok(value),
+        Err(Fail::Char | Fail::Binary) => Ok(Llsd::Undef),
+        Err(Fail::Llsd(why)) => Err(LlsdError::Invalid(why)),
+        Err(Fail::Xml(e)) => Err(LlsdError::Xml(e)),
     }
 }
 
-fn write_value(v: &Llsd, out: &mut String) {
-    write_value_in(v, false, out);
+/// Convert a parsed XML value element (e.g. `<map>`) into LLSD.
+///
+/// The same rules as [`from_xml`] on a tree [`crate::xml::parse`] built, so
+/// comments are already gone from it. Names are matched without any
+/// namespace prefix. A `<binary>` OpenMetaverse would refuse is an error.
+///
+/// An `<llsd>` element is read as the document wrapper `from_xml` skips:
+/// its first child element is the value, white space before it is
+/// ignored, and nothing after it is read. With no child element it is
+/// undef; other text before the value is an error, as C# reports.
+pub fn from_xml_element(el: &Element) -> Result<Llsd, LlsdError> {
+    if local_name(&el.name) != "llsd" {
+        return tree_value(el, 0);
+    }
+    for node in &el.children {
+        match node {
+            Node::Text(t) if t.chars().all(is_white) => {}
+            Node::Text(_) => return Err(LlsdError::Invalid("expected an element")),
+            Node::Element(child) => return tree_value(child, 1),
+        }
+    }
+    Ok(Llsd::Undef)
+}
+
+fn tree_value(el: &Element, depth: usize) -> Result<Llsd, LlsdError> {
+    if depth > MAX_DEPTH {
+        return Err(LlsdError::Invalid("LLSD XML nested too deeply"));
+    }
+    let kind = local_name(&el.name);
+    if el.self_closing && is_value_name(kind) {
+        return Ok(empty_value(kind));
+    }
+    let text = || -> Result<String, LlsdError> {
+        if el.elements().next().is_some() {
+            return Err(LlsdError::Invalid("element inside an LLSD scalar"));
+        }
+        Ok(el.text())
+    };
+    Ok(match kind {
+        "undef" => {
+            if !text()?.chars().all(is_white) {
+                return Err(LlsdError::Invalid("text inside <undef>"));
+            }
+            Llsd::Undef
+        }
+        "boolean" => {
+            let t = text()?;
+            let t = t.trim();
+            Llsd::Boolean(t == "true" || t == "1")
+        }
+        "integer" => Llsd::Integer(parse_int(text()?.trim())),
+        "real" => {
+            let t = text()?.trim().to_lowercase();
+            Llsd::Real(if t == "nan" {
+                DOTNET_NAN
+            } else {
+                parse_double(&t).unwrap_or(0.0)
+            })
+        }
+        "uuid" => {
+            let units: Vec<u16> = text()?.encode_utf16().collect();
+            Llsd::Uuid(parse_uuid(&units).unwrap_or_default())
+        }
+        "date" => Llsd::Date(parse_date_text(text()?.trim()).unwrap_or(0)),
+        "string" => Llsd::String(text()?),
+        "uri" => Llsd::Uri(text()?),
+        "binary" => {
+            if el.attr("encoding").is_some_and(|e| e != "base64") {
+                return Err(LlsdError::InvalidBinary("unsupported encoding"));
+            }
+            Llsd::Binary(
+                from_base64(text()?.trim()).ok_or(LlsdError::InvalidBinary("invalid base64"))?,
+            )
+        }
+        "array" => {
+            let mut items = Vec::new();
+            for node in &el.children {
+                match node {
+                    Node::Element(child) => items.push(tree_value(child, depth + 1)?),
+                    Node::Text(t) if t.chars().all(is_white) => {}
+                    Node::Text(_) => return Err(LlsdError::Invalid("text inside <array>")),
+                }
+            }
+            Llsd::Array(items)
+        }
+        "map" => {
+            let mut entries = Map::new();
+            let mut key: Option<String> = None;
+            for node in &el.children {
+                match node {
+                    Node::Text(t) if t.chars().all(is_white) => {}
+                    Node::Text(_) => return Err(LlsdError::Invalid("text inside <map>")),
+                    Node::Element(child) => match key.take() {
+                        None => {
+                            if local_name(&child.name) != "key" || child.self_closing {
+                                return Err(LlsdError::Invalid("expected <key>"));
+                            }
+                            if child.elements().next().is_some() {
+                                return Err(LlsdError::Invalid("expected </key>"));
+                            }
+                            key = Some(child.text());
+                        }
+                        Some(k) => {
+                            entries.insert(k, tree_value(child, depth + 1)?);
+                        }
+                    },
+                }
+            }
+            if key.is_some() {
+                return Err(LlsdError::Invalid("map key without a value"));
+            }
+            Llsd::Map(entries)
+        }
+        _ => return Err(LlsdError::Invalid("unknown LLSD element")),
+    })
 }
 
 /// OpenMetaverse's byte encoder (`SerializeLLSDXmlElement` on `osUTF8`).
@@ -164,29 +945,27 @@ fn write_value(v: &Llsd, out: &mut String) {
 /// `<undef/>`. Informal binary has no encoding attribute. Real text is the
 /// low 8 bits of each character, so U+221E becomes the byte 0x1E. Map keys
 /// are not escaped.
-fn write_value_in(v: &Llsd, formal: bool, out: &mut String) {
+fn write(v: &Llsd, formal: bool, out: &mut String) {
     match v {
         Llsd::Undef => out.push_str("<undef/>"),
-        Llsd::Boolean(b) => {
-            out.push_str(if *b {
-                "<boolean>1</boolean>"
-            } else {
-                "<boolean>0</boolean>"
-            });
-        }
-        Llsd::Integer(i) => {
+        Llsd::Boolean(b) => out.push_str(if *b {
+            "<boolean>1</boolean>"
+        } else {
+            "<boolean>0</boolean>"
+        }),
+        Llsd::Integer(n) => {
             out.push_str("<integer>");
-            out.push_str(&i.to_string());
+            out.push_str(&n.to_string());
             out.push_str("</integer>");
         }
-        Llsd::Real(r) => {
+        Llsd::Real(x) => {
             out.push_str("<real>");
-            number::push_ascii_low(&number::format_real(*r), out);
+            push_ascii_low(&format_real(*x), out);
             out.push_str("</real>");
         }
-        Llsd::String(s) => {
+        Llsd::String(text) => {
             out.push_str("<string>");
-            xml::escape(s, out);
+            crate::xml::escape(text, out);
             out.push_str("</string>");
         }
         Llsd::Uuid(u) => {
@@ -194,41 +973,41 @@ fn write_value_in(v: &Llsd, formal: bool, out: &mut String) {
             out.push_str(&u.to_string());
             out.push_str("</uuid>");
         }
-        Llsd::Date(d) => {
+        Llsd::Date(ticks) => {
             out.push_str("<date>");
-            number::push_ascii_low(&format_date(*d), out);
+            push_ascii_low(&format_date(*ticks), out);
             out.push_str("</date>");
         }
-        Llsd::Uri(s) => {
+        Llsd::Uri(text) => {
             out.push_str("<uri>");
-            xml::escape(s, out);
+            crate::xml::escape(text, out);
             out.push_str("</uri>");
         }
-        Llsd::Binary(b) => {
-            if formal {
-                out.push_str("<binary encoding=\"base64\">");
+        Llsd::Binary(bytes) => {
+            out.push_str(if formal {
+                "<binary encoding=\"base64\">"
             } else {
-                out.push_str("<binary>");
-            }
-            out.push_str(&base64::engine::general_purpose::STANDARD.encode(b));
+                "<binary>"
+            });
+            out.push_str(&base64::engine::general_purpose::STANDARD.encode(bytes));
             out.push_str("</binary>");
         }
-        Llsd::Array(a) => {
-            out.push_str("<array>");
-            for e in a {
-                write_value_in(e, formal, out);
-            }
-            out.push_str("</array>");
-        }
-        Llsd::Map(m) => {
+        Llsd::Map(entries) => {
             out.push_str("<map>");
-            for (k, e) in m {
+            for (key, value) in entries {
                 out.push_str("<key>");
-                out.push_str(k);
+                out.push_str(key);
                 out.push_str("</key>");
-                write_value_in(e, formal, out);
+                write(value, formal, out);
             }
             out.push_str("</map>");
+        }
+        Llsd::Array(items) => {
+            out.push_str("<array>");
+            for item in items {
+                write(item, formal, out);
+            }
+            out.push_str("</array>");
         }
     }
 }
@@ -236,137 +1015,307 @@ fn write_value_in(v: &Llsd, formal: bool, out: &mut String) {
 /// Informal LLSD XML: `<llsd>` and the value, with no XML declaration.
 /// This is `SerializeLLSDXmlToBytes(value, false)`.
 pub fn to_xml_string(v: &Llsd) -> String {
-    let mut s = String::from("<llsd>");
-    write_value(v, &mut s);
-    s.push_str("</llsd>");
-    s
+    let mut out = String::from("<llsd>");
+    write(v, false, &mut out);
+    out.push_str("</llsd>");
+    out
 }
 
+/// [`to_xml_string`] as bytes.
 pub fn to_xml(v: &Llsd) -> Vec<u8> {
     to_xml_string(v).into_bytes()
 }
 
 /// `SerializeLLSDXmlToBytes(value, true)`.
 pub fn to_xml_formal(v: &Llsd) -> Vec<u8> {
-    let mut s = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><llsd>");
-    write_value_in(v, true, &mut s);
-    s.push_str("</llsd>");
-    s.into_bytes()
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?><llsd>");
+    write(v, true, &mut out);
+    out.push_str("</llsd>");
+    out.into_bytes()
 }
 
-/// LLSDSerialize::serialize(..., LLSD_XML), with the stream format header
-/// (indra/llcommon/llsdserialize.cpp and llsdserialize_xml.cpp, originally
-/// LGPL 2.1). Inventory buckets in group notices use this envelope; HTTP
-/// capabilities use `to_xml` instead. The transmitted bytes exclude a NUL.
+/// The viewer's serialized-XML envelope: `<? LLSD/XML ?>`, a newline, the
+/// informal document and a newline. Inventory buckets in group notices use
+/// this envelope; HTTP capabilities use `to_xml` instead. The transmitted
+/// bytes exclude a NUL.
 pub fn to_serialized_xml(v: &Llsd) -> Vec<u8> {
-    let mut s = String::from("<? LLSD/XML ?>\n<llsd>");
-    write_value(v, &mut s);
-    s.push_str("</llsd>\n");
-    s.into_bytes()
+    let mut out = b"<? LLSD/XML ?>\n".to_vec();
+    out.extend_from_slice(to_xml_string(v).as_bytes());
+    out.push(b'\n');
+    out
 }
 
-/// The indented form people read and keep in files: one element per line,
-/// four spaces per level below `<llsd>`. Port of LLSDXMLFormatter::format
-/// with OPTIONS_PRETTY (indra/llcommon/llsdserialize_xml.cpp, originally
-/// LGPL 2.1), byte for byte, so that files written here and by the Legacy
-/// Viewer look the same.
+/// The indented form people read and keep in files: an XML declaration,
+/// then one element per line, four spaces per level below `<llsd>`. A map's
+/// keys stand at the map's own level and its values one level in. Empty
+/// strings and the nil UUID are written `<string />` and `<uuid />`; empty
+/// maps, arrays, binaries and URIs as a start and end tag.
 pub fn to_pretty_xml_string(v: &Llsd) -> String {
-    let mut s = String::from("<?xml version=\"1.0\" ?>\n<llsd>\n");
-    write_pretty(v, 1, &mut s);
-    s.push_str("</llsd>\n");
-    s
+    let mut out = String::from("<?xml version=\"1.0\" ?>\n<llsd>\n");
+    pretty(v, 1, &mut out);
+    out.push_str("</llsd>\n");
+    out
 }
 
-fn write_pretty(v: &Llsd, level: usize, out: &mut String) {
-    let pre = "    ".repeat(level);
+fn indent(level: usize, out: &mut String) {
+    out.extend(std::iter::repeat_n(' ', 4 * level));
+}
+
+fn pretty(v: &Llsd, level: usize, out: &mut String) {
+    indent(level, out);
     match v {
-        Llsd::Map(m) if !m.is_empty() => {
-            out.push_str(&pre);
+        Llsd::String(text) if text.is_empty() => out.push_str("<string />"),
+        Llsd::Uuid(u) if u.is_nil() => out.push_str("<uuid />"),
+        Llsd::Map(entries) if !entries.is_empty() => {
             out.push_str("<map>\n");
-            for (k, e) in m {
-                out.push_str(&pre);
+            for (key, value) in entries {
+                indent(level, out);
                 out.push_str("<key>");
-                xml::escape(k, out);
+                crate::xml::escape(key, out);
                 out.push_str("</key>\n");
-                write_pretty(e, level + 1, out);
+                pretty(value, level + 1, out);
             }
-            out.push_str(&pre);
-            out.push_str("</map>\n");
+            indent(level, out);
+            out.push_str("</map>");
         }
-        Llsd::Array(a) if !a.is_empty() => {
-            out.push_str(&pre);
+        Llsd::Array(items) if !items.is_empty() => {
             out.push_str("<array>\n");
-            for e in a {
-                write_pretty(e, level + 1, out);
+            for item in items {
+                pretty(item, level + 1, out);
             }
-            out.push_str(&pre);
-            out.push_str("</array>\n");
+            indent(level, out);
+            out.push_str("</array>");
         }
-        // LL writes these empty values as empty elements
-        Llsd::String(s) if s.is_empty() => {
-            out.push_str(&pre);
-            out.push_str("<string />\n");
-        }
-        Llsd::Uuid(u) if u.is_nil() => {
-            out.push_str(&pre);
-            out.push_str("<uuid />\n");
-        }
-        _ => {
-            out.push_str(&pre);
-            write_value(v, out);
-            out.push('\n');
-        }
+        _ => write(v, false, out),
     }
+    out.push('\n');
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llsd_map;
 
-    #[test]
-    fn invalid_binary_propagates_before_public_undef_mapping() {
-        let doc = b"<llsd><map><key>nested</key><array><binary>!</binary></array></map></llsd>";
-        let root = xml::parse(doc).unwrap();
-        assert!(matches!(
-            from_xml_element(&root),
-            Err(LlsdError::InvalidBinary("invalid base64"))
-        ));
-        assert_eq!(from_xml(doc).unwrap(), Llsd::Undef);
-        // The binary change does not alter the API's other structural errors.
-        assert!(from_xml(b"<llsd><map><integer>1</integer></map></llsd>").is_err());
+    fn read(text: &str) -> Result<Llsd, LlsdError> {
+        from_xml(text.as_bytes())
+    }
+
+    fn value(inner: &str) -> Llsd {
+        read(&format!("<llsd>{inner}</llsd>")).unwrap()
     }
 
     #[test]
-    fn roundtrip() {
-        let mut v = llsd_map! {
-            "a" => 1, "b" => "x<y", "c" => 2.5, "d" => true,
-            "e" => Uuid::from_u128(0x1234), "f" => vec![1u8, 2, 3],
-        };
-        v.insert("g", Llsd::Array(vec![Llsd::Undef, Llsd::Integer(5)]));
-        let xml = to_xml(&v);
-        let back = from_xml(&xml).unwrap();
-        assert_eq!(v, back);
-    }
-
-    #[test]
-    fn pretty_matches_ll_and_reads_back() {
-        let mut v = llsd_map! { "version" => 1, "name" => "" };
-        v.insert(
-            "list",
-            Llsd::Array(vec![Llsd::from("a&b"), Llsd::new_map()]),
+    fn scalars_follow_parse_llsd_xml_element() {
+        assert_eq!(value("<boolean> true </boolean>"), Llsd::Boolean(true));
+        assert_eq!(value("<boolean>TRUE</boolean>"), Llsd::Boolean(false));
+        assert_eq!(value("<integer> +7 </integer>"), Llsd::Integer(7));
+        assert_eq!(value("<integer>1.5</integer>"), Llsd::Integer(0));
+        assert_eq!(value("<integer>2147483648</integer>"), Llsd::Integer(0));
+        assert_eq!(value("<real>Infinity</real>"), Llsd::Real(0.0));
+        assert_eq!(value("<real>\u{221e}</real>"), Llsd::Real(f64::INFINITY));
+        assert_eq!(
+            value("<real>NaN</real>").as_f64().to_bits(),
+            DOTNET_NAN.to_bits()
         );
-        let xml = to_pretty_xml_string(&v);
-        let expected = "<?xml version=\"1.0\" ?>\n<llsd>\n    <map>\n    <key>version</key>\n        <integer>1</integer>\n    <key>name</key>\n        <string />\n    <key>list</key>\n        <array>\n            <string>a&amp;b</string>\n            <map></map>\n        </array>\n    </map>\n</llsd>\n";
-        assert_eq!(xml, expected);
-        assert_eq!(from_xml(xml.as_bytes()).unwrap(), v);
+        assert_eq!(
+            value("<uuid>{97f4aeca-88a1-42a1-b385-b97b18abb255}</uuid>"),
+            Llsd::Uuid(uuid::Uuid::nil())
+        );
+        assert_eq!(
+            value("<date>2020-01-02</date>"),
+            Llsd::Date(15_779_232_000_000_000)
+        );
+        assert_eq!(value("<date>bogus</date>"), Llsd::Date(0));
+        assert_eq!(
+            value("<string>a\r\n<![CDATA[<x>]]>&#0;</string>"),
+            Llsd::String("a\r\n<x>\0".into())
+        );
+        assert_eq!(value("<uri> x </uri>"), Llsd::Uri(" x ".into()));
     }
 
     #[test]
-    fn parses_ll_style() {
-        let doc = b"<?xml version=\"1.0\" ?>\n<llsd>\n<map>\n  <key>events</key>\n  <array>\n    <map><key>message</key><string>Foo</string></map>\n  </array>\n  <key>id</key><integer>3</integer>\n</map>\n</llsd>";
-        let v = from_xml(doc).unwrap();
-        assert_eq!(v["id"].as_i32(), 3);
-        assert_eq!(v["events"][0]["message"].as_str(), "Foo");
+    fn self_closing_values_are_their_defaults() {
+        assert_eq!(value("<integer/>"), Llsd::Integer(0));
+        assert_eq!(value("<string/>"), Llsd::String(String::new()));
+        assert_eq!(
+            value("<binary encoding=\"base16\"/>"),
+            Llsd::Binary(Vec::new())
+        );
+        assert_eq!(value("<map/>"), Llsd::new_map());
+        assert_eq!(value("<array/>"), Llsd::new_array());
+    }
+
+    #[test]
+    fn only_what_csharp_reads_is_checked() {
+        assert_eq!(
+            read("<llsd><integer>1</integer></llsd>garbage\0").unwrap(),
+            Llsd::Integer(1)
+        );
+        assert_eq!(
+            read("<foo><integer>7</integer></foo>").unwrap(),
+            Llsd::Integer(7)
+        );
+        assert!(read("<llsd><integer>1</integer></foo>").is_err());
+        assert!(read("<llsd><integer>1</integer>").is_err());
+        assert_eq!(
+            read("<llsd><integer>1</integer>\0</llsd>").unwrap(),
+            Llsd::Undef
+        );
+    }
+
+    #[test]
+    fn bad_characters_and_binaries_make_the_document_undef() {
+        assert_eq!(value("<array><string>a\u{1}</string></array>"), Llsd::Undef);
+        assert_eq!(
+            read("<llsd><string>\u{1e}</string></llsd>").unwrap(),
+            Llsd::Undef
+        );
+        assert_eq!(
+            from_xml(b"<llsd><string>\xc3\x28</string></llsd>").unwrap(),
+            Llsd::Undef
+        );
+        assert_eq!(value("<array><binary>AQI</binary></array>"), Llsd::Undef);
+        assert_eq!(
+            value("<array><binary encoding=\"base16\">AQID</binary></array>"),
+            Llsd::Undef
+        );
+    }
+
+    #[test]
+    fn an_empty_document_is_undef_and_other_mistakes_are_errors() {
+        for empty in ["<llsd/>", "<llsd></llsd>", "<llsd> <!-- c --> </llsd>"] {
+            assert_eq!(read(empty).unwrap(), Llsd::Undef, "{empty}");
+        }
+        for bad in [
+            "<llsd><undef>x</undef></llsd>",
+            "<llsd><string>a<!--c-->b</string></llsd>",
+            "<llsd><string><b/></string></llsd>",
+            "<llsd><map><key/><integer>1</integer></map></llsd>",
+            "<llsd><map><key>a</key></map></llsd>",
+            "<llsd><map>text<key>a</key><integer>1</integer></map></llsd>",
+            "<llsd><array>text</array></llsd>",
+            "<llsd><bogus></bogus></llsd>",
+            "<?pi?><llsd><integer>5</integer></llsd>",
+            "<? LLSD/XML ?>\n<llsd><integer>5</integer></llsd>",
+            "text<llsd/>",
+            "",
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn prefixes_must_be_declared_and_are_dropped() {
+        assert_eq!(
+            read("<llsd><x:integer xmlns:x=\"u\">5</x:integer></llsd>").unwrap(),
+            Llsd::Integer(5)
+        );
+        assert!(read("<llsd><x:integer>5</x:integer></llsd>").is_err());
+    }
+
+    #[test]
+    fn maps_keep_first_positions() {
+        let got = value(
+            "<map><key>a</key><integer>1</integer><key>b</key><undef/><key>a</key><integer>2</integer></map>",
+        );
+        let keys: Vec<&str> = got.as_map().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(got.get("a"), &Llsd::Integer(2));
+    }
+
+    #[test]
+    fn writers() {
+        let v = crate::llsd_map! {
+            "k<" => Llsd::Array(vec![Llsd::Real(f64::INFINITY), Llsd::Binary(vec![1]), Llsd::Undef]),
+            "s" => "<&>\"'",
+        };
+        assert_eq!(
+            to_xml_string(&v),
+            "<llsd><map><key>k<</key><array><real>\u{1e}</real><binary>AQ==</binary><undef/></array><key>s</key><string>&lt;&amp;&gt;&quot;&apos;</string></map></llsd>"
+        );
+        assert!(
+            String::from_utf8(to_xml_formal(&v))
+                .unwrap()
+                .contains("<binary encoding=\"base64\">AQ==</binary>")
+        );
+        assert_eq!(
+            to_serialized_xml(&Llsd::Integer(1)),
+            b"<? LLSD/XML ?>\n<llsd><integer>1</integer></llsd>\n"
+        );
+        assert_eq!(
+            to_pretty_xml_string(
+                &crate::llsd_map! { "a" => Llsd::new_array(), "b" => Llsd::Array(vec![Llsd::String(String::new())]) }
+            ),
+            "<?xml version=\"1.0\" ?>\n<llsd>\n    <map>\n    <key>a</key>\n        <array></array>\n    <key>b</key>\n        <array>\n            <string />\n        </array>\n    </map>\n</llsd>\n"
+        );
+    }
+
+    #[test]
+    fn tree_conversion() {
+        let root = crate::xml::parse(
+            b"<llsd><map><key>a</key><array> <integer>1</integer> <binary/> </array></map></llsd>",
+        )
+        .unwrap();
+        let inner = root.elements().next().unwrap();
+        let got = from_xml_element(inner).unwrap();
+        assert_eq!(
+            got.get("a"),
+            &Llsd::Array(vec![Llsd::Integer(1), Llsd::Binary(Vec::new())])
+        );
+        let bad = crate::xml::parse(b"<binary>AQI</binary>").unwrap();
+        assert!(matches!(
+            from_xml_element(&bad),
+            Err(LlsdError::InvalidBinary(_))
+        ));
+        // The wrapper unwraps to its first element, as the scene callers
+        // (media, DynAttrs) pass it.
+        let tree = |text: &str| from_xml_element(&crate::xml::parse(text.as_bytes()).unwrap());
+        assert_eq!(
+            tree("<llsd> <integer>1</integer><integer>2</integer></llsd>").unwrap(),
+            Llsd::Integer(1)
+        );
+        assert_eq!(tree("<llsd/>").unwrap(), Llsd::Undef);
+        assert_eq!(tree("<llsd> </llsd>").unwrap(), Llsd::Undef);
+        assert!(tree("<llsd>text<integer>1</integer></llsd>").is_err());
+        assert!(tree("<array><llsd/></array>").is_err());
+    }
+
+    #[test]
+    fn roots_named_after_values_are_values() {
+        assert_eq!(
+            read("<map><key>a</key><integer>1</integer></map>")
+                .unwrap()
+                .get("a"),
+            &Llsd::Integer(1)
+        );
+        assert_eq!(
+            read("\u{feff}<?xml version=\"1.0\"?>\n<boolean>true</boolean>").unwrap(),
+            Llsd::Boolean(true)
+        );
+        // Any other root is the wrapper, whatever its name (C# does not
+        // check it).
+        assert_eq!(
+            read("<x><integer>1</integer></x>").unwrap(),
+            Llsd::Integer(1)
+        );
+    }
+
+    #[test]
+    fn the_end_of_the_data_is_read_as_dotnet_reads_it() {
+        // One NUL as the last byte is the end, as is a UTF-8 sequence cut
+        // short there (C# probe, 7 Dec 2026).
+        assert!(matches!(
+            from_xml(b"<llsd><string>a\0"),
+            Err(LlsdError::Xml(_))
+        ));
+        assert_eq!(
+            from_xml(b"<llsd><integer>1</integer></llsd>\0").unwrap(),
+            Llsd::Integer(1)
+        );
+        assert_eq!(
+            from_xml(b"<llsd><string>a\0b</string></llsd>").unwrap(),
+            Llsd::Undef
+        );
+        assert!(matches!(from_xml(b"\xca"), Err(LlsdError::Xml(_))));
+        assert!(matches!(from_xml(b"<\xd0"), Err(LlsdError::Xml(_))));
     }
 }
