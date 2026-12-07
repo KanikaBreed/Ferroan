@@ -1,0 +1,5 @@
+patterns 3	a	A	.	*	?	<	"	\\	ſ	𐐨
+names 3	a	A	.	S	ſ	𐐀	𐐨	\u{D801}
+linux 649935 16866 9ac1324d73fa8c59
+macos 649935 22110 f05b15a040920c03
+windows 649935 78036 6ffc101406d7cc09

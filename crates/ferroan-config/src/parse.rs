@@ -11,7 +11,7 @@ use std::io::Read;
 
 use crate::error::ConfigError;
 
-const MAX_TEXT: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_TEXT: usize = 16 * 1024 * 1024;
 const MAX_SECTIONS: usize = 8_192;
 const MAX_KEYS_PER_SECTION: usize = 8_192;
 

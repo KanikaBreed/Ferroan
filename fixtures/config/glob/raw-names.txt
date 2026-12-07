@@ -1,0 +1,23 @@
+tree	d	inv1
+tree	d	inv1/empty\xFF
+tree	d	inv2
+tree	d	inv2/twin�
+tree	f	inv2/twin�/x.ini
+tree	d	inv2/twin\xFF
+tree	f	inv2/twin\xFF/y.ini
+tree	d	inv3
+tree	f	inv3/bad\xFF.ini
+tree	d	inv4
+tree	d	inv4/sub
+tree	f	inv4/sub/z.ini
+tree	l	inv4/link\xFF	sub
+walk	inv1/*/*.ini	!DirectoryNotFoundException
+walk	inv1/*
+walk	inv2/*/*.ini	inv2/twin�/x.ini	inv2/twin�/x.ini
+walk	inv3/*.ini	inv3/bad�.ini
+walk	inv3/bad?.ini	inv3/bad�.ini
+walk	inv3/bad?x.ini
+walk	inv3/*�.ini	inv3/bad�.ini
+walk	inv3/bad�.ini	inv3/bad�.ini
+walk	inv4/*/*.ini	inv4/sub/z.ini
+walk	inv4/*	inv4/link�

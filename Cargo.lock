@@ -428,6 +428,9 @@ dependencies = [
 [[package]]
 name = "ferroan-config"
 version = "0.1.0"
+dependencies = [
+ "ferroan-diag",
+]
 
 [[package]]
 name = "ferroan-db"

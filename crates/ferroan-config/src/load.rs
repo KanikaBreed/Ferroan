@@ -291,6 +291,13 @@ fn resolve_include(config_dir: &Path, file: &str) -> Result<Vec<String>, ConfigE
         Some(index) => (&file[..index], &file[index..]),
         None => (file, ""),
     };
+    // `Path.GetFullPath` throws `ArgumentException` on a NUL in the prefix,
+    // whether or not the directories before it exist.
+    if prefix.contains('\0') {
+        return Err(ConfigError::IncludePath {
+            value: prefix.to_owned(),
+        });
+    }
     let combined = dotnet_combine(config_dir, prefix);
     let full = canonical_existing(&get_full_path(&combined));
     let pattern = format!("{full}{suffix}");
@@ -459,8 +466,58 @@ fn warning_list(values: Vec<String>) -> Vec<LoadWarning> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_dots;
+    use super::{normalize_dots, resolve_include};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn nul_in_the_include_prefix_is_refused() {
+        let error = resolve_include(Path::new("missing-dir"), "a\0b/*.ini").expect_err("nul");
+        assert_eq!(error.code(), "include-path");
+    }
+
+    /// The review's case: `Include-Tree = tree/*/*.ini` with an empty child
+    /// directory whose name ends in byte FF. Pin9 `Util.Glob` lists
+    /// `tree/empty\u{FFFD}` next and throws `DirectoryNotFoundException`
+    /// (`fixtures/config/glob/raw-names.txt`, `inv1/*/*.ini`), so the region
+    /// load stops.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_include_through_an_invalid_utf8_directory_fails_the_region_load() {
+        use crate::{Config, RegionLoad};
+        use std::os::unix::ffi::OsStrExt;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("ferroan-load-raw-{}-{nanos}", std::process::id()));
+        // `create_dir` fails on an existing path, so the cleanup below only
+        // ever removes what this test made.
+        std::fs::create_dir(&dir).expect("fresh temp dir");
+        std::fs::create_dir(dir.join("tree")).expect("tree");
+        std::fs::create_dir(
+            dir.join("tree")
+                .join(std::ffi::OsStr::from_bytes(b"empty\xff")),
+        )
+        .expect("raw dir");
+        std::fs::write(
+            dir.join("OpenSim.ini"),
+            "[Startup]\nInclude-Tree = tree/*/*.ini\n",
+        )
+        .expect("ini");
+        let mut argv = Config::default();
+        argv.set("Startup", "inimaster", "none");
+        let result = RegionLoad {
+            config_dir: dir.clone(),
+            argv,
+            environment: Default::default(),
+        }
+        .load();
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+        let error = result.expect_err("directory not found");
+        assert_eq!(error.code(), "io");
+        assert!(error.to_string().contains("empty\u{FFFD}"), "{error}");
+    }
 
     #[cfg(unix)]
     #[test]

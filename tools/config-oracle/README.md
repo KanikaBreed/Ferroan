@@ -9,6 +9,8 @@ cargo xtask config generate
 cargo xtask config verify
 ```
 
+`Glob.cs` also writes `fixtures/config/glob/` (see that directory's README): `Util.Glob` on a real tree, and for the macOS and Windows rules, which cannot run on Linux, the internal `NormalizeInputs` (by reflection) or its Windows branch, then the public `FileSystemName.MatchesWin32Expression`. The casing digests read `OrdinalCasing.ToUpper` and `CharUnicodeInfo.ToUpper` by reflection. `raw-names.txt` needs names that are not valid UTF-8, which .NET cannot create, so that tree is made and removed through libc `mkdir`, `creat`, `symlink`, `unlink` and `rmdir`. Each tree is built in a new directory from `Directory.CreateTempSubdirectory` (`mkdtemp`), and the cleanup removes only that directory. It requires Linux.
+
 `generate` runs every case twice, refuses to continue if the two runs differ, and writes `fixtures/config/`. `verify` resolves again and compares those committed files byte for byte.
 
 The region and grid sequences follow `ConfigurationLoader.cs` and `GridServerConfigSource.cs` at the Tranquillity revision in [docs/REFERENCES.md](../../docs/REFERENCES.md), also recorded in the generated manifest. The region directory filter here uses `ToLowerInvariant`. Tranquillity uses the current culture's `ToLower()`. The shipped names are ASCII, so the two agree.
