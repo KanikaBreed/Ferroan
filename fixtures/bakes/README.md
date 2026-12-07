@@ -14,7 +14,7 @@ The harness owner (`ESTATE_OWNER` in `xtask/src/live.rs`, a test account on the 
 
 Every datagram is re-encoded before an id is replaced. The account becomes `…0064`, the session `…00c8`, and each wearable item id `…1000` plus its order of first appearance: account creation copies the default outfit into new inventory items, so the item ids differ per run. The asset ids are the library defaults and stay. HTTP replies keep their status, lower-cased content type and body. The uploader URL becomes `http://REGION/UPLOADER-BK` after the harness checks it names the posted host and ends in `/<uuid>-BK`. The new asset id becomes `…ba4e`. The uploaded and fetched bodies are compared by SHA-256. No name, password, session id or address is in the file.
 
-`cargo xtask live run bakes grid --region ferroan` builds the same document from the Ferroan run and requires it to equal this file (`xtask/src/bakes_capture.rs`). The second POST's status and type are the one exception: both sides must answer with no body, and the line after the match prints both answers (`docs/found/Q51.md`).
+`cargo xtask live run bakes grid --region ferroan` builds the same document from the Ferroan run and requires it to equal this file (`xtask/src/bakes_capture.rs`), the second POST's status, content type and body length included.
 
 To record it again, under the live lock with a free port base:
 

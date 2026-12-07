@@ -47,8 +47,6 @@ pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
         let path = fixture_dir().join(FILE);
         let stored = fs::read_to_string(&path)
             .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-        let fixture: Value = serde_json::from_str(&stored).map_err(|error| error.to_string())?;
-        let (text, again) = with_fixture_again(document, &fixture)?;
         if stored != text {
             let mine = root.join("bakes-ferroan.json");
             fs::write(&mine, &text).map_err(|error| error.to_string())?;
@@ -57,35 +55,15 @@ pub(super) fn extract(root: &Path, ferroan: bool) -> Result<String, String> {
                 mine.display()
             ));
         }
-        return Ok(format!(
-            "bakes: wearables, cached-texture reply and the bake upload exchanges match the C# fixture\n{again}"
-        ));
+        return Ok(
+            "bakes: wearables, cached-texture reply and the bake upload exchanges, including the second POST to the used uploader, match the C# fixture"
+                .to_owned(),
+        );
     }
     let dir = root.join("bakes");
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     fs::write(dir.join(FILE), &text).map_err(|error| error.to_string())?;
     Ok(format!("bakes: fixture in {}", dir.display()))
-}
-
-/// A POST to an uploader `process` already removed reaches no handler. C#
-/// answers it from `BaseHttpServer`'s no-handler path, which for an
-/// `application/octet-stream` body is 200 with no body; Ferroan's listener
-/// answers an unknown path 404. That listener is not this row. Both must
-/// carry no body, so no second bake is stored. The status and type are
-/// reported, and the C# values are kept for the byte compare.
-fn with_fixture_again(mut document: Value, fixture: &Value) -> Result<(String, String), String> {
-    let mine = document["upload"]["again"].clone();
-    let theirs = &fixture["upload"]["again"];
-    if mine["bytes"] != json!(0) || theirs["bytes"] != json!(0) {
-        return Err("a second POST to a used uploader answered with a body".into());
-    }
-    let line = format!(
-        "bakes: second POST to the used uploader: Ferroan {} {}, C# {} {} (no handler on either side; docs/found/Q51.md)",
-        mine["status"], mine["type"], theirs["status"], theirs["type"]
-    );
-    document["upload"]["again"] = theirs.clone();
-    let text = serde_json::to_string_pretty(&document).map_err(|error| error.to_string())? + "\n";
-    Ok((text, line))
 }
 
 fn fixture_dir() -> PathBuf {

@@ -31,6 +31,8 @@
 // OpenSim-NGC/OpenSim-Tranquillity @ 858321883f5487a5d192d36ea9d7b90fa468310c.
 // ObjectAnimation and PBR seed negotiation follow BunchOfCaps.cs at
 // KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The no-handler content-type branch follows BaseHttpServer.cs at
+// KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -42,6 +44,8 @@
 //! id per batch. See event_queue for crossing-marker limitations and bounds.
 //! An uploader path granted to one agent is answered for that agent. An
 //! unmatched `/uuid` path is still that agent's only when one agent is registered.
+//! A path nobody serves is answered by `BaseHttpServer`'s no-handler branch
+//! for the request's content type (see `no_handler`).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -120,7 +124,7 @@ pub struct CapExchange {
     pub peer: Option<std::net::IpAddr>,
 }
 
-/// The region's answer. `handled: false` becomes the ordinary 404.
+/// The region's answer. `handled: false` takes the no-handler branch.
 pub struct CapAnswer {
     pub handled: bool,
     pub status: StatusCode,
@@ -630,7 +634,28 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
     if request.method() == Method::OPTIONS {
         options()
     } else {
-        response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new())
+        no_handler(request.headers().get(header::CONTENT_TYPE))
+    }
+}
+
+/// `BaseHttpServer.HandleRequest` when no stream handler owns the path. The
+/// request's `Content-Type` header, compared as a whole string, picks the
+/// branch. None or `text/html` reach `HandleHTTPRequest`, whose 404 carries
+/// `GetHTTP404`'s page; that page is not sent here. The LLSD types reach
+/// `HandleLLSDRequests`, which answers 404 with no body and closes. Any other
+/// type finds no path-based LLSD or HTTP handler on a region and falls out of
+/// the switch: 200 with no body and the default content type. A POST to an
+/// uploader that has already been used takes this branch.
+fn no_handler(content_type: Option<&axum::http::HeaderValue>) -> Response {
+    match content_type.map(axum::http::HeaderValue::as_bytes) {
+        None
+        | Some(
+            b"text/html"
+            | b"application/llsd+xml"
+            | b"application/xml+llsd"
+            | b"application/llsd+json",
+        ) => response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new()),
+        Some(_) => response(StatusCode::OK, SEED_MIME, Vec::new()),
     }
 }
 
@@ -794,6 +819,7 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
         .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0.ip());
+    let content_type = request.headers().get(header::CONTENT_TYPE).cloned();
     let bytes = match read_body(request.into_body(), CAP_BODY_LIMIT).await {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -828,7 +854,7 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
     })
     .await;
     if !answer.handled {
-        return response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new());
+        return no_handler(content_type.as_ref());
     }
     let mut response = (
         answer.status,
@@ -1126,6 +1152,38 @@ mod tests {
         (status, bytes, content_type)
     }
 
+    /// `BaseHttpServer`'s no-handler branch picks the answer by the whole
+    /// `Content-Type` header.
+    #[tokio::test]
+    async fn a_path_nobody_serves_answers_by_content_type() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let registry = CapsRegistry::new(&format!("{base}/")).unwrap();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let url = format!("{base}/{}-BK", Uuid::from_u128(7));
+        for (content_type, status) in [
+            ("text/html", 404),
+            ("application/llsd+xml", 404),
+            ("application/xml+llsd", 404),
+            ("application/llsd+json", 404),
+            ("application/octet-stream", 200),
+            ("text/html; charset=utf-8", 200),
+            ("text/xml", 200),
+        ] {
+            let (seen, bytes, mime) = post(&url, content_type, b"bake".to_vec()).await;
+            assert_eq!(seen, status, "{content_type}");
+            assert!(bytes.is_empty(), "{content_type}");
+            assert_eq!(mime.as_deref(), Some(SEED_MIME), "{content_type}");
+        }
+        let http = ferroan_bot::login::http_client().unwrap();
+        let bare = http.post(&url).body("bake").send().await.unwrap();
+        assert_eq!(bare.status().as_u16(), 404);
+        serving.abort();
+    }
+
     #[tokio::test]
     async fn registered_seed_uses_the_region_listener_and_expires_with_the_agent() {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
@@ -1246,7 +1304,9 @@ mod tests {
             )
             .await
             .0,
-            404
+            // No handler: `BaseHttpServer` answers this type 200. `seen`
+            // shows no service call.
+            200
         );
         registry.clear_agent(first_agent);
         assert_eq!(
@@ -1358,7 +1418,9 @@ mod tests {
             )
             .await
             .0,
-            404
+            // No handler: `BaseHttpServer` answers this type 200. `seen`
+            // shows no service call.
+            200
         );
         routes.revoke(first_agent, &first_path);
         assert_eq!(
@@ -1369,7 +1431,9 @@ mod tests {
             )
             .await
             .0,
-            404
+            // No handler: `BaseHttpServer` answers this type 200. `seen`
+            // shows no service call.
+            200
         );
         assert_eq!(
             post(

@@ -1638,7 +1638,9 @@ mod tests {
         let second_uploader = second_offer.get("uploader").as_str().to_owned();
         assert_ne!(first_uploader, second_uploader);
         let stranger = format!("{caps_base}/{}", Uuid::new_v4());
-        assert_eq!(post_bytes(&http, &stranger, b"no").await.0, 404);
+        // No handler owns the path: `BaseHttpServer` answers an
+        // `application/octet-stream` body 200 with no body.
+        assert_eq!(post_bytes(&http, &stranger, b"no").await, (200, Vec::new()));
 
         let (left, right) = tokio::join!(
             post_bytes(&http, &first_uploader, b"left-bytes"),
@@ -1658,14 +1660,23 @@ mod tests {
             left_body.get("new_inventory_item").as_uuid(),
             right_body.get("new_inventory_item").as_uuid()
         );
-        assert_eq!(post_bytes(&http, &first_uploader, b"again").await.0, 404);
-        assert_eq!(post_bytes(&http, &second_uploader, b"again").await.0, 404);
+        assert_eq!(
+            post_bytes(&http, &first_uploader, b"again").await,
+            (200, Vec::new())
+        );
+        assert_eq!(
+            post_bytes(&http, &second_uploader, b"again").await,
+            (200, Vec::new())
+        );
 
         let replaced = post_llsd(&http, &first_cap, &offer_body("left-again")).await;
         assert_eq!(replaced.get("state").as_str(), "upload");
         let replaced_uploader = replaced.get("uploader").as_str().to_owned();
         assert_ne!(replaced_uploader, first_uploader);
-        assert_eq!(post_bytes(&http, &first_uploader, b"stale").await.0, 404);
+        assert_eq!(
+            post_bytes(&http, &first_uploader, b"stale").await,
+            (200, Vec::new())
+        );
         let again = post_bytes(&http, &replaced_uploader, b"fresh").await;
         assert_eq!(
             from_xml(&again.1).unwrap().get("state").as_str(),
@@ -2411,7 +2422,10 @@ mod tests {
             mesh_body.get("error").get("message").as_str(),
             "mesh upload is not stored"
         );
-        assert_eq!(post_bytes(&http, &mesh_uploader, b"again").await.0, 404);
+        assert_eq!(
+            post_bytes(&http, &mesh_uploader, b"again").await,
+            (200, Vec::new())
+        );
         let seen = stored.lock().unwrap().clone();
         assert!(
             seen.iter()

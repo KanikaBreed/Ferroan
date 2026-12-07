@@ -947,6 +947,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(again.status(), reqwest::StatusCode::NOT_FOUND);
+        // The viewer's second stage is `application/octet-stream`. With no
+        // handler left, `BaseHttpServer` answers it 200 with no body.
+        let binary = client
+            .post(uploader)
+            .header("content-type", "application/octet-stream")
+            .body(b"nope".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(binary.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            binary
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok()),
+            Some(DEFAULT_MIME)
+        );
+        assert!(binary.bytes().await.unwrap().is_empty());
         assert_eq!(uploads.local_assets().len(), 1);
     }
 }
