@@ -18,8 +18,10 @@
 //! returns the subject after the pattern and the replacement have been
 //! parsed, and it does not search. A count of -1 replaces every match.
 //! [`replace`] and [`replace_timeout`] share one 250 ms deadline across every
-//! match in the call. A timeout ends that loop. The script wrapper's negative
-//! start stays outside this function.
+//! match in the call. A timeout ends that loop. A replacement longer than
+//! 65,536 UTF-16 code units is refused before it is copied, and the built
+//! text stops at that same length. The script wrapper's negative start stays
+//! outside this function.
 
 use std::time::Duration;
 
@@ -38,20 +40,24 @@ const COUNT_MESSAGE: &str = "Count cannot be less than -1. (Parameter 'count')";
 ///
 /// `count` is the `Regex.Replace` count. `start` is a UTF-16 index. The
 /// subject before `start` is copied unchanged. The pattern is parsed before
-/// the replacement, and both run before the count and start checks. A count
-/// of 0 returns `subject` after those checks and does not search. A pattern,
-/// a subject and a replacement are outside input, so this call uses the same
-/// shared 250 ms deadline as [`replace_timeout`].
+/// the replacement, and both run before the count and start checks. The
+/// replacement length is refused before the `$` scan, and the subject length
+/// is refused before the subject is copied. A count of 0 returns `subject`
+/// after those checks and does not search. A pattern, a subject and a
+/// replacement are outside input, so this call uses the same shared 250 ms
+/// deadline as [`replace_timeout`].
 ///
 /// # Errors
 ///
 /// Returns [`MatchError::Argument`] when `count` is below -1 or `start` is
 /// past the subject, [`MatchError::Invalid`] when `pattern` does not parse or
-/// a `$` group number overflows, [`MatchError::Limit`] when `pattern` exceeds
-/// a parse bound, [`MatchError::Unsupported`] when the pattern contains a
-/// balancing group or the result is not Unicode scalar values, and
-/// [`MatchError::Timeout`] with `RegexMatchTimeoutException.Message` when the
-/// shared deadline passes.
+/// a `$` group number overflows, [`MatchError::Limit`] when `pattern`, the
+/// subject, the replacement or the result exceeds its cap,
+/// [`MatchError::Unsupported`] when the pattern contains a balancing group or
+/// the result is not Unicode scalar values, and [`MatchError::Timeout`] with
+/// `RegexMatchTimeoutException.Message` when the shared deadline passes. An
+/// invalid pattern is reported before a long subject. A long replacement is
+/// reported before the count.
 pub fn replace(
     pattern: &str,
     subject: &str,
@@ -66,8 +72,10 @@ pub fn replace(
 ///
 /// `osReplaceString` builds the pattern with `ScriptRegex.Create` and calls
 /// `Regex.Replace`. That call shares one deadline across every match. The
-/// clock starts after the pattern parse, the replacement check and the count
-/// and start checks. A count of 0 returns `subject` and does not start it.
+/// clock starts after the pattern parse, the replacement check, the subject
+/// copy and the count and start checks. A count of 0 returns `subject` and
+/// does not start it. The subject is copied only after its length is inside
+/// the cap.
 /// Each search reads that deadline, including one that takes fewer than
 /// 1,024 steps.
 ///
@@ -99,7 +107,6 @@ fn replace_at(
     start: usize,
     timeout: Option<Duration>,
 ) -> Result<String, MatchError> {
-    let units: Vec<u16> = subject.encode_utf16().collect();
     let (parsed, slots) = r#match::prepare(pattern)?;
     check_replacement(replacement)?;
     if count < -1 {
@@ -107,6 +114,7 @@ fn replace_at(
             message: COUNT_MESSAGE.to_owned(),
         });
     }
+    let units = r#match::encode_subject(subject)?;
     if start > units.len() {
         return Err(MatchError::Argument {
             message: START_MESSAGE.to_owned(),
@@ -131,9 +139,9 @@ fn replace_at(
             break;
         };
         if let Some(gap) = units.get(cursor..span.start) {
-            out.extend_from_slice(gap);
+            grow(&mut out, gap)?;
         }
-        substitute(&parsed, &units, &span, replacement, &mut out);
+        substitute(&parsed, &units, &span, replacement, &mut out)?;
         cursor = span.end;
         if left > 0 {
             left -= 1;
@@ -150,9 +158,26 @@ fn replace_at(
         }
     }
     if let Some(rest) = units.get(cursor..) {
-        out.extend_from_slice(rest);
+        grow(&mut out, rest)?;
     }
     String::from_utf16(&out).map_err(|_| MatchError::Unsupported)
+}
+
+fn grow(out: &mut Vec<u16>, extra: &[u16]) -> Result<(), MatchError> {
+    let next = u64::try_from(out.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(u64::try_from(extra.len()).unwrap_or(u64::MAX));
+    let configured = u64::from(crate::OUTPUT_CHAR_LIMIT);
+    if next > configured {
+        return Err(r#match::char_limit(
+            ferroan_diag::REGEX_OUTPUT_CHARS,
+            configured,
+            next,
+            "regex.output",
+        ));
+    }
+    out.extend_from_slice(extra);
+    Ok(())
 }
 
 fn substitute(
@@ -161,7 +186,7 @@ fn substitute(
     span: &r#match::MatchSpan,
     replacement: &str,
     out: &mut Vec<u16>,
-) {
+) -> Result<(), MatchError> {
     let chars: Vec<char> = replacement.chars().collect();
     let mut index = 0;
     while index < chars.len() {
@@ -169,55 +194,60 @@ fn substitute(
             break;
         };
         if ch != '$' {
-            push_char(out, ch);
+            push_char(out, ch)?;
             index += 1;
             continue;
         }
         let Some(next) = chars.get(index + 1).copied() else {
-            out.push(u16::from(b'$'));
+            push_dollar(out)?;
             break;
         };
         match next {
             '$' => {
-                out.push(u16::from(b'$'));
+                push_dollar(out)?;
                 index += 2;
             }
             '&' => {
-                push_group(parsed, out, units, span, 0);
+                push_group(parsed, out, units, span, 0)?;
                 index += 2;
             }
             '`' => {
                 if let Some(prefix) = units.get(..span.start) {
-                    out.extend_from_slice(prefix);
+                    grow(out, prefix)?;
                 }
                 index += 2;
             }
             '\'' => {
                 if let Some(suffix) = units.get(span.end..) {
-                    out.extend_from_slice(suffix);
+                    grow(out, suffix)?;
                 }
                 index += 2;
             }
             '+' => {
-                push_group(parsed, out, units, span, highest(parsed));
+                push_group(parsed, out, units, span, highest(parsed))?;
                 index += 2;
             }
             '_' => {
-                out.extend_from_slice(units);
+                grow(out, units)?;
                 index += 2;
             }
             '{' => {
-                index = push_braced(parsed, units, span, &chars, index, out);
+                index = push_braced(parsed, units, span, &chars, index, out)?;
             }
             _ if next.is_ascii_digit() => {
-                index = push_number(parsed, units, span, &chars, index, out);
+                index = push_number(parsed, units, span, &chars, index, out)?;
             }
             _ => {
-                out.push(u16::from(b'$'));
+                push_dollar(out)?;
                 index += 1;
             }
         }
     }
+    Ok(())
+}
+
+fn push_dollar(out: &mut Vec<u16>) -> Result<(), MatchError> {
+    grow(out, &[u16::from(b'$')])
 }
 
 fn push_braced(
@@ -227,13 +257,13 @@ fn push_braced(
     chars: &[char],
     index: usize,
     out: &mut Vec<u16>,
-) -> usize {
+) -> Result<usize, MatchError> {
     // `${` scans a decimal or a word name. `}` has to be the next character.
     // Anything else writes `$` and resumes at `{`, so a later `$` still substitutes.
     let body_at = index.saturating_add(2);
     let Some(first) = chars.get(body_at).copied() else {
-        out.push(u16::from(b'$'));
-        return index + 1;
+        push_dollar(out)?;
+        return Ok(index + 1);
     };
     if first.is_ascii_digit() {
         let mut cursor = body_at;
@@ -245,11 +275,11 @@ fn push_braced(
             && let Some(number) = parse_number(&text)
             && defined(parsed, number)
         {
-            push_group(parsed, out, units, span, number);
-            return cursor + 1;
+            push_group(parsed, out, units, span, number)?;
+            return Ok(cursor + 1);
         }
-        out.push(u16::from(b'$'));
-        return index + 1;
+        push_dollar(out)?;
+        return Ok(index + 1);
     }
     if boundary_word(first) {
         let mut cursor = body_at;
@@ -260,12 +290,12 @@ fn push_braced(
         if chars.get(cursor).copied() == Some('}')
             && let Some(number) = slot_for_name(parsed, &name)
         {
-            push_group(parsed, out, units, span, number);
-            return cursor + 1;
+            push_group(parsed, out, units, span, number)?;
+            return Ok(cursor + 1);
         }
     }
-    out.push(u16::from(b'$'));
-    index + 1
+    push_dollar(out)?;
+    Ok(index + 1)
 }
 
 fn push_number(
@@ -275,7 +305,7 @@ fn push_number(
     chars: &[char],
     index: usize,
     out: &mut Vec<u16>,
-) -> usize {
+) -> Result<usize, MatchError> {
     let digits_at = index.saturating_add(1);
     let mut length = 0;
     while chars
@@ -292,11 +322,11 @@ fn push_number(
     if let Some(number) = parse_number(&text)
         && defined(parsed, number)
     {
-        push_group(parsed, out, units, span, number);
-        return digits_at + length;
+        push_group(parsed, out, units, span, number)?;
+        return Ok(digits_at + length);
     }
-    out.push(u16::from(b'$'));
-    index + 1
+    push_dollar(out)?;
+    Ok(index + 1)
 }
 
 fn push_group(
@@ -305,25 +335,26 @@ fn push_group(
     units: &[u16],
     span: &r#match::MatchSpan,
     number: i32,
-) {
+) -> Result<(), MatchError> {
     let Some(slot) = parsed
         .group_numbers()
         .iter()
         .position(|&slot| slot == number)
     else {
-        return;
+        return Ok(());
     };
     let Some(Some((start, end))) = span.caps.get(slot).copied() else {
-        return;
+        return Ok(());
     };
     if let Some(slice) = units.get(start..end) {
-        out.extend_from_slice(slice);
+        grow(out, slice)?;
     }
+    Ok(())
 }
 
-fn push_char(out: &mut Vec<u16>, ch: char) {
+fn push_char(out: &mut Vec<u16>, ch: char) -> Result<(), MatchError> {
     let mut buf = [0; 2];
-    out.extend_from_slice(ch.encode_utf16(&mut buf));
+    grow(out, ch.encode_utf16(&mut buf))
 }
 
 fn highest(parsed: &Parsed) -> i32 {
@@ -383,6 +414,16 @@ fn boundary_word(ch: char) -> bool {
 /// in `Int32`, including when the count is 0. Other `$` forms are checked
 /// again while substituting.
 fn check_replacement(replacement: &str) -> Result<(), MatchError> {
+    let observed = r#match::utf16_len(replacement);
+    let configured = u64::from(crate::REPLACEMENT_CHAR_LIMIT);
+    if observed > configured {
+        return Err(r#match::char_limit(
+            ferroan_diag::REGEX_REPLACEMENT_CHARS,
+            configured,
+            observed,
+            "regex.replacement",
+        ));
+    }
     let units: Vec<u16> = replacement.encode_utf16().collect();
     let mut pos = 0usize;
     while pos < units.len() {
