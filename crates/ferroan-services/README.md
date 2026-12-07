@@ -26,6 +26,40 @@ The routes follow `Source/OpenSim.Server.Handlers/Asset/` at Tranquillity `71385
 
 XML bytes are `ServerUtils.SerializeResult`: UTF-8 BOM, LF, two-space indentation, no newline after the root. The comparisons are `fixtures/asset`, written by `cargo xtask asset`. Flag text is the `[Flags]` names (`Normal`, `Maptile Rewritable`). A value with a bit outside `Normal`, `Maptile`, `Rewritable` and `Collectable` makes `XmlSerializer` throw; Ferroan writes the decimal number so the row can still be fetched. `SHA1` is omitted. `CreationDate` is `0001-01-01T00:00:00`.
 
+## Overview
+
+### Services
+
+The asset service, the user-account service (including user aliases), the authentication service, the grid-user stores, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
+
+Asset, account and authentication each have a module directory with a store and a POST handler. The grid-user store speaks SQLite, MySQL and PostgreSQL and has no HTTP handler yet.
+
+Inventory and the other services are still planned.
+
+Inventory, grid, login, hypergrid, money server. Assets, user accounts, the grid-user stores, the Presence service on Null, MySQL and PostgreSQL, and the agent preferences service on SQLite, MySQL and PostgreSQL are implemented.
+
+### Avatars and appearance
+
+The XBakes connector stores each region upload verbatim under `[BakedTextureService] BaseDirectory` and serves it through `GET /bakes/<id>`. The appearance service answers `GET /texture/<agent>/<channel>/<uuid>` with `image/x-j2c` when that agent's `Bake:<Index>` row is that uuid and the asset service holds the bytes. Every other result from that handler is an empty 404, and the handler does not write the avatar index. The typed avatar service converts stored rows to ordered wearable layers, attachment points and visual parameters. It shares the constructor visual parameters with the region client. The raw avatar service handles five `POST /avatar` forms over the Q27a stores. An appearance save replaces stale appearance keys and preserves omitted bake-index rows. If MySQL refuses an appearance row during that save, the service clears the partial appearance and keeps the bake index.
+
+### Agent preferences
+
+The agent preferences service serves getagentprefs, setagentprefs and getagentlang on POST /agentprefs over the SQLite, MySQL and PostgreSQL AgentPrefs tables. Ids follow OpenMetaverse UUID syntax. Hover height uses the runtime general spelling: the reply is `1E+09` for `1E9` and `1E+20` for `1E20`, while the stored double spells exponent 9 as `1000000000`. MySQL's `DOUBLE(30, 27)` column rejects `1E9` and `1E20` and leaves the previous row. PostgreSQL stores the service language-public flag as false and pads AccessPrefs and Language. A shard header on that route is refused unless AllowllHTTPRequestIn is true.
+
+### Presence stores
+
+Its Null implementation shares session rows across instances in a process. Both SQL providers read detached rows from the v4 table. MySQL replaces rows by session ID and PostgreSQL updates the supplied columns using the unique session index and preserves fetched timestamps down to the microsecond.
+
+### Authorization and authentication
+
+Authorization reads `POST /authorization` with the pure-Rust `xml` event reader (MIT) to distinguish text, CDATA and namespaced elements under the HTTP size and depth limits. It opens no database. Web-key authentication clears the matching principal and key in one database update before issuing a token (D79).
+
+### Asset stores
+
+FSAssets publishes content through a spool. A bounded writer moves it into the hash tree. File reads can fall back to the base copy while the spool needs repair (D76).
+
+XAsset metadata ids can share one immutable data row. MySQL checks its content hash before the write transaction, then commits the metadata if another store has already inserted the same hash. This also works under MariaDB snapshot isolation with SELECT and INSERT on the data table ([D43](../../docs/DECISIONS.md)).
+
 ## Store
 
 SQLite, MySQL and PostgreSQL, on a database Tranquillity already migrated: AssetStore version 6, 10 or 9. This crate does not create the schema and does not run migrations. The HTTP handler still calls `store_new`, which skips a row that already exists. `store_data` is the plugin `StoreAsset` success path: SQLite updates the row, MySQL `REPLACE`s it (and resets both timestamps), and PostgreSQL updates the mutable columns and leaves `asset_flags` and the timestamps alone. PostgreSQL stamps those times with the local clock read as UTC, which is what `PGSQLAssetData` does. Neither `Get` updates `access_time`.

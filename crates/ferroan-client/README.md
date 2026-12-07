@@ -1,0 +1,41 @@
+# ferroan-client
+
+The region side of one LLUDP circuit, the seed capability and the event queue, on tokio. `ferroan-region` serves one per viewer circuit. The frame thread the circuit posts to is in [`ferroan-scene`](../ferroan-scene/README.md).
+
+## Circuit
+
+One LLUDP circuit on tokio: `UseCircuitCode`, `RegionHandshake`, the viewer's reply, movement, throttle and window, pings, and `LogoutReply`.
+
+The region starts at a 1000 ms retransmission timeout, samples ping round trips using C#'s filter, and retains unacked packets until ACK or circuit inactivity. Defaults are 60 seconds of silence, or 300 seconds while paused; active traffic can keep a circuit alive indefinitely.
+
+The region's immediate `UseCircuitCode` ACK has sequence zero; established ACKs use ordinary sequence numbers. Its handshake announces configured region name/type/owner and typed region settings matching C#'s fresh-region defaults. A valid `CompleteAgentMovement` triggers reliable `AgentMovementComplete`, using the accepted login position and region identity. A Default-flag child stays unclamped at the posted start, with no physics actor, and that packet does not send `AgentMovementComplete`, mark the session root, or notify Presence.
+
+Terrain adjustment remains planned. Datagram errors do not tear down the listener. Same-agent re-login cancels the old serving future and replaces its generation-scoped CAPS lease; a different agent still encounters the one-login bound. Logout sends C#'s reliable, zero-coded reply without waiting for an ACK.
+
+## Teleports and animations
+
+A local teleport sends its start immediately and queues its landing behind previously built avatar updates on Task. `AvatarAnimation` (`SendAnimations`) is built per viewer from the frame's set: the avatar's own viewer gets the animations that name another object first, with those objects, and every other viewer gets the set in order with none; it goes on the task outbox reliable and unencoded. `AgentAnimation` is checked for the circuit's ids and posted to the frame as one post carrying every block in order. A refused post stays on the circuit, oldest first, and is posted again on the next animation packet, the next motion flush and each maintenance pass (`region.inbound-retry`, 64 waiting posts). Only unsent local teleport replies count toward the teleport queue limit.
+
+## Chat
+
+A validated `UseCircuitCode` registers a local-chat listener. Each chat line retains its recipients while the frame supplies their positions. An object say on channel 0 is queued on those seats, and the circuit sends that `ChatFromSimulator`.
+
+## Seed capability and event queue
+
+The seed answers a POST of capability names with `EventQueueGet`. The event queue holds an empty poll for 58 seconds and answers 502; delivered events use a randomly initialized id and `application/xml`.
+
+## Throttles
+
+The `AgentThrottle` category buckets gate resends, land and task sends under one scene bucket per listener, with the `[ClientStack.LindenUDP]` client and scene caps. A child `AgentPosition` scales that circuit's buckets by the distance factor. An arriving `AgentData` keeps its blob on the child slot, and the serve applies that blob at factor one when it publishes the tree, before a viewer `AgentThrottle`. The root packs `GetThrottlesPacked(1)` onto child positions and the hop `AgentData`.
+
+## Name lookups
+
+`UUIDNameRequest` is answered from a region name cache, or after a lookup on one bounded region queue with two workers (the account service, then GridUser's universal identifier, through `ferroan-region`'s `GridNames`); each `UUIDNameReply` goes on the task outbox. `AddCreatorUser` caches a Hypergrid creator with no expiry until the lookup replaces it. An id neither service knows gets no reply, then `Unknown` from the cached miss, as `UserManagementModule` does. The lookups never run on the circuit or the frame thread. The seed sets the PBR flag, and the material datagram goes on Task.
+
+## Objects
+
+`RequestObjectPropertiesFamily` and `ObjectSelect` are posted to the frame. A `DeRezObject` whose destination is Delete is collected by `TransactionID` and posted once every packet of that transaction has arrived. Property replies and `KillObject` leave on the task outbox. The circuit posts `ObjectAdd`, `ObjectName`, `ObjectDescription`, `ObjectDeselect`, `MultipleObjectUpdate`, `ObjectShape`, `ObjectExtraParams`, `ObjectClickAction`, `ObjectMaterial` and `ObjectFlagUpdate` onto the frame. Object-update, compressed, cached-probe and terse region words are FloatZeroOneToushort of the scene dilation, which starts at 1; one send pass samples it once and every packet of the pass, split or not, carries that word. `ObjectPermissions` is posted only when the packet agent and session match the circuit. `ObjectImage` is posted the same way after a per-circuit sequence check: a local id whose packet sequence is not newer is dropped, and the map resets after 30 seconds. The map keeps at most 100,000 local ids (`udp.image-sequences`); a new id past that is refused.
+
+## Viewer object cache
+
+When `[ClientStack.LindenUDP] SupportViewerObjectsCache` is on, cachable groups leave as message 13 `ObjectUpdateCompressed`, reliable and zero-coded. The viewer feed rechecks selection and the five-minute edit clock before sending. A group is cachable at admission when its root is not an attachment, not temporary and not physical, and has no mesh-flag extra and no keyframe motion. Tree, grass and new tree estimate 64 bytes and other compressed parts 120, plus 18 on the first compressed list. A compressed packet splits at zero-encoder position 1000 once it already holds a block: the earlier packet keeps its pending zero run, and the block that crossed the limit is encoded again ([threshold packets](../../fixtures/compressed-split/README.md)). A handshake whose empty-cache bit is clear, with that setting, sends message 14 `ObjectUpdateCached` instead: the local id, the revised PseudoCRC and the client flags, reliable and not zero-coded, splitting after 98 records. When only an open probe datagram has room, the feed checks the next queue entry under the dequeue lock and leaves a full update for the next pass.

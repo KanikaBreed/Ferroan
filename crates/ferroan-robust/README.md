@@ -2,6 +2,18 @@
 
 The grid-services process. This build serves the asset, user-account, user-alias, avatar, Presence and agent-preferences routes whose ini sections are present. An ini with only `[AssetService]` still serves assets. `[AgentPreferencesService]` serves `POST /agentprefs` when that section is present. The database must already be at the AgentPrefs migration version. This program does not migrate it.
 
+## Overview
+
+The grid-services process. This build serves each of `[PresenceService]`, `[AssetService]`, `[UserAccountService]`, `[UserAliasService]`, `[AuthenticationService]`, `[AvatarService]`, `[AuthorizationService]` and `[AgentPreferencesService]` when that section is present, on `[Network] port`. `[Network] bind_ip_address` chooses the listen address; empty means `0.0.0.0`, the same default as Tranquillity with that key unset.
+
+For `[BakedTextureService]`, a connector list must select `OpenSim.Server.Handlers.dll:XBakesConnector` on the listener port. A section-only ini enables the service directly. The authenticated remote console then provides `delete bakes <ID>`.
+
+When `[ServiceList]` or `[Startup] ServiceConnectors` names `OpenSim.Server.Handlers.dll:AppearanceServerConnector`, or a section-only ini contains `[AppearanceService]`, `GET /texture` is served on the connector port when that port is set and is not 0 or `[Network] port`, and on the network listener otherwise. The appearance section selects the avatar and asset modules and falls back to the grid modules. A stock asset module can read another section through `Section@OpenSim.Services.AssetService.dll:AssetService`, including when appearance inherits that grid module. An unsupported module refuses startup.
+
+Authorization opens no database.
+
+## Details
+
 The baked-texture cache uses `[BakedTextureService] LocalServiceModule = OpenSim.Server.Handlers.dll:XBakes` and requires `BaseDirectory`. In an ini with a connector list, enable `OpenSim.Server.Handlers.dll:XBakesConnector` on the process's `[Network] port`. In a section-only ini, the service section enables it. Regions set `[XBakes] URL` to the service URL. The authenticated remote console advertises `delete bakes <ID>` while the cache is enabled.
 
 The viewer bake read uses `[AppearanceService] LocalServiceModule = OpenSim.Services.AvatarService.dll:AppearanceService`. It also needs `[AvatarService]` and `[AssetService]`. In an ini with a connector list, enable `OpenSim.Server.Handlers.dll:AppearanceServerConnector`. A section-only ini enables `[AppearanceService]` directly. The example grid file leaves that connector commented out, so the section alone does not publish the route. A connector port of 0, or the same port as `[Network] port`, serves `GET /texture` on the network listener. Any other port is its own listener, and the route is not mounted on the network listener. The appearance section's `AvatarService` and `AssetService` select the modules. An empty value uses that service's `LocalServiceModule`. The same module string uses the service this process already opened, except a stock class that names another section. That section is opened even when appearance inherits the grid module unchanged. `Section@OpenSim.Services.AssetService.dll:AssetService` opens the stock asset store named by that section. Any other module refuses to start.

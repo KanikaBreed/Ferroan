@@ -77,7 +77,7 @@ The manager reviews each outside PR first, against [docs/REVIEWING.md](docs/REVI
 ## Repository status
 
 - README describes what exists now.
-- ARCHITECTURE separates implemented crates from planned ones.
+- ARCHITECTURE has one line per crate, implemented or planned. Each crate's README holds its detail: a change updates that README, and ARCHITECTURE only when a crate is added, removed or changes purpose.
 - TASKS tracks work and the evidence still missing.
 - docs/PLAN holds the phases and gates; docs/DECISIONS the settled decisions.
 - docs/PORTING holds the licence and attribution rules for ported code.

@@ -2,6 +2,42 @@
 
 YEngine's token stream, the object-file header and the global slot map, from Tranquillity at the pin in [PORTING.md](../../docs/PORTING.md).
 
+## Overview
+
+### YEngine object files
+
+YEngine's token stream, the object-file header and the global slot map (P4.24, P4.24a). The source hash is the token-stream MD5. The reader stops at the global name, type and index triples, and it refuses an object version other than -11 before it reads the hash or the declarations. An ordinary global takes the same slot `globalVarNames` records. The MigrateOut value codec follows `RecvArrays`: each slot has its element code, `Array.SetValue`, `String2SysType`, the list cast, `list.Size` and `HeapTrackerObject.Size`. `MigrateArrays::get` returns one value through a P4.24a slot. `MigrateReader` resumes after an earlier value on the same reference table. It does not read the XML wrapper or stack frames, and it does not apply `UpdateArraysHeapUse`. `ReadString` replaces ill-formed UTF-8 with U+FFFD. `cargo xtask yengine-values generate` and `verify` rebuild `fixtures/yengine-values` from the pinned `RecvArrays`. `cargo xtask yengine-tokens verify` rebuilds the pinned compiler once and checks the published header files and the slot digest.
+
+### Script thread and the engine
+
+One script thread, named `ferroan-script`, starts and joins (P4.1a, [D6](../../docs/DECISIONS.md)). The C interface over `Executor` (P4.1b, [D123](../../docs/DECISIONS.md), [D151](../../docs/DECISIONS.md)) opens one environment, runs one chunk, returns an integer and frees it. The build compiles the pinned engine under `OUT_DIR`. On Windows MSVC, Ninja builds the engine with the same Visual C++ compiler and C runtime as the executor shim. SLua’s VM and compiler use C++ linkage on MSVC. Rust calls the shim’s C exports. Unsafe is allowed only in that module, and every block has a `SAFETY` comment. `tools/script-link` is the one downstream binary and it inherits the native archive. The client library does not link the engine. The client tests do, so an object say can run the default script. The workspace test launches that binary and requires it to succeed.
+
+The script thread opens one environment and runs one chunk. The memory account runs on that thread. `run_script` runs the default script on that thread.
+
+The script thread opens that environment and runs the chunk. A full `script.thread-mailbox` is refused before the chunk is copied. A numeric string, a fraction, and a number outside int32 are refused. `run_script` injects the default LSL source and the default Lua source on the script thread, runs `state_entry` or the top-level chunk, and records channel 0 and the bytes `Script running`. A command is refused once 64 are already waiting (`script.command-queue`), and the source is copied only after the queue accepts it.
+
+### Memory
+
+The script thread runs the memory account. Ordinary evaluation and `run_script` install those functions, and `ll.GetMemoryLimit` is 131072, an LSL integer in an LSL script. The mailbox holds one command and the source is copied only after that slot is free. An uncaught allocation stops the script. Separate calls read the account on that thread: the default limit is 128 KiB, only that `ll.SetMemoryLimit` succeeds, and two scripts from one image account memory apart.
+
+### Events, park and quanta
+
+One event queue holds 64. The next ordinary event is dropped. `on_rez`, `state_entry`, `state_exit` and `timer` stay queued, another script's answer is dropped at 32, `pop` takes the oldest event, and every post stops at 256.
+
+A plain sleep leaves the run queue and returns when the injected wake passes. A timer, touch or minimum-delay wake that expires stays ineligible until an event is queued or a plain wake is due. `run_quanta` runs on that thread. One resume is one window of a script the thread still holds, and a resume while that script is still asleep, or waiting after one of those other wakes, is refused until it is due. The 65th retained script is refused before the engine opens it.
+
+The thread parks a sleeping script and returns it to the run queue when the injected clock passes a plain wake. An event posted during a timer, touch or minimum delay makes the script runnable at expiry. A script without an event waits beyond expiry. A non-plain wake reserves that waiting capacity at admission. `run_quanta` runs one Luau slice on that thread under the Resident policy. `begin_script` keeps a preempted script, and the 65th retained script is refused before the engine opens it (`script.run-queue`). `resume_script` runs one window only when that script is not still asleep and not waiting after a timer, touch or minimum-delay wake, so a second script can run while the first is parked. A script that finishes or fails in its first window leaves the run queue. A finished or failed script leaves the run queue and the sleep heap. The other `ll`, `os` and `bot` functions are still later.
+
+### Script statistics
+
+P4.17: the script thread holds the stats account. Each default-script run is one event and its time is measured on that thread. `ActiveScripts` counts rezzed default scripts and kept quanta sessions. `ferroan-scene` owns the region's script thread: each tick posts the physics dilation (`llGetRegionTimeDilation`) and folds the script time once. Only the reporter sets the unrounded FPS `llGetRegionFPS` reads, so an older frame cannot restore it; both are callable from LSL and SLua. Each tick also adds one frame to the reporter's shared sums and refreshes the root and child agent counts, the part count, the physical part count (`ActivePrim`; while `[Startup] physical_prim` is false a flag edit raises it only for a part left without an actor, such as one whose phantom physical actor a cleared physics flag removed), the region words (`MaxPrims`, the estate flags, `Location`) and the open root viewers. The reporter's own thread (`sim_stats.rs`) closes an interval every three seconds whether or not the frame ran, so a stalled frame still reports FPS 0, and publishes one `SimStats` to each open root viewer's feed; the client sends it unreliable on the task category. Each avatar update send adds its open recipients to `AgentUpdates`, and showing an avatar adds one more for the terse update that starts attachment delivery, which the report scales by its interval and resets.
+
+### Rez
+
+A region rez is refused before the source is copied past `script.chunk-bytes` or `script.rez-requests`.
+
+## Details
+
 `tokenize` walks the script the way `MMRScriptTokenize.cs` does. `source_hash` is the MD5 of that stream: a NUL byte, then each token's text, uppercase hex. `TokenBegin` and `TokenEnd` are not hashed. Line numbers use wrapping addition, the same arithmetic as that file's unchecked `lineNo++`. `read_header` reads the `YObjectCode` prefix through the global name, type and index triples and stops. The prefix is UTF-8, which is what `new BinaryWriter(stream)` writes for a `char[]`. A version other than -11 is refused before the source hash is read. The error text is `Object version is {found} but accept only -11`. The reader does not read the CIL or run the script.
 
 `assign_global_slots` walks those tokens the way `MMRScriptCodeGen` walks `variablesStack`. A top-level `type name;` or `type name = ...;` takes the next slot of that type. A function, a property and a `constant` do not. A declaration inside braces does not. `string` and `key` share `iarStrings`. `quaternion` is already the token `rotation`, so it uses `iarRotations`. A script-defined static field would use the same slot call, and this corpus has none.
