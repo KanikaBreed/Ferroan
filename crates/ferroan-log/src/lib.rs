@@ -1288,6 +1288,32 @@ mod tests {
     }
 
     #[test]
+    fn a_json_line_keeps_ordinary_fields_beside_a_redacted_password() {
+        let _hold = redact::test_secret_lock();
+        let lines = capture(&sample_in("West"), || {
+            tracing::warn!(
+                compass = "north",
+                bypass = "false",
+                password = "two words",
+                user_pass = "hidden-pass",
+                "moved"
+            );
+        });
+        let values = every_line_is_json(&lines);
+        let event = values
+            .iter()
+            .find(|value| value["level"] == "WARN")
+            .expect("event");
+        assert_eq!(event["compass"], "north");
+        assert_eq!(event["bypass"], "false");
+        assert_eq!(event["password"], "[redacted]");
+        assert_eq!(event["user_pass"], "[redacted]");
+        for hidden in ["two", "words", "hidden-pass"] {
+            assert!(lines.iter().all(|line| !line.contains(hidden)), "{hidden}");
+        }
+    }
+
+    #[test]
     fn an_oversized_diagnostics_line_is_omitted_without_stalling() {
         let _hold = redact::test_secret_lock();
         ferroan_diag::set_redactor(redact::redact);

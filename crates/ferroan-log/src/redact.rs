@@ -154,7 +154,7 @@ fn release(secret: &str) {
 /// the diagnostics redactor. `scrub_queries` and `scrub_capabilities` run only
 /// on that copy.
 pub fn redact(text: &str) -> String {
-    match redact_within(text, MAX_RECORD_BYTES, false) {
+    match redact_within(text, MAX_RECORD_BYTES) {
         Ok(out) => out,
         Err(observed) => {
             note_record_bytes(observed);
@@ -163,16 +163,24 @@ pub fn redact(text: &str) -> String {
     }
 }
 
-/// Redact one JSON member value before it is encoded, as the plain line
-/// redacts `key=value`. A member named like a query password (`password`,
-/// `pass`, `consolepass`, or a name ending in one) has its leading value
-/// scrubbed. Nothing is built past `limit` bytes; `Err` carries the size the
-/// result would have reached, and the caller reports it.
+/// Redact one JSON member value before it is encoded. A member whose name is a
+/// recognized credential name (see [`is_credential_name`]) has its whole
+/// non-empty value replaced. Any other value gets the same secret, query
+/// password and capability URL scrubbing as a plain line. Nothing is built
+/// past `limit` bytes; `Err` carries the size the result would have reached,
+/// and the caller reports it.
 pub(crate) fn redact_value(key: &str, value: &str, limit: usize) -> Result<String, usize> {
-    redact_within(value, limit, is_query_name(key))
+    if is_credential_name(key) && !value.is_empty() {
+        return if REPLACEMENT.len() > limit {
+            Err(REPLACEMENT.len())
+        } else {
+            Ok(REPLACEMENT.to_owned())
+        };
+    }
+    redact_within(value, limit)
 }
 
-fn redact_within(text: &str, limit: usize, after_query_key: bool) -> Result<String, usize> {
+fn redact_within(text: &str, limit: usize) -> Result<String, usize> {
     if text.len() > limit {
         return Err(text.len());
     }
@@ -189,7 +197,7 @@ fn redact_within(text: &str, limit: usize, after_query_key: bool) -> Result<Stri
         out = out.replace(&secret.text, REPLACEMENT);
     }
     drop(guard);
-    let out = scrub_queries(&out, after_query_key, limit)?;
+    let out = scrub_queries(&out, limit)?;
     scrub_capabilities(&out, limit)
 }
 
@@ -220,18 +228,15 @@ fn collect_bounded(
 }
 
 /// Called only from `redact_within`, on the copy of one formatted log line or
-/// one member value. With `after_query_key`, the text starts as a query value.
-fn scrub_queries(text: &str, after_query_key: bool, limit: usize) -> Result<String, usize> {
-    collect_bounded(limit, |piece| query_pieces(text, after_query_key, piece))
+/// one member value.
+fn scrub_queries(text: &str, limit: usize) -> Result<String, usize> {
+    collect_bounded(limit, |piece| query_pieces(text, piece))
 }
 
-fn query_pieces(text: &str, after_query_key: bool, mut piece: impl FnMut(&[u8])) -> usize {
+fn query_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
     let bytes = text.as_bytes();
     let mut len = 0usize;
     let mut index = 0;
-    if after_query_key {
-        index = query_value(bytes, 0, &mut len, &mut piece);
-    }
     while index < bytes.len() {
         if let Some(skip) = query_key(bytes, index) {
             let key = &bytes[index..skip];
@@ -267,11 +272,20 @@ fn query_value(
 
 const QUERY_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
 
-/// Whether `key=` holds a query key the plain line would scrub.
-fn is_query_name(key: &str) -> bool {
+/// Credential member names, compared without case.
+const CREDENTIAL_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
+
+/// Whether a JSON member name is a credential: one of [`CREDENTIAL_NAMES`]
+/// exactly, or one of them after a `_`, `.` or `-` (`user_password`,
+/// `console.pass`). `compass` and `bypass` are ordinary names.
+fn is_credential_name(key: &str) -> bool {
     let key = key.as_bytes();
-    QUERY_NAMES.iter().any(|name| {
-        key.len() >= name.len() && key[key.len() - name.len()..].eq_ignore_ascii_case(name)
+    CREDENTIAL_NAMES.iter().any(|name| {
+        if key.len() < name.len() || !key[key.len() - name.len()..].eq_ignore_ascii_case(name) {
+            return false;
+        }
+        let head = key.len() - name.len();
+        head == 0 || matches!(key[head - 1], b'_' | b'.' | b'-')
     })
 }
 
@@ -376,6 +390,43 @@ mod tests {
     }
 
     #[test]
+    fn credential_member_names_are_matched_explicitly() {
+        for name in [
+            "password",
+            "Password",
+            "pass",
+            "consolepass",
+            "user_password",
+            "console.pass",
+            "grid-pass",
+        ] {
+            assert!(is_credential_name(name), "{name}");
+        }
+        for name in [
+            "compass",
+            "bypass",
+            "passage",
+            "region_name",
+            "passwords",
+            "",
+        ] {
+            assert!(!is_credential_name(name), "{name}");
+        }
+        let _hold = test_secret_lock();
+        assert_eq!(redact_value("compass", "north", 64).as_deref(), Ok("north"));
+        assert_eq!(
+            redact_value("password", "two words", 64).as_deref(),
+            Ok(REPLACEMENT)
+        );
+        assert_eq!(redact_value("password", "", 64).as_deref(), Ok(""));
+        assert_eq!(redact_value("password", "x", 2), Err(REPLACEMENT.len()));
+        assert_eq!(
+            redact_value("note", "see password=hidden", 64).as_deref(),
+            Ok("see password=[redacted]")
+        );
+    }
+
+    #[test]
     fn a_closed_session_forgets_its_secrets_and_the_list_is_bounded() {
         let _hold = test_secret_lock();
         let shared = "shared-session-eeeeffff";
@@ -468,12 +519,9 @@ mod tests {
     fn f023_scrub_queries_alloc() {
         let input = "";
         assert!(input.is_empty());
+        assert_eq!(scrub_queries(input, MAX_RECORD_BYTES), Ok(String::new()));
         assert_eq!(
-            scrub_queries(input, false, MAX_RECORD_BYTES),
-            Ok(String::new())
-        );
-        assert_eq!(
-            scrub_queries("password=secret&x=1", false, MAX_RECORD_BYTES),
+            scrub_queries("password=secret&x=1", MAX_RECORD_BYTES),
             Ok("password=[redacted]&x=1".to_owned())
         );
     }
