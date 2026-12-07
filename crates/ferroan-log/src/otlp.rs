@@ -8,7 +8,7 @@
 //! address is not looked up.
 
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, TcpStream, ToSocketAddrs};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
@@ -426,7 +426,7 @@ fn resolve(
     if authority.is_empty() {
         return Err(LogError::Endpoint);
     }
-    let (host, port) = split_host_port(authority)?;
+    let (host, port, zone) = split_host_port(authority)?;
     if host.is_empty() {
         return Err(LogError::Endpoint);
     }
@@ -443,35 +443,88 @@ fn resolve(
         return Err(LogError::Host);
     }
     let port: u16 = port.parse().map_err(|_| LogError::Endpoint)?;
-    let addr = lookup_addr(host, port, wait, lookup)?;
+    let (addr, host_header) = match zone {
+        None => (lookup_addr(host, port, wait, lookup)?, authority.to_owned()),
+        Some(zone) => (
+            scoped_addr(host, zone, port, wait, lookup)?,
+            without_zone(authority, zone),
+        ),
+    };
     let prefix = if path.is_empty() {
         String::new()
     } else {
         format!("/{path}")
     };
     Ok(Endpoint {
-        host: authority.to_owned(),
+        host: host_header,
         addr,
         prefix,
     })
 }
 
-fn split_host_port(authority: &str) -> Result<(&str, &str), LogError> {
+/// A scoped link-local collector such as `[fe80::1%2]` or `[fe80::1%eth0]`.
+/// The address and the zone are checked separately. A numeric zone is the
+/// scope id, read as written: `System.Uri` keeps `%251` as scope 251 and does
+/// not decode it. An interface name goes to the system resolver, which maps it
+/// to its index; the answer must be the same address with a scope.
+fn scoped_addr(
+    ip: &str,
+    zone: &str,
+    port: u16,
+    wait: Duration,
+    lookup: impl FnOnce(&str, u16) -> std::io::Result<SocketAddr> + Send + 'static,
+) -> Result<SocketAddr, LogError> {
+    let ip: Ipv6Addr = ip.parse().map_err(|_| LogError::Endpoint)?;
+    if zone.bytes().all(|byte| byte.is_ascii_digit()) {
+        let scope: u32 = zone.parse().map_err(|_| LogError::Endpoint)?;
+        return Ok(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, scope)));
+    }
+    match lookup_addr(&format!("{ip}%{zone}"), port, wait, lookup)? {
+        SocketAddr::V6(found) if *found.ip() == ip && found.scope_id() != 0 => Ok(SocketAddr::V6(
+            SocketAddrV6::new(ip, port, 0, found.scope_id()),
+        )),
+        _ => Err(LogError::Endpoint),
+    }
+}
+
+/// The Host header carries the authority without its zone, as
+/// `System.Uri.Authority` does: `[fe80::1%2]:4318` is sent as `[fe80::1]:4318`.
+fn without_zone(authority: &str, zone: &str) -> String {
+    let marked = format!("%{zone}]");
+    authority.replacen(&marked, "]", 1)
+}
+
+/// A zone is an interface index or name: ASCII letters, digits and `-._~`.
+/// `System.Uri` takes any text up to `]`; an empty zone, a space, a second
+/// `%` or a non-ASCII byte names no interface here and is refused.
+fn valid_zone(zone: &str) -> bool {
+    !zone.is_empty()
+        && zone
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
+}
+
+/// Returns the host, the port text and, for a bracketed address, its zone.
+fn split_host_port(authority: &str) -> Result<(&str, &str, Option<&str>), LogError> {
     if let Some(rest) = authority.strip_prefix('[') {
-        let (host, port) = if let Some((host, port)) = rest.split_once("]:") {
-            (host, port)
+        let (inside, port) = if let Some((inside, port)) = rest.split_once("]:") {
+            (inside, port)
         } else {
             (rest.strip_suffix(']').ok_or(LogError::Endpoint)?, "80")
         };
-        if host.parse::<Ipv6Addr>().is_err() {
+        let (host, zone) = match inside.split_once('%') {
+            Some((host, zone)) => (host, Some(zone)),
+            None => (inside, None),
+        };
+        if host.parse::<Ipv6Addr>().is_err() || zone.is_some_and(|zone| !valid_zone(zone)) {
             return Err(LogError::Endpoint);
         }
-        return Ok((host, port));
+        return Ok((host, port, zone));
     }
     if let Some((host, port)) = authority.rsplit_once(':') {
-        return Ok((host, port));
+        return Ok((host, port, None));
     }
-    Ok((authority, "80"))
+    Ok((authority, "80", None))
 }
 
 fn worker_tx() -> Result<&'static mpsc::Sender<DnsJob>, LogError> {
@@ -686,7 +739,12 @@ mod tests {
             "http://[127.0.0.1]",
             "http://[127.0.0.1]:80",
             "http://[127.0.0.1]:4318",
-            "http://[::1%1]",
+            "http://[127.0.0.1%1]",
+            "http://[fe80::1%]:4318",
+            "http://[fe80::1%a b]:4318",
+            "http://[fe80::1%1%2]:4318",
+            "http://[fe80::1%a:b]:4318",
+            "http://[fe80::1%4294967296]:4318",
         ] {
             let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let flag = std::sync::Arc::clone(&called);
@@ -697,6 +755,87 @@ mod tests {
             assert!(matches!(error, LogError::Endpoint), "{url}: {error}");
             assert!(!called.load(Ordering::SeqCst), "{url} was looked up");
         }
+    }
+
+    #[test]
+    fn a_scoped_ipv6_collector_keeps_its_scope() {
+        let endpoint = resolve(
+            "http://[fe80::1%1]:4318",
+            Duration::from_millis(20),
+            refuse_lookup,
+        )
+        .expect("numeric zone");
+        assert_eq!(endpoint.addr.to_string(), "[fe80::1%1]:4318");
+        assert_eq!(endpoint.host, "[fe80::1]:4318");
+        let endpoint = resolve(
+            "http://[fe80::1%251]/v1",
+            Duration::from_millis(20),
+            refuse_lookup,
+        )
+        .expect("zone as written");
+        assert_eq!(endpoint.addr.to_string(), "[fe80::1%251]:80");
+        assert_eq!(endpoint.host, "[fe80::1]");
+        assert_eq!(endpoint.prefix, "/v1");
+        let endpoint = resolve(
+            "http://[fe80::1%4294967295]:4318",
+            Duration::from_millis(20),
+            refuse_lookup,
+        )
+        .expect("largest scope");
+        assert_eq!(endpoint.addr.to_string(), "[fe80::1%4294967295]:4318");
+    }
+
+    #[test]
+    fn an_interface_zone_is_mapped_by_the_resolver() {
+        let _hold = resolver_lock();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let slot = std::sync::Arc::clone(&seen);
+        let endpoint = resolve(
+            "http://[fe80::1%lo]:4318",
+            Duration::from_secs(1),
+            move |host, port| {
+                *slot.lock().expect("host") = Some((host.to_owned(), port));
+                Ok(SocketAddr::V6(SocketAddrV6::new(
+                    "fe80::1".parse().expect("ip"),
+                    port,
+                    0,
+                    1,
+                )))
+            },
+        )
+        .expect("named zone");
+        assert_eq!(
+            seen.lock().expect("host").as_ref(),
+            Some(&("fe80::1%lo".to_owned(), 4318))
+        );
+        assert_eq!(endpoint.addr.to_string(), "[fe80::1%1]:4318");
+        assert_eq!(endpoint.host, "[fe80::1]:4318");
+        let error = must_err(resolve(
+            "http://[fe80::1%nosuch0]:4318",
+            Duration::from_secs(1),
+            |_, port| {
+                Ok(SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::LOCALHOST,
+                    port,
+                    0,
+                    0,
+                )))
+            },
+        ));
+        assert!(matches!(error, LogError::Endpoint), "{error}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_system_resolver_maps_the_loopback_interface_zone() {
+        let _hold = resolver_lock();
+        let endpoint = Endpoint::parse("http://[fe80::1%lo]:4318").expect("lo zone");
+        let SocketAddr::V6(addr) = endpoint.addr else {
+            panic!("not ipv6");
+        };
+        assert_eq!(*addr.ip(), "fe80::1".parse::<Ipv6Addr>().expect("ip"));
+        assert_ne!(addr.scope_id(), 0);
+        assert_eq!(endpoint.host, "[fe80::1]:4318");
     }
 
     #[test]

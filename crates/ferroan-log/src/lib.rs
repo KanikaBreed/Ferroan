@@ -509,17 +509,57 @@ fn json_record(
     parts: &Emitted<'_>,
 ) -> String {
     let members = json_members(hub, now, event, target, message, parts);
-    let encoded = measure_json(&members);
-    if encoded <= redact::MAX_RECORD_BYTES
-        && let Some(written) = write_json_object(&members)
-        && let Some(redacted) = kept_json(written)
-    {
-        return redacted;
+    match redacted_object(&members) {
+        Ok(line) => line,
+        Err(observed) => {
+            redact::note_record_bytes(observed);
+            json_omission(hub, now, event, target, parts.agent_id)
+        }
     }
-    if encoded > redact::MAX_RECORD_BYTES {
-        redact::note_record_bytes(encoded);
+}
+
+/// Redact each member value on its own, then encode the object. The
+/// serialized line is never redacted, so a scrub cannot reach a quote or the
+/// next member. Each value is redacted within the bytes the object has left
+/// and is charged at its escaped size, so no copy passes the budget. `Err`
+/// carries the size that passed it.
+fn redacted_object(members: &[(&str, &str)]) -> Result<String, usize> {
+    let mut used = 2usize;
+    let mut kept: Vec<(&str, String)> = Vec::with_capacity(members.len());
+    for (index, &(key, value)) in members.iter().enumerate() {
+        let room = redact::MAX_RECORD_BYTES.saturating_sub(used);
+        let value =
+            redact::redact_value(key, value, room).map_err(|size| used.saturating_add(size))?;
+        used = used.saturating_add(member_bytes(index, key, &value));
+        if used > redact::MAX_RECORD_BYTES {
+            return Err(used);
+        }
+        kept.push((key, value));
     }
-    json_omission(hub, now, event, target, parts.agent_id)
+    encode_owned(&kept).ok_or(used)
+}
+
+fn encode_owned(members: &[(&str, String)]) -> Option<String> {
+    let borrowed: Vec<(&str, &str)> = members
+        .iter()
+        .map(|(key, value)| (*key, value.as_str()))
+        .collect();
+    write_json_object(&borrowed)
+}
+
+/// Bytes one member adds to an object: the comma before it, both escaped
+/// strings and the colon.
+fn member_bytes(index: usize, key: &str, value: &str) -> usize {
+    usize::from(index > 0)
+        .saturating_add(json_string_bytes(key))
+        .saturating_add(1)
+        .saturating_add(json_string_bytes(value))
+}
+
+fn json_string_bytes(text: &str) -> usize {
+    let mut counter = JsonBuf { buf: None, len: 0 };
+    push_json_string(&mut counter, text);
+    counter.len
 }
 
 fn json_members<'a>(
@@ -570,6 +610,10 @@ fn push_member<'a>(
     members.push((key, value));
 }
 
+/// The record as one object whose message is [`redact::OMISSION`]. Every
+/// other value starts as the marker. In member order, a value is kept when its
+/// redacted, escaped form still fits the budget, and is redacted before it is
+/// encoded like [`redacted_object`] does.
 fn json_omission(
     hub: &Hub,
     now: &timefmt::Stamp,
@@ -577,96 +621,39 @@ fn json_omission(
     target: &str,
     agent_id: Option<&str>,
 ) -> String {
-    let time = timefmt::stamp_str(&now.rfc3339);
-    let level = level::label(event);
-    let mut target_v = redact::OMISSION;
-    let mut server_v = redact::OMISSION;
-    let mut region_name_v = hub.region_name.as_deref().map(|_| redact::OMISSION);
-    let mut region_id_v = hub.region_id.as_deref().map(|_| redact::OMISSION);
-    let mut agent_v = agent_id.map(|_| redact::OMISSION);
-    if fits_members(&omission_members(
-        time,
-        level,
+    let wanted = omission_members(
+        timefmt::stamp_str(&now.rfc3339),
+        level::label(event),
         target,
-        server_v,
-        region_name_v,
-        region_id_v,
-        agent_v,
-    )) {
-        target_v = target;
-    }
-    if fits_members(&omission_members(
-        time,
-        level,
-        target_v,
-        hub.server.as_str(),
-        region_name_v,
-        region_id_v,
-        agent_v,
-    )) {
-        server_v = hub.server.as_str();
-    }
-    if let Some(name) = hub.region_name.as_deref()
-        && fits_members(&omission_members(
-            time,
-            level,
-            target_v,
-            server_v,
-            Some(name),
-            region_id_v,
-            agent_v,
-        ))
-    {
-        region_name_v = Some(name);
-    }
-    if let Some(id) = hub.region_id.as_deref()
-        && fits_members(&omission_members(
-            time,
-            level,
-            target_v,
-            server_v,
-            region_name_v,
-            Some(id),
-            agent_v,
-        ))
-    {
-        region_id_v = Some(id);
-    }
-    if let Some(agent) = agent_id
-        && fits_members(&omission_members(
-            time,
-            level,
-            target_v,
-            server_v,
-            region_name_v,
-            region_id_v,
-            Some(agent),
-        ))
-    {
-        agent_v = Some(agent);
-    }
-    let members = omission_members(
-        time,
-        level,
-        target_v,
-        server_v,
-        region_name_v,
-        region_id_v,
-        agent_v,
+        &hub.server,
+        hub.region_name.as_deref(),
+        hub.region_id.as_deref(),
+        agent_id,
     );
-    if let Some(line) = write_json_object(&members).and_then(kept_json) {
-        return line;
+    let floor: Vec<(&str, &str)> = wanted
+        .iter()
+        .map(|(key, _)| (*key, redact::OMISSION))
+        .collect();
+    let mut used = measure_json(&floor);
+    let mut kept: Vec<(&str, String)> = Vec::with_capacity(wanted.len());
+    for (index, &(key, value)) in wanted.iter().enumerate() {
+        let marker = member_bytes(index, key, redact::OMISSION);
+        let room = redact::MAX_RECORD_BYTES
+            .saturating_sub(used)
+            .saturating_add(marker);
+        let chosen = match redact::redact_value(key, value, room) {
+            Ok(redacted) if member_bytes(index, key, &redacted) <= room => {
+                used = used
+                    .saturating_sub(marker)
+                    .saturating_add(member_bytes(index, key, &redacted));
+                redacted
+            }
+            _ => redact::OMISSION.to_owned(),
+        };
+        kept.push((key, chosen));
     }
-    let fallback = omission_members(
-        time,
-        level,
-        redact::OMISSION,
-        redact::OMISSION,
-        hub.region_name.as_deref().map(|_| redact::OMISSION),
-        hub.region_id.as_deref().map(|_| redact::OMISSION),
-        agent_id.map(|_| redact::OMISSION),
-    );
-    write_json_object(&fallback)
+    encode_owned(&kept)
+        .or_else(|| write_json_object(&floor))
         .unwrap_or_else(|| format!("{{\"message\":\"{}\"}}", redact::OMISSION))
 }
 
@@ -695,19 +682,6 @@ fn omission_members<'a>(
         members.push(("agent_id", agent));
     }
     members
-}
-
-fn fits_members(members: &[(&str, &str)]) -> bool {
-    measure_json(members) <= redact::MAX_RECORD_BYTES
-}
-
-fn kept_json(line: String) -> Option<String> {
-    let redacted = redact::redact(&line);
-    if redacted.len() <= redact::MAX_RECORD_BYTES && redacted.starts_with('{') {
-        Some(redacted)
-    } else {
-        None
-    }
 }
 
 struct JsonBuf<'a> {
@@ -1028,6 +1002,15 @@ mod tests {
     }
 
     #[test]
+    fn a_scoped_ipv6_collector_is_accepted() {
+        let mut config = Config::default();
+        config.set("Monitoring", "OtlpEndpoint", "http://[fe80::1%1]:4318");
+        let settings =
+            Settings::from_config("ferroan-region", &config, None, None).expect("scoped");
+        assert_eq!(settings.otlp.as_deref(), Some("http://[fe80::1%1]:4318"));
+    }
+
+    #[test]
     fn trailing_slashes_are_part_of_the_retained_endpoint() {
         let base = "http://127.0.0.1";
         let at_cap = format!(
@@ -1221,6 +1204,87 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(event).expect("json");
         assert_eq!(value["message"], "[omitted]");
         assert!(!event.contains("\\\"\\\"\\\""));
+    }
+
+    fn sample_in(region: &str) -> Settings {
+        let mut config = Config::default();
+        config.set("Monitoring", "LogFormat", "json");
+        config.set("Logging", "Default", "debug");
+        let mut settings = Settings::from_config(
+            "ferroan-region",
+            &config,
+            Some(region),
+            Some(Uuid::from_u128(7)),
+        )
+        .expect("settings");
+        settings.log_dir = None;
+        settings
+    }
+
+    fn every_line_is_json(lines: &[String]) -> Vec<serde_json::Value> {
+        lines
+            .iter()
+            .map(|line| {
+                assert!(
+                    line.len() <= redact::MAX_RECORD_BYTES,
+                    "{} bytes",
+                    line.len()
+                );
+                serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_omitted_json_line_with_a_region_password_stays_one_object() {
+        let message = "m".repeat(16_350);
+        let lines = capture(&sample_in("West password=example"), || {
+            tracing::info!("{message}");
+        });
+        let values = every_line_is_json(&lines);
+        let event = values
+            .iter()
+            .find(|value| value["message"] == "[omitted]")
+            .expect("omission");
+        assert_eq!(event["region_name"], "West password=[redacted]");
+        assert_eq!(event["region_id"], Uuid::from_u128(7).to_string());
+        assert_eq!(event["server"], "ferroan-region");
+        assert!(lines.iter().all(|line| !line.contains("example")));
+    }
+
+    #[test]
+    fn a_json_line_with_a_query_password_keeps_its_members() {
+        let _hold = redact::test_secret_lock();
+        let lines = capture(&sample_in("West password=example"), || {
+            tracing::warn!(
+                agent_id = "00000000-0000-0000-0000-000000000009",
+                password = "field-pass",
+                url = "http://127.0.0.1:9000/CAPS/seed-cap/\"x",
+                "login password=hunter22\"quoted"
+            );
+        });
+        let values = every_line_is_json(&lines);
+        let event = values
+            .iter()
+            .find(|value| value["level"] == "WARN")
+            .expect("event");
+        assert_eq!(event["region_name"], "West password=[redacted]");
+        assert_eq!(event["message"], "login password=[redacted]");
+        assert_eq!(event["agent_id"], "00000000-0000-0000-0000-000000000009");
+        assert_eq!(event["password"], "[redacted]");
+        assert_eq!(event["url"], "[redacted-capability]\"x");
+        for hidden in ["example", "hunter22", "field-pass", "seed-cap"] {
+            assert!(lines.iter().all(|line| !line.contains(hidden)), "{hidden}");
+        }
+        let plain = capture(&sample(false), || {
+            tracing::warn!(password = "field-pass", "login");
+        });
+        assert!(
+            plain
+                .iter()
+                .any(|line| line.contains("password=[redacted]"))
+        );
+        assert!(plain.iter().all(|line| !line.contains("field-pass")));
     }
 
     #[test]

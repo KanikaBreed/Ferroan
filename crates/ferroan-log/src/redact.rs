@@ -154,9 +154,27 @@ fn release(secret: &str) {
 /// the diagnostics redactor. `scrub_queries` and `scrub_capabilities` run only
 /// on that copy.
 pub fn redact(text: &str) -> String {
-    if text.len() > MAX_RECORD_BYTES {
-        note_record_bytes(text.len());
-        return OMISSION.to_owned();
+    match redact_within(text, MAX_RECORD_BYTES, false) {
+        Ok(out) => out,
+        Err(observed) => {
+            note_record_bytes(observed);
+            OMISSION.to_owned()
+        }
+    }
+}
+
+/// Redact one JSON member value before it is encoded, as the plain line
+/// redacts `key=value`. A member named like a query password (`password`,
+/// `pass`, `consolepass`, or a name ending in one) has its leading value
+/// scrubbed. Nothing is built past `limit` bytes; `Err` carries the size the
+/// result would have reached, and the caller reports it.
+pub(crate) fn redact_value(key: &str, value: &str, limit: usize) -> Result<String, usize> {
+    redact_within(value, limit, is_query_name(key))
+}
+
+fn redact_within(text: &str, limit: usize, after_query_key: bool) -> Result<String, usize> {
+    if text.len() > limit {
+        return Err(text.len());
     }
     let guard = SECRETS.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut out = text.to_owned();
@@ -165,15 +183,14 @@ pub fn redact(text: &str) -> String {
             continue;
         }
         let next = expanded_len(&out, &secret.text, REPLACEMENT);
-        if next > MAX_RECORD_BYTES {
-            drop(guard);
-            note_record_bytes(next);
-            return OMISSION.to_owned();
+        if next > limit {
+            return Err(next);
         }
         out = out.replace(&secret.text, REPLACEMENT);
     }
     drop(guard);
-    scrub_capabilities(&scrub_queries(&out))
+    let out = scrub_queries(&out, after_query_key, limit)?;
+    scrub_capabilities(&out, limit)
 }
 
 fn expanded_len(text: &str, from: &str, to: &str) -> usize {
@@ -186,51 +203,41 @@ fn expanded_len(text: &str, from: &str, to: &str) -> usize {
         .saturating_add(count.saturating_mul(to.len()))
 }
 
-fn collect_bounded(mut walk: impl FnMut(&mut dyn FnMut(&[u8])) -> usize) -> String {
+fn collect_bounded(
+    limit: usize,
+    mut walk: impl FnMut(&mut dyn FnMut(&[u8])) -> usize,
+) -> Result<String, usize> {
     let len = walk(&mut |_| {});
-    if len > MAX_RECORD_BYTES {
-        note_record_bytes(len);
-        return OMISSION.to_owned();
+    if len > limit {
+        return Err(len);
     }
     let mut out = Vec::with_capacity(len);
     let written = walk(&mut |chunk| out.extend_from_slice(chunk));
     if written != len || out.len() != len {
-        note_record_bytes(written.max(len));
-        return OMISSION.to_owned();
+        return Err(written.max(len).max(limit.saturating_add(1)));
     }
-    match String::from_utf8(out) {
-        Ok(text) => text,
-        Err(_) => {
-            note_record_bytes(len.saturating_add(1));
-            OMISSION.to_owned()
-        }
-    }
+    String::from_utf8(out).map_err(|_| limit.saturating_add(1))
 }
 
-/// Called only from `redact`, on the copy of one formatted log line.
-fn scrub_queries(text: &str) -> String {
-    collect_bounded(|piece| query_pieces(text, piece))
+/// Called only from `redact_within`, on the copy of one formatted log line or
+/// one member value. With `after_query_key`, the text starts as a query value.
+fn scrub_queries(text: &str, after_query_key: bool, limit: usize) -> Result<String, usize> {
+    collect_bounded(limit, |piece| query_pieces(text, after_query_key, piece))
 }
 
-fn query_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
+fn query_pieces(text: &str, after_query_key: bool, mut piece: impl FnMut(&[u8])) -> usize {
     let bytes = text.as_bytes();
     let mut len = 0usize;
     let mut index = 0;
+    if after_query_key {
+        index = query_value(bytes, 0, &mut len, &mut piece);
+    }
     while index < bytes.len() {
         if let Some(skip) = query_key(bytes, index) {
             let key = &bytes[index..skip];
             len = len.saturating_add(key.len());
             piece(key);
-            index = skip;
-            let start = index;
-            while index < bytes.len() && bytes[index] != b'&' && !bytes[index].is_ascii_whitespace()
-            {
-                index += 1;
-            }
-            if start != index {
-                len = len.saturating_add(REPLACEMENT.len());
-                piece(REPLACEMENT.as_bytes());
-            }
+            index = query_value(bytes, skip, &mut len, &mut piece);
         } else {
             len = len.saturating_add(1);
             piece(&bytes[index..index + 1]);
@@ -240,21 +247,47 @@ fn query_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
     len
 }
 
+/// A query value runs to `&` or whitespace. A non-empty one is replaced.
+fn query_value(
+    bytes: &[u8],
+    start: usize,
+    len: &mut usize,
+    piece: &mut impl FnMut(&[u8]),
+) -> usize {
+    let mut index = start;
+    while index < bytes.len() && bytes[index] != b'&' && !bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if start != index {
+        *len = len.saturating_add(REPLACEMENT.len());
+        piece(REPLACEMENT.as_bytes());
+    }
+    index
+}
+
+const QUERY_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
+
+/// Whether `key=` holds a query key the plain line would scrub.
+fn is_query_name(key: &str) -> bool {
+    let key = key.as_bytes();
+    QUERY_NAMES.iter().any(|name| {
+        key.len() >= name.len() && key[key.len() - name.len()..].eq_ignore_ascii_case(name)
+    })
+}
+
 fn query_key(bytes: &[u8], index: usize) -> Option<usize> {
-    const KEYS: &[&[u8]] = &[b"password=", b"pass=", b"consolepass="];
-    for key in KEYS {
-        if bytes[index..].len() >= key.len()
-            && bytes[index..index + key.len()].eq_ignore_ascii_case(key)
-        {
-            return Some(index + key.len());
+    for name in QUERY_NAMES {
+        let end = index + name.len();
+        if end < bytes.len() && bytes[index..end].eq_ignore_ascii_case(name) && bytes[end] == b'=' {
+            return Some(end + 1);
         }
     }
     None
 }
 
-/// Called only from `redact`, on the copy of one formatted log line.
-fn scrub_capabilities(text: &str) -> String {
-    collect_bounded(|piece| capability_pieces(text, piece))
+/// Called only from `redact_within`, after `scrub_queries`.
+fn scrub_capabilities(text: &str, limit: usize) -> Result<String, usize> {
+    collect_bounded(limit, |piece| capability_pieces(text, piece))
 }
 
 fn capability_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
@@ -421,10 +454,13 @@ mod tests {
     fn f022_scrub_capabilities_alloc() {
         let input = "";
         assert!(input.is_empty());
-        assert_eq!(scrub_capabilities(input), "");
         assert_eq!(
-            scrub_capabilities("see http://127.0.0.1/CAPS/abc/seed now"),
-            "see [redacted-capability] now"
+            scrub_capabilities(input, MAX_RECORD_BYTES),
+            Ok(String::new())
+        );
+        assert_eq!(
+            scrub_capabilities("see http://127.0.0.1/CAPS/abc/seed now", MAX_RECORD_BYTES),
+            Ok("see [redacted-capability] now".to_owned())
         );
     }
 
@@ -432,10 +468,13 @@ mod tests {
     fn f023_scrub_queries_alloc() {
         let input = "";
         assert!(input.is_empty());
-        assert_eq!(scrub_queries(input), "");
         assert_eq!(
-            scrub_queries("password=secret&x=1"),
-            "password=[redacted]&x=1"
+            scrub_queries(input, false, MAX_RECORD_BYTES),
+            Ok(String::new())
+        );
+        assert_eq!(
+            scrub_queries("password=secret&x=1", false, MAX_RECORD_BYTES),
+            Ok("password=[redacted]&x=1".to_owned())
         );
     }
 
