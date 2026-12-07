@@ -17,8 +17,9 @@
 //! refused after those checks and before the start check. A count of 0
 //! returns the subject after the pattern and the replacement have been
 //! parsed, and it does not search. A count of -1 replaces every match.
-//! [`replace_timeout`] shares one 250 ms deadline across every match in the
-//! call. The script wrapper's negative start stays outside this function.
+//! [`replace`] and [`replace_timeout`] share one 250 ms deadline across every
+//! match in the call. A timeout ends that loop. The script wrapper's negative
+//! start stays outside this function.
 
 use std::time::Duration;
 
@@ -38,15 +39,19 @@ const COUNT_MESSAGE: &str = "Count cannot be less than -1. (Parameter 'count')";
 /// `count` is the `Regex.Replace` count. `start` is a UTF-16 index. The
 /// subject before `start` is copied unchanged. The pattern is parsed before
 /// the replacement, and both run before the count and start checks. A count
-/// of 0 returns `subject` after those checks and does not search.
+/// of 0 returns `subject` after those checks and does not search. A pattern,
+/// a subject and a replacement are outside input, so this call uses the same
+/// shared 250 ms deadline as [`replace_timeout`].
 ///
 /// # Errors
 ///
 /// Returns [`MatchError::Argument`] when `count` is below -1 or `start` is
 /// past the subject, [`MatchError::Invalid`] when `pattern` does not parse or
 /// a `$` group number overflows, [`MatchError::Limit`] when `pattern` exceeds
-/// a parse bound, and [`MatchError::Unsupported`] when the pattern contains a
-/// balancing group or the result is not Unicode scalar values.
+/// a parse bound, [`MatchError::Unsupported`] when the pattern contains a
+/// balancing group or the result is not Unicode scalar values, and
+/// [`MatchError::Timeout`] with `RegexMatchTimeoutException.Message` when the
+/// shared deadline passes.
 pub fn replace(
     pattern: &str,
     subject: &str,
@@ -54,7 +59,7 @@ pub fn replace(
     count: i32,
     start: usize,
 ) -> Result<String, MatchError> {
-    replace_at(pattern, subject, replacement, count, start, None)
+    replace_timeout(pattern, subject, replacement, count, start)
 }
 
 /// Replace matches, stopped at one 250 ms deadline for the whole call.
@@ -68,8 +73,7 @@ pub fn replace(
 ///
 /// # Errors
 ///
-/// Returns the same errors as [`replace`], and [`MatchError::Timeout`] with
-/// `RegexMatchTimeoutException.Message` when the shared deadline passes.
+/// Returns the same errors as [`replace`].
 pub fn replace_timeout(
     pattern: &str,
     subject: &str,
@@ -121,6 +125,7 @@ fn replace_at(
         if left == 0 {
             break;
         }
+        // A timeout ends the whole replacement. Later matches are not run.
         let Some(span) = r#match::next_span(&parsed, &units, slots, pos, anchor, &mut clock)?
         else {
             break;

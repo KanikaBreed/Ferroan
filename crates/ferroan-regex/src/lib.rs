@@ -23,10 +23,10 @@
 //! visited. `osMatchString` keeps only the successful entries of that walk.
 //! [`captures`] is that sequence for `Regex.Match` and `Match.NextMatch`. A
 //! balancing group is refused. [`replace`] applies the `$` substitutions of
-//! `Regex.Replace`. [`captures_timeout`] stops each search at 250 ms.
-//! [`is_match_timeout`] stops after the first match. [`replace_timeout`]
-//! shares one 250 ms across the whole replacement. [`captures`] and
-//! [`replace`] have no deadline. A null
+//! `Regex.Replace`. [`captures`] and [`captures_timeout`] stop each search at
+//! 250 ms, and a timeout ends the match loop. [`is_match_timeout`] stops after
+//! the first match. [`replace`] and [`replace_timeout`] share one 250 ms
+//! across the whole replacement, and a timeout ends the replace loop. A null
 //! pattern is not representable here; the script wrapper turns a null pattern
 //! into an empty one before it compiles.
 

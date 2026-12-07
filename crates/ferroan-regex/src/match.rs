@@ -15,9 +15,9 @@
 //! [`captures`] follows `Regex.Match` and `Match.NextMatch`. Each successful
 //! entry of `Match.Groups` is emitted in that order, as `Value` then `Index`.
 //! That is the sequence `osMatchString` pushes. A hole in the group walk is
-//! never successful. A balancing group is refused. [`captures_timeout`] stops
-//! each `Match` and `NextMatch` at 250 ms. [`is_match_timeout`] stops after
-//! the first match. [`captures`] has no deadline.
+//! never successful. A balancing group is refused. [`captures`] and
+//! [`captures_timeout`] stop each `Match` and `NextMatch` at 250 ms. A timeout
+//! ends that loop. [`is_match_timeout`] stops after the first match.
 //!
 //! The backtrack stack and the list of nodes still to match live on the heap.
 //! A choice stores one continuation index and the length of the capture undo
@@ -94,14 +94,19 @@ const TIMEOUT_MESSAGE: &str = "The Regex engine has timed out while trying to ma
 ///
 /// `start` is a UTF-16 index, the same index `Regex.Match(input, startat)`
 /// uses. The script wrapper's negative-start adjustment is not applied here.
+/// A pattern and a subject are outside input. This call uses the same 250 ms
+/// deadline as [`captures_timeout`]: each `Match` and `NextMatch` gets its own,
+/// and a timeout ends the loop.
 ///
 /// # Errors
 ///
 /// Returns [`MatchError::Invalid`] or [`MatchError::Limit`] when `pattern`
 /// does not parse, [`MatchError::Argument`] when `start` is past the subject,
-/// and [`MatchError::Unsupported`] when the pattern contains a balancing group.
+/// [`MatchError::Unsupported`] when the pattern contains a balancing group,
+/// and [`MatchError::Timeout`] with `RegexMatchTimeoutException.Message` when
+/// a search passes 250 ms.
 pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Capture>, MatchError> {
-    collect(pattern, subject, start, None)
+    captures_timeout(pattern, subject, start)
 }
 
 /// Every successful group of every match, stopped at [`MATCH_TIMEOUT`].
@@ -112,8 +117,7 @@ pub fn captures(pattern: &str, subject: &str, start: usize) -> Result<Vec<Captur
 ///
 /// # Errors
 ///
-/// Returns the same errors as [`captures`], and [`MatchError::Timeout`] with
-/// `RegexMatchTimeoutException.Message` when a search passes 250 ms.
+/// Returns the same errors as [`captures`].
 pub fn captures_timeout(
     pattern: &str,
     subject: &str,
@@ -165,6 +169,7 @@ fn collect(
     let mut pos = start;
     // `\G` is the end of the previous match. An empty match still ends there;
     // the next attempt starts one unit later so the search cannot loop.
+    // A timeout from this search ends the loop. Later matches are not run.
     let mut anchor = start;
     loop {
         let (deadline, started) = clock(timeout);
@@ -288,6 +293,12 @@ impl SharedDeadline {
     }
 }
 
+/// One search for `Regex.Replace`.
+///
+/// `shared` is that call's deadline. [`crate::replace`](crate::replace::replace)
+/// and `replace_timeout` both pass [`MATCH_TIMEOUT`]. The deadline is read
+/// before the search and again every 1,024 steps. A timeout is returned to the
+/// replace loop, which stops. No public entry point passes a missing deadline.
 pub(crate) fn next_span(
     parsed: &Parsed,
     units: &[u16],
