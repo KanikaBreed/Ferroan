@@ -2369,16 +2369,8 @@ mod tests {
     /// writer still stores the edited linkset and then exits.
     #[tokio::test]
     async fn shutdown_saves_when_deregister_fails_while_the_circuit_holds_the_frame() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-shutdown-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("store.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-shutdown");
+        let path = dir.path().join("store.db");
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/persist/seeded.db");
         std::fs::copy(fixture, &path).unwrap();
@@ -2531,7 +2523,6 @@ mod tests {
             assert_ne!(part.pseudo_crc, Some(7401));
             assert_ne!(part.pseudo_crc, Some(7402));
         }
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -2670,16 +2661,8 @@ mod tests {
             .find(|case| case["name"] == "sample")
             .unwrap();
         let text = sample["text"].as_str().unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-env-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-env");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),
@@ -2753,21 +2736,12 @@ mod tests {
         let absent = load_stored_environment(&config).await.unwrap();
         assert!(!absent.applied);
         assert_eq!(absent.version, -1);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn terrain_is_stored_in_the_simulation_data_store() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-terrain-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("RegionStore.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-terrain");
+        let path = dir.path().join("RegionStore.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -2836,7 +2810,6 @@ mod tests {
         .await
         .unwrap();
         assert!(stored.is_some());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     use ferroan_client::CircuitExpect;
@@ -2935,16 +2908,8 @@ mod tests {
 
         use ferroan_scene::{AvatarLook, ObjectStoreKind, Presence, PrimEdit, ViewerLink};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-prim-terse-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-prim-terse");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3048,7 +3013,6 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(found.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A restored animesh root with one known animation sends that
@@ -3062,16 +3026,8 @@ mod tests {
         use ferroan_protocol::{PacketFlags, parse_packet};
         use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-object-anim-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-object-anim");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3148,7 +3104,6 @@ mod tests {
         let off = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
         assert!(off.animations.is_empty());
         assert!(!off.full.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A queued animation whose root no longer has the mesh-flags entry still
@@ -3160,16 +3115,8 @@ mod tests {
 
         use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-object-anim-stale-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-object-anim-stale");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3230,7 +3177,6 @@ mod tests {
         let sent = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
         assert!(sent.animations.is_empty());
         assert!(!sent.full.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One ordinary full update with one animation and no root mesh entry costs
@@ -3246,16 +3192,8 @@ mod tests {
         use ferroan_scene::terse::ViewerUpdate;
         use ferroan_scene::{ObjectAnimation as StoredAnimation, ObjectStoreKind};
 
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-object-anim-budget-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("scene.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-object-anim-budget");
+        let path = dir.path().join("scene.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/prim-updates/scene.db"),
@@ -3343,7 +3281,6 @@ mod tests {
         };
         assert_eq!(waiting.local_id, second.local_id);
         assert!(feed.take_update().is_none());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     async fn elapse(duration: Duration) {
@@ -6733,16 +6670,8 @@ mod tests {
     /// parcel region. `InitialLand` is posted for that agent.
     #[tokio::test]
     async fn a_stored_row_sets_push_override_and_bonus_and_initial_land_uses_the_agent() {
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-region-parcel-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-parcel");
+        let path = dir.path().join("settings.db");
         std::fs::copy(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/regionstore/settings.db"),
@@ -6836,6 +6765,5 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seen.lock().unwrap().as_slice(), &[agent]);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

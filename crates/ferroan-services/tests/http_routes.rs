@@ -8,7 +8,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -21,8 +20,6 @@ use ferroan_services::{
 };
 use tower::ServiceExt;
 use uuid::Uuid;
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
 
 #[tokio::test]
 async fn store_get_exists_and_refuses_to_overwrite() {
@@ -139,7 +136,7 @@ async fn store_get_exists_and_refuses_to_overwrite() {
 /// `StoredAssetFlags.FromStored`. The bodies are the oracle documents.
 #[tokio::test]
 async fn stored_unnamed_and_mixed_flags_match_the_csharp_get() {
-    let path = scratch_db();
+    let (path, _dir) = scratch_db();
     let pool = open_sqlite_file(&path, &["AssetStore"])
         .await
         .expect("open asset store");
@@ -172,7 +169,6 @@ async fn stored_unnamed_and_mixed_flags_match_the_csharp_get() {
         assert_eq!(got.content_type, "text/xml", "{name}");
         assert_eq!(got.body, fixture(&format!("asset/{name}.xml")), "{name}");
     }
-    let _ = std::fs::remove_dir_all(path.parent().expect("temp dir"));
 }
 
 #[tokio::test]
@@ -325,7 +321,7 @@ async fn shard_header_is_forbidden_except_on_exists() {
 
 #[tokio::test]
 async fn a_body_over_the_limit_is_refused() {
-    let path = scratch_db();
+    let (path, _dir) = scratch_db();
     let pool = open_sqlite_file(&path, &["AssetStore"]).await.unwrap();
     let app = AssetHttp::new(AssetStore::new(pool).unwrap(), AssetOptions::default())
         .into_router_limited(32);
@@ -340,12 +336,11 @@ async fn a_body_over_the_limit_is_refused() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[tokio::test]
 async fn open_reads_the_asset_section_and_rejects_other_backends() {
-    let path = scratch_db();
+    let (path, _dir) = scratch_db();
     let mut config = Config::default();
     config.set(
         "AssetService",
@@ -403,7 +398,6 @@ async fn open_reads_the_asset_section_and_rejects_other_backends() {
         panic!("basic auth was accepted");
     };
     assert!(error.to_string().contains("AuthType"), "{error}");
-    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 struct Answer {
@@ -413,13 +407,13 @@ struct Answer {
     body: Vec<u8>,
 }
 
-async fn router(options: AssetOptions) -> (Router, PathBuf) {
-    let path = scratch_db();
+async fn router(options: AssetOptions) -> (Router, ferroan_testkit::TempDir) {
+    let (path, dir) = scratch_db();
     let pool = open_sqlite_file(&path, &["AssetStore"])
         .await
         .expect("open asset store");
     let http = AssetHttp::new(AssetStore::new(pool).expect("sqlite"), options);
-    (http.into_router(), path)
+    (http.into_router(), dir)
 }
 
 async fn call(app: &Router, method: &str, uri: &str, body: &[u8], shard: Option<&str>) -> Answer {
@@ -464,13 +458,11 @@ fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/asset")
 }
 
-fn scratch_db() -> PathBuf {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ferroan-asset-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AssetStore.db");
+fn scratch_db() -> (PathBuf, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-asset");
+    let path = dir.path().join("AssetStore.db");
     let source =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/AssetStore.db");
     std::fs::copy(&source, &path).unwrap();
-    path
+    (path, dir)
 }

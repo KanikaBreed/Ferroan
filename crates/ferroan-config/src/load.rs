@@ -485,35 +485,27 @@ mod tests {
     fn an_include_through_an_invalid_utf8_directory_fails_the_region_load() {
         use crate::{Config, RegionLoad};
         use std::os::unix::ffi::OsStrExt;
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("ferroan-load-raw-{}-{nanos}", std::process::id()));
-        // `create_dir` fails on an existing path, so the cleanup below only
-        // ever removes what this test made.
-        std::fs::create_dir(&dir).expect("fresh temp dir");
-        std::fs::create_dir(dir.join("tree")).expect("tree");
+        let dir = ferroan_testkit::TempDir::new("ferroan-load-raw");
+        std::fs::create_dir(dir.path().join("tree")).expect("tree");
         std::fs::create_dir(
-            dir.join("tree")
+            dir.path()
+                .join("tree")
                 .join(std::ffi::OsStr::from_bytes(b"empty\xff")),
         )
         .expect("raw dir");
         std::fs::write(
-            dir.join("OpenSim.ini"),
+            dir.path().join("OpenSim.ini"),
             "[Startup]\nInclude-Tree = tree/*/*.ini\n",
         )
         .expect("ini");
         let mut argv = Config::default();
         argv.set("Startup", "inimaster", "none");
         let result = RegionLoad {
-            config_dir: dir.clone(),
+            config_dir: dir.path().to_path_buf(),
             argv,
             environment: Default::default(),
         }
         .load();
-        std::fs::remove_dir_all(&dir).expect("cleanup");
         let error = result.expect_err("directory not found");
         assert_eq!(error.code(), "io");
         assert!(error.to_string().contains("empty\u{FFFD}"), "{error}");
@@ -523,8 +515,8 @@ mod tests {
     #[test]
     fn normalize_removes_dot_and_dotdot() {
         assert_eq!(
-            normalize_dots(Path::new("/tmp/ferroan/../keep/./file")),
-            PathBuf::from("/tmp/keep/file")
+            normalize_dots(Path::new("scratch/ferroan/../keep/./file")),
+            PathBuf::from("scratch/keep/file")
         );
         assert_eq!(
             normalize_dots(Path::new("/../stay")),

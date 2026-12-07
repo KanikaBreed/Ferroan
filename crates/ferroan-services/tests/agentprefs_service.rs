@@ -106,10 +106,8 @@ async fn assert_row(http: &AgentPreferencesHttp, label: &str, row: &Value) {
 
 #[tokio::test]
 async fn sqlite_agentprefs_http_matches_pin9() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
@@ -182,10 +180,8 @@ async fn postgres_agentprefs_http_matches_pin9() {
 
 #[tokio::test]
 async fn a_script_header_is_served_when_the_section_allows_it() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-shard-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-shard");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
@@ -218,10 +214,8 @@ async fn a_script_header_is_served_when_the_section_allows_it() {
 
 #[tokio::test]
 async fn agentprefs_rejects_a_body_past_the_query_limit() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-limit-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-limit");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();
@@ -240,10 +234,8 @@ async fn agentprefs_rejects_a_body_past_the_query_limit() {
 
 #[tokio::test]
 async fn configured_realm_is_the_table() {
-    let n = std::process::id();
-    let dir = std::env::temp_dir().join(format!("ferroan-agentprefs-realm-{n}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("AgentPrefs.db");
+    let dir = ferroan_testkit::TempDir::new("ferroan-agentprefs-realm");
+    let path = dir.path().join("AgentPrefs.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/AgentPrefs.db");
     std::fs::copy(&source, &path).unwrap();

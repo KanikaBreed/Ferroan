@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use axum::body::{Body, to_bytes};
 use axum::http::header;
@@ -124,7 +124,7 @@ async fn viewer_bake_replies_and_rows_match_pin9() {
         "the pinned GET wrote the avatar index"
     );
 
-    let dir = TempDir::new();
+    let dir = ferroan_testkit::TempDir::new("appearance");
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
     std::fs::copy(root.join("Avatar.db"), dir.path().join("Avatar.db")).unwrap();
     std::fs::copy(root.join("AssetStore.db"), dir.path().join("AssetStore.db")).unwrap();
@@ -241,7 +241,7 @@ async fn viewer_bake_replies_and_rows_match_pin9() {
 
 #[tokio::test]
 async fn appearance_modules_read_the_named_asset_store() {
-    let dir = TempDir::new();
+    let dir = ferroan_testkit::TempDir::new("appearance");
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
     let grid_path = dir.path().join("grid.db");
     let bake_path = dir.path().join("bakes.db");
@@ -412,7 +412,7 @@ async fn appearance_modules_read_the_named_asset_store() {
 
 #[tokio::test]
 async fn the_advertised_port_serves_the_bake_and_the_network_port_does_not() {
-    let dir = TempDir::new();
+    let dir = ferroan_testkit::TempDir::new("appearance");
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
     std::fs::copy(root.join("Avatar.db"), dir.path().join("Avatar.db")).unwrap();
     std::fs::copy(root.join("AssetStore.db"), dir.path().join("AssetStore.db")).unwrap();
@@ -575,24 +575,4 @@ async fn http_get(port: u16, path: &str) -> (u16, Vec<u8>) {
         }
     }
     panic!("connect {port}: {last}");
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("appearance-{}", Uuid::new_v4()));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }

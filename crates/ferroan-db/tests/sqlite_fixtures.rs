@@ -9,7 +9,6 @@
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferroan_db::{Backend, Pool, TRANQUILLITY_REVISION, expected_stores, open_sqlite_file};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -56,7 +55,7 @@ async fn committed_sqlite_stores_match_tranquillity() {
 #[tokio::test]
 async fn a_changed_version_is_refused() {
     let source = fixture_dir().join("AssetStore.db");
-    let dir = scratch_dir();
+    let (dir, _dir) = scratch_dir();
     let path = dir.join("AssetStore.db");
     fs::copy(&source, &path).unwrap();
     let options = SqliteConnectOptions::new()
@@ -82,7 +81,7 @@ async fn a_changed_version_is_refused() {
 
 #[tokio::test]
 async fn a_database_without_the_migrations_table_is_refused() {
-    let dir = scratch_dir();
+    let (dir, _dir) = scratch_dir();
     let path = dir.join("empty.db");
     let options = SqliteConnectOptions::new()
         .filename(&path)
@@ -153,14 +152,7 @@ fn fixture_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite")
 }
 
-fn scratch_dir() -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let base = env::var_os("CARGO_TARGET_TMPDIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(env::temp_dir);
-    let dir = base.join(format!("ferroan-db-{n}"));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir() -> (PathBuf, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-db");
+    (dir.path().to_path_buf(), dir)
 }

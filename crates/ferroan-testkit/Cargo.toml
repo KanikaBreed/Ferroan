@@ -1,0 +1,19 @@
+[package]
+name = "ferroan-testkit"
+description = "Dev-only test helpers: a temp-dir guard that removes its folder on drop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A dev-only crate: tests reach it through [dev-dependencies] only, and it
+# may panic when scratch space cannot be set up, which no test can do without.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "allow"
+expect_used = "allow"
+panic = "allow"

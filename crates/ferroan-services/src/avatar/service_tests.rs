@@ -9,25 +9,22 @@ use std::path::{Path, PathBuf};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-pub(super) struct CopiedStore(PathBuf);
+pub(super) struct CopiedStore(ferroan_testkit::TempDir);
 
 impl CopiedStore {
     pub(super) fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("ferroan-avatar-http-{}", Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
+        let dir = ferroan_testkit::TempDir::new("ferroan-avatar-http");
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
-        std::fs::copy(fixtures.join("db/sqlite/Avatar.db"), dir.join("Avatar.db")).unwrap();
+        std::fs::copy(
+            fixtures.join("db/sqlite/Avatar.db"),
+            dir.path().join("Avatar.db"),
+        )
+        .unwrap();
         Self(dir)
     }
 
     pub(super) fn path(&self) -> PathBuf {
-        self.0.join("Avatar.db")
-    }
-}
-
-impl Drop for CopiedStore {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        self.0.path().join("Avatar.db")
     }
 }
 

@@ -8,7 +8,6 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -21,15 +20,13 @@ use ferroan_services::alias::{AliasHttp, AliasService, AliasStore};
 use tower::ServiceExt;
 use uuid::Uuid;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
 const PRINCIPAL: &str = "11111111-1111-4111-8111-111111111111";
 const FAILURE: &str =
     "<?xml version =\"1.0\"?><ServerResponse><result>Failure</result></ServerResponse>";
 
 #[tokio::test]
 async fn god_account_and_create_round_trip() {
-    let app = account_router(true, true).await;
+    let (app, _dir) = account_router(true, true).await;
     let god = call(&app, "METHOD=getaccount&FirstName=GRID&LastName=SERVICES").await;
     assert_eq!(god.status, StatusCode::OK);
     assert_eq!(god.content_type, "application/xml");
@@ -86,7 +83,7 @@ async fn god_account_and_create_round_trip() {
 
 #[tokio::test]
 async fn flags_search_and_sqlite_multi_get() {
-    let app = account_router(true, true).await;
+    let (app, _dir) = account_router(true, true).await;
     assert_eq!(
         call(&app, "METHOD=createuser&FirstName=Only").await.body,
         FAILURE
@@ -144,7 +141,7 @@ async fn flags_search_and_sqlite_multi_get() {
 
 #[tokio::test]
 async fn create_and_set_are_off_until_the_ini_says_so() {
-    let app = account_router(false, false).await;
+    let (app, _dir) = account_router(false, false).await;
     assert_eq!(
         call(
             &app,
@@ -167,7 +164,7 @@ async fn create_and_set_are_off_until_the_ini_says_so() {
 
 #[tokio::test]
 async fn shard_header_is_forbidden() {
-    let app = account_router(true, true).await;
+    let (app, _dir) = account_router(true, true).await;
     let response = app
         .oneshot(
             Request::builder()
@@ -190,7 +187,7 @@ async fn shard_header_is_forbidden() {
 
 #[tokio::test]
 async fn commands_change_the_row_and_do_not_keep_a_password() {
-    let (service, _dir) = open_accounts().await;
+    let (service, _path, _dir) = open_accounts().await;
     let created = service
         .command(
             &[
@@ -203,15 +200,12 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
                 PRINCIPAL,
                 "",
             ],
-            &std::env::temp_dir(),
+            _dir.path(),
         )
         .await;
     assert!(created.error.is_none(), "{:?}", created.error);
     let shown = service
-        .command(
-            &["show", "account", "Pat", "Example"],
-            &std::env::temp_dir(),
-        )
+        .command(&["show", "account", "Pat", "Example"], _dir.path())
         .await;
     assert!(shown.lines[0].contains("Pat Example"));
     assert_eq!(shown.lines[4], "Created: 11/14/2023 22:13:20");
@@ -225,7 +219,7 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
                 "Example",
                 "harness-password",
             ],
-            &std::env::temp_dir(),
+            _dir.path(),
         )
         .await;
     assert_eq!(
@@ -235,7 +229,7 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
     let level = service
         .command(
             &["set", "user", "level", "Pat", "Example", "7"],
-            &std::env::temp_dir(),
+            _dir.path(),
         )
         .await;
     assert_eq!(
@@ -244,27 +238,27 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
     );
 
     let root = scratch_dir();
-    std::fs::create_dir_all(root.join("Imports")).unwrap();
+    std::fs::create_dir_all(root.path().join("Imports")).unwrap();
     std::fs::write(
-        root.join("Imports/users.csv"),
+        root.path().join("Imports/users.csv"),
         format!(
             "short\n{PRINCIPAL},Imp,User,harness-password,imp@example.com\n{PRINCIPAL},Imp,User,harness-password,imp@example.com,1600000000\n"
         ),
     )
     .unwrap();
-    let imported = service.command(&["import", "users"], &root).await;
+    let imported = service.command(&["import", "users"], root.path()).await;
     assert_eq!(
         imported.error.as_deref(),
         Some("import stopped: rezday is missing")
     );
     assert!(imported.lines[0].contains("System.String[]"));
     std::fs::write(
-        root.join("Imports/users.csv"),
+        root.path().join("Imports/users.csv"),
         "22222222-2222-4222-8222-222222222222,Imp,User,harness-password,imp@example.com,1600000000\n",
     )
     .unwrap();
     let imported = service
-        .command(&["import", "users", "ignored.csv"], &root)
+        .command(&["import", "users", "ignored.csv"], root.path())
         .await;
     assert!(imported.error.is_none(), "{:?}", imported.error);
     let account = service
@@ -278,7 +272,7 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
 
 #[tokio::test]
 async fn replace_resets_active_and_stores_country() {
-    let (service, path) = open_accounts().await;
+    let (service, path, _dir) = open_accounts().await;
     service
         .create_user(
             Uuid::nil(),
@@ -353,7 +347,7 @@ async fn alias_routes_round_trip() {
 
 #[tokio::test]
 async fn alias_command_stores_and_deletes() {
-    let (service, _dir) = open_alias().await;
+    let (service, _path, _dir) = open_alias().await;
     let user = "33333333-3333-4333-8333-333333333333";
     let alias = "44444444-4444-4444-8444-444444444444";
     let created = service
@@ -409,13 +403,16 @@ async fn call_at(app: &Router, path: &str, body: &str) -> Answer {
     }
 }
 
-async fn account_router(allow_create: bool, allow_set: bool) -> Router {
-    let (service, _dir) = open_accounts().await;
-    AccountHttp::new(service, allow_create, allow_set, true).into_router()
+async fn account_router(allow_create: bool, allow_set: bool) -> (Router, ferroan_testkit::TempDir) {
+    let (service, _path, dir) = open_accounts().await;
+    (
+        AccountHttp::new(service, allow_create, allow_set, true).into_router(),
+        dir,
+    )
 }
 
-async fn open_accounts() -> (AccountService, PathBuf) {
-    let path = scratch_db("UserAccount.db");
+async fn open_accounts() -> (AccountService, PathBuf, ferroan_testkit::TempDir) {
+    let (path, dir) = scratch_db("UserAccount.db");
     let pool = open_sqlite_file(&path, &["UserAccount"]).await.unwrap();
     let store = AccountStore::new(pool, "UserAccounts").unwrap();
     let service = AccountService::open(
@@ -426,16 +423,16 @@ async fn open_accounts() -> (AccountService, PathBuf) {
     )
     .await
     .unwrap();
-    (service, path)
+    (service, path, dir)
 }
 
-async fn alias_router() -> (Router, PathBuf) {
-    let (service, path) = open_alias().await;
-    (AliasHttp::new(service, true).into_router(), path)
+async fn alias_router() -> (Router, ferroan_testkit::TempDir) {
+    let (service, _path, dir) = open_alias().await;
+    (AliasHttp::new(service, true).into_router(), dir)
 }
 
-async fn open_alias() -> (AliasService, PathBuf) {
-    let path = scratch_db("UserAccount.db");
+async fn open_alias() -> (AliasService, PathBuf, ferroan_testkit::TempDir) {
+    let (path, dir) = scratch_db("UserAccount.db");
     let pool = ferroan_db::Pool::connect(
         ferroan_db::Backend::Sqlite,
         &format!("Data Source={};Version=3", path.display()),
@@ -444,21 +441,18 @@ async fn open_alias() -> (AliasService, PathBuf) {
     .unwrap();
     AliasStore::create_table(&pool, "UserAlias").await.unwrap();
     let store = AliasStore::new(pool, "UserAlias").await.unwrap();
-    (AliasService::new(store), path)
+    (AliasService::new(store), path, dir)
 }
 
-fn scratch_db(name: &str) -> PathBuf {
+fn scratch_db(name: &str) -> (PathBuf, ferroan_testkit::TempDir) {
     let dir = scratch_dir();
-    let path = dir.join(name);
+    let path = dir.path().join(name);
     let source =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/UserAccount.db");
     std::fs::copy(&source, &path).unwrap();
-    path
+    (path, dir)
 }
 
-fn scratch_dir() -> PathBuf {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ferroan-account-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch_dir() -> ferroan_testkit::TempDir {
+    ferroan_testkit::TempDir::new("ferroan-account")
 }

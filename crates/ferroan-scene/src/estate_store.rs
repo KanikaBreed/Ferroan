@@ -1540,15 +1540,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_settings_row_is_reported_and_a_full_write_restores_every_field() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-write-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_file(&path);
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-write");
+        let path = dir.path().join("estate.db");
         let pool = open_pool(&path).await;
         let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0001);
         let sqlite = pool.sqlite().unwrap();
@@ -1614,20 +1607,12 @@ mod tests {
         assert!(access.tax_free);
         assert!(access.allow_environment_override);
         assert_eq!(access.managers.len(), 2);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
     async fn an_unset_or_oversized_estate_id_is_refused() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-zero-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_file(&path);
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-zero");
+        let path = dir.path().join("estate.db");
         let pool = open_pool(&path).await;
         let mut estate = sample(Uuid::from_u128(1));
         estate.estate_id = 0;
@@ -1641,20 +1626,12 @@ mod tests {
         let error = write_estate(&pool, &estate).await.unwrap_err();
         assert!(matches!(error, EstateError::Refused));
         drop(pool);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
     async fn an_oversized_list_or_text_cell_is_refused_on_write_and_on_load() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-limit-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_file(&path);
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-limit");
+        let path = dir.path().join("estate.db");
         let pool = open_pool(&path).await;
         let region = Uuid::from_u128(0x0e57_a7e1_0000_4000_8000_0000_0000_0002);
         let sqlite = pool.sqlite().unwrap();
@@ -1772,6 +1749,5 @@ mod tests {
         ));
         assert!(!error.to_string().contains(bad_cell));
         drop(pool);
-        let _ = std::fs::remove_file(&path);
     }
 }

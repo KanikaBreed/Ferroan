@@ -9,7 +9,6 @@
 //! database Tranquillity's `Migration.Update` already migrated.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferroan_db::{Backend, Pool};
 use uuid::Uuid;
@@ -18,14 +17,11 @@ use super::super::model::Asset;
 use super::super::time::{mysql_unix_now, postgres_unix_now};
 use super::AssetStore;
 
-static NEXT: AtomicU64 = AtomicU64::new(1);
-
 #[tokio::test]
 async fn plugin_store_fetch_metadata_exists_and_delete() {
-    let (store, path) = open_sqlite().await;
+    let (store, _path, _dir) = open_sqlite().await;
     check_plugin(&store).await;
     store.close().await;
-    let _ = std::fs::remove_dir_all(path.parent().expect("temp dir"));
 
     if let Some(store) = open_url("FERROAN_MYSQL_URL", "MySQL").await {
         let _guard = super::ASSET_MYSQL.lock().await;
@@ -288,7 +284,7 @@ async fn csharp_and_rust_read_each_others_rows() {
         return;
     }
 
-    let (store, path) = open_sqlite().await;
+    let (store, path, _dir) = open_sqlite().await;
     let ado = format!("Data Source={};Version=3;Pooling=False;", path.display());
     let backend = store.backend();
     let page = prepare_cross(&store).await;
@@ -567,11 +563,9 @@ async fn open_sqlite_at(path: &std::path::Path) -> AssetStore {
     AssetStore::new(pool).expect("store")
 }
 
-async fn open_sqlite() -> (AssetStore, PathBuf) {
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ferroan-asset-store-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp");
-    let path = dir.join("AssetStore.db");
+async fn open_sqlite() -> (AssetStore, PathBuf, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-asset-store");
+    let path = dir.path().join("AssetStore.db");
     let source =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/AssetStore.db");
     std::fs::copy(&source, &path).expect("copy fixture");
@@ -579,7 +573,7 @@ async fn open_sqlite() -> (AssetStore, PathBuf) {
         .await
         .expect("open sqlite");
     let store = AssetStore::new(pool).expect("store");
-    (store, path)
+    (store, path, dir)
 }
 
 async fn open_url(var: &str, label: &str) -> Option<AssetStore> {

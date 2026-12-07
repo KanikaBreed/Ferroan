@@ -24,8 +24,8 @@ async fn shard_header_matches_the_pin_capture() {
     assert_eq!(doc["pin"].as_str(), Some(PIN));
     let cases = doc["cases"].as_array().expect("cases");
     assert!(cases.len() > 10);
-    let auth_db = copy_fixture("AuthStore.db");
-    let grid_db = copy_fixture("GridUserStore.db");
+    let (auth_db, _auth_dir) = copy_fixture("AuthStore.db");
+    let (grid_db, _grid_dir) = copy_fixture("GridUserStore.db");
     for case in cases {
         let status = case["status"].as_u64().expect("status");
         let handled = case["requests_handled"].as_u64().expect("handled");
@@ -148,17 +148,12 @@ fn allow_line(value: &str) -> String {
     }
 }
 
-fn copy_fixture(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "ferroan-shard-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(name);
+fn copy_fixture(name: &str) -> (PathBuf, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-shard");
+    let path = dir.path().join(name);
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite")
         .join(name);
     std::fs::copy(source, &path).unwrap();
-    path
+    (path, dir)
 }

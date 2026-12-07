@@ -635,19 +635,19 @@ mod tests {
 
     #[test]
     fn a_missing_control_file_loads_nothing() {
-        let missing = std::env::temp_dir().join("ferroan-no-such-asset-sets.xml");
-        let _ = fs::remove_file(&missing);
+        let dir = ferroan_testkit::TempDir::new("ferroan-loader-missing");
+        let missing = dir.path().join("no-such-asset-sets.xml");
         let loaded = load_asset_sets(&missing).expect("missing file");
         assert!(loaded.is_empty());
     }
 
     #[test]
     fn entities_and_a_missing_id_follow_the_set_file() {
-        let dir = std::env::temp_dir().join(format!("ferroan-loader-{}", Uuid::new_v4().simple()));
-        fs::create_dir_all(dir.join("One")).unwrap();
-        fs::write(dir.join("One/hello.dat"), b"hello").unwrap();
+        let dir = ferroan_testkit::TempDir::new("ferroan-loader");
+        fs::create_dir_all(dir.path().join("One")).unwrap();
+        fs::write(dir.path().join("One/hello.dat"), b"hello").unwrap();
         fs::write(
-            dir.join("One/one.xml"),
+            dir.path().join("One/one.xml"),
             r#"<Nini>
   <Section Name="Hello">
     <Key Name="assetID" Value="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"/>
@@ -664,14 +664,14 @@ mod tests {
         )
         .unwrap();
         fs::write(
-            dir.join("AssetSets.xml"),
+            dir.path().join("AssetSets.xml"),
             r#"<Nini>
   <Section Name="One"><Key Name="file" Value="One/one.xml"/></Section>
 </Nini>
 "#,
         )
         .unwrap();
-        let loaded = load_asset_sets(&dir.join("AssetSets.xml")).expect("load");
+        let loaded = load_asset_sets(&dir.path().join("AssetSets.xml")).expect("load");
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[0].name, "a & b");
         assert_eq!(loaded[0].type_code, 20);
@@ -681,9 +681,8 @@ mod tests {
         assert_eq!(loaded[1].type_code, -2);
         assert_eq!(loaded[1].data.as_deref(), Some(&b""[..]));
         assert_ne!(loaded[1].id, Uuid::nil());
-        let again = load_asset_sets(&dir.join("AssetSets.xml")).expect("again");
+        let again = load_asset_sets(&dir.path().join("AssetSets.xml")).expect("again");
         assert_ne!(loaded[1].id, again[1].id);
-        let _ = fs::remove_dir_all(dir);
     }
 
     fn asset_fixture(name: &str) -> serde_json::Value {
@@ -763,13 +762,8 @@ mod tests {
     #[tokio::test]
     async fn pilot_seed_matches_csharp() {
         let document = asset_fixture("seed.json");
-        let dir = std::env::temp_dir().join(format!(
-            "ferroan-seed-{}-{}",
-            std::process::id(),
-            Uuid::new_v4().simple()
-        ));
-        fs::create_dir_all(&dir).expect("temp");
-        let path = dir.join("AssetStore.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-seed");
+        let path = dir.path().join("AssetStore.db");
         let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/db/sqlite/AssetStore.db");
         fs::copy(&source, &path).expect("copy");
@@ -827,7 +821,6 @@ mod tests {
             );
         }
         drop(store);
-        let _ = fs::remove_dir_all(dir);
     }
 
     fn row_asset(id: Uuid, row: &serde_json::Value) -> Asset {

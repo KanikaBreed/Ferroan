@@ -348,14 +348,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_file_has_no_estate() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-missing-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-missing");
+        let path = dir.path().join("missing.db");
         let connection = format!("Data Source={};Version=3", path.display());
         let access = open_estate(&connection, Uuid::from_u128(1)).await.unwrap();
         assert!(access.is_none());
@@ -363,7 +357,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_pool_that_will_not_open_keeps_the_driver_message() {
-        let connection = format!("Data Source={};Version=3", std::env::temp_dir().display());
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-refused");
+        let connection = format!("Data Source={};Version=3", dir.path().display());
         let error = open_estate(&connection, Uuid::from_u128(1))
             .await
             .unwrap_err();
@@ -375,15 +370,8 @@ mod tests {
 
     #[tokio::test]
     async fn owner_and_managers_come_from_the_region_row() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-estate-row-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
-        let _ = std::fs::remove_file(&path);
+        let dir = ferroan_testkit::TempDir::new("ferroan-estate-row");
+        let path = dir.path().join("estate.db");
         empty_store(&path).await;
         let region = Uuid::from_u128(0x0e57_a7e0_0000_4000_8000_0000_0000_0001);
         let owner = Uuid::from_u128(0x0e57_a7e0_0000_4000_8000_0000_0000_0002);
@@ -429,6 +417,5 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let _ = std::fs::remove_file(&path);
     }
 }

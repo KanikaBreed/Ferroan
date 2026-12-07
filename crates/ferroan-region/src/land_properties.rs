@@ -46,9 +46,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_queue_keeps_each_encoded_element() {
-        let dir = std::env::temp_dir().join(format!("ferroan-land-properties-{}", Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let store = dir.join("store.db");
+        let dir = ferroan_testkit::TempDir::new("ferroan-land-properties");
+        let store = dir.path().join("store.db");
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/regionstore/objects.db");
         std::fs::copy(source, &store).unwrap();
@@ -93,7 +92,6 @@ mod tests {
             assert_eq!(queued.last().unwrap(), &expected, "{file}");
         }
         assert!(enqueue_land_properties(&caps, agent, &map, 99, &send(0, 0)).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

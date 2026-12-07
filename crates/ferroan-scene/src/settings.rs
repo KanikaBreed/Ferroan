@@ -1319,14 +1319,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_file_and_another_database_leave_no_row() {
-        let path = std::env::temp_dir().join(format!(
-            "ferroan-settings-missing-{}-{}.db",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let dir = ferroan_testkit::TempDir::new("ferroan-settings-missing");
+        let path = dir.path().join("missing.db");
         let connection = format!("Data Source={};Version=3", path.display());
         assert!(matches!(
             open_region_settings(&connection, Uuid::from_u128(1), ObjectStoreKind::Sqlite)

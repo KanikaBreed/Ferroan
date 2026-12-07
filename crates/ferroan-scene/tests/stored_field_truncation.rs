@@ -24,7 +24,8 @@ async fn a_stored_field_is_cut_once_at_load_without_keeping_the_text() -> Result
 {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/regionstore/objects.db");
-    let copy = std::env::temp_dir().join(format!("ferroan-stored-fields-{}.db", Uuid::new_v4()));
+    let dir = ferroan_testkit::TempDir::new("ferroan-stored-fields");
+    let copy = dir.path().join("objects.db");
     std::fs::copy(source, &copy)?;
     let pool = ferroan_db::open_sqlite_file(&copy, &["RegionStore"]).await?;
     let sqlite = pool.sqlite().ok_or("expected a SQLite pool")?;
@@ -86,6 +87,5 @@ async fn a_stored_field_is_cut_once_at_load_without_keeping_the_text() -> Result
     assert_eq!(truncate_hits()?, before);
 
     pool.close().await;
-    std::fs::remove_file(copy)?;
     Ok(())
 }

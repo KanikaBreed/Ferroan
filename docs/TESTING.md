@@ -11,6 +11,10 @@ The command is the same on every platform. Workspace Clippy lints deny `unwrap_u
 
 A pull request is documentation-only when every changed path is Markdown and none of the paths is a file a program reads. Those files are the root `README.md`, `docs/REFERENCES.md` (the pin and the live cache key) and `docs/LIMITS.md` (`cargo xtask check` compares it with the limit ids; `crates/ferroan-diag` reads it too). A search of `xtask/src` finds no other Markdown input. `cargo xtask ci scope` is that rule. On such a pull request the three checks run `cargo xtask check --docs-only` and do not build the container images. A push to `main`, the nightly schedule and a manual run always run the full check and the full live harness.
 
+## Test scratch space
+
+Tests that need a writable folder use the [`ferroan-testkit`](../crates/ferroan-testkit/README.md) guard, reached through `[dev-dependencies]`, never a normal dependency. `TempDir::new(prefix)` creates a unique `<temp>/<prefix>-<pid>-<nanos>-<sequence>` folder under the system temp directory and removes it, with everything inside, when the guard is dropped, including while a panicking test unwinds. Declare the guard first in a test: locals drop in reverse declaration order, so a guard declared before a store, pool or file handle closes those first and then removes the folder. A test that opens the same SQLite file through several handles keeps the guard for the whole test, and the guard is the last element of a helper's tuple return so it drops last. Creation panics with the path when scratch space is unavailable; removal retries three times for a transient Windows sharing violation and then warns on stderr instead of panicking inside a drop. `cargo test --workspace` leaves nothing new in the temp folder.
+
 ## The Rust toolchain
 
 [`rust-toolchain.toml`](../rust-toolchain.toml) pins the compiler. `cargo` in this repository uses that file, which also selects the `minimal` profile and the `clippy` and `rustfmt` components. Do not change the machine's default with `rustup default` or a directory override.

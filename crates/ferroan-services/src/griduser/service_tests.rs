@@ -626,7 +626,7 @@ async fn console_commands_print_the_stored_row_and_the_five_day_count() {
 
 #[tokio::test]
 async fn sqlite_login_logout_and_console_use_the_store() {
-    let (store, _path) = open_sqlite().await;
+    let (store, _path, _dir) = open_sqlite().await;
     store.wipe().await.expect("wipe");
     let service = GridUserService::new(store, TestClock::new(UNIX));
     let body = http::dispatch(&service, &format!("METHOD=loggedin&UserID={USER}")).await;
@@ -685,7 +685,7 @@ async fn open_reads_the_grid_user_section_and_refuses_a_bad_one() {
 
 #[tokio::test]
 async fn post_answers_xml_and_a_huge_body_is_413() {
-    let (store, _path) = open_sqlite().await;
+    let (store, _path, _dir) = open_sqlite().await;
     store.wipe().await.expect("wipe");
     let http = GridUserHttp::new(GridUserService::new(store, SystemClock), true);
     let app = http.into_router();
@@ -848,7 +848,7 @@ async fn replay_service_fixture(doc: &serde_json::Value) {
     let steps = doc["steps"].as_array().expect("steps");
     assert_eq!(steps.len(), 35);
     let spellings = date_spellings(doc);
-    let (store, _path) = open_sqlite().await;
+    let (store, _path, _dir) = open_sqlite().await;
     store.wipe().await.expect("wipe");
     let clock = Arc::new(TestClock::new(0));
     let service = GridUserService::new(store, Arc::clone(&clock));
@@ -969,20 +969,14 @@ fn scrub_secret(text: &str) -> String {
     result
 }
 
-async fn open_sqlite() -> (GridUserStore, std::path::PathBuf) {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "ferroan-griduser-service-{}-{n}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("temp");
-    let path = dir.join("GridUserStore.db");
+async fn open_sqlite() -> (GridUserStore, std::path::PathBuf, ferroan_testkit::TempDir) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-griduser-service");
+    let path = dir.path().join("GridUserStore.db");
     let source = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/db/sqlite/GridUserStore.db");
     std::fs::copy(&source, &path).expect("copy");
     let pool = ferroan_db::open_sqlite_file(&path, &["GridUserStore"])
         .await
         .expect("open");
-    (GridUserStore::open(pool).expect("store"), path)
+    (GridUserStore::open(pool).expect("store"), path, dir)
 }
