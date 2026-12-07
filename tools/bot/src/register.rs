@@ -92,6 +92,8 @@ pub enum Bot {
     Probes,
     Avatars,
     Animations,
+    /// Wearables, the cached-texture query and the two-stage bake upload.
+    Bakes,
     ChildView,
     ParcelTiming,
     ParcelProperties,
@@ -143,6 +145,10 @@ pub enum Compare {
     /// kills and `AvatarAnimation` with the C# capture in
     /// `fixtures/parcel-hide/`. A C# run finishes the capture.
     ParcelHide,
+    /// A Ferroan run compares the wearables and cached-texture replies and
+    /// the bake upload exchanges with the C# capture in `fixtures/bakes/`.
+    /// A C# run writes that capture.
+    Bakes,
     Chat,
     Teleport,
     Neighbour,
@@ -468,6 +474,11 @@ const HELP_EDIT_LINKSET: &str = concat!(
     "       cargo xtask live run edit-linkset grid --physics basicphysics\n",
 );
 
+const HELP_BAKES: &str = concat!(
+    "       cargo xtask live run bakes grid --region ferroan\n",
+    "       cargo xtask live run bakes grid --physics basicphysics\n",
+);
+
 const HELP_ALL: &str = "       cargo xtask live run <scenario>|all [grid] [--region ferroan] [--physics basicphysics] [--rust <service>,…] [--db sqlite|mysql|pgsql]\n";
 
 const HELP_LOGIN: &str = "       cargo xtask live run login grid --region ferroan\n";
@@ -591,7 +602,7 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .sequence(Sequence::Append(&["neighbour"]))
     .standalone()
-    .help(113, HELP_ALL),
+    .help(114, HELP_ALL),
     row(
         "caps",
         Flags::Any,
@@ -794,6 +805,14 @@ pub const SCENARIOS: &[Scenario] = &[
     )
     .home(Store::Prim)
     .help(112, HELP_EDIT_LINKSET),
+    row(
+        "bakes",
+        Flags::Pin8OrFerroan,
+        Ferroan::Allow(32),
+        Bot::Bakes,
+        Compare::Bakes,
+    )
+    .help(113, HELP_BAKES),
     row(
         "rez-ray",
         Flags::Pin8OrFerroan,
@@ -1127,7 +1146,7 @@ mod tests {
     fn ferroan_refusal_lists_the_allowed_rows_in_order() {
         assert_eq!(
             ferroan_denied(),
-            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform and edit-linkset scenarios"
+            "the Ferroan grid region currently supports login, caps, ferrobot, texture, inventory, assets, limits, roots, chat, teleport, hop, uploads, avatars, neighbour, walk, child-view, prim-arrival, material-override, report, parcel-timing, parcel-properties, animations, object-properties, parcel-hide, object-culling, object-culling-edge, rez-prim, rez-ray, build, prim-compressed, all, prim-probes, edit-transform, edit-linkset and bakes scenarios"
         );
     }
 }

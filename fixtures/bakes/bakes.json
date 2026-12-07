@@ -1,0 +1,53 @@
+{
+  "wearables_request": {
+    "reliable": true,
+    "zerocoded": false,
+    "body": "00000000000000000000000000000064000000000000000000000000000000c8"
+  },
+  "wearables": {
+    "reliable": true,
+    "zerocoded": true,
+    "body": "00000000000000000000000000000064000000000000000000000000000000c800000000060000000000000000000000000000100066c41e3938f9f75a024e585989bfab73000000000000000000000000000000100177c41e3938f9f75a024e585989bbabbb0100000000000000000000000000001002d342e6c0b9d211dc95ff0800200c9a6602000000000000000000000000000010034bb6fa4d1cd2498aa84c95c1a0e745a703000000000000000000000000000010040000000038f91111024e22222211111004000000000000000000000000000010050000000038f91111024e22222211112005"
+  },
+  "cached_query": {
+    "reliable": true,
+    "zerocoded": false,
+    "body": "00000000000000000000000000000064000000000000000000000000000000c80100000006ba4e0000000040008000000000000008080000000000000000000000000000000009000000000000000000000000000000000a000000000000000000000000000000000b00000000000000000000000000000000130000000000000000000000000000000014"
+  },
+  "cached": {
+    "reliable": true,
+    "zerocoded": true,
+    "body": "00000000000000000000000000000064000000000000000000000000000000c80100000006000000000000000000000000000000000800000000000000000000000000000000000900000000000000000000000000000000000a00000000000000000000000000000000000b00000000000000000000000000000000001300000000000000000000000000000000001400"
+  },
+  "upload": {
+    "cap_get": {
+      "status": 404,
+      "type": "text/html;charset=utf-8",
+      "bytes": 0
+    },
+    "offer": {
+      "request_type": "application/llsd+xml",
+      "status": 200,
+      "type": "text/html;charset=utf-8",
+      "body": "<llsd><map><key>uploader</key><string>http://REGION/UPLOADER-BK</string><key>state</key><string>upload</string><key>upload_price</key><integer>0</integer></map></llsd>"
+    },
+    "upload": {
+      "request_type": "application/octet-stream",
+      "status": 200,
+      "type": "text/html;charset=utf-8",
+      "body": "<llsd><map><key>new_asset</key><string>00000000-0000-0000-0000-00000000ba4e</string><key>new_inventory_item</key><uuid>00000000-0000-0000-0000-000000000000</uuid><key>state</key><string>complete</string><key>new_next_owner_mask</key><integer>0</integer><key>new_group_mask</key><integer>0</integer><key>new_everyone_mask</key><integer>0</integer><key>inventory_item_flags</key><integer>0</integer></map></llsd>",
+      "request_sha256": "d4d8df073659044562dcf5d2352f7f0ff08e4e9c8e550fcd44a62c1c933f440d"
+    },
+    "again": {
+      "status": 200,
+      "type": "text/html;charset=utf-8",
+      "bytes": 0
+    },
+    "fetch": {
+      "status": 200,
+      "type": "image/x-j2c",
+      "sha256": "d4d8df073659044562dcf5d2352f7f0ff08e4e9c8e550fcd44a62c1c933f440d",
+      "is_upload": true
+    }
+  }
+}

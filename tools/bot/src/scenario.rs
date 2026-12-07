@@ -5,6 +5,7 @@
 //! region. The caller starts and stops the region and supplies the accounts.
 
 mod animations;
+mod bakes;
 pub use animations::steps as animation_steps;
 pub mod child_view;
 mod edit_linkset;
@@ -266,6 +267,10 @@ async fn run_traced(name: &str, harness: &Harness) -> Result<String, String> {
         }
         Some(Bot::ParcelHide) => {
             let line = parcel_hide::run(&http, harness).await?;
+            Ok(format!("{line}\nlive: run passed"))
+        }
+        Some(Bot::Bakes) => {
+            let line = bakes::run(&http, harness).await?;
             Ok(format!("{line}\nlive: run passed"))
         }
         Some(
