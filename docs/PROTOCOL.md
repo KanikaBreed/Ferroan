@@ -8,7 +8,7 @@ The generator reads [crates/ferroan-protocol/message_template.msg](../crates/fer
 
 Aurora Viewer `crates/aurora-msg/message_template.msg` at `48cb76e830a13965ac080128bb874afedda86d69` has 483 messages. Its differences from the libopenmetaverse base are summarized below. Ferroan does not import that whole template. Tranquillity links libopenmetaverse but also writes some packets directly, so its wire layout can include viewer blocks missing from the linked library's generated classes.
 
-The codec is adapted from Aurora `crates/aurora-msg` at that revision. The behavior reference is Tranquillity `858321883f5487a5d192d36ea9d7b90fa468310c`, together with its pinned libopenmetaverse implementation. A template-only comparison does not replace checking actual C# sends.
+The generator, codec and reliability window were rewritten for Ferroan from the C# sources (Q406) and contain no Aurora code: libopenmetaverse `ProtocolManager.LoadMapFile`, `_Packets_.cs`, `Header`, `Helpers.ZeroDecode` and `Quaternion` at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, and Tranquillity `LLUDPServer` and `UnackedPacketCollection` at Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4` (unchanged at Pin10 in the parts followed). The original behavior reference is Tranquillity `858321883f5487a5d192d36ea9d7b90fa468310c`, together with its pinned libopenmetaverse implementation. A template-only comparison does not replace checking actual C# sends.
 
 ## Messages only Aurora has
 
@@ -104,13 +104,13 @@ The fixed messages in this template are `PacketAck` `0xFFFFFFFB` (Low `0xFFFB`),
 | `RELIABLE` | `0x40` | the receiver should ack it |
 | `ZEROCODED` | `0x80` | the message number and body are zero-coded |
 
-Zero-coding covers the message number and the body. The 6-byte header and the ack trailer stay raw. A run is `0x00` and a count. A count of 0 adds nothing, matching `Helpers.ZeroDecode`. A run of 256 zeroes is `00 FF` and a new run that starts at 1, because Tranquillity's `LLUDPServer.ZeroEncode` keeps the count in a `byte`. Aurora treated a count of 0 as 256; Ferroan does not.
+Zero-coding covers the message number and the body. The 6-byte header and the ack trailer stay raw. A run is `0x00` and a count. A count of 0 adds nothing, matching `Helpers.ZeroDecode`. A run of 256 zeroes is `00 FF` and a new run that starts at 1, because Tranquillity's `LLUDPServer.ZeroEncode` keeps the count in a `byte`.
 
 `Packet.ToBytes` sets the zerocoded flag and writes the body raw. Encoding happens in `LLUDPServer.ZeroEncode`. The send path keeps the coded form when `coded length <= raw length`. Ferroan does the same. Acks are appended after that decision, so the trailer is never coded.
 
 `reencode_datagram` follows the zerocode flag on the datagram, not the template bit. Tranquillity sets the flag on messages the template marks Unencoded: `LLClientView.SendViewerTime` sets `Header.Zerocoded` on `SimulatorViewerTimeMessage`, and `terseUpdateHeader` is `MSG_RELIABLE | MSG_ZEROCODED` for `ImprovedTerseObjectUpdate` with the comment "zero code is not as spec". A capture round-trip has to reproduce those bytes. Packets this crate sends still take the flag from the template, except the viewer instant-message packet, which must pass `zerocoded: false` as described with the appended IM blocks. The region transfer module does not send that packet.
 
-The extra header sits before the message number. Tranquillity writes `extra_len` 0. Aurora's parser reads the message number first and then skips extra bytes after it. Ferroan skips extra before the number, which matches `Header.ToBytes` when the length is 0. `reencode_datagram` rejects a non-empty extra. A non-zero extra combined with zero-coding is not claimed: C# zero-codes everything after the 6-byte header, including the extra, and this crate zero-codes only the message number and body.
+The extra header sits before the message number. Tranquillity writes `extra_len` 0. Ferroan skips extra before the number, which matches `Header.ToBytes` when the length is 0. `reencode_datagram` rejects a non-empty extra. A non-zero extra combined with zero-coding is not claimed: C# zero-codes everything after the 6-byte header, including the extra, and this crate zero-codes only the message number and body.
 
 Appended acks stay in wire order. OpenMetaverse `Header.FromBytes` stores them reversed, so `FromBytes` then `ToBytes` swaps the ack bytes. Ferroan does not. Acks are a set for `Acknowledge`; the order does not change which packets are retired. Do not use that C# round trip as the ack oracle. The generated oracle packet fixtures have no acks.
 
@@ -121,6 +121,8 @@ while n < acks.len() && n < 255 && out.len() + 4 * n + 5 < MTU { n += 1 }
 ```
 
 `MTU` is `LLUDPServer.MTU`, 1400. The final datagram is at most 1399 bytes when acks were appended. Tranquillity's `SendPacketFinal` uses that loop only when the flags byte is exactly `RELIABLE` (a still-set `ZEROCODED` bit skips it) and `UnackedMethod` is null. Reliable packets usually have `UnackedMethod` set, so they leave with no appended acks. This crate does not model that policy. It frames the acks it is given, including on a reliable or zerocoded packet. A circuit that wants Tranquillity's send policy passes an empty ack list in those cases.
+
+`reencode_datagram` keeps the received flags byte's high nibble (`flags & 0xF0`) and clears `APPENDED_ACKS` before framing again. It codes the body when the flag was set and keeps the coded form only when it is not longer than the raw form, clearing `ZEROCODED` otherwise, as the send path does. It appends the received acks with the same loop, and sets `APPENDED_ACKS` only when at least one ack was written. Tranquillity's own loop runs while `ackCount < 256`, so a 256th ack can be appended and its count byte written as 0 ([TB252](TRANQUILLITY_BUGS.md)); Ferroan stops at 255.
 
 A received datagram longer than 4096 bytes is rejected (`UDPPacketBuffer.BUFFER_SIZE`). Zero-expansion is capped at 256 KiB. OpenMetaverse does not cap it. A datagram of `00 FF` pairs that would grow past the cap is `DecodeError::Malformed`. An honest packet under 1400 bytes expands to well under the cap.
 
@@ -179,7 +181,7 @@ Malformed datagrams return `DecodeError`. `Reader::take` and `Reader::var2` retu
 
 ## Redaction
 
-`scrub_datagram` is the capture scrub. It decodes one datagram, replaces session UUIDs with `00000000-0000-0000-0000-000000000002`, and replaces agent, user, owner, creator, abuser and reporter UUIDs, plus the circuit block's `ID`, with `00000000-0000-0000-0000-000000000001`. Circuit `Code` fields become 1. Every `IPADDR` becomes `127.0.0.1`. Variable fields named Name, FromName, FromAgentName, FirstName, LastName, UserName, NameValue or ObjectOwner, and variable fields whose names contain password, passwd, secret, token or email, become the bytes of `Redacted`. Ports, other object UUIDs and chat text stay. `SourceID` stays, because that field is an agent id on some messages and an object id on others. The datagram is then encoded again, so a redacted capture is a Ferroan encoding of the scrubbed fields. [CAPTURES.md](CAPTURES.md) says to prove the raw datagram round-trips before that replacement.
+`scrub_datagram` is the capture scrub. It decodes one datagram, replaces session UUIDs with `00000000-0000-0000-0000-000000000002`, and replaces UUIDs whose name ends in `ID` or `Id` (compared case-insensitively) and contains Agent, User, Owner, Creator, Abuser or Reporter, plus the circuit block's `ID`, with `00000000-0000-0000-0000-000000000001`. `SimOwner`, `OwnerRole` and other names without the `ID` ending stay. U32 fields whose names end in `CircuitCode`, and `CircuitCode.Code`, become 1. Every `IPADDR` becomes `127.0.0.1`. Variable fields named Name, FromName, FromAgentName, FirstName, LastName, UserName, NameValue or ObjectOwner, and variable fields whose names contain password, passwd, secret, token or email, become the bytes of `Redacted`. Ports, other object UUIDs and chat text stay. `SourceID` stays, because that field is an agent id on some messages and an object id on others. The datagram is then encoded again, so a redacted capture is a Ferroan encoding of the scrubbed fields. [CAPTURES.md](CAPTURES.md) says to prove the raw datagram round-trips before that replacement.
 
 ## Not claimed
 
