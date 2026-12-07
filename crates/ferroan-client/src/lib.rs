@@ -22,6 +22,7 @@ pub use material::{Face, packet as material_packet};
 pub use task_batch::{TaskBatch, TaskPackets, object_animation_payload, object_property_packets};
 mod event_queue;
 mod handshake;
+mod json_rpc_root;
 mod names;
 mod return_hop;
 mod source_hop;

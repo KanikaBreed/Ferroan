@@ -109,8 +109,145 @@ static class Program
             ["wearables"] = wearables,
             ["cached"] = cached,
             ["upload"] = Upload(),
-            ["validate"] = ValidateCases()
+            ["validate"] = ValidateCases(),
+            ["json_rpc_root"] = JsonRpcRootCases()
         };
+    }
+
+    /// <summary>
+    /// POSTs with `Content-Type: application/json-rpc` to `/` on a started
+    /// `BaseHttpServer` bound to loopback, so `OnRequest`, `HandleRequest`'s
+    /// root switch, `HandleJsonRpcRequests` and its exception path all run.
+    /// No JSON-RPC method is registered.
+    /// </summary>
+    static JsonArray JsonRpcRootCases()
+    {
+        var text = new (string Name, string Body)[]
+        {
+            ("empty", ""),
+            ("whitespace", " \r\n\t"),
+            ("line-comment-only", "// c"),
+            ("open-block-comment", "/* c"),
+            ("slash", "/"),
+            ("empty-object", "{}"),
+            ("unknown-method", "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"method\":\"no_such_method\",\"params\":{}}"),
+            ("no-method", "{\"jsonrpc\":\"2.0\",\"id\":7}"),
+            ("version-1", "{\"jsonrpc\":\"1.0\",\"method\":\"m\"}"),
+            ("duplicate-key", "{\"a\":1,\"a\":2}"),
+            ("empty-key", "{\"\":1}"),
+            ("object-trailing", "{} x"),
+            ("leading-space-object", "  {}"),
+            ("comment-object", "/* c */ {}"),
+            ("bad-member", "{\"a\" 1}"),
+            ("object-with-array-value", "{\"a\":[1,{\"b\":null}]}"),
+            ("open-object", "{"),
+            ("empty-array", "[]"),
+            ("array-of-object", "[{\"jsonrpc\":\"2.0\",\"method\":\"m\"}]"),
+            ("array-of-values", "[true,false,null,-0.5e+3,0,1E2,\"s\",'q',[],{}]"),
+            ("array-escapes", "[\"\\u00e9\\n\\/\\'\"]"),
+            ("array-short-unicode", "[\"\\u12\"]"),
+            ("array-bad-escape", "[\"\\x\"]"),
+            ("array-non-ascii", "[\"\u00e9\"]"),
+            ("array-comments", "[ /* a */ 1 // b\n ]"),
+            ("array-trailing-comma", "[1,]"),
+            ("array-leading-comma", "[,]"),
+            ("array-colon", "[1:2]"),
+            ("array-number-colon", "[1 :2]"),
+            ("array-zero-colon", "[0:]"),
+            ("array-exponent-sign-only", "[1e+]"),
+            ("array-dot", "[1.]"),
+            ("array-minus", "[-]"),
+            ("array-huge-number", "[99999999999999999999999]"),
+            ("array-unclosed-object", "[{]"),
+            ("array-key-number", "[{1:2}]"),
+            ("array-trailing", "[] x"),
+            ("array-trailing-object", "[] {"),
+            ("array-trailing-number-eof", "[] 1"),
+            ("array-trailing-number-space", "[] 1 "),
+            ("array-trailing-zero", "[] 0"),
+            ("array-trailing-partial-literal", "[] tr"),
+            ("array-trailing-open-string", "[] \"abc"),
+            ("array-trailing-open-comment", "[] /* c"),
+            ("array-trailing-close", "[]]"),
+            ("array-trailing-then-garbage", "[] ] x"),
+            ("open-array", "["),
+            ("array-eof-in-number", "[1"),
+            ("nested-arrays", "[[[]],[[1]]]"),
+            ("string", "\"x\""),
+            ("empty-string", "\"\""),
+            ("number", "1"),
+            ("number-space", "1 "),
+            ("zero", "0"),
+            ("negative", "-2"),
+            ("real", "1.5"),
+            ("exponent", "2e5"),
+            ("big-number", "99999999999999999999999"),
+            ("number-then-object", "1{}"),
+            ("true", "true"),
+            ("false", "false"),
+            ("null", "null"),
+            ("unterminated-string", "\"x"),
+            ("bad-literal", "tru"),
+            ("bare-word", "x"),
+            ("close-bracket", "]"),
+            ("xml", "<?xml version=\"1.0\"?><methodCall/>"),
+            ("single-quoted", "'x'"),
+            ("bom-object", "\uFEFF{}"),
+            ("bom-array", "\uFEFF[]")
+        };
+        var bytes = new (string Name, byte[] Body)[]
+        {
+            ("utf16le-bom-array", new byte[] { 0xFF, 0xFE, (byte)'[', 0, (byte)']', 0 }),
+            ("utf16be-bom-array", new byte[] { 0xFE, 0xFF, 0, (byte)'[', 0, (byte)']' }),
+            ("utf16le-bom-odd-byte", new byte[] { 0xFF, 0xFE, (byte)'[', 0, (byte)']', 0, (byte)' ' }),
+            ("utf32le-bom-array", new byte[] { 0xFF, 0xFE, 0, 0, (byte)'[', 0, 0, 0, (byte)']', 0, 0, 0 }),
+            ("utf32be-bom-array", new byte[] { 0, 0, 0xFE, 0xFF, 0, 0, 0, (byte)'[', 0, 0, 0, (byte)']' }),
+            ("invalid-utf8-in-string", new byte[] { (byte)'[', (byte)'"', 0xC3, (byte)'"', (byte)']' }),
+            ("invalid-utf8-outside", new byte[] { (byte)'[', (byte)']', (byte)' ', 0xFF }),
+            ("nul-after-array", new byte[] { (byte)'[', (byte)']', 0 })
+        };
+        var cases = new List<(string Name, byte[] Body, bool Raw)>();
+        foreach ((string name, string body) in text)
+            cases.Add((name, new UTF8Encoding(false).GetBytes(body), false));
+        foreach ((string name, byte[] body) in bytes)
+            cases.Add((name, body, true));
+        var server = new OracleServer(FreePort()) { ListenIPAddress = IPAddress.Loopback };
+        server.Start(false, false);
+        try
+        {
+            using var client = new HttpClient();
+            var result = new JsonArray();
+            foreach ((string name, byte[] body, bool raw) in cases)
+            {
+                var content = new ByteArrayContent(body);
+                content.Headers.TryAddWithoutValidation("Content-Type", "application/json-rpc");
+                using HttpResponseMessage reply = client.PostAsync("http://127.0.0.1:" + server.Port + "/", content)
+                    .GetAwaiter().GetResult();
+                byte[] answer = reply.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                result.Add(new JsonObject
+                {
+                    ["name"] = name,
+                    [raw ? "body_hex" : "body"] = raw ? Convert.ToHexString(body).ToLowerInvariant() : Encoding.UTF8.GetString(body),
+                    ["status"] = (int)reply.StatusCode,
+                    ["content_type"] = reply.Content.Headers.ContentType?.ToString(),
+                    ["reply"] = Encoding.UTF8.GetString(answer)
+                });
+            }
+            return result;
+        }
+        finally
+        {
+            server.Stop();
+        }
+    }
+
+    static uint FreePort()
+    {
+        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return (uint)port;
     }
 
     static UUID Id(int tail)
@@ -440,6 +577,8 @@ static class Program
     sealed class OracleServer : BaseHttpServer
     {
         public OracleServer() : base(9000) { }
+
+        public OracleServer(uint port) : base(port) { }
 
         public ISimpleStreamHandler Find(string path)
         {

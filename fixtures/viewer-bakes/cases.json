@@ -2880,5 +2880,553 @@
       "stored": []
     }
   ],
+  "json_rpc_root": [
+    {
+      "name": "empty",
+      "body": "",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "whitespace",
+      "body": " \r\n\t",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "line-comment-only",
+      "body": "// c",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "open-block-comment",
+      "body": "/* c",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "slash",
+      "body": "/",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "empty-object",
+      "body": "{}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "unknown-method",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00221\u0022,\u0022method\u0022:\u0022no_such_method\u0022,\u0022params\u0022:{}}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00221\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for no_such_method\u0022}}"
+    },
+    {
+      "name": "no-method",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:7}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022id\u0022:\u00227\u0022,\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022No handler defined for \u0022}}"
+    },
+    {
+      "name": "version-1",
+      "body": "{\u0022jsonrpc\u0022:\u00221.0\u0022,\u0022method\u0022:\u0022m\u0022}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "duplicate-key",
+      "body": "{\u0022a\u0022:1,\u0022a\u0022:2}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "empty-key",
+      "body": "{\u0022\u0022:1}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "object-trailing",
+      "body": "{} x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "leading-space-object",
+      "body": "  {}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "comment-object",
+      "body": "/* c */ {}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "bad-member",
+      "body": "{\u0022a\u0022 1}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027Number\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "object-with-array-value",
+      "body": "{\u0022a\u0022:[1,{\u0022b\u0022:null}]}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "open-object",
+      "body": "{",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "empty-array",
+      "body": "[]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-of-object",
+      "body": "[{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022method\u0022:\u0022m\u0022}]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-of-values",
+      "body": "[true,false,null,-0.5e\u002B3,0,1E2,\u0022s\u0022,\u0027q\u0027,[],{}]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-escapes",
+      "body": "[\u0022\\u00e9\\n\\/\\\u0027\u0022]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-short-unicode",
+      "body": "[\u0022\\u12\u0022]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\\u0022\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-bad-escape",
+      "body": "[\u0022\\x\u0022]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-non-ascii",
+      "body": "[\u0022\u00E9\u0022]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-comments",
+      "body": "[ /* a */ 1 // b\n ]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-comma",
+      "body": "[1,]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002793\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-leading-comma",
+      "body": "[,]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002744\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-colon",
+      "body": "[1:2]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027:\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-number-colon",
+      "body": "[1 :2]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002758\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-zero-colon",
+      "body": "[0:]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027:\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-exponent-sign-only",
+      "body": "[1e\u002B]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-dot",
+      "body": "[1.]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027]\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-minus",
+      "body": "[-]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027]\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-huge-number",
+      "body": "[99999999999999999999999]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-unclosed-object",
+      "body": "[{]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002793\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-key-number",
+      "body": "[{1:2}]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027:\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing",
+      "body": "[] x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing-object",
+      "body": "[] {",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-number-eof",
+      "body": "[] 1",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-number-space",
+      "body": "[] 1 ",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-zero",
+      "body": "[] 0",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing-partial-literal",
+      "body": "[] tr",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "array-trailing-open-string",
+      "body": "[] \u0022abc",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-open-comment",
+      "body": "[] /* c",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-close",
+      "body": "[]]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "array-trailing-then-garbage",
+      "body": "[] ] x",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "open-array",
+      "body": "[",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "array-eof-in-number",
+      "body": "[1",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Input doesn\u0027t evaluate to proper JSON text\u0022}}"
+    },
+    {
+      "name": "nested-arrays",
+      "body": "[[[]],[[1]]]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "string",
+      "body": "\u0022x\u0022",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "empty-string",
+      "body": "\u0022\u0022",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "number",
+      "body": "1",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "number-space",
+      "body": "1 ",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027Number\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "zero",
+      "body": "0",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "negative",
+      "body": "-2",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "real",
+      "body": "1.5",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "exponent",
+      "body": "2e5",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "big-number",
+      "body": "99999999999999999999999",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "number-then-object",
+      "body": "1{}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027{\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "true",
+      "body": "true",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027True\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "false",
+      "body": "false",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027False\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "null",
+      "body": "null",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u0027Null\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "unterminated-string",
+      "body": "\u0022x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "bad-literal",
+      "body": "tru",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFF\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "bare-word",
+      "body": "x",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027x\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "close-bracket",
+      "body": "]",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002793\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "xml",
+      "body": "\u003C?xml version=\u00221.0\u0022?\u003E\u003CmethodCall/\u003E",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\u003C\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "single-quoted",
+      "body": "\u0027x\u0027",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid token \u002734\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "bom-object",
+      "body": "\uFEFF{}",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32600,\u0022message\u0022:\u0022Must be valid json-rpc 2.0 see: http://www.jsonrpc.org/specification\u0022}}"
+    },
+    {
+      "name": "bom-array",
+      "body": "\uFEFF[]",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf16le-bom-array",
+      "body_hex": "fffe5b005d00",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf16be-bom-array",
+      "body_hex": "feff005b005d",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf16le-bom-odd-byte",
+      "body_hex": "fffe5b005d0020",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFD\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "utf32le-bom-array",
+      "body_hex": "fffe00005b0000005d000000",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "utf32be-bom-array",
+      "body_hex": "0000feff0000005b0000005d",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "invalid-utf8-in-string",
+      "body_hex": "5b22c3225d",
+      "status": 500,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": ""
+    },
+    {
+      "name": "invalid-utf8-outside",
+      "body_hex": "5b5d20ff",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\uFFFD\u0027 in input string\u0022}}"
+    },
+    {
+      "name": "nul-after-array",
+      "body_hex": "5b5d00",
+      "status": 200,
+      "content_type": "text/html; charset=UTF-8",
+      "reply": "{\u0022error\u0022:{\u0022code\u0022:-32604,\u0022message\u0022:\u0022Invalid character \u0027\\u0000\u0027 in input string\u0022}}"
+    }
+  ],
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
 }

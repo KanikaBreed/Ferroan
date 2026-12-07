@@ -635,7 +635,7 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
     if request.method() == Method::OPTIONS {
         options()
     } else if path == "/" {
-        root(request.headers().get(header::CONTENT_TYPE))
+        root(request).await
     } else {
         no_handler(request.headers().get(header::CONTENT_TYPE))
     }
@@ -644,17 +644,30 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
 /// `BaseHttpServer.HandleRequest` dispatches `/` before any path handler. A
 /// region registers no root `GET` handler, so every type reaches its switch,
 /// which compares the whole `Content-Type` header. `application/json-rpc`
-/// goes to `HandleJsonRpcRequests`, which answers 200 even for a method
-/// nobody registered; its JSON error reply is not sent here. Every other type
-/// with an empty body, or one that does not parse as XML-RPC, ends in
-/// `HandleXmlRpcRequests`' 404 with no body and the connection closed. The
-/// XML-RPC methods and `application/llsd+xml` login a full region listener
-/// answers at `/` are not served on this listener, so those get that 404.
-fn root(content_type: Option<&axum::http::HeaderValue>) -> Response {
-    match content_type.map(axum::http::HeaderValue::as_bytes) {
-        Some(b"application/json-rpc") => response(StatusCode::OK, SEED_MIME, Vec::new()),
-        _ => response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new()),
+/// goes to `HandleJsonRpcRequests`, which needs the body to be a JSON object:
+/// an object, or a body LitJson refuses with a `JsonException`, is 200 even
+/// though no method is registered, and anything else (an empty body, an
+/// array) fails its cast to `OSDMap` and `HandleRequest` answers 500. See
+/// `json_rpc_root`. The JSON error reply of a 200 is not sent here. Every
+/// other type with an empty body, or one that does not parse as XML-RPC,
+/// ends in `HandleXmlRpcRequests`' 404 with no body and the connection
+/// closed. The XML-RPC methods and `application/llsd+xml` login a full region
+/// listener answers at `/` are not served on this listener, so those get
+/// that 404.
+async fn root(request: Request) -> Response {
+    if request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(axum::http::HeaderValue::as_bytes)
+        != Some(b"application/json-rpc")
+    {
+        return response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new());
     }
+    let bytes = match read_cap_body(request.into_body(), "json-rpc").await {
+        Ok(bytes) => bytes,
+        Err(error) => return error.into_response(),
+    };
+    response(crate::json_rpc_root::status(&bytes), SEED_MIME, Vec::new())
 }
 
 /// `BaseHttpServer.HandleRequest` when no stream handler owns the path. The
@@ -834,6 +847,31 @@ fn is_uuid_path(path: &str) -> bool {
     }) && parts.next().is_none()
 }
 
+/// A capability body, or a JSON-RPC body at `/`, read up to
+/// `CAP_BODY_LIMIT`. A larger body is `region.cap-body-bytes` for `route`.
+async fn read_cap_body(
+    body: axum::body::Body,
+    route: &str,
+) -> Result<axum::body::Bytes, ferroan_http::HttpError> {
+    match read_body(body, CAP_BODY_LIMIT).await {
+        Ok(bytes) => Ok(bytes),
+        Err(error) => {
+            if let ferroan_http::HttpError::Limit { .. } = &error {
+                // `read_body` reports the bound plus one. It does not know the
+                // full length once the read has stopped.
+                ferroan_diag::refuse(
+                    ferroan_diag::REGION_CAP_BODY_BYTES,
+                    ferroan_diag::Kind::Hard,
+                    CAP_BODY_LIMIT as u64,
+                    (CAP_BODY_LIMIT as u64).saturating_add(1),
+                    route,
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
 async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Request) -> Response {
     let method = request.method().to_string();
     let path = request.uri().path().to_owned();
@@ -848,27 +886,14 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|info| info.0.ip());
     let content_type = request.headers().get(header::CONTENT_TYPE).cloned();
-    let bytes = match read_body(request.into_body(), CAP_BODY_LIMIT).await {
+    let route = if name.is_empty() {
+        "uploader"
+    } else {
+        name.as_str()
+    };
+    let bytes = match read_cap_body(request.into_body(), route).await {
         Ok(bytes) => bytes,
-        Err(error) => {
-            if let ferroan_http::HttpError::Limit { .. } = &error {
-                let route = if name.is_empty() {
-                    "uploader"
-                } else {
-                    name.as_str()
-                };
-                // `read_body` reports the bound plus one. It does not know the
-                // full length once the read has stopped.
-                ferroan_diag::refuse(
-                    ferroan_diag::REGION_CAP_BODY_BYTES,
-                    ferroan_diag::Kind::Hard,
-                    CAP_BODY_LIMIT as u64,
-                    (CAP_BODY_LIMIT as u64).saturating_add(1),
-                    route,
-                );
-            }
-            return error.into_response();
-        }
+        Err(error) => return error.into_response(),
     };
     let uploader = is_uploader_body(&name);
     let answer = service(CapExchange {
@@ -1224,11 +1249,60 @@ mod tests {
             assert_eq!(seen, 404, "{content_type}");
             assert!(bytes.is_empty(), "{content_type}");
         }
-        // JSON-RPC at `/` is `HandleJsonRpcRequests`, 200 even for a method
-        // nobody registered.
-        let call = br#"{"jsonrpc":"2.0","id":"1","method":"no_such_method","params":{}}"#;
-        let (seen, _, _) = post(&format!("{base}/"), "application/json-rpc", call.to_vec()).await;
-        assert_eq!(seen, 200);
+        serving.abort();
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// JSON-RPC at `/` is `HandleJsonRpcRequests`: 200 for an object or a
+    /// body LitJson refuses, 500 when the cast to `OSDMap` throws. Every
+    /// case is a POST to a started C# `BaseHttpServer`
+    /// (`fixtures/viewer-bakes/cases.json`, `json_rpc_root`). The JSON
+    /// error reply of a 200 is not sent here.
+    #[tokio::test]
+    async fn json_rpc_at_the_root_answers_as_csharp() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/viewer-bakes/cases.json"))
+                .unwrap();
+        let cases = fixture["json_rpc_root"].as_array().unwrap();
+        assert!(cases.len() > 40);
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let registry = CapsRegistry::new(&format!("{base}/")).unwrap();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut statuses = std::collections::BTreeSet::new();
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let body = match case.get("body_hex") {
+                Some(hex) => unhex(hex.as_str().unwrap()),
+                None => case["body"].as_str().unwrap().as_bytes().to_vec(),
+            };
+            let want = case["status"].as_u64().unwrap();
+            statuses.insert(want);
+            assert_eq!(
+                crate::json_rpc_root::status(&body).as_u16() as u64,
+                want,
+                "{name}"
+            );
+            let (seen, bytes, mime) = post(&format!("{base}/"), "application/json-rpc", body).await;
+            assert_eq!(seen as u64, want, "{name}");
+            // .NET's `HttpClient` writes the parsed type back with "; ".
+            let csharp = case["content_type"].as_str().unwrap().replace("; ", ";");
+            assert_eq!(mime.as_deref(), Some(csharp.as_str()), "{name}");
+            if want != 200 {
+                assert!(bytes.is_empty(), "{name}");
+                assert!(case["reply"].as_str().unwrap().is_empty(), "{name}");
+            }
+        }
+        assert_eq!(statuses.into_iter().collect::<Vec<_>>(), [200, 500]);
         serving.abort();
     }
 
