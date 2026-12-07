@@ -276,8 +276,10 @@ const QUERY_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
 const CREDENTIAL_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
 
 /// Whether a JSON member name is a credential: one of [`CREDENTIAL_NAMES`]
-/// exactly, or one of them after a `_`, `.` or `-` (`user_password`,
-/// `console.pass`). `compass` and `bypass` are ordinary names.
+/// exactly, one of them after a `_`, `.` or `-` (`user_password`,
+/// `console.pass`), or one that starts a capitalized word (`HttpAuthPassword`,
+/// which Ferroan reads from `[Groups]`, and Pin9's `[Estates]
+/// DefaultEstateOwnerPassword`). `compass` and `bypass` are ordinary names.
 fn is_credential_name(key: &str) -> bool {
     let key = key.as_bytes();
     CREDENTIAL_NAMES.iter().any(|name| {
@@ -285,7 +287,10 @@ fn is_credential_name(key: &str) -> bool {
             return false;
         }
         let head = key.len() - name.len();
-        head == 0 || matches!(key[head - 1], b'_' | b'.' | b'-')
+        let suffix = &key[head..];
+        head == 0
+            || matches!(key[head - 1], b'_' | b'.' | b'-')
+            || (suffix[0].is_ascii_uppercase() && suffix[1].is_ascii_lowercase())
     })
 }
 
@@ -399,6 +404,10 @@ mod tests {
             "user_password",
             "console.pass",
             "grid-pass",
+            "HttpAuthPassword",
+            "DefaultEstateOwnerPassword",
+            "ConsolePass",
+            "HTTPPassword",
         ] {
             assert!(is_credential_name(name), "{name}");
         }
@@ -408,6 +417,8 @@ mod tests {
             "passage",
             "region_name",
             "passwords",
+            "BYPASS",
+            "Compass",
             "",
         ] {
             assert!(!is_credential_name(name), "{name}");

@@ -1296,6 +1296,8 @@ mod tests {
                 bypass = "false",
                 password = "two words",
                 user_pass = "hidden-pass",
+                HttpAuthPassword = "groups-secret",
+                DefaultEstateOwnerPassword = "estate-secret",
                 "moved"
             );
         });
@@ -1308,7 +1310,15 @@ mod tests {
         assert_eq!(event["bypass"], "false");
         assert_eq!(event["password"], "[redacted]");
         assert_eq!(event["user_pass"], "[redacted]");
-        for hidden in ["two", "words", "hidden-pass"] {
+        assert_eq!(event["HttpAuthPassword"], "[redacted]");
+        assert_eq!(event["DefaultEstateOwnerPassword"], "[redacted]");
+        for hidden in [
+            "two",
+            "words",
+            "hidden-pass",
+            "groups-secret",
+            "estate-secret",
+        ] {
             assert!(lines.iter().all(|line| !line.contains(hidden)), "{hidden}");
         }
     }
