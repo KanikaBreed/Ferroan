@@ -34,6 +34,10 @@
 //   Source/OpenSim.Framework/ScriptCompileTarget.cs (ForViewer)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
+// The FetchInventory2 and FetchLib2 method check follows
+//   Source/OpenSim.Framework.Servers.HttpServer/SimpleOSDMapHandler.cs
+//   Source/OpenSim.Region.ClientStack.LindenCaps/FetchInventory2Module.cs
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -486,8 +490,9 @@ impl FetchCaps {
     }
 
     async fn fetch_items(&self, exchange: &CapExchange, library: bool) -> CapAnswer {
+        // `SimpleOSDMapHandler.Handle` answers another method 404 itself.
         if exchange.method != "POST" {
-            return CapAnswer::miss();
+            return plain(StatusCode::NOT_FOUND, Vec::new());
         }
         if library && (!self.library.is_loaded() || exchange.agent_id.is_nil()) {
             return plain(StatusCode::NOT_FOUND, Vec::new());
@@ -1544,6 +1549,90 @@ mod tests {
         caps.bind_uploader_routes(registry.uploader_routes());
         registry.register_agent(seed, agent).unwrap();
         caps
+    }
+
+    /// `FetchInventory2` is a `SimpleOSDMapHandler("POST")` that stays
+    /// registered, so another method is its own 404, whatever the type. `/`
+    /// is dispatched before any handler and answers an empty body 404. A
+    /// used uploader has no handler left: octet-stream is 200 there.
+    #[tokio::test]
+    async fn a_registered_cap_and_the_root_keep_their_404_on_the_listener() {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let caps = Arc::new(FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            public_base: base.clone(),
+        });
+        let mut grants = ferroan_client::CapGrantSet::default();
+        grants.grant("FetchInventory2", ferroan_client::CapTarget::Local);
+        let registry = ferroan_client::CapsRegistry::with_grants(
+            &format!("{base}/"),
+            grants,
+            Some(caps.service()),
+        )
+        .unwrap();
+        caps.bind_uploader_routes(registry.uploader_routes());
+        let seed = "/CAPS/000000000000000000000000000000410000/";
+        registry
+            .register_agent(seed, Uuid::from_u128(0x41))
+            .unwrap();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        let (status, bytes) = post_bytes_type(
+            &http,
+            &format!("{base}{seed}"),
+            "application/llsd+xml",
+            &to_xml(&{
+                let mut names = Llsd::new_array();
+                names.push("FetchInventory2");
+                names
+            }),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let fetch = from_xml(&bytes)
+            .unwrap()
+            .get("FetchInventory2")
+            .as_str()
+            .to_owned();
+        assert!(fetch.starts_with(&base), "{fetch}");
+        for content_type in [
+            "application/octet-stream",
+            "text/xml",
+            "application/llsd+xml",
+        ] {
+            let response = http
+                .get(&fetch)
+                .header("content-type", content_type)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 404, "{content_type}");
+            assert!(response.bytes().await.unwrap().is_empty(), "{content_type}");
+        }
+        for content_type in [
+            "application/octet-stream",
+            "text/xml",
+            "application/llsd+xml",
+        ] {
+            assert_eq!(
+                post_bytes_type(&http, &format!("{base}/"), content_type, b"").await,
+                (404, Vec::new()),
+                "{content_type}"
+            );
+        }
+        let used = format!("{base}/{}", Uuid::new_v4());
+        assert_eq!(post_bytes(&http, &used, b"").await, (200, Vec::new()));
+        serving.abort();
     }
 
     fn mesh_fee_body(name: &str) -> Vec<u8> {

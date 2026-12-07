@@ -31,8 +31,8 @@
 // OpenSim-NGC/OpenSim-Tranquillity @ 858321883f5487a5d192d36ea9d7b90fa468310c.
 // ObjectAnimation and PBR seed negotiation follow BunchOfCaps.cs at
 // KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
-// The no-handler content-type branch follows BaseHttpServer.cs at
-// KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The no-handler content-type branch and the root dispatch follow
+// BaseHttpServer.cs at KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -45,7 +45,8 @@
 //! An uploader path granted to one agent is answered for that agent. An
 //! unmatched `/uuid` path is still that agent's only when one agent is registered.
 //! A path nobody serves is answered by `BaseHttpServer`'s no-handler branch
-//! for the request's content type (see `no_handler`).
+//! for the request's content type (see `no_handler`); `/` is always 404. A
+//! used uploader path takes the no-handler branch; a named cap's miss is 404.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -501,7 +502,7 @@ impl UploaderRoutes {
         if !is_uuid_path(bare) {
             return false;
         }
-        self.grant_named(agent_id, path, "UploadBakedTextureBody".to_owned())
+        self.grant_named(agent_id, path, BAKED_BODY.to_owned())
     }
 
     pub fn revoke(&self, agent_id: Uuid, path: &str) {
@@ -509,7 +510,7 @@ impl UploaderRoutes {
     }
 
     pub fn revoke_baked(&self, agent_id: Uuid, path: &str) {
-        self.revoke_named(agent_id, path, "UploadBakedTextureBody");
+        self.revoke_named(agent_id, path, BAKED_BODY);
     }
 
     fn grant_named(&self, agent_id: Uuid, path: &str, name: String) -> bool {
@@ -633,9 +634,22 @@ async fn registered_caps(State(registry): State<CapsRegistry>, request: Request)
     }
     if request.method() == Method::OPTIONS {
         options()
+    } else if path == "/" {
+        root()
     } else {
         no_handler(request.headers().get(header::CONTENT_TYPE))
     }
+}
+
+/// `BaseHttpServer.HandleRequest` dispatches `/` before any path handler. A
+/// region registers no root `GET` handler, so every type reaches its switch.
+/// An empty body, or one that does not parse as XML-RPC, ends in
+/// `HandleXmlRpcRequests`' 404 with no body and the connection closed. The
+/// XML-RPC methods, `application/llsd+xml` login and JSON-RPC that a full
+/// region listener answers at `/` are not served on this listener, so every
+/// root request gets that 404.
+fn root() -> Response {
+    response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new())
 }
 
 /// `BaseHttpServer.HandleRequest` when no stream handler owns the path. The
@@ -793,6 +807,15 @@ async fn seed(State(state): State<CapsState>, request: Request) -> Response {
     response(StatusCode::OK, SEED_MIME, to_xml(&map))
 }
 
+/// Cap name of a baked-texture uploader body (`/{uuid}-BK`).
+const BAKED_BODY: &str = "UploadBakedTextureBody";
+
+/// An inventory uploader (empty name) or a baked-texture uploader body. C#
+/// removes both once used; every other cap stays registered with the seed.
+fn is_uploader_body(name: &str) -> bool {
+    name.is_empty() || name == BAKED_BODY
+}
+
 fn is_uuid_path(path: &str) -> bool {
     let Some(rest) = path.strip_prefix('/') else {
         return false;
@@ -842,6 +865,7 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
             return error.into_response();
         }
     };
+    let uploader = is_uploader_body(&name);
     let answer = service(CapExchange {
         name,
         path,
@@ -854,7 +878,14 @@ async fn call_cap(service: CapService, agent_id: Uuid, name: String, request: Re
     })
     .await;
     if !answer.handled {
-        return no_handler(content_type.as_ref());
+        // A consumed uploader body is no longer registered in C#, so the
+        // request falls to the no-handler branch. A named cap is still
+        // registered; its own handler's refusals come back handled, and any
+        // other miss keeps the plain 404.
+        if uploader {
+            return no_handler(content_type.as_ref());
+        }
+        return response(StatusCode::NOT_FOUND, SEED_MIME, Vec::new());
     }
     let mut response = (
         answer.status,
@@ -1181,6 +1212,13 @@ mod tests {
         let http = ferroan_bot::login::http_client().unwrap();
         let bare = http.post(&url).body("bake").send().await.unwrap();
         assert_eq!(bare.status().as_u16(), 404);
+        // `/` is dispatched before the no-handler branch: an empty body is
+        // `HandleXmlRpcRequests`' 404, closed, whatever the type.
+        for content_type in ["application/octet-stream", "text/xml", "text/html"] {
+            let (seen, bytes, _) = post(&format!("{base}/"), content_type, Vec::new()).await;
+            assert_eq!(seen, 404, "{content_type}");
+            assert!(bytes.is_empty(), "{content_type}");
+        }
         serving.abort();
     }
 
