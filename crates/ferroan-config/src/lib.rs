@@ -20,6 +20,7 @@ mod expand;
 mod glob;
 mod load;
 mod parse;
+mod win32_case;
 
 pub use error::ConfigError;
 pub use load::{GridLoad, LoadWarning, RegionLoad, Resolved};

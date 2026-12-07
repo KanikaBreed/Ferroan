@@ -7,12 +7,14 @@
 //! path component is a `Directory.GetDirectories` / `GetFiles` pattern: `*`
 //! and `?` match inside that one component. `/` and `\` both separate
 //! components, including on Linux, so a component never contains `\`. The
-//! component match is .NET 10.0.14 `FileSystemName.TranslateWin32Expression`
-//! followed by `MatchesWin32Expression` (the source is not copied). `*.*`
-//! matches every name, and `?` is a DOS question mark, so `??.ini` matches
-//! both `a.ini` and `ab.ini`. On Windows the comparison ignores ASCII case,
-//! which is what `Directory.GetFiles` does for those names. The match takes
-//! time proportional to the pattern length times the name length.
+//! component match is .NET 10.0.14 `FileSystemName`. On Unix the pattern is
+//! passed through `EscapeExpression` before `TranslateWin32Expression`, so
+//! `<`, `>` and `"` stay literal. `?` then becomes a DOS question mark and
+//! consumes one UTF-16 code unit, so `??.ini` matches `a.ini`, `ab.ini` and
+//! a name whose first character is outside the BMP. On Windows the comparison
+//! uses `char.ToUpperInvariant`, except a leading `*` with a literal tail,
+//! which uses ordinal ignore-case. The match takes time proportional to the
+//! pattern length times the name length.
 //!
 //! A pattern longer than [`MAX_GLOB_PATTERN`] is refused before any directory
 //! is read (`config.glob-pattern`). Each retained file, and each retained
@@ -167,18 +169,54 @@ fn name_matches(pattern: &str, name: &str) -> bool {
 }
 
 fn name_matches_case(pattern: &str, name: &str, ignore_case: bool) -> bool {
-    let expression: Vec<char> = translate_win32(pattern).chars().collect();
-    let chars: Vec<char> = name.chars().collect();
-    match_win32(&expression, &chars, ignore_case)
+    let expression: Vec<u16> = translate_win32(pattern).encode_utf16().collect();
+    let name: Vec<u16> = name.encode_utf16().collect();
+    match_win32(&expression, &name, ignore_case)
 }
 
 /// `FileSystemName.TranslateWin32Expression`. `*.*` and an empty pattern are
 /// `*`. A `?` becomes `>` (DOS question mark). A `.` before `*` or `?` becomes
-/// `"` (DOS dot). A final `*.` becomes `<` (DOS star).
+/// `"` (DOS dot). A final `*.` becomes `<` (DOS star). On Unix,
+/// `EscapeExpression` runs first and keeps `\`, `"`, `<` and `>` literal.
 fn translate_win32(pattern: &str) -> String {
     if pattern.is_empty() || pattern == "*" || pattern == "*.*" {
         return "*".to_owned();
     }
+    #[cfg(windows)]
+    {
+        translate_body(pattern)
+    }
+    #[cfg(not(windows))]
+    {
+        match escape_unix_literals(pattern) {
+            Some(escaped) => translate_body(&escaped),
+            None => translate_body(pattern),
+        }
+    }
+}
+
+/// `FileSystemName.EscapeExpression`. Only `*`, `?` and the DOS forms produced
+/// by translation stay wildcards. A component never contains `\` (it is a
+/// separator above), and the other three are legal in a Unix file name.
+#[cfg(not(windows))]
+fn escape_unix_literals(pattern: &str) -> Option<String> {
+    if !pattern
+        .chars()
+        .any(|ch| matches!(ch, '\\' | '"' | '<' | '>'))
+    {
+        return None;
+    }
+    let mut out = String::with_capacity(pattern.len().saturating_add(8));
+    for ch in pattern.chars() {
+        if matches!(ch, '\\' | '"' | '<' | '>') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    Some(out)
+}
+
+fn translate_body(pattern: &str) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::new();
     let mut modified = false;
@@ -208,28 +246,38 @@ fn translate_win32(pattern: &str) -> String {
     if modified { out } else { pattern.to_owned() }
 }
 
-fn char_eq(pattern_char: char, name_char: char, ignore_case: bool) -> bool {
+const STAR: u16 = b'*' as u16;
+const QUESTION: u16 = b'?' as u16;
+const DOS_STAR: u16 = b'<' as u16;
+const DOS_QM: u16 = b'>' as u16;
+const DOS_DOT: u16 = b'"' as u16;
+const DOT: u16 = b'.' as u16;
+const ESCAPE: u16 = b'\\' as u16;
+
+/// Slow path of `MatchesWin32Expression`: `char.ToUpperInvariant` on each unit.
+fn unit_eq(pattern_unit: u16, name_unit: u16, ignore_case: bool) -> bool {
     if ignore_case {
-        pattern_char.eq_ignore_ascii_case(&name_char)
+        crate::win32_case::upper_invariant(pattern_unit)
+            == crate::win32_case::upper_invariant(name_unit)
     } else {
-        pattern_char == name_char
+        pattern_unit == name_unit
     }
 }
 
-fn has_extended_wildcard(expression: &[char]) -> bool {
+fn has_extended_wildcard(expression: &[u16]) -> bool {
     expression
         .iter()
-        .any(|ch| matches!(ch, '"' | '<' | '>' | '*' | '?'))
+        .any(|unit| matches!(*unit, DOS_DOT | DOS_STAR | DOS_QM | STAR | QUESTION))
 }
 
 /// `FileSystemName.MatchPattern` with extended wildcards. States are the same
 /// numbering: a `*` or DOS star has two states, and every other character has
 /// one. An empty name does not match, including `*`.
-fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
+fn match_win32(expression: &[u16], name: &[u16], ignore_case: bool) -> bool {
     if expression.is_empty() || name.is_empty() {
         return false;
     }
-    if expression[0] == '*' {
+    if expression[0] == STAR {
         if expression.len() == 1 {
             return true;
         }
@@ -239,10 +287,13 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                 return false;
             }
             let tail = &name[name.len() - rest.len()..];
-            return tail
-                .iter()
-                .zip(rest.iter())
-                .all(|(name_char, expr_char)| char_eq(*expr_char, *name_char, ignore_case));
+            return tail.iter().zip(rest.iter()).all(|(name_unit, expr_unit)| {
+                if ignore_case {
+                    crate::win32_case::ordinal_ignore_eq(*expr_unit, *name_unit)
+                } else {
+                    expr_unit == name_unit
+                }
+            });
         }
     }
     let Ok(max_state) = i32::try_from(expression.len().saturating_mul(2)) else {
@@ -253,7 +304,7 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
     let mut match_count = 1usize;
     let mut name_offset = 0usize;
     let mut name_finished = false;
-    let mut name_char = '\0';
+    let mut name_char = 0u16;
     while !name_finished {
         if name_offset < name.len() {
             name_char = name[name_offset];
@@ -279,8 +330,8 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                 let mut current_state =
                     i32::try_from(expression_offset.saturating_mul(2)).unwrap_or(max_state);
                 let expression_char = expression[expression_offset];
-                if expression_char == '*'
-                    || (expression_char == '<'
+                if expression_char == STAR
+                    || (expression_char == DOS_STAR
                         && dos_star_consumes(name, name_offset, name_char, name_finished))
                 {
                     current[current_match] = current_state;
@@ -294,7 +345,7 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                     }
                     continue;
                 }
-                if expression_char == '<' {
+                if expression_char == DOS_STAR {
                     current[current_match] = current_state + 1;
                     current_match += 1;
                     expression_offset += 1;
@@ -305,8 +356,8 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                     continue;
                 }
                 current_state += 2;
-                if expression_char == '>' {
-                    if name_finished || name_char == '.' {
+                if expression_char == DOS_QM {
+                    if name_finished || name_char == DOT {
                         expression_offset += 1;
                         if expression_offset == expression.len() {
                             current[current_match] = max_state;
@@ -318,7 +369,7 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                     current_match += 1;
                     break;
                 }
-                if expression_char == '"' {
+                if expression_char == DOS_DOT {
                     if name_finished {
                         expression_offset += 1;
                         if expression_offset == expression.len() {
@@ -327,7 +378,7 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                         }
                         continue;
                     }
-                    if name_char == '.' {
+                    if name_char == DOT {
                         current[current_match] = current_state;
                         current_match += 1;
                     }
@@ -335,7 +386,7 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                 }
                 let mut literal = expression_char;
                 let mut literal_state = current_state;
-                if literal == '\\' {
+                if literal == ESCAPE {
                     expression_offset += 1;
                     if expression_offset == expression.len() {
                         current[current_match] = max_state;
@@ -349,7 +400,7 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
                 if name_finished {
                     break;
                 }
-                if literal == '?' || char_eq(literal, name_char, ignore_case) {
+                if literal == QUESTION || unit_eq(literal, name_char, ignore_case) {
                     current[current_match] = literal_state;
                     current_match += 1;
                 }
@@ -378,15 +429,15 @@ fn match_win32(expression: &[char], name: &[char], ignore_case: bool) -> bool {
 
 /// DOS star consumes the current character when it is not the final `.`.
 fn dos_star_consumes(
-    name: &[char],
+    name: &[u16],
     name_offset: usize,
-    name_char: char,
+    name_char: u16,
     name_finished: bool,
 ) -> bool {
-    if name_finished || name_char != '.' {
+    if name_finished || name_char != DOT {
         return true;
     }
-    name[name_offset..].contains(&'.')
+    name[name_offset..].contains(&DOT)
 }
 
 #[cfg(test)]
@@ -448,6 +499,59 @@ mod tests {
         } else {
             assert!(!name_matches("A", "a"));
         }
+    }
+
+    /// `?` is one UTF-16 code unit. `é` is one unit and the fox is two, so
+    /// `?.ini` matches `é.ini` and not `🦊.ini`. `Directory.GetFiles` on .NET
+    /// 10.0.14 returned `a.ini` and `é.ini` for `?.ini`, and included `🦊.ini`
+    /// for `??.ini`.
+    #[test]
+    fn question_mark_matches_one_utf16_unit() {
+        assert!(name_matches("?.ini", "a.ini"));
+        assert!(name_matches("?.ini", "é.ini"));
+        assert!(!name_matches("?.ini", "🦊.ini"));
+        assert!(name_matches("??.ini", "🦊.ini"));
+        assert!(name_matches("??.ini", "a.ini"));
+        assert!(name_matches("??.ini", "é.ini"));
+    }
+
+    /// Unix `EscapeExpression` keeps `<`, `>` and `"` literal. With both
+    /// `x<z.ini` and `xyz.ini` present, `Directory.GetFiles` returned only
+    /// `x<z.ini`.
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_dos_characters_stay_literal() {
+        assert!(name_matches("x<z.ini", "x<z.ini"));
+        assert!(!name_matches("x<z.ini", "xyz.ini"));
+        assert!(name_matches("x>z.ini", "x>z.ini"));
+        assert!(!name_matches("x>z.ini", "xyz.ini"));
+        assert!(name_matches("x\"z.ini", "x\"z.ini"));
+        assert!(!name_matches("x\"z.ini", "xyz.ini"));
+    }
+
+    /// On Windows those three characters are still the DOS wildcards.
+    /// `x<z.ini` matches `xyz.ini`. `"` is DOS dot, so `x"z.ini` does not.
+    #[cfg(windows)]
+    #[test]
+    fn windows_dos_characters_stay_wildcards() {
+        assert!(name_matches("x<z.ini", "x<z.ini"));
+        assert!(name_matches("x<z.ini", "xyz.ini"));
+        assert!(name_matches("x>z.ini", "xyz.ini"));
+        assert!(!name_matches("x\"z.ini", "xyz.ini"));
+    }
+
+    /// Windows ignore-case is `char.ToUpperInvariant`, not ASCII only.
+    /// `é*.ini` matches `Étage.ini`. A leading `*` with a literal tail uses
+    /// ordinal ignore-case, so `*ſ` does not match `s` and `ſ*` does.
+    #[test]
+    fn windows_case_follows_invariant_upper() {
+        assert!(name_matches_case("é*.ini", "Étage.ini", true));
+        assert!(!name_matches_case("é*.ini", "Étage.ini", false));
+        assert!(name_matches_case("é*.ini", "étage.ini", false));
+        assert!(name_matches_case("*.INI", "Étage.ini", true));
+        assert!(name_matches_case("ſ*", "s", true));
+        assert!(!name_matches_case("*ſ", "s", true));
+        assert!(name_matches_case("*ſ", "ſ", true));
     }
 
     const SAMPLE_NAMES: &[&str] = &[
