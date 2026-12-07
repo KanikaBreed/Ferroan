@@ -11,6 +11,7 @@ use tracing_subscriber::registry::LookupSpan;
 
 use crate::Hub;
 use crate::otlp::{LogRecord, SpanRecord};
+use crate::redact::{self, MAX_RECORD_BYTES, OMISSION};
 
 pub(crate) struct LogLayer {
     pub(crate) hub: std::sync::Arc<Hub>,
@@ -129,29 +130,78 @@ struct EventFields {
     message: String,
     agent_id: Option<String>,
     fields: Vec<(String, String)>,
+    used: usize,
+}
+
+struct Cap<'a> {
+    buf: &'a mut String,
+    room: usize,
+    over: bool,
+}
+
+impl std::fmt::Write for Cap<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        if self.over || self.buf.len().saturating_add(text.len()) > self.room {
+            self.over = true;
+            self.buf.clear();
+            return Err(std::fmt::Error);
+        }
+        self.buf.push_str(text);
+        Ok(())
+    }
 }
 
 impl Visit for EventFields {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+        let room = MAX_RECORD_BYTES.saturating_sub(self.used);
         let mut text = String::new();
-        if write!(&mut text, "{value:?}").is_ok() {
-            self.store(field.name(), &text);
+        let mut cap = Cap {
+            buf: &mut text,
+            room,
+            over: false,
+        };
+        let wrote = write!(&mut cap, "{value:?}");
+        if cap.over || wrote.is_err() {
+            self.omit(
+                field.name(),
+                self.used.saturating_add(room).saturating_add(1),
+            );
+            return;
         }
+        self.record_str(field, &text);
     }
 
     fn record_str(&mut self, field: &Field, value: &str) {
+        let next = self.used.saturating_add(value.len());
+        if next > MAX_RECORD_BYTES {
+            self.omit(field.name(), next);
+            return;
+        }
         self.store(field.name(), value);
     }
 }
 
 impl EventFields {
     fn store(&mut self, name: &str, value: &str) {
+        self.used = self.used.saturating_add(value.len());
         if name == "message" {
             self.message = value.to_owned();
         } else if name == "agent_id" {
             self.agent_id = Some(value.to_owned());
         } else {
             self.fields.push((name.to_owned(), value.to_owned()));
+        }
+    }
+
+    fn omit(&mut self, name: &str, observed: usize) {
+        redact::note_record_bytes(observed);
+        self.used = self.used.saturating_add(OMISSION.len());
+        if name == "message" {
+            self.message = OMISSION.to_owned();
+        } else if name == "agent_id" {
+            self.agent_id = Some(OMISSION.to_owned());
+        } else {
+            self.fields.push((name.to_owned(), OMISSION.to_owned()));
         }
     }
 }

@@ -12,10 +12,14 @@
 //! is `log.redact-secrets`. `ferroan-region` checks that this bound still
 //! covers every ordinary root and every bypass root, including one
 //! overlapping replacement.
+//!
+//! A formatted record past [`MAX_RECORD_BYTES`] is replaced with
+//! [`OMISSION`] and is not copied. A replacement or a scrub that would grow
+//! past that budget is not built either. That is `log.record-bytes`.
 
 use std::sync::Mutex;
 
-use ferroan_diag::{Kind, REDACT_SECRETS};
+use ferroan_diag::{Action, Hit, Kind, LOG_RECORD_BYTES, REDACT_SECRETS};
 
 const REPLACEMENT: &str = "[redacted]";
 const CAPABILITY: &str = "[redacted-capability]";
@@ -24,6 +28,22 @@ const CAPABILITY: &str = "[redacted-capability]";
 /// circuit code, seed path). `ferroan-region` asserts this equals
 /// `(ROOT_AGENT_LIMIT + ROOT_BYPASS_LIMIT) * 2 * 4`.
 pub const MAX_SECRETS: usize = 488;
+/// `log.record-bytes`. One formatted record, including redaction output.
+pub(crate) const MAX_RECORD_BYTES: usize = 16 * 1024;
+/// Written in place of a record or field that does not fit [`MAX_RECORD_BYTES`].
+pub(crate) const OMISSION: &str = "[omitted]";
+
+pub(crate) fn note_record_bytes(observed: usize) {
+    ferroan_diag::hit(&Hit {
+        id: LOG_RECORD_BYTES,
+        kind: Kind::Hard,
+        configured: MAX_RECORD_BYTES as u64,
+        observed: u64::try_from(observed).unwrap_or(u64::MAX),
+        action: Action::Truncate,
+        route: "log",
+        agent_id: None,
+    });
+}
 
 struct Entry {
     text: String,
@@ -125,68 +145,201 @@ fn release(secret: &str) {
     }
 }
 
+/// Replace secrets, query passwords and capability URLs in one formatted log line.
+///
+/// The input is copied only when it already fits [`MAX_RECORD_BYTES`]. Each
+/// replacement and each scrub is measured first. A result that would grow past
+/// the budget is [`OMISSION`] and the larger string is not built. Callers pass
+/// text this process already composed: `Hub::emit`, the login-span line, and
+/// the diagnostics redactor. `scrub_queries` and `scrub_capabilities` run only
+/// on that copy.
 pub fn redact(text: &str) -> String {
+    match redact_within(text, MAX_RECORD_BYTES) {
+        Ok(out) => out,
+        Err(observed) => {
+            note_record_bytes(observed);
+            OMISSION.to_owned()
+        }
+    }
+}
+
+/// Redact one JSON member value before it is encoded. A member whose name is a
+/// recognized credential name (see [`is_credential_name`]) has its whole
+/// non-empty value replaced. Any other value gets the same secret, query
+/// password and capability URL scrubbing as a plain line. Nothing is built
+/// past `limit` bytes; `Err` carries the size the result would have reached,
+/// and the caller reports it.
+pub(crate) fn redact_value(key: &str, value: &str, limit: usize) -> Result<String, usize> {
+    if is_credential_name(key) && !value.is_empty() {
+        return if REPLACEMENT.len() > limit {
+            Err(REPLACEMENT.len())
+        } else {
+            Ok(REPLACEMENT.to_owned())
+        };
+    }
+    redact_within(value, limit)
+}
+
+fn redact_within(text: &str, limit: usize) -> Result<String, usize> {
+    if text.len() > limit {
+        return Err(text.len());
+    }
     let guard = SECRETS.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut out = text.to_owned();
     for secret in guard.iter() {
-        if out.contains(&secret.text) {
-            out = out.replace(&secret.text, REPLACEMENT);
+        if !out.contains(&secret.text) {
+            continue;
         }
+        let next = expanded_len(&out, &secret.text, REPLACEMENT);
+        if next > limit {
+            return Err(next);
+        }
+        out = out.replace(&secret.text, REPLACEMENT);
     }
     drop(guard);
-    scrub_capabilities(&scrub_queries(&out))
+    let out = scrub_queries(&out, limit)?;
+    scrub_capabilities(&out, limit)
 }
 
-fn scrub_queries(text: &str) -> String {
+fn expanded_len(text: &str, from: &str, to: &str) -> usize {
+    if from.is_empty() {
+        return text.len();
+    }
+    let count = text.matches(from).count();
+    text.len()
+        .saturating_sub(count.saturating_mul(from.len()))
+        .saturating_add(count.saturating_mul(to.len()))
+}
+
+fn collect_bounded(
+    limit: usize,
+    mut walk: impl FnMut(&mut dyn FnMut(&[u8])) -> usize,
+) -> Result<String, usize> {
+    let len = walk(&mut |_| {});
+    if len > limit {
+        return Err(len);
+    }
+    let mut out = Vec::with_capacity(len);
+    let written = walk(&mut |chunk| out.extend_from_slice(chunk));
+    if written != len || out.len() != len {
+        return Err(written.max(len).max(limit.saturating_add(1)));
+    }
+    String::from_utf8(out).map_err(|_| limit.saturating_add(1))
+}
+
+/// Called only from `redact_within`, on the copy of one formatted log line or
+/// one member value.
+fn scrub_queries(text: &str, limit: usize) -> Result<String, usize> {
+    collect_bounded(limit, |piece| query_pieces(text, piece))
+}
+
+fn query_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
     let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut len = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if let Some(skip) = query_key(bytes, index) {
-            out.extend_from_slice(&bytes[index..skip]);
-            index = skip;
-            let start = index;
-            while index < bytes.len() && bytes[index] != b'&' && !bytes[index].is_ascii_whitespace()
-            {
-                index += 1;
-            }
-            if start != index {
-                out.extend_from_slice(REPLACEMENT.as_bytes());
-            }
+            let key = &bytes[index..skip];
+            len = len.saturating_add(key.len());
+            piece(key);
+            index = query_value(bytes, skip, &mut len, &mut piece);
         } else {
-            out.push(bytes[index]);
+            len = len.saturating_add(1);
+            piece(&bytes[index..index + 1]);
             index += 1;
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    len
+}
+
+/// A query value runs to `&` or whitespace. A non-empty one is replaced.
+fn query_value(
+    bytes: &[u8],
+    start: usize,
+    len: &mut usize,
+    piece: &mut impl FnMut(&[u8]),
+) -> usize {
+    let mut index = start;
+    while index < bytes.len() && bytes[index] != b'&' && !bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if start != index {
+        *len = len.saturating_add(REPLACEMENT.len());
+        piece(REPLACEMENT.as_bytes());
+    }
+    index
+}
+
+const QUERY_NAMES: &[&[u8]] = &[b"password", b"pass", b"consolepass"];
+
+/// Credential member names, compared without case. The compound names are the
+/// password settings Pin9 reads (`HttpAuthPassword` through
+/// `BasicHttpAuthentication`, `DefaultEstateOwnerPassword`, `ConsolePass`,
+/// `ManagedStatsRemoteFetchPassword`, `CertPassword`, `outputCertPassword`,
+/// `RobustCertPassword`, and `RegionServer.ini.example`'s
+/// `ClientCertPassword` and `CACertPassword`). They are listed one by one: a
+/// suffix rule would also hide packet counts such as `ParcelBuyPass` and
+/// `ChatPass`.
+const CREDENTIAL_NAMES: &[&[u8]] = &[
+    b"password",
+    b"pass",
+    b"consolepass",
+    b"httpauthpassword",
+    b"defaultestateownerpassword",
+    b"managedstatsremotefetchpassword",
+    b"certpassword",
+    b"outputcertpassword",
+    b"robustcertpassword",
+    b"clientcertpassword",
+    b"cacertpassword",
+];
+
+/// Whether a JSON member name is a credential: one of [`CREDENTIAL_NAMES`]
+/// exactly, or one of them after a `_`, `.` or `-` (`user_password`,
+/// `console.pass`, `Groups.HttpAuthPassword`). `compass`, `bypass`,
+/// `ParcelBuyPass` and `ChatPass` are ordinary names.
+fn is_credential_name(key: &str) -> bool {
+    let key = key.as_bytes();
+    CREDENTIAL_NAMES.iter().any(|name| {
+        if key.len() < name.len() || !key[key.len() - name.len()..].eq_ignore_ascii_case(name) {
+            return false;
+        }
+        let head = key.len() - name.len();
+        head == 0 || matches!(key[head - 1], b'_' | b'.' | b'-')
+    })
 }
 
 fn query_key(bytes: &[u8], index: usize) -> Option<usize> {
-    const KEYS: &[&[u8]] = &[b"password=", b"pass=", b"consolepass="];
-    for key in KEYS {
-        if bytes[index..].len() >= key.len()
-            && bytes[index..index + key.len()].eq_ignore_ascii_case(key)
-        {
-            return Some(index + key.len());
+    for name in QUERY_NAMES {
+        let end = index + name.len();
+        if end < bytes.len() && bytes[index..end].eq_ignore_ascii_case(name) && bytes[end] == b'=' {
+            return Some(end + 1);
         }
     }
     None
 }
 
-fn scrub_capabilities(text: &str) -> String {
+/// Called only from `redact_within`, after `scrub_queries`.
+fn scrub_capabilities(text: &str, limit: usize) -> Result<String, usize> {
+    collect_bounded(limit, |piece| capability_pieces(text, piece))
+}
+
+fn capability_pieces(text: &str, mut piece: impl FnMut(&[u8])) -> usize {
     let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    let mut len = 0usize;
     let mut index = 0;
     while index < bytes.len() {
         if let Some(end) = capability_at(bytes, index) {
-            out.extend_from_slice(CAPABILITY.as_bytes());
+            len = len.saturating_add(CAPABILITY.len());
+            piece(CAPABILITY.as_bytes());
             index = end;
             continue;
         }
-        out.push(bytes[index]);
+        len = len.saturating_add(1);
+        piece(&bytes[index..index + 1]);
         index += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    len
 }
 
 fn capability_at(bytes: &[u8], index: usize) -> Option<usize> {
@@ -257,6 +410,58 @@ mod tests {
     }
 
     #[test]
+    fn credential_member_names_are_matched_explicitly() {
+        for name in [
+            "password",
+            "Password",
+            "pass",
+            "consolepass",
+            "user_password",
+            "console.pass",
+            "grid-pass",
+            "HttpAuthPassword",
+            "DefaultEstateOwnerPassword",
+            "ConsolePass",
+            "ManagedStatsRemoteFetchPassword",
+            "CertPassword",
+            "outputCertPassword",
+            "RobustCertPassword",
+            "ClientCertPassword",
+            "CACertPassword",
+            "Groups.HttpAuthPassword",
+        ] {
+            assert!(is_credential_name(name), "{name}");
+        }
+        for name in [
+            "compass",
+            "bypass",
+            "passage",
+            "region_name",
+            "passwords",
+            "BYPASS",
+            "Compass",
+            "ParcelBuyPass",
+            "ChatPass",
+            "AllowSetPassword",
+            "",
+        ] {
+            assert!(!is_credential_name(name), "{name}");
+        }
+        let _hold = test_secret_lock();
+        assert_eq!(redact_value("compass", "north", 64).as_deref(), Ok("north"));
+        assert_eq!(
+            redact_value("password", "two words", 64).as_deref(),
+            Ok(REPLACEMENT)
+        );
+        assert_eq!(redact_value("password", "", 64).as_deref(), Ok(""));
+        assert_eq!(redact_value("password", "x", 2), Err(REPLACEMENT.len()));
+        assert_eq!(
+            redact_value("note", "see password=hidden", 64).as_deref(),
+            Ok("see password=[redacted]")
+        );
+    }
+
+    #[test]
     fn a_closed_session_forgets_its_secrets_and_the_list_is_bounded() {
         let _hold = test_secret_lock();
         let shared = "shared-session-eeeeffff";
@@ -304,10 +509,117 @@ mod tests {
         assert!(redact(&secret).contains(&secret));
     }
 
+    #[test]
+    fn an_oversized_line_is_omitted_without_copying_its_secret() {
+        let _hold = test_secret_lock();
+        register_secret("direct-secret-value");
+        let before = truncate_hits(LOG_RECORD_BYTES);
+        let huge = format!(
+            "direct-secret-value password=hunter2{}",
+            "q".repeat(MAX_RECORD_BYTES)
+        );
+        assert!(huge.len() > MAX_RECORD_BYTES);
+        assert_eq!(redact(&huge), OMISSION);
+        assert!(!redact(&huge).contains("direct-secret-value"));
+        assert!(!redact(&huge).contains("hunter2"));
+        assert!(truncate_hits(LOG_RECORD_BYTES) > before);
+        let at_cap = "x".repeat(MAX_RECORD_BYTES);
+        assert_eq!(redact(&at_cap), at_cap);
+    }
+
+    #[test]
+    fn f021_redact_alloc() {
+        let _hold = test_secret_lock();
+        // The finding saved no input bytes. An empty line is that input.
+        let input = "";
+        assert!(input.is_empty());
+        assert_eq!(redact(input), "");
+    }
+
+    #[test]
+    fn f022_scrub_capabilities_alloc() {
+        let input = "";
+        assert!(input.is_empty());
+        assert_eq!(
+            scrub_capabilities(input, MAX_RECORD_BYTES),
+            Ok(String::new())
+        );
+        assert_eq!(
+            scrub_capabilities("see http://127.0.0.1/CAPS/abc/seed now", MAX_RECORD_BYTES),
+            Ok("see [redacted-capability] now".to_owned())
+        );
+    }
+
+    #[test]
+    fn f023_scrub_queries_alloc() {
+        let input = "";
+        assert!(input.is_empty());
+        assert_eq!(scrub_queries(input, MAX_RECORD_BYTES), Ok(String::new()));
+        assert_eq!(
+            scrub_queries("password=secret&x=1", MAX_RECORD_BYTES),
+            Ok("password=[redacted]&x=1".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_secret_replacement_that_would_pass_the_budget_is_omitted() {
+        let _hold = test_secret_lock();
+        let _lease = SessionSecrets::login(
+            "expand-session-aaaaaaaa",
+            "expand-secure-bbbbbbbb",
+            123_456,
+            "/CAPS/expand-secret-cccc/",
+        );
+        let unit = "123456";
+        let count = MAX_RECORD_BYTES / unit.len();
+        let line = unit.repeat(count);
+        assert!(line.len() <= MAX_RECORD_BYTES);
+        assert!(count * REPLACEMENT.len() > MAX_RECORD_BYTES);
+        let before = truncate_hits(LOG_RECORD_BYTES);
+        assert_eq!(redact(&line), OMISSION);
+        assert!(!redact("code 123456").contains("123456"));
+        assert!(truncate_hits(LOG_RECORD_BYTES) > before);
+    }
+
+    #[test]
+    fn a_query_or_capability_scrub_that_would_pass_the_budget_is_omitted() {
+        let _hold = test_secret_lock();
+        // A value runs to `&` or whitespace, and a capability URL runs to
+        // whitespace, so each copy is separated or the walk would see one span.
+        let unit = "pass=x&";
+        let count = MAX_RECORD_BYTES / unit.len();
+        let line = unit.repeat(count);
+        assert!(line.len() <= MAX_RECORD_BYTES);
+        assert!(count * "pass=[redacted]&".len() > MAX_RECORD_BYTES);
+        let before = truncate_hits(LOG_RECORD_BYTES);
+        assert_eq!(redact(&line), OMISSION);
+        assert_eq!(redact("pass=ab"), "pass=[redacted]");
+        let caps = "http://a/CAPS/ ";
+        let caps_count = MAX_RECORD_BYTES / caps.len();
+        let caps_line = caps.repeat(caps_count);
+        assert!(caps_line.len() <= MAX_RECORD_BYTES);
+        assert!(caps_count * "[redacted-capability] ".len() > MAX_RECORD_BYTES);
+        assert_eq!(redact(&caps_line), OMISSION);
+        assert!(truncate_hits(LOG_RECORD_BYTES) > before);
+        assert_eq!(
+            redact("see http://a/CAPS/seed"),
+            "see [redacted-capability]"
+        );
+    }
+
     fn hold_one(secret: &str) -> SessionSecrets {
         let mut secrets = SessionSecrets { held: Vec::new() };
         secrets.hold(secret, 8);
         secrets
+    }
+
+    fn truncate_hits(id: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"truncate\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle))
+            .and_then(|rest| rest.trim().parse().ok())
+            .unwrap_or(0)
     }
 
     fn refuse_hits(id: &str) -> u64 {
