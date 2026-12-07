@@ -10,7 +10,9 @@
 //!
 //! Kind 1 is a UDP datagram the region received. Kind 2 is one it sent.
 //! Kind 3 is an HTTP request. Kind 4 is the response. The UDP bytes are the
-//! datagram only. The socket address is not stored.
+//! datagram only. The socket address is not stored. A length above 4096 for
+//! UDP, or above 1 MiB for HTTP, is [`FormatError::Length`]. The payload is
+//! copied only when that length also fits in the bytes that follow.
 
 use thiserror::Error;
 
@@ -213,5 +215,43 @@ mod tests {
         bytes.extend_from_slice(&[1, 2, 3, 4]);
         assert_eq!(read_capture(&bytes).unwrap_err(), FormatError::Truncated);
         assert_eq!(read_complete_prefix(&bytes).unwrap(), records);
+    }
+
+    fn huge_length(kind: u8) -> Vec<u8> {
+        let mut bytes = Vec::from(MAGIC);
+        bytes.push(kind);
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn f003_read_capture_alloc() {
+        // The finding saved no bytes. The generator asked for
+        // 31_345_052_117_970_367 bytes before read_capture ran. A u32 length
+        // cannot hold that, and u32::MAX is already past the UDP cap.
+        let claimed = 31_345_052_117_970_367u64;
+        assert!(claimed > u64::from(u32::MAX));
+        assert!(u32::MAX as usize > MAX_UDP);
+        assert_eq!(read_capture(&[]).unwrap_err(), FormatError::Short);
+        assert_eq!(
+            read_capture(&huge_length(Kind::UdpIn as u8)).unwrap_err(),
+            FormatError::Length
+        );
+    }
+
+    #[test]
+    fn f004_read_capture_limited_alloc() {
+        let claimed = 2_245_537_633_801_469_812u64;
+        assert!(claimed > u64::from(u32::MAX));
+        assert!(u32::MAX as usize > MAX_HTTP);
+        assert_eq!(
+            read_capture_limited(&[], 1000).unwrap_err(),
+            FormatError::Short
+        );
+        assert_eq!(
+            read_capture_limited(&huge_length(Kind::HttpRequest as u8), 1000).unwrap_err(),
+            FormatError::Length
+        );
     }
 }

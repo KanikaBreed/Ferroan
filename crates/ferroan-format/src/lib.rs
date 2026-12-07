@@ -132,7 +132,8 @@ impl std::error::Error for FormatError {}
 /// Returns [`FormatError::Null`], [`FormatError::Invalid`] with .NET's
 /// message, [`FormatError::Limit`] when the format is longer than
 /// [`FORMAT_CHAR_LIMIT`] UTF-16 code units, or [`FormatError::Internal`] if
-/// the walk cannot continue.
+/// the walk cannot continue. The limit is checked before the text is copied
+/// into a UTF-16 buffer.
 pub fn parse(format: Option<&str>) -> Result<Parsed, FormatError> {
     drive(format, None)
 }
@@ -328,4 +329,28 @@ fn utf16_len_capped(text: &str, cap: u64) -> u64 {
         }
     }
     count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn f019_parse_alloc() {
+        // The finding saved no bytes. The reported allocation is
+        // u32::MAX plus the 20 bytes of the harness label
+        // "parse_max_u32_chars\n", which is built before parse runs.
+        let label = "parse_max_u32_chars\n";
+        assert_eq!(label.len(), 20);
+        assert_eq!(u64::from(u32::MAX) + label.len() as u64, 4_294_967_315);
+        let empty = "";
+        assert!(empty.is_empty());
+        assert!(parse(Some(empty)).is_ok());
+        let over = "a".repeat(65_537);
+        assert!(matches!(
+            parse(Some(&over)),
+            Err(FormatError::Limit { id }) if id == ferroan_diag::FORMAT_CHARS
+        ));
+        assert!(parse(Some(&"a".repeat(65_536))).is_ok());
+    }
 }

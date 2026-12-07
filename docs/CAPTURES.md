@@ -14,7 +14,7 @@ record: kind u8 | time_ms u64 little-endian | len u32 little-endian | bytes
 | HTTP request | 3 | The HTTP/1.1 request, headers and body. At most 1 MiB |
 | HTTP response | 4 | The HTTP/1.1 response, headers and body. At most 1 MiB |
 
-`time_ms` is Unix time in milliseconds. The socket address is not stored. A capture holds at most 1,000,000 records. Commit only reviewed, redacted evidence under `fixtures/`; full sessions belong in `fixtures/captures/`, and focused packet/HTTP evidence has its own fixture directories. `fixtures/captures/session.cap` is the redacted `cargo xtask live run all` session. The unit tests also build a synthetic `UseCircuitCode` datagram. That datagram is not a session.
+`time_ms` is Unix time in milliseconds. The socket address is not stored. A capture holds at most 1,000,000 records. A reader copies a record only when its length is within the cap for its kind and the following bytes contain it. A longer length is an error and is not allocated. The C# recorder skips a datagram longer than 4096 and does not read the file back. Commit only reviewed, redacted evidence under `fixtures/`; full sessions belong in `fixtures/captures/`, and focused packet/HTTP evidence has its own fixture directories. `fixtures/captures/session.cap` is the redacted `cargo xtask live run all` session. The unit tests also build a synthetic `UseCircuitCode` datagram. That datagram is not a session.
 
 ## UDP
 

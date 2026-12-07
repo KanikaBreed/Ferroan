@@ -135,7 +135,12 @@ pub(crate) fn read_u16(src: &[u8]) -> u16 {
     u16::from_le_bytes(le_array(src))
 }
 
-/// Copy a fixed little-endian field. Callers reject a short slice first.
+/// Copy a fixed little-endian field.
+///
+/// Callers reject a short slice first. The only 16-byte call is [`read_uuid`],
+/// after [`need`] has required 16 bytes. Texture faces, shape blocks, permission
+/// masks and extra parameters pass a slice of exactly `N` bytes, or [`need`]
+/// has already accepted the read. A short packet is [`WireError::Short`].
 pub(crate) fn le_array<const N: usize>(src: &[u8]) -> [u8; N] {
     let mut out = [0u8; N];
     match src.get(..N) {
@@ -549,6 +554,34 @@ mod tests {
         assert_eq!(
             read_u16_value(&[0]),
             Err(WireError::Short { need: 2, got: 1 })
+        );
+    }
+
+    #[test]
+    fn f044_short_slice() {
+        // The finding saved no bytes. The generator called `le_array` on a
+        // slice shorter than 16, then `write_uuid` into a 16-byte buffer.
+        let input: &[u8] = &[];
+        assert!(input.len() < 16);
+        let caught = std::panic::catch_unwind(|| le_array::<16>(input));
+        let payload = caught.expect_err("short slice panics inside le_array");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(message.contains("wire slice shorter than 16"), "{message}");
+        assert_eq!(
+            read_uuid(input).unwrap_err(),
+            WireError::Short { need: 16, got: 0 }
+        );
+        let mut buf = [0u8; 16];
+        let id = Uuid::nil();
+        write_uuid(&id, &mut buf).unwrap();
+        assert_eq!(read_uuid(&buf).unwrap(), id);
+        assert_eq!(
+            write_uuid(&id, &mut [0u8; 15]).unwrap_err(),
+            WireError::Short { need: 16, got: 15 }
         );
     }
 }

@@ -112,6 +112,13 @@ impl<'a> Reader<'a> {
         self.data.len() - self.pos
     }
 
+    /// Take `n` bytes.
+    ///
+    /// A short read returns [`DecodeError::Eof`] and does not advance, unless
+    /// nothing remains and `n` is at most 64. That case returns zeros and also
+    /// leaves the position unchanged, which is how an omitted trailing field
+    /// is filled. Generated decoders use `?` and a template count, so they do
+    /// not call this again after `Eof`.
     #[inline]
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
         if self.remaining() < n {
@@ -224,6 +231,11 @@ impl<'a> Reader<'a> {
         let n = self.u8()? as usize;
         Ok(self.take(n)?.to_vec())
     }
+    /// A variable field with a little-endian `u16` length.
+    ///
+    /// The length is read only when two bytes remain. A one-byte tail returns
+    /// [`DecodeError::Eof`] without moving. A decoder that uses `?` stops.
+    /// Calling this again while that byte remains does not move either.
     pub fn var2(&mut self) -> Result<Vec<u8>, DecodeError> {
         let n = self.u16()? as usize;
         Ok(self.take(n)?.to_vec())
@@ -604,5 +616,76 @@ mod tests {
         let mut r = Reader::new(&w.buf);
         let b = r.quat().unwrap();
         assert!(q.dot(b).abs() > 0.9999);
+    }
+
+    /// Stop when a read leaves the position unchanged. A loop that ignores
+    /// the error and only watches `remaining` would spin here.
+    fn stuck_at(mut step: impl FnMut(&mut Reader) -> bool, input: &[u8]) -> Option<usize> {
+        let mut reader = Reader::new(input);
+        for _ in 0..=input.len() {
+            let before = reader.remaining();
+            if before == 0 {
+                return None;
+            }
+            let _ = step(&mut reader);
+            if reader.remaining() == before {
+                return Some(before);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn f033_reader_var2() {
+        let input = include_bytes!("../tests/findings/f033.bin");
+        assert_eq!(input.len(), 578);
+        // Ignoring `Eof` and retrying while bytes remain reaches a one-byte
+        // tail and then does not move. That is the hang. One call returns.
+        assert_eq!(stuck_at(|reader| reader.var2().is_ok(), input), Some(1));
+        let mut reader = Reader::new(input);
+        assert!(matches!(reader.var2(), Err(DecodeError::Eof)));
+        assert_eq!(reader.remaining(), input.len() - 2);
+        let mut tail = Reader::new(&[0x01]);
+        assert!(matches!(tail.var2(), Err(DecodeError::Eof)));
+        assert_eq!(tail.remaining(), 1);
+        match parse_packet(input) {
+            Ok(packet) => {
+                assert!(packet.expanded_len <= packet::MAX_DATAGRAM + packet::MAX_ZERO_EXPANSION);
+            }
+            Err(DecodeError::Eof | DecodeError::Malformed(_)) => {}
+        }
+        match ChatFromViewer::decode(&[0x01]) {
+            Ok(message) => assert!(message.chat_data.message.len() <= 64),
+            Err(DecodeError::Eof | DecodeError::Malformed(_)) => {}
+        }
+    }
+
+    #[test]
+    fn f088_reader_take() {
+        let input = include_bytes!("../tests/findings/f088.bin");
+        assert_eq!(input.len(), 453);
+        assert_eq!(stuck_at(|reader| reader.take(10).is_ok(), input), Some(3));
+        let mut reader = Reader::new(input);
+        let err = loop {
+            if reader.remaining() == 0 {
+                break None;
+            }
+            match reader.take(10) {
+                Ok(_) => {}
+                Err(error) => break Some(error),
+            }
+        };
+        assert!(matches!(err, Some(DecodeError::Eof)));
+        assert_eq!(reader.remaining(), 3);
+        let one = [0u8; 1];
+        let mut reader = Reader::new(&one);
+        assert!(reader.take(10).is_err());
+        assert_eq!(reader.remaining(), 1);
+        match parse_packet(input) {
+            Ok(packet) => {
+                assert!(packet.expanded_len <= packet::MAX_DATAGRAM + packet::MAX_ZERO_EXPANSION);
+            }
+            Err(DecodeError::Eof | DecodeError::Malformed(_)) => {}
+        }
     }
 }

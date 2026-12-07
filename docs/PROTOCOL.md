@@ -175,7 +175,7 @@ The eight `packet-extension` fixtures populate the appended blocks using the sam
 
 The separate [trailing-block capture](../fixtures/trailing/README.md) contains an actual 191-byte C# `ImprovedInstantMessage`: its 187-byte library prefix is followed by four zero bytes for `EstateBlock`, with no `MetaData` count. `cargo xtask live trailing-fixtures <udp-capture>` requires the private raw capture to round-trip losslessly before replacing identities, timestamp and text directly at their existing lengths. The test `captured_csharp_im_keeps_estate_block_and_omits_metadata_count` checks the recorded suffix, its presence metadata and complete byte-for-byte re-encoding. This captured evidence is separate from the generic oracle's extension fixtures.
 
-Malformed datagrams return `DecodeError`. The unit tests cover a short header, an ack count that runs past the buffer, a zero-expansion bomb, and a zero run whose count is 0. `protocol-fuzz` reads stdin, truncates to 4096 bytes and calls `reencode_datagram`. `cargo xtask check` compiles it. It is not a coverage-guided fuzzer.
+Malformed datagrams return `DecodeError`. `Reader::take` and `Reader::var2` return `Eof` on a short tail and do not consume it. Generated decoders propagate that with `?` and loop only for a template count, at most 255 variable blocks. The unit tests cover a short header, an ack count that runs past the buffer, a zero-expansion bomb, and a zero run whose count is 0. `protocol-fuzz` reads stdin, truncates to 4096 bytes and calls `reencode_datagram`. `cargo xtask check` compiles it. It is not a coverage-guided fuzzer.
 
 ## Redaction
 
