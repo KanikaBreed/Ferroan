@@ -19,7 +19,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-capture`](crates/ferroan-capture/README.md) | Capture files, the HTTP logging proxy and redaction | 0 | Done |
 | [`ferroan-bot`](tools/bot/README.md) | Headless viewer for the live harness (`tools/bot`) | 0 | Done; scenarios grow with each phase |
 | [`xtask`](xtask/README.md) | Repository tasks: checks, oracles, fixtures and the live harness | 0 | In use |
-| [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | Assets, accounts, authentication, presence, agent preferences and avatars; the rest planned |
+| [`ferroan-services`](crates/ferroan-services/README.md) | Grid services behind Robust's routes | 1 | In progress: several services implemented (see the guide); inventory, grid and login planned |
 | [`ferroan-robust`](crates/ferroan-robust/README.md) | The grid-services process | 1 | Serves the implemented services beside C# Robust |
 | [`ferroan-client`](crates/ferroan-client/README.md) | Region side of one LLUDP circuit, the seed capability and the event queue | 2 | In progress |
 | [`ferroan-region`](crates/ferroan-region/README.md) | The region process, registered with C# Robust | 2 | In progress; gate pending |
@@ -28,7 +28,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | [`ferroan-scripting`](crates/ferroan-scripting/README.md) | The script thread, the C interface to SLua and YEngine state (the only crate that links SLua) | 4 | In progress; `ll`, `os` and `bot` functions remain |
 | [`ferroan-regex`](crates/ferroan-regex/README.md) | The .NET regular-expression engine | 4 | Parse, match, replace and timeouts done |
 | [`ferroan-format`](crates/ferroan-format/README.md) | Composite format items from .NET `string.Format` | 4 | Numeric formats done; dates later |
-| [`script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
+| [`ferroan-script-link`](tools/script-link/README.md) | Downstream binary that links the script engine (`tools/script-link`) | 4 | Done |
 
 Other tools are not crates: the [live harness guide](tools/live/README.md), the [Tranquillity capture patch](tools/capture/README.md), and the C# oracles under `tools/*-oracle`, each with its own README.
 

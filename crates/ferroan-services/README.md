@@ -30,13 +30,11 @@ XML bytes are `ServerUtils.SerializeResult`: UTF-8 BOM, LF, two-space indentatio
 
 ### Services
 
-The asset service, the user-account service (including user aliases), the authentication service, the grid-user stores, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
+The asset service, the user-account service (including user aliases), the authentication and authorization services, the grid-user service, and the Null, MySQL and PostgreSQL Presence stores. The Presence service dispatches through the seven-operation `PresenceStore` trait. In-process login and `POST /presence` share bounded session and user caches. HTTP login is refused.
 
-Asset, account and authentication each have a module directory with a store and a POST handler. The grid-user store speaks SQLite, MySQL and PostgreSQL and has no HTTP handler yet.
+Asset, account, authentication and grid user each have a module directory with a store and a POST handler. The grid-user store speaks SQLite, MySQL and PostgreSQL, and `POST /griduser` serves it.
 
-Inventory and the other services are still planned.
-
-Inventory, grid, login, hypergrid, money server. Assets, user accounts, the grid-user stores, the Presence service on Null, MySQL and PostgreSQL, and the agent preferences service on SQLite, MySQL and PostgreSQL are implemented.
+Inventory, grid, login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the Presence service on Null, MySQL and PostgreSQL, and the agent preferences service on SQLite, MySQL and PostgreSQL are implemented.
 
 ### Avatars and appearance
 
@@ -103,7 +101,7 @@ Ordinary CI compares the committed asset XML and SQLite fixtures in Rust tests. 
 P1.2 through P1.12 follow the user-account layout.
 
 1. One module directory under `crates/ferroan-services/src/<service>/`: `mod.rs`, `model.rs`, `store.rs`, `service.rs`, `http.rs`, `open.rs`, and `commands.rs` when the C# service registers console commands.
-2. The store speaks SQLite through `ferroan_db::Pool` and parameterised sqlx queries. It does not run migrations and it does not keep a shared column-name cache. The asset store and the authentication store also speak MySQL and PostgreSQL. The authentication live compare stays on SQLite. The grid-user store speaks SQLite, MySQL and PostgreSQL and has no HTTP handler. `cargo xtask griduser cross` compares its rows with the pinned plugins. The avatar service serves `getavatar`, `setavatar`, `resetavatar`, `setitems` and `removeitems` on `POST /avatar` over SQLite, MySQL or PostgreSQL. `setavatar` replaces stale appearance rows and keeps omitted names starting with the case-sensitive prefix `Bake`. A refused store clears the appearance while leaving the bake index in place. Explicit item operations address individual names and reset removes every row for the principal. `cargo xtask avatar cross` compares its rows with the pinned plugins. The agent preferences service serves `getagentprefs`, `setagentprefs` and `getagentlang` on `POST /agentprefs`. `cargo xtask agentprefs cross` compares its rows with the pinned plugins. A later service still starts on SQLite.
+2. The store speaks SQLite through `ferroan_db::Pool` and parameterised sqlx queries. It does not run migrations and it does not keep a shared column-name cache. The asset store and the authentication store also speak MySQL and PostgreSQL. The authentication live compare stays on SQLite. The grid-user store speaks SQLite, MySQL and PostgreSQL behind `POST /griduser`. `cargo xtask griduser cross` compares its rows with the pinned plugins. The avatar service serves `getavatar`, `setavatar`, `resetavatar`, `setitems` and `removeitems` on `POST /avatar` over SQLite, MySQL or PostgreSQL. `setavatar` replaces stale appearance rows and keeps omitted names starting with the case-sensitive prefix `Bake`. A refused store clears the appearance while leaving the bake index in place. Explicit item operations address individual names and reset removes every row for the principal. `cargo xtask avatar cross` compares its rows with the pinned plugins. The agent preferences service serves `getagentprefs`, `setagentprefs` and `getagentlang` on `POST /agentprefs`. `cargo xtask agentprefs cross` compares its rows with the pinned plugins. A later service still starts on SQLite.
 3. HTTP is a POST of a ServerUtils form. Parse it with `ferroan_http::parse_query_string`. Reply with `ferroan_http::build_xml_response` and content type `application/xml`, except the fixed Failure bytes the handler uses.
 4. `ferroan-robust` mounts that router only when the ini section is present. An asset-only ini still starts.
 5. `cargo xtask live compare <service>` starts the C# connector and `ferroan-robust` against copies of the same SQLite fixture, sends the same forms, and compares the HTTP after folding fields that are the current time.
