@@ -1998,9 +1998,9 @@ struct ConformanceRecord {
 
 // The conformance host runs the script above the engine's 128 KiB default.
 // The bare VM ran these scripts with no limit, and the conformance paragraph
-// gives a no-limit script the limit its test used through the script's limit
-// setter. The engine's public setMemoryLimit only lowers (it refuses a value
-// above the current limit, Script.cpp 1163-1172), so the raised limit is the
+// gives a no-limit script the host's corpus limit at instantiation. The
+// engine's public setMemoryLimit only lowers (it refuses a value above the
+// current limit, Script.cpp 1163-1172), so the raised limit is the
 // host-configured one: instantiateScript keeps whatever ScriptConfig carries,
 // and a first load keeps it. Measured on this host: slfunctions.lua, the
 // largest of the four, returns OK at 320 KiB and faults at 256 KiB, so 512
