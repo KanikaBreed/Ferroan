@@ -8482,9 +8482,13 @@ mod tests {
                     );
                 }
                 // The provider calls the recording carries: the asleep beats
-                // and the detached beats pin the `IsActive` filter and the
-                // listener's removal, the awake beats pin the per-step dispatch
-                // and the providers' order.
+                // pin the `IsActive` filter (attached, but not called while the
+                // box sleeps), the awake beats pin the per-step dispatch and the
+                // providers' order, and the detached beats pin that the
+                // providers are no longer called after the detach. The
+                // listener's own removal is not these counts' to show — an
+                // emptied list dispatches nothing with or without it — and
+                // `the_provider_api_and_the_listener_lifecycle` pins that.
                 if let Some(want) = want.calls_a {
                     assert_eq!(*calls_a, want, "{case} beat {beat} calls_a");
                 }
