@@ -214,6 +214,15 @@ impl RegionChat {
 pub struct ChatAudience(Arc<HashMap<Uuid, Seat>>);
 
 impl ChatAudience {
+    /// An audience with no seats. A fresh region start delivers its says
+    /// before any viewer circuit exists: the object-say path still builds
+    /// the prim's packet, and the empty seat map means nobody receives it.
+    /// The chat wiring that supplies the seats from live circuits is a
+    /// later row.
+    pub fn empty() -> Self {
+        ChatAudience(Arc::new(HashMap::new()))
+    }
+
     pub(crate) fn seated_ids(&self) -> Vec<Uuid> {
         self.0.keys().copied().collect()
     }
@@ -933,5 +942,60 @@ mod tests {
         for (which, seat) in &mut quiet {
             assert!(take(&mut seat.rx).is_empty(), "viewer {which}");
         }
+    }
+
+    /// The fresh region start delivers its says before any viewer circuit
+    /// exists: the empty audience still builds the prim's packet through
+    /// the object-say path, carrying the source prim, and queues it
+    /// nowhere. A channel other than 0 is not a viewer packet.
+    #[tokio::test]
+    async fn an_empty_audience_builds_the_start_packet_and_queues_nothing() {
+        let source = Uuid::from_u128(0x5555);
+        let owner = Uuid::from_u128(0x6666);
+        let prim_at = [1.0_f32, 2.0, 3.0];
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = source;
+        root.name = "StartPrim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+        let packet = deliver_script_say(
+            &frame,
+            &ChatAudience::empty(),
+            &HashMap::new(),
+            source,
+            0,
+            "entered",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(packet.chat_data.source_id, source);
+        assert_eq!(packet.chat_data.owner_id, owner);
+        assert_eq!(packet.chat_data.source_type, 2);
+        assert_eq!(packet.chat_data.chat_type, 1);
+        assert_eq!(packet.chat_data.position, Vec3::from_array(prim_at));
+        // The wire form is NUL-terminated, as `message_field` writes it.
+        assert_eq!(packet.chat_data.message, b"entered\0");
+        assert!(
+            deliver_script_say(
+                &frame,
+                &ChatAudience::empty(),
+                &HashMap::new(),
+                source,
+                1,
+                "entered",
+            )
+            .unwrap()
+            .is_none()
+        );
     }
 }

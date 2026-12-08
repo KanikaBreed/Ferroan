@@ -147,6 +147,10 @@ pub use error::{ObjectError, TerrainError};
 pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
+// The frame's script-thread types cross to the region walk through the
+// scene's own API (`RegionScriptOutcome`), so the walk names them here and
+// the engine stays linked through the scene alone (P4.17, D123).
+pub use ferroan_scripting::HostSay;
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,

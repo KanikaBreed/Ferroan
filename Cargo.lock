@@ -552,7 +552,6 @@ dependencies = [
  "ferroan-log",
  "ferroan-protocol",
  "ferroan-scene",
- "ferroan-scripting",
  "ferroan-services",
  "ferroan-types",
  "flate2",

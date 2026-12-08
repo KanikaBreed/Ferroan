@@ -104,7 +104,23 @@
 //! the asset service and handed to the frame, which compiles and starts it.
 //! A stopped item is not fetched and not started. A fetch failure skips the
 //! item, as the pin's `CreateScriptInstance` does: `StoreScriptError`
-//! "asset ID {0} could not be found", and the item does not start.
+//! "asset ID {0} could not be found", and the item does not start. The
+//! service failing (transport, size, malformed reply) is kept apart from
+//! the service answering that the asset is absent, so the operator can
+//! tell why the scripts did not start.
+//!
+//! A region whose stored settings carry `DisableScripts` starts nothing:
+//! the pin's `CreateScriptInstance` returns before starting the item
+//! (`SceneObjectPartInventory.cs:494`), with no fetch, no start and no
+//! error text. The caller applies the stored setting before the walk.
+//!
+//! A started item's captured channel-0 says are routed through the
+//! object-say path carrying the source prim, as the pin's `llSay` sends
+//! the message to scene chat (`LSLSystemAPI.cs:1542`). At a fresh start
+//! no viewer circuit exists, so the audience is empty: the packet is built
+//! and queued nowhere until the chat wiring supplies seats, and a say past
+//! the capture cap has no packet until a live delivery path exists. Both
+//! are later rows.
 //!
 //! Until Phase 5 supplies parcel script rules, the parcel answer is that
 //! the parcel allows the script. The frame's own `parcel_allows` argument
@@ -115,7 +131,10 @@
 //! [`AssetClient`], and the frame refuses an oversize source before it is
 //! copied. No thread is spawned per item.
 
-use ferroan_scene::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome, TerrainFrame};
+use std::collections::HashMap;
+
+use ferroan_client::{ChatAudience, deliver_script_say};
+use ferroan_scene::{HostSay, INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome, TerrainFrame};
 use uuid::Uuid;
 
 use crate::remote_asset::AssetClient;
@@ -135,21 +154,47 @@ pub struct RegionStartRecord {
 
 /// Walk the stored groups and start every loaded prim's LSL item.
 ///
+/// `scripts_disabled` is the stored region setting `DisableScripts`: when
+/// it is on, the pin's `CreateScriptInstance` returns before starting the
+/// item (`SceneObjectPartInventory.cs:494`), so nothing is fetched,
+/// nothing is started, and the walk records one info line for the items
+/// it passed over. The setting is region-wide and constant across the
+/// walk, so the gate is applied once.
+///
 /// An item whose `ScriptRunning` flag is off is recorded
 /// [`RegionScriptOutcome::Stopped`] without a fetch: the flag gates the
 /// fetch as well as the start, a recorded deviation from the pin, where
 /// the engine fetches and compiles before the flag check. The flag is
 /// never stored, so a loaded item is always running.
 ///
-/// A fetch failure, an empty asset, or no asset service at all is recorded
-/// [`RegionScriptOutcome::MissingAsset`]. Each fetched source goes to
-/// [`TerrainFrame::start_region_script`] with the parcel's answer: the
-/// parcel allows the script until Phase 5 supplies parcel script rules.
+/// A fetch failure is recorded [`RegionScriptOutcome::FetchFailed`], and
+/// an empty asset, an absent asset or no asset service at all is recorded
+/// [`RegionScriptOutcome::MissingAsset`]; the item does not start either
+/// way. Each fetched source goes to [`TerrainFrame::start_region_script`]
+/// with the parcel's answer: the parcel allows the script until Phase 5
+/// supplies parcel script rules. A started item's captured channel-0 says
+/// are routed through the object-say path by [`deliver_start_says`].
 pub async fn start_loaded_scripts(
     frame: &TerrainFrame,
     assets: Option<&AssetClient>,
+    scripts_disabled: bool,
 ) -> Vec<RegionStartRecord> {
     let mut records = Vec::new();
+    if scripts_disabled {
+        let count = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .flat_map(|part| part.items.iter())
+            .filter(|item| item.inv_type == INV_TYPE_LSL)
+            .count();
+        if count > 0 {
+            tracing::info!(
+                "ferroan-region: region start: scripts disabled by region settings; {count} LSL items not started"
+            );
+        }
+        return records;
+    }
     for group in frame.stored_groups().iter() {
         for part in &group.parts {
             for item in &part.items {
@@ -170,21 +215,30 @@ pub async fn start_loaded_scripts(
                     });
                     continue;
                 }
-                let source = match assets {
-                    Some(client) => client.get(item.asset_id).await.ok().flatten(),
-                    None => None,
+                let fetched = match assets {
+                    Some(client) => client.get(item.asset_id).await,
+                    None => Ok(None),
                 };
-                let outcome = match source {
-                    Some(asset) if !asset.data.is_empty() => {
-                        match frame.start_region_script(offer, &asset.data, true) {
-                            Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
-                                RegionScriptOutcome::Refused(error.to_string())
-                            }),
-                            Err(error) => RegionScriptOutcome::Refused(error.to_string()),
-                        }
-                    }
-                    _ => RegionScriptOutcome::MissingAsset,
+                let outcome = match fetched {
+                    // The service failed: a transport failure, an
+                    // oversized reply or a malformed document. Kept
+                    // apart from the absent asset so the operator can
+                    // tell why the scripts did not start
+                    // (`remote_asset.rs` distinguishes the two).
+                    Err(_) => RegionScriptOutcome::FetchFailed,
+                    // The service answered that the asset is absent,
+                    // empty or nil: the pin's `StoreScriptError` skip.
+                    Ok(None) => RegionScriptOutcome::MissingAsset,
+                    Ok(Some(asset)) => match frame.start_region_script(offer, &asset.data, true) {
+                        Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
+                            RegionScriptOutcome::Refused(error.to_string())
+                        }),
+                        Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+                    },
                 };
+                if let RegionScriptOutcome::Started { says, .. } = &outcome {
+                    deliver_start_says(frame, part.uuid, says);
+                }
                 records.push(RegionStartRecord {
                     part_id: part.uuid,
                     item_id: item.item_id,
@@ -197,13 +251,49 @@ pub async fn start_loaded_scripts(
     records
 }
 
+/// Route one started item's captured says through the object-say path,
+/// carrying the source prim. Channel 0 only: `object_say` answers another
+/// channel `Ok(None)` and queues nothing, as the pin's chat does. At a
+/// fresh start no viewer circuit exists, so the audience is empty: the
+/// packet is built and queued nowhere until the chat wiring supplies the
+/// seats, a later row. A say past the capture cap (`script.start-says`)
+/// has no packet here; the live delivery path for it is a later row.
+/// Returns the number of channel-0 says that built a packet.
+fn deliver_start_says(frame: &TerrainFrame, part_id: Uuid, says: &[HostSay]) -> usize {
+    let mut built = 0;
+    for say in says {
+        // The engine's strings are UTF-8 after the asset conversion; the
+        // lossy read only bounds a say the engine never produced.
+        let message = String::from_utf8_lossy(&say.message);
+        match deliver_script_say(
+            frame,
+            &ChatAudience::empty(),
+            &HashMap::new(),
+            part_id,
+            say.channel,
+            &message,
+        ) {
+            Ok(Some(_)) => built += 1,
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: region start: chat delivery for part {part_id} failed: {error}"
+                );
+            }
+        }
+    }
+    built
+}
+
 /// The region-start log: one line per outcome, then the total. A missing
-/// asset carries the pin's `StoreScriptError` text.
+/// asset carries the pin's `StoreScriptError` text; a fetch failure says
+/// the service failed instead, so the two never read alike.
 pub fn log_summary(records: &[RegionStartRecord]) {
     let mut started = 0usize;
     let mut paused = 0usize;
     let mut stopped = 0usize;
     let mut missing = 0usize;
+    let mut failed = 0usize;
     let mut refused = 0usize;
     for record in records {
         match &record.outcome {
@@ -212,13 +302,20 @@ pub fn log_summary(records: &[RegionStartRecord]) {
                 ran_changed,
                 says,
                 says_truncated,
+                sleep,
+                finished,
             } => {
                 started += 1;
                 tracing::debug!(
-                    "ferroan-region: region start: item {} state_entry={ran_state_entry} changed={ran_changed} says={}{}",
+                    "ferroan-region: region start: item {} state_entry={ran_state_entry} changed={ran_changed} says={}{}{}",
                     record.item_id,
                     says.len(),
                     if *says_truncated { " (truncated)" } else { "" },
+                    if *finished {
+                        String::new()
+                    } else {
+                        format!(" (parked; engine holds {sleep}s)")
+                    },
                 );
             }
             RegionScriptOutcome::Paused {
@@ -242,6 +339,14 @@ pub fn log_summary(records: &[RegionStartRecord]) {
                     record.item_id,
                 );
             }
+            RegionScriptOutcome::FetchFailed => {
+                failed += 1;
+                tracing::warn!(
+                    "ferroan-region: region start: asset service failed for asset ID {} item {}",
+                    record.asset_id,
+                    record.item_id,
+                );
+            }
             RegionScriptOutcome::Refused(reason) => {
                 refused += 1;
                 tracing::warn!(
@@ -253,11 +358,12 @@ pub fn log_summary(records: &[RegionStartRecord]) {
     }
     if !records.is_empty() {
         tracing::info!(
-            "ferroan-region: region start: {} started, {} paused, {} stopped, {} missing assets, {} refused",
+            "ferroan-region: region start: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused",
             started,
             paused,
             stopped,
             missing,
+            failed,
             refused,
         );
     }
@@ -390,7 +496,7 @@ mod tests {
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
-        let records = start_loaded_scripts(&frame, Some(&assets)).await;
+        let records = start_loaded_scripts(&frame, Some(&assets), false).await;
         server.abort();
 
         assert_eq!(records.len(), 3);
@@ -401,6 +507,8 @@ mod tests {
                 ran_changed,
                 says,
                 says_truncated,
+                sleep,
+                finished,
             } => {
                 assert!(ran_state_entry);
                 assert!(ran_changed);
@@ -410,6 +518,13 @@ mod tests {
                 assert_eq!(says[0].message, b"entered");
                 assert_eq!(says[1].channel, 1);
                 assert_eq!(says[1].message, b"1024");
+                assert!(finished);
+                assert_eq!(*sleep, 0.0);
+                // The captured says route through the object-say path:
+                // the channel-0 say builds the prim's packet, and the
+                // channel-1 say is not a viewer packet.
+                let built = deliver_start_says(&frame, records[0].part_id, says);
+                assert_eq!(built, 1);
             }
             other => panic!("the running item did not start: {other:?}"),
         }
@@ -418,5 +533,89 @@ mod tests {
         // The stopped item was never fetched; the running and missing items
         // were, in walk order.
         assert_eq!(*fetched.lock().unwrap(), vec![running_asset, missing_asset]);
+    }
+
+    /// A region whose stored settings carry `DisableScripts` starts
+    /// nothing: the pin's `CreateScriptInstance` returns before starting
+    /// the item (`SceneObjectPartInventory.cs:494`). No asset is fetched
+    /// and no item is offered to the frame.
+    #[tokio::test]
+    async fn a_disabled_region_start_fetches_and_starts_nothing() {
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let asset = Uuid::from_u128(81);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, fetched, server) = mock_assets(bodies).await;
+
+        let part_id = Uuid::from_u128(82);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_id;
+        part.owner_id = Uuid::from_u128(83);
+        part.items.push(lsl_item(Uuid::from_u128(84), asset, true));
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let records = start_loaded_scripts(&frame, Some(&assets), true).await;
+        server.abort();
+
+        assert!(records.is_empty(), "nothing is offered or started");
+        assert!(
+            fetched.lock().unwrap().is_empty(),
+            "no asset is fetched while scripts are disabled"
+        );
+    }
+
+    /// A fetch failure is kept apart from an absent asset: a malformed
+    /// reply is [`RegionScriptOutcome::FetchFailed`], and the service
+    /// answering 404 is [`RegionScriptOutcome::MissingAsset`]. Neither
+    /// starts the item.
+    #[tokio::test]
+    async fn a_fetch_failure_is_kept_apart_from_a_missing_asset() {
+        let bad_asset = Uuid::from_u128(91);
+        let missing_asset = Uuid::from_u128(92);
+        let mut bodies = HashMap::new();
+        // A 200 reply that is not an asset document: the decode fails.
+        bodies.insert(bad_asset, b"not an asset document".to_vec());
+        let (base, fetched, server) = mock_assets(bodies).await;
+
+        let part_id = Uuid::from_u128(93);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = part_id;
+        part.owner_id = Uuid::from_u128(94);
+        part.items
+            .push(lsl_item(Uuid::from_u128(95), bad_asset, true));
+        part.items
+            .push(lsl_item(Uuid::from_u128(96), missing_asset, true));
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let records = start_loaded_scripts(&frame, Some(&assets), false).await;
+        server.abort();
+
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].outcome, RegionScriptOutcome::FetchFailed);
+        assert_eq!(records[1].outcome, RegionScriptOutcome::MissingAsset);
+        // Both were fetched; neither started.
+        assert_eq!(*fetched.lock().unwrap(), vec![bad_asset, missing_asset]);
     }
 }

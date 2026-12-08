@@ -228,6 +228,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         );
     }
     let terrain = load_terrain(&config).await?;
+    // The stored region settings are read before the script walk: the
+    // pin's `CreateScriptInstance` returns before starting an item when
+    // `RegionSettings.DisableScripts` is on
+    // (SceneObjectPartInventory.cs:494), so the walk needs the stored
+    // answer. The load also overlays the handshake, which the walk does
+    // not read.
+    let region_settings = load_stored_settings(&mut config).await?;
     // `Scene.CreateScriptInstances` at the pin: every loaded prim's LSL
     // item is fetched, compiled and started here, before the region
     // advertises itself. A fetch failure skips the item, as the pin's
@@ -240,12 +247,18 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             .build()
             .ok();
         let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
-        let records =
-            ferroan_region::region_scripts::start_loaded_scripts(frame, assets.as_ref()).await;
+        let scripts_disabled = region_settings
+            .as_deref()
+            .is_some_and(|settings| settings.disable_scripts);
+        let records = ferroan_region::region_scripts::start_loaded_scripts(
+            frame,
+            assets.as_ref(),
+            scripts_disabled,
+        )
+        .await;
         ferroan_region::region_scripts::log_summary(&records);
     }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
-    let region_settings = load_stored_settings(&mut config).await?;
     let region_environment = load_stored_environment(&config).await?;
     config.resolve_control_plane().await?;
     // Install handlers before registration. A termination received while the
