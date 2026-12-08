@@ -717,9 +717,18 @@ mod tests {
         // The finding's maximum, ungated: the clamped call returns the
         // 69-byte text whole in every profile.
         assert_eq!(cut_stored_text("SitName", text.clone(), usize::MAX), text);
-        // Mutation-killer: fails in every profile if the clamp is removed —
+        // The finding's overflow site itself. Both wrappers clamp before
+        // delegating, so only a direct call distinguishes `osutf8_len`'s
+        // clamp: this fails in every profile if that clamp is removed —
         // debug and overflow-check builds panic on `max + 1`, a plain
-        // release build returns the whole 200-byte text.
+        // release build wraps and returns the 200-byte length.
+        assert_eq!(osutf8_len(&"s".repeat(200), usize::MAX), DESCRIPTION_LIMIT);
+        // The same maximum through the caller. `cut_stored_text`'s own clamp
+        // is knowingly redundant for the add — `osutf8_len` clamps too — but
+        // it keeps the `object.update-field` readout, `configured = 127`, on
+        // a too-wide width; without it `text.len() > max` is false for
+        // `usize::MAX` and the truncation would go unreported. No reachable
+        // caller passes such a width.
         assert_eq!(
             cut_stored_text("SitName", "s".repeat(200), usize::MAX).len(),
             DESCRIPTION_LIMIT
@@ -750,9 +759,16 @@ mod tests {
         // 0x00 input carries no text bytes — ungated: the clamped call
         // returns empty in every profile.
         assert!(limited_text("Description", "", usize::MAX).is_empty());
-        // Mutation-killer: fails in every profile if the clamp is removed —
-        // debug and overflow-check builds panic on `max + 1`, a plain
-        // release build returns the wrapped 200-byte prefix plus the NUL.
+        // Mutation-killer for `limited_text`'s own `max + 1` overflow site:
+        // with its clamp removed, debug and overflow-check builds panic
+        // there. In a plain release build the wrap is masked by
+        // `osutf8_len`'s clamp — pinned directly in `f132_cut_stored_text_maximum`
+        // — and the length stays 128; what this clamp also buys in that
+        // profile is the hit readout, because an unclamped width makes
+        // `text.len() > max` false and the truncation would go unreported.
+        // Pinning that readout needs the process-wide `ferroan-diag`
+        // counter, which the single-test executable
+        // `tests/stored_field_truncation.rs` keeps for exact-count checks.
         assert_eq!(
             limited_text("Description", &"d".repeat(200), usize::MAX).len(),
             DESCRIPTION_LIMIT + 1
