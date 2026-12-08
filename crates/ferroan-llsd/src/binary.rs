@@ -156,15 +156,51 @@ impl Stream<'_> {
 
     /// A length, then that many bytes. C# allocates `new byte[length]`
     /// first, so a negative length throws.
-    fn read_counted(&mut self, budget: &mut Budget) -> Result<&[u8], LlsdError> {
+    fn read_counted(&mut self) -> Result<&[u8], LlsdError> {
         let len = usize::try_from(self.read_i32()?)
             .map_err(|_| LlsdError::Invalid("negative length in binary LLSD"))?;
-        if len > self.data.len() - self.pos {
-            return Err(LlsdError::Eof);
-        }
-        budget.charge(len)?;
         self.take(len)
     }
+
+    /// Counted bytes, kept as they are: charged at their length.
+    fn read_bytes(&mut self, budget: &mut Budget) -> Result<Vec<u8>, LlsdError> {
+        let raw = self.read_counted()?;
+        budget.charge(raw.len())?;
+        Ok(raw.to_vec())
+    }
+
+    /// Counted bytes read as text (`Encoding.UTF8.GetString`, which puts
+    /// U+FFFD for each invalid sequence). An invalid byte can grow to the
+    /// three bytes of U+FFFD, so the text's exact UTF-8 length is charged
+    /// before it is built, not the counted length.
+    fn read_text(&mut self, budget: &mut Budget) -> Result<String, LlsdError> {
+        let raw = self.read_counted()?;
+        let kept = lossy_utf8_len(raw);
+        budget.charge(kept)?;
+        let mut text = String::with_capacity(kept);
+        for chunk in raw.utf8_chunks() {
+            text.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                text.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+        Ok(text)
+    }
+}
+
+/// The length of `String::from_utf8_lossy(raw)`: each invalid sequence
+/// becomes one U+FFFD.
+fn lossy_utf8_len(raw: &[u8]) -> usize {
+    raw.utf8_chunks()
+        .map(|chunk| {
+            let replaced = if chunk.invalid().is_empty() {
+                0
+            } else {
+                char::REPLACEMENT_CHARACTER.len_utf8()
+            };
+            chunk.valid().len() + replaced
+        })
+        .sum()
 }
 
 /// Parse binary LLSD; returns the value and the number of bytes consumed.
@@ -210,10 +246,10 @@ fn element(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd
         b'i' => Llsd::Integer(s.read_i32()?),
         b'r' => Llsd::Real(f64::from_be_bytes(s.take_array()?)),
         b'u' => Llsd::Uuid(uuid::Uuid::from_bytes(s.take_array()?)),
-        b'b' => Llsd::Binary(s.read_counted(budget)?.to_vec()),
-        b's' => Llsd::String(String::from_utf8_lossy(s.read_counted(budget)?).into_owned()),
+        b'b' => Llsd::Binary(s.read_bytes(budget)?),
+        b's' => Llsd::String(s.read_text(budget)?),
         b'l' => {
-            let text = String::from_utf8_lossy(s.read_counted(budget)?).into_owned();
+            let text = s.read_text(budget)?;
             // `new Uri(text, UriKind.RelativeOrAbsolute)`, whose exception
             // becomes "Invalid Uri format detected".
             if !uri_accepts_within(&text, budget)? {
@@ -286,7 +322,7 @@ fn map(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd, Ll
             return Err(LlsdError::Invalid("binary LLSD map without a key marker"));
         }
         let before = budget.used();
-        let key = String::from_utf8_lossy(s.read_counted(budget)?).into_owned();
+        let key = s.read_text(budget)?;
         let key_kept = budget.used().saturating_sub(before);
         budget.charge(MAP_ENTRY_COST)?;
         let before = budget.used();
@@ -543,6 +579,66 @@ mod tests {
             Err(LlsdError::TooLarge)
         ));
         assert!(parse(one, budget_with(5 * VALUE_COST)).is_ok());
+    }
+
+    /// `Encoding.UTF8.GetString` turns each invalid sequence into U+FFFD,
+    /// three bytes, so a string, URI or map key is charged at the length of
+    /// the text it keeps, not at its counted length.
+    #[test]
+    fn text_is_charged_at_the_length_it_keeps() {
+        for raw in [
+            &b"plain"[..],
+            b"\xff\xfe\xfd",
+            b"a\xc3\xa9b",
+            b"\xe2\x82",
+            b"\xf0\x9f\x98\x80\xf0\x9f",
+            b"\xed\xa0\x80x",
+        ] {
+            assert_eq!(
+                lossy_utf8_len(raw),
+                String::from_utf8_lossy(raw).len(),
+                "{raw:?}"
+            );
+        }
+        let counted = |marker: u8, text: &[u8]| {
+            let mut bytes = vec![marker];
+            bytes.extend_from_slice(&(text.len() as i32).to_be_bytes());
+            bytes.extend_from_slice(text);
+            bytes
+        };
+        let invalid = [0xffu8; 100];
+        let string = counted(b's', &invalid);
+        let kept = VALUE_COST + 300;
+        assert!(matches!(
+            parse(&string, budget_with(kept - 1)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert_eq!(
+            parse(&string, budget_with(kept)).unwrap().0,
+            Llsd::String("\u{fffd}".repeat(100))
+        );
+        // Five bytes kept, plus the three UTF-16 units `new Uri` walks while
+        // the text is checked.
+        let uri = counted(b'l', b"a\xffb");
+        let kept = VALUE_COST + 5 + 3 * size_of::<u16>();
+        assert!(matches!(
+            parse(&uri, budget_with(kept - 1)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert_eq!(
+            parse(&uri, budget_with(kept)).unwrap().0,
+            Llsd::Uri("a\u{fffd}b".into())
+        );
+        let mut map = vec![b'{', 0, 0, 0, 1];
+        map.extend(counted(b'k', &invalid));
+        map.extend_from_slice(b"!}");
+        let kept = VALUE_COST + 300 + MAP_ENTRY_COST + 4 * size_of::<usize>();
+        assert!(matches!(
+            parse(&map, budget_with(kept - 1)),
+            Err(LlsdError::TooLarge)
+        ));
+        let (value, _) = parse(&map, budget_with(kept)).unwrap();
+        assert!(value.has(&"\u{fffd}".repeat(100)));
     }
 
     /// C# assigns `osdMap[key] = value` (`BinaryLLSD.cs:350`), so a

@@ -460,14 +460,14 @@ impl Llsd {
 
     /// Unsigned interpretation (used for U32 values packed into integers):
     /// an integer's bits, a real truncated and saturated, a trimmed string
-    /// read as an unsigned whole number, or binary's big-endian first four
-    /// bytes. Everything else is 0.
+    /// read as an unsigned 64-bit whole number and wrapped to 32 bits, or
+    /// binary's big-endian first four bytes. Everything else is 0.
     pub fn as_u32(&self) -> u32 {
         match self {
             Llsd::Boolean(b) => u32::from(*b),
             Llsd::Integer(n) => *n as u32,
             Llsd::Real(r) => *r as u32,
-            Llsd::String(s) => s.trim().parse().unwrap_or(0),
+            Llsd::String(s) => s.trim().parse::<u64>().map_or(0, |v| v as u32),
             Llsd::Binary(_) => self.binary_u32(),
             _ => 0,
         }
@@ -563,12 +563,15 @@ impl Llsd {
         }
     }
 
-    /// A UUID, or a string holding one in any form the `uuid` crate reads
-    /// (surrounding whitespace ignored). Everything else is the nil UUID.
+    /// A UUID, a string holding one in any form the `uuid` crate reads
+    /// (surrounding whitespace ignored), or a binary of exactly 16 bytes
+    /// taken as the UUID's bytes. Everything else is the nil UUID. (C#'s
+    /// `OSDBinary.AsUUID` is `UUID.Zero`; this follows the old crate.)
     pub fn as_uuid(&self) -> Uuid {
         match self {
             Llsd::Uuid(u) => *u,
             Llsd::String(s) => Uuid::parse_str(s.trim()).unwrap_or_default(),
+            Llsd::Binary(b) => Uuid::from_slice(b).unwrap_or_default(),
             _ => Uuid::nil(),
         }
     }
@@ -738,6 +741,10 @@ mod tests {
         assert_eq!(Llsd::String("12.7".into()).as_i32(), 12);
         assert_eq!(Llsd::String("4294967296".into()).as_i32(), 0);
         assert_eq!(Llsd::String("12.7".into()).as_u32(), 0);
+        assert_eq!(Llsd::String("4294967297".into()).as_u32(), 1);
+        assert_eq!(Llsd::String(" 4294967295 ".into()).as_u32(), u32::MAX);
+        assert_eq!(Llsd::String("-1".into()).as_u32(), 0);
+        assert_eq!(Llsd::String("18446744073709551616".into()).as_u32(), 0);
         assert_eq!(Llsd::String("4294967296".into()).as_u64(), 4_294_967_296);
         assert_eq!(Llsd::Binary(vec![1, 2, 3, 4, 5]).as_u32(), 0x0102_0304);
         assert_eq!(Llsd::Binary(vec![1, 2, 3, 4, 5]).as_u64(), 0x0102_0304);
@@ -778,6 +785,10 @@ mod tests {
                 .to_string(),
             "97f4aeca-88a1-42a1-b385-b97b18abb255"
         );
+        let id = Uuid::from_u128(0x97f4_aeca_88a1_42a1_b385_b97b_18ab_b255);
+        assert_eq!(Llsd::Binary(id.as_bytes().to_vec()).as_uuid(), id);
+        assert_eq!(Llsd::Binary(vec![1; 15]).as_uuid(), Uuid::nil());
+        assert_eq!(Llsd::Binary(vec![1; 17]).as_uuid(), Uuid::nil());
         let v = Llsd::Array(vec![Llsd::Integer(1), Llsd::String("2.5".into())]);
         assert_eq!(v.as_vec3(), [1.0, 2.5, 0.0]);
         assert_eq!(v.as_vec4(), [1.0, 2.5, 0.0, 0.0]);
