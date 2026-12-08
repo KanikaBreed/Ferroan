@@ -86,8 +86,7 @@ use oxijolt_sys::{
     JPH_Activation_DontActivate, JPH_BackFaceMode_IgnoreBackFaces, JPH_Body, JPH_Body_GetFriction,
     JPH_Body_GetID, JPH_Body_GetMotionProperties, JPH_Body_GetPointVelocity,
     JPH_Body_GetRestitution, JPH_Body_GetShape, JPH_Body_GetWorldSpaceSurfaceNormal,
-    JPH_Body_IsDynamic,
-    JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
+    JPH_Body_IsDynamic, JPH_BodyCreationSettings_Create3, JPH_BodyCreationSettings_Destroy,
     JPH_BodyCreationSettings_SetAllowDynamicOrKinematic,
     JPH_BodyCreationSettings_SetAngularDamping, JPH_BodyCreationSettings_SetAngularVelocity,
     JPH_BodyCreationSettings_SetFriction, JPH_BodyCreationSettings_SetGravityFactor,
@@ -99,20 +98,20 @@ use oxijolt_sys::{
     JPH_BodyInterface_ActivateBody, JPH_BodyInterface_AddAngularImpulse,
     JPH_BodyInterface_AddForce, JPH_BodyInterface_AddImpulse, JPH_BodyInterface_AddLinearVelocity,
     JPH_BodyInterface_CreateAndAddBody, JPH_BodyInterface_DeactivateBody,
-    JPH_BodyInterface_GetAngularVelocity,
-    JPH_BodyInterface_GetGravityFactor, JPH_BodyInterface_GetLinearVelocity,
-    JPH_BodyInterface_GetMotionType, JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation,
-    JPH_BodyInterface_GetShape, JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive,
-    JPH_BodyInterface_IsSensor, JPH_BodyInterface_RemoveAndDestroyBody,
-    JPH_BodyInterface_SetAngularVelocity, JPH_BodyInterface_SetFriction,
-    JPH_BodyInterface_SetGravityFactor, JPH_BodyInterface_SetIsSensor,
-    JPH_BodyInterface_SetLinearVelocity, JPH_BodyInterface_SetMotionQuality,
-    JPH_BodyInterface_SetMotionType, JPH_BodyInterface_SetObjectLayer,
-    JPH_BodyInterface_SetRestitution, JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape,
-    JPH_BodyLockInterface_LockRead, JPH_BodyLockInterface_LockWrite,
-    JPH_BodyLockInterface_UnlockRead, JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead,
-    JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
-    JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
+    JPH_BodyInterface_GetAngularVelocity, JPH_BodyInterface_GetGravityFactor,
+    JPH_BodyInterface_GetLinearVelocity, JPH_BodyInterface_GetMotionType,
+    JPH_BodyInterface_GetPosition, JPH_BodyInterface_GetRotation, JPH_BodyInterface_GetShape,
+    JPH_BodyInterface_GetUserData, JPH_BodyInterface_IsActive, JPH_BodyInterface_IsSensor,
+    JPH_BodyInterface_RemoveAndDestroyBody, JPH_BodyInterface_SetAngularVelocity,
+    JPH_BodyInterface_SetFriction, JPH_BodyInterface_SetGravityFactor,
+    JPH_BodyInterface_SetIsSensor, JPH_BodyInterface_SetLinearVelocity,
+    JPH_BodyInterface_SetMotionQuality, JPH_BodyInterface_SetMotionType,
+    JPH_BodyInterface_SetObjectLayer, JPH_BodyInterface_SetRestitution,
+    JPH_BodyInterface_SetRotation, JPH_BodyInterface_SetShape, JPH_BodyLockInterface_LockRead,
+    JPH_BodyLockInterface_LockWrite, JPH_BodyLockInterface_UnlockRead,
+    JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead, JPH_BodyLockWrite, JPH_BoxShape_Create,
+    JPH_BroadPhaseLayer, JPH_BroadPhaseLayerInterface_Destroy,
+    JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
     JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
     JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
@@ -125,18 +124,18 @@ use oxijolt_sys::{
     JPH_EstimateCollisionResponse, JPH_HeightFieldShapeSettings_Create,
     JPH_HeightFieldShapeSettings_CreateShape, JPH_Init, JPH_JobSystem, JPH_JobSystem_Destroy,
     JPH_JobSystemThreadPool_Create, JPH_MassProperties, JPH_MassProperties_ScaleToMass, JPH_Mat4,
-    JPH_MotionProperties_GetAllowedDOFs, JPH_MotionProperties_GetInverseInertiaDiagonal,
-    JPH_MotionProperties_GetInertiaRotation, JPH_MotionProperties_GetLinearDamping,
+    JPH_MotionProperties_GetAllowedDOFs, JPH_MotionProperties_GetInertiaRotation,
+    JPH_MotionProperties_GetInverseInertiaDiagonal, JPH_MotionProperties_GetLinearDamping,
     JPH_MotionProperties_SetInverseInertia, JPH_MotionProperties_SetMassProperties,
-    JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic,
-    JPH_MotionType_Kinematic, JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay,
-    JPH_NarrowPhaseQuery_CastRay2, JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer,
-    JPH_ObjectLayerFilter_Create, JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs,
-    JPH_ObjectLayerFilter_SetProcs, JPH_ObjectLayerPairFilter_Destroy,
-    JPH_ObjectLayerPairFilterTable_Create, JPH_ObjectLayerPairFilterTable_EnableCollision,
-    JPH_ObjectVsBroadPhaseLayerFilter_Destroy, JPH_ObjectVsBroadPhaseLayerFilterTable_Create,
-    JPH_OverrideMassProperties_CalculateInertia, JPH_PhysicsSettings, JPH_PhysicsStepListener,
-    JPH_PhysicsStepListener_Create, JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
+    JPH_MotionQuality_Discrete, JPH_MotionType_Dynamic, JPH_MotionType_Kinematic,
+    JPH_MotionType_Static, JPH_NarrowPhaseQuery_CastRay, JPH_NarrowPhaseQuery_CastRay2,
+    JPH_NarrowPhaseQuery_CastRay3, JPH_ObjectLayer, JPH_ObjectLayerFilter_Create,
+    JPH_ObjectLayerFilter_Destroy, JPH_ObjectLayerFilter_Procs, JPH_ObjectLayerFilter_SetProcs,
+    JPH_ObjectLayerPairFilter_Destroy, JPH_ObjectLayerPairFilterTable_Create,
+    JPH_ObjectLayerPairFilterTable_EnableCollision, JPH_ObjectVsBroadPhaseLayerFilter_Destroy,
+    JPH_ObjectVsBroadPhaseLayerFilterTable_Create, JPH_OverrideMassProperties_CalculateInertia,
+    JPH_PhysicsSettings, JPH_PhysicsStepListener, JPH_PhysicsStepListener_Create,
+    JPH_PhysicsStepListener_Destroy, JPH_PhysicsStepListener_Procs,
     JPH_PhysicsStepListener_SetProcs, JPH_PhysicsStepListenerContext, JPH_PhysicsSystem,
     JPH_PhysicsSystem_AddStepListener, JPH_PhysicsSystem_Create, JPH_PhysicsSystem_Destroy,
     JPH_PhysicsSystem_GetBodyInterface, JPH_PhysicsSystem_GetBodyInterfaceNoLock,
@@ -2736,7 +2735,9 @@ impl RegionScene {
             return Err(NativeError::Bounds);
         }
         let Some(held) = self.find_held(body) else {
-            self.note(format!("ApplyForce refused body={body:08X}: not a held dynamic body"));
+            self.note(format!(
+                "ApplyForce refused body={body:08X}: not a held dynamic body"
+            ));
             return Err(NativeError::Body);
         };
         if !held.dynamic() {
@@ -2754,10 +2755,7 @@ impl RegionScene {
         unsafe {
             JPH_BodyInterface_AddForce(self.bodies, body, &mut applied);
         }
-        self.note(format!(
-            "ApplyForce body={body:08X} force={}",
-            fmt3(force)
-        ));
+        self.note(format!("ApplyForce body={body:08X} force={}", fmt3(force)));
         Ok(())
     }
 
@@ -2766,7 +2764,11 @@ impl RegionScene {
     /// which changes the velocity at once (delta v = impulse / mass), leaves
     /// no force behind and wakes a sleeping body.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn apply_impulse(&mut self, body: u32, impulse: [f32; 3]) -> Result<(), NativeError> {
+    pub(crate) fn apply_impulse(
+        &mut self,
+        body: u32,
+        impulse: [f32; 3],
+    ) -> Result<(), NativeError> {
         if !impulse.iter().all(|v| v.is_finite()) {
             self.note(format!(
                 "ApplyImpulse rejected body={body:08X} impulse={}",
@@ -2905,12 +2907,8 @@ impl RegionScene {
         // The list never grows past the cap: every attach checks before it
         // pushes, so the length fits a `u32` whatever the platform's pointer
         // width.
-        let attached = u32::try_from(
-            self.step_hub
-                .as_ref()
-                .map_or(0, |hub| hub.providers.len()),
-        )
-        .unwrap_or(u32::MAX);
+        let attached = u32::try_from(self.step_hub.as_ref().map_or(0, |hub| hub.providers.len()))
+            .unwrap_or(u32::MAX);
         if attached >= cap {
             ferroan_diag::refuse(
                 ferroan_diag::PHYSICS_STEP_PROVIDERS,
@@ -8156,16 +8154,12 @@ mod tests {
                     "qz" => rotation[2] = Some(bits()),
                     "qw" => rotation[3] = Some(bits()),
                     "awake" => awake = Some(value == "1"),
-                    "calls_a" => calls_a = Some(
-                        value
-                            .parse()
-                            .unwrap_or_else(|_| panic!("{case}: {token}")),
-                    ),
-                    "calls_b" => calls_b = Some(
-                        value
-                            .parse()
-                            .unwrap_or_else(|_| panic!("{case}: {token}")),
-                    ),
+                    "calls_a" => {
+                        calls_a = Some(value.parse().unwrap_or_else(|_| panic!("{case}: {token}")))
+                    }
+                    "calls_b" => {
+                        calls_b = Some(value.parse().unwrap_or_else(|_| panic!("{case}: {token}")))
+                    }
                     other => panic!("{case}: unknown beat field {other}"),
                 }
             }
@@ -8387,7 +8381,9 @@ mod tests {
                 for beat in 0..beats {
                     // The recorded action runs before this beat's step, as the
                     // oracle's beat loop orders them.
-                    if Some(beat) == attach_beat && let Some(params) = params {
+                    if Some(beat) == attach_beat
+                        && let Some(params) = params
+                    {
                         let boost = boost_calls.clone();
                         let halve = halve_calls.clone();
                         attach_boost = Some(scene.attach_step_force_provider(
@@ -8472,8 +8468,7 @@ mod tests {
                 ];
                 for (name, actual, expected) in fields {
                     assert_eq!(
-                        actual,
-                        expected,
+                        actual, expected,
                         "{case} beat {beat} {name}: got {actual:08X} want {expected:08X}"
                     );
                 }
@@ -8581,7 +8576,8 @@ mod tests {
     impl StepForceProvider for ApiProbe {
         fn on_step(&mut self, body: StepBody<'_>, step: StepInfo) {
             let mut snap = self.snap.lock().unwrap_or_else(PoisonError::into_inner);
-            snap.steps.push((step.delta_time, step.is_first_step, step.is_last_step));
+            snap.steps
+                .push((step.delta_time, step.is_first_step, step.is_last_step));
             if snap.steps.len() != 1 {
                 return;
             }
@@ -8659,30 +8655,18 @@ mod tests {
             // back on with a later attach. No step runs here, so the probe does
             // not fire and the snapshot stays empty for the API phase.
             let mut lifecycle = vec![scene.has_step_listener()];
-            let first = scene.attach_step_force_provider(
-                box_id,
-                Box::new(ApiProbe {
-                    snap: snap.clone(),
-                }),
-            )?;
+            let first = scene
+                .attach_step_force_provider(box_id, Box::new(ApiProbe { snap: snap.clone() }))?;
             lifecycle.push(scene.has_step_listener());
-            let second = scene.attach_step_force_provider(
-                box_id,
-                Box::new(ApiProbe {
-                    snap: snap.clone(),
-                }),
-            )?;
+            let second = scene
+                .attach_step_force_provider(box_id, Box::new(ApiProbe { snap: snap.clone() }))?;
             lifecycle.push(scene.has_step_listener());
             scene.detach_step_force_provider(first);
             lifecycle.push(scene.has_step_listener());
             scene.detach_step_force_provider(second);
             lifecycle.push(scene.has_step_listener());
-            let probe = scene.attach_step_force_provider(
-                box_id,
-                Box::new(ApiProbe {
-                    snap: snap.clone(),
-                }),
-            )?;
+            let probe = scene
+                .attach_step_force_provider(box_id, Box::new(ApiProbe { snap: snap.clone() }))?;
             scene.update(heartbeat, collision_steps)?;
             scene.detach_step_force_provider(probe);
             Ok((lifecycle, mass, scene.read_more()?))
@@ -8701,7 +8685,10 @@ mod tests {
             "the probe ran once per collision step"
         );
         let delta = snap.steps[0].0;
-        assert!(delta.is_finite() && delta > 0.0, "the step length was {delta}");
+        assert!(
+            delta.is_finite() && delta > 0.0,
+            "the step length was {delta}"
+        );
         for (index, (step_delta, _, _)) in snap.steps.iter().enumerate() {
             assert_eq!(*step_delta, delta, "step {index}: the length varies");
         }
