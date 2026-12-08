@@ -212,8 +212,12 @@ impl MeshAssetCache {
     /// asset has no data (2150–2152); both fail the asset, and the caller
     /// knows which from the fetch. The waiting list is taken under the lock
     /// and the cook then runs without it, as C# iterates the removed list
-    /// unlocked: a prim may re-register for the same asset meanwhile, and its
-    /// new entry survives.
+    /// unlocked: a prim that re-registers while the cook runs keeps its new
+    /// entry on the paths that record no failure. The failure paths do not
+    /// keep it: [`MeshAssetCache::fail`] locks again and removes the waiting
+    /// entry a second time, as C#'s `MeshAssetFailed` does (2177), so a prim
+    /// that re-registered between the two lock acquisitions loses that entry,
+    /// as it does on the pin.
     pub fn received(
         &self,
         asset: [u8; 16],
@@ -250,7 +254,10 @@ impl MeshAssetCache {
 
     /// `JoltScene.MeshAssetFailed` (2176–2189): the waiting list drains, the
     /// failure is remembered for the retry window, and one warning line per
-    /// asset is counted. The log line itself is the caller's; the count is
+    /// asset is counted. The removal is unconditional, as at 2177: called
+    /// from [`MeshAssetCache::received`] the list is usually already gone,
+    /// and a prim that re-registered in between loses its new entry, as it
+    /// does on the pin. The log line itself is the caller's; the count is
     /// [`MeshAssetCache::failures_logged`].
     pub fn fail(&self, asset: [u8; 16]) {
         let over = {
@@ -400,6 +407,17 @@ mod tests {
         id
     }
 
+    /// Refusals counted for `id` so far, read from the process-wide metrics
+    /// text, as the bound tests in the other crates read their own limits.
+    /// Both mesh ids are refused only here, so no lock guards them.
+    fn refusals(id: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     #[test]
     fn two_prims_share_one_request() {
         let clock = Clock::new(1_000);
@@ -533,7 +551,7 @@ mod tests {
 
     #[test]
     fn a_refused_request_keeps_the_waiting_map_bounded() {
-        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MESH_ASSET_WAITING);
+        let before = refusals(ferroan_diag::PHYSICS_MESH_ASSET_WAITING);
         let clock = Clock::new(0);
         let cache = clock.cache();
         // Ids 1..=256: the zero asset never requests (2109–2110).
@@ -549,14 +567,14 @@ mod tests {
         // The bound counts distinct assets, not prims: a prim joins.
         assert_eq!(cache.request(10, asset(1)), MeshRequest::Joined);
         assert_eq!(
-            crate::terrain::test_refusals(ferroan_diag::PHYSICS_MESH_ASSET_WAITING),
+            refusals(ferroan_diag::PHYSICS_MESH_ASSET_WAITING),
             before + 1
         );
     }
 
     #[test]
     fn a_failure_past_the_bound_is_not_remembered() {
-        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_MESH_ASSET_FAILED);
+        let before = refusals(ferroan_diag::PHYSICS_MESH_ASSET_FAILED);
         let clock = Clock::new(0);
         let cache = clock.cache();
         for n in 0..MESH_ASSET_FAILED_CAP {
@@ -573,7 +591,7 @@ mod tests {
         cache.fail(over);
         assert!(cache.waiting(&over).is_empty());
         assert_eq!(
-            crate::terrain::test_refusals(ferroan_diag::PHYSICS_MESH_ASSET_FAILED),
+            refusals(ferroan_diag::PHYSICS_MESH_ASSET_FAILED),
             before + 2
         );
     }
