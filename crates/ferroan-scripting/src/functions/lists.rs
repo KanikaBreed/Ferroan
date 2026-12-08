@@ -1436,4 +1436,39 @@ mod tests {
             "the tail one past the cap is refused"
         );
     }
+
+    /// An empty list has no sublist for any pair of indices, which is what the
+    /// pin does (`LSLList.cs` 252-343) and what the helper's doc claims. The
+    /// clamps alone cannot say it: at `len` 0 a negative `start` with a
+    /// non-negative `end` passes the `start >= len || end < 0` test at 284,
+    /// then 290-292 drives `end` down to -1 and 296-298 raises `start` to 0,
+    /// so the inclusive slice at the foot of the branch runs past the end. The
+    /// helper answers before the clamps, and this pins it over the shape of
+    /// every path the pin takes on an empty list. None of the five calls of
+    /// this row reaches it — `iwMatchList` asks from 0 or from `len1 - len2`
+    /// under its `len1 >= len2` test, and `iwReverseList` returns at a length
+    /// of one or less — but `GetSublist` is the shared helper
+    /// `llGetSubList` and `llDeleteSubList` call, so its totality is pinned
+    /// here rather than left to those rows.
+    #[test]
+    fn get_sublist_answers_an_empty_list_for_any_indices() {
+        let empty: [LslValue; 0] = [];
+        // Each ask beside the C# path that answers it on an empty list.
+        let asks = [
+            (0, 5),               // beyond the length: 284-286
+            (-5, -3),             // both still negative: 284-286
+            (-1, 0),              // end clamps to -1, start to 0, copies none: 290-304
+            (i32::MIN, i32::MAX), // the same at the extremes of the range
+            (-1, -5),             // segmented, both negative: returns `this`, 316-324
+            (2, -1),              // segmented, start beyond: the empty prefix, 316-337
+            (5, 3),               // segmented, contiguous: the empty prefix, 328-337
+        ];
+        for (start, end) in asks {
+            assert_eq!(
+                get_sublist(&empty, start, end),
+                Ok(Vec::new()),
+                "an empty list has no sublist at ({start}, {end})"
+            );
+        }
+    }
 }
