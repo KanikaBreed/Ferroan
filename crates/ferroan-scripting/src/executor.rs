@@ -28,7 +28,7 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_SNAPSHOT_BYTES,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
     SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
@@ -46,6 +46,15 @@ pub const CHUNK_BYTES: u64 = 1_048_576;
 /// and reports the crossing charge on `script.snapshot-parse-bytes`.
 /// `SNAPSHOT_PARSE_BUDGET` in `src/executor.cpp` is the same number.
 pub(crate) const SNAPSHOT_PARSE_BUDGET: usize = 64 * 1024 * 1024;
+
+/// List levels the shim's snapshot parser accepts.
+///
+/// The shim refuses a value nested past this depth and hands back the depth
+/// the blob nested to, reported on `script.snapshot-depth`.
+/// `SNAPSHOT_DEPTH` in `src/executor.cpp` is the same number, and the
+/// encoder's own nesting refusal is the same count: the shim accepts exactly
+/// what the encoder can emit.
+pub(crate) const SNAPSHOT_DEPTH: usize = 64;
 
 /// Refuse a source longer than [`CHUNK_BYTES`] and report it on
 /// `script.chunk-bytes`. A caller checks this before it copies the source.
@@ -333,6 +342,20 @@ pub(crate) fn run_snapshot_script(
             "script.snapshot",
         );
         return Err(ExecError::SnapshotParse);
+    }
+    if code == 4 {
+        // The shim's depth bound refused the parse; the depth the blob
+        // nested to is the readout's observed value.
+        let bound = u64::try_from(SNAPSHOT_DEPTH).unwrap_or(u64::MAX);
+        let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_SNAPSHOT_DEPTH,
+            Kind::Hard,
+            bound,
+            observed,
+            "script.snapshot",
+        );
+        return Err(ExecError::SnapshotDepth);
     }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
@@ -758,6 +781,10 @@ pub enum ExecError {
     /// would carry the parse past [`SNAPSHOT_PARSE_BUDGET`], reported on
     /// `script.snapshot-parse-bytes`.
     SnapshotParse,
+    /// The shim's depth bound refused the parsed globals: the blob nested
+    /// past [`SNAPSHOT_DEPTH`] list levels, reported on
+    /// `script.snapshot-depth`.
+    SnapshotDepth,
 }
 
 impl fmt::Display for ExecError {
@@ -783,6 +810,11 @@ impl fmt::Display for ExecError {
                 formatter,
                 "snapshot globals exceed the element budget of {} bytes",
                 SNAPSHOT_PARSE_BUDGET
+            ),
+            Self::SnapshotDepth => write!(
+                formatter,
+                "snapshot globals nest deeper than {} list levels",
+                SNAPSHOT_DEPTH
             ),
         }
     }

@@ -190,9 +190,11 @@ int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_
  * len is above FERROAN_EXECUTOR_CHUNK_BYTES.
  *
  * Returns 0 on success, 1 on a refusal (the message in err), 2 when the say
- * record exceeds the buffer, and 3 when the parse element budget refused the
- * blob: parse_observed then receives the charge the parse would have taken,
- * and the Rust side reports it as script.snapshot-parse-bytes.
+ * record exceeds the buffer, 3 when the parse element budget refused the
+ * blob, and 4 when the parse depth bound refused it. parse_observed then
+ * receives the quantity the bound was crossed at — the charge the parse
+ * would have taken for 3, the depth the blob nested to for 4 — and the Rust
+ * side reports it as script.snapshot-parse-bytes or script.snapshot-depth.
  */
 int ferroan_executor_run_snapshot_script(const uint8_t *source, size_t len, float sim_fps,
                                          float time_dilation, const uint8_t *blob, size_t blob_len,

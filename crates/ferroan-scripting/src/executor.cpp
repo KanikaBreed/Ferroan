@@ -519,6 +519,8 @@ struct SnapshotParse {
     size_t budget = SNAPSHOT_PARSE_BUDGET;
     bool crossed = false;
     size_t crossed_charge = 0;
+    bool depth_crossed = false;
+    size_t crossed_depth = 0;
 
     // Charge `count` values of `unit` bytes. The division keeps the product
     // from overflowing on any target; the saturated charge is what the
@@ -593,6 +595,12 @@ struct BlobCursor {
 
 bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth, SnapshotParse &parse) {
     if (depth > SNAPSHOT_DEPTH) {
+        // The depth bound refused the blob. Record the depth it reached so
+        // the Rust side reports the bound on script.snapshot-depth; the
+        // refusal is a bound hit, not a malformed blob: the bytes that
+        // follow are well formed, only the nesting is past the bound.
+        parse.depth_crossed = true;
+        parse.crossed_depth = depth;
         return false;
     }
     if (!cursor.u8(out.kind)) {
@@ -1846,6 +1854,16 @@ extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_
                     }
                     write_cstr(err, err_cap, "snapshot globals exceed the element budget");
                     return 3;
+                }
+                if (parse.depth_crossed) {
+                    // The depth bound refused the parse. Return code 4 tells
+                    // the Rust side to report the crossing depth through
+                    // ferroan-diag; the message is the fallback.
+                    if (parse_observed != nullptr) {
+                        *parse_observed = parse.crossed_depth;
+                    }
+                    write_cstr(err, err_cap, "snapshot globals nest deeper than 64 list levels");
+                    return 4;
                 }
                 write_cstr(err, err_cap, "snapshot globals blob is malformed");
                 return 1;

@@ -763,10 +763,11 @@ fn the_reachable_snapshot_guards_refuse_with_their_own_messages() {
     }
 
     // A blob nested past the shim's depth bound: the shim's parser refuses a
-    // value deeper than 64 list levels, and the run reports it as malformed.
-    // The blob is otherwise well formed — every list has its one item and the
-    // innermost list holds a null — so the refusal is the depth bound and not
-    // a truncated tail.
+    // value deeper than 64 list levels, and the run reports the refusal on
+    // script.snapshot-depth with the depth the blob nested to. The blob is
+    // otherwise well formed — every list has its one item and the innermost
+    // list holds a null — so the refusal is the depth bound and not a
+    // truncated tail.
     let mut blob = Vec::new();
     blob.extend_from_slice(&1u32.to_le_bytes());
     blob.extend_from_slice(&3u16.to_le_bytes());
@@ -778,10 +779,16 @@ fn the_reachable_snapshot_guards_refuse_with_their_own_messages() {
     blob.push(0); // the innermost list's null item
     let source = b"default {\n    state_entry() {\n        llSay(0, \"loaded\");\n    }\n}\n";
     let thread = ScriptThread::start().unwrap();
+    let before_depth = refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_DEPTH);
     let error = thread.run_snapshot_script(source, &blob).unwrap_err();
     assert!(
-        error.to_string().contains("malformed"),
-        "the deep blob should be malformed, got {error}"
+        matches!(error, ExecError::SnapshotDepth),
+        "the deep blob should be refused by the depth bound, got {error}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_DEPTH),
+        before_depth + 1,
+        "the refusal should be reported as script.snapshot-depth"
     );
 
     // One level fewer — 65 nested lists, the deepest well formed shape, with
