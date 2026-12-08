@@ -44,12 +44,12 @@
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 16617-16758
 //     (listCompare, iwMatchList, iwListIncludesElements, iwReverseList,
 //      iwListRemoveElements, iwListRemoveDuplicates)
-//   Source/InWorldz.Phlox/Types/LSLList.cs 165-168, 252-336, 345-463
-//     (Append, GetSublist, GetVector3Item, GetQuaternionItem, GetLSLFloatItem,
-//      GetLSLIntegerItem, GetLSLStringItem)
+//   Source/InWorldz.Phlox/Types/LSLList.cs 151-168, 252-343, 345-464
+//     (Append and operator +, GetSublist, GetVector3Item, GetQuaternionItem,
+//      GetLSLFloatItem, GetLSLIntegerItem, GetLSLStringItem)
 //   Source/InWorldz.Phlox/Util/MemoryCalc.cs 19-56 (CalcSizeOf)
-//   Source/InWorldz.Phlox/Types/LSLList.cs 88-95, 118-127 (CheckMemorySize,
-//     the two constructors that run it)
+//   Source/InWorldz.Phlox/Types/LSLList.cs 75-96, 113-125 (the three
+//     constructors that run it, CheckMemorySize, CalcMemSize)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // This file was changed: it keeps the six bodies above, the element reads they
 // make and the size each result construction is checked against. The list
@@ -84,7 +84,7 @@
 //! [`DistinctKey`] are those two rules, and the recording compares them.
 //!
 //! One bound, and it is the reference's own: every construction of a new
-//! `LSLList` from elements runs `CheckMemorySize` (`LSLList.cs` 118-127), which
+//! `LSLList` from elements runs `CheckMemorySize` (`LSLList.cs` 88-96), which
 //! throws `CheckException("Out of memory")` once `MemoryCalc.CalcSizeOf` reads
 //! more than `MAX_MEMORY` (0x20000) estimated bytes. Nothing catches it, so the
 //! scheduler stops the script with that shout (PHASE4-FUNCTIONS-PURE.md
@@ -100,7 +100,7 @@ use ferroan_diag::{Kind, SCRIPT_LISTEDIT_HEAP_BYTES, refuse};
 use super::LslValue;
 use super::omv;
 
-/// `LSLList.MAX_MEMORY` (`LSLList.cs` 88): the largest estimated size a new
+/// `LSLList.MAX_MEMORY` (`LSLList.cs` 91): the largest estimated size a new
 /// list may hold before `CheckMemorySize` throws.
 const MAX_MEMORY: u64 = 0x20000;
 
@@ -126,7 +126,7 @@ pub struct IwList {
 /// What a list construction that the pin refuses returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IwListError {
-    /// `LSLList.CheckMemorySize` (118-127) threw `CheckException("Out of
+    /// `LSLList.CheckMemorySize` (88-96) threw `CheckException("Out of
     /// memory")`: `MemoryCalc.CalcSizeOf` read more than `MAX_MEMORY` bytes for
     /// the elements this construction was about to store. Nothing in these six
     /// bodies catches it, so the engine stops the script and shouts
@@ -253,7 +253,7 @@ fn list_compare(list1: &[LslValue], list2: &[LslValue]) -> i32 {
     1
 }
 
-/// `LSLList.GetSublist` (`LSLList.cs` 252-336) for the ranges these six bodies
+/// `LSLList.GetSublist` (`LSLList.cs` 252-343) for the ranges these six bodies
 /// ask for. Both indices are normalised against the length once, as the C# does,
 /// and a start past the end or an end still negative after that is the empty
 /// list. The segmented case (start past end) is the prefix joined with the rest,
@@ -300,7 +300,9 @@ fn get_sublist(list: &[LslValue], start: i32, end: i32) -> Result<Vec<LslValue>,
     if start >= len {
         return Ok(prefix);
     }
-    // start > end >= 0 here, so it is already in range.
+    // start is non-negative here — the end-still-negative branch returned
+    // above when start was negative too, and otherwise start > end >= 0 —
+    // and under len, so the slice is in range.
     let tail = &list[start as usize..];
     check_heap(tail)?;
     prefix.extend_from_slice(tail);
@@ -1282,6 +1284,22 @@ mod tests {
                 size: 3 * (4 + 2 * 65_532)
             })
         );
+        // The same site accepts exactly the cap and refuses one past it on
+        // plain integers: 32,768 distinct integers build a result of the cap
+        // itself, and one more is refused at its own size.
+        let distinct = (0..32_768).map(LslValue::Int).collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_duplicates(&distinct)
+                .expect("exactly the cap is allowed")
+                .value,
+            distinct
+        );
+        let one_past = (0..32_769).map(LslValue::Int).collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_duplicates(&one_past),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "one integer past the cap is refused here too"
+        );
         // A list of one element comes back as it is and is not checked, even
         // when one element alone is over the cap.
         let one = vec![LslValue::Str("x".repeat(70_000))];
@@ -1310,9 +1328,10 @@ mod tests {
                 .len(),
             32_768
         );
-        // `iwListRemoveElements` checks the list it builds in both modes
-        // (16732, 16747). Mode 0 keeps all 32,769 entries when nothing matches;
-        // mode 1 drops the one match and is refused on the 32,769 it keeps.
+        // `iwListRemoveElements` checks the list it builds in both modes — the
+        // one `return new LSLList(ret)` at 16753 serves both. Mode 0 keeps all
+        // 32,769 entries when nothing matches; mode 1 drops the one match and
+        // is refused on the 32,769 it keeps.
         let wide = vec![LslValue::Int(0); 32_769];
         assert_eq!(
             iw_list_remove_elements(&wide, &[LslValue::Int(1)], -1, 0),
@@ -1326,6 +1345,24 @@ mod tests {
             iw_list_remove_elements(&with_match, &[LslValue::Str("a".to_string())], -1, 1),
             Err(IwListError::OverHeap { size: 32_769 * 4 }),
             "mode 1 drops the match and keeps 32,769 integers"
+        );
+        // Both modes accept exactly the cap: mode 0 keeps all 32,768 integers
+        // when nothing matches, and mode 1 drops the one match and keeps the
+        // 32,768 it has left.
+        assert_eq!(
+            iw_list_remove_elements(&exact, &[LslValue::Int(1)], -1, 0)
+                .expect("mode 0 keeps exactly the cap")
+                .value,
+            exact
+        );
+        let kept = std::iter::once(LslValue::Str("a".to_string()))
+            .chain(std::iter::repeat_n(LslValue::Int(0), 32_768))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iw_list_remove_elements(&kept, &[LslValue::Str("a".to_string())], -1, 1)
+                .expect("mode 1 keeps exactly the cap")
+                .value,
+            exact
         );
         // `iwMatchList` reaches the cap through `GetSublist` (16651, 16654): a
         // head or tail match builds the sublist the comparison reads, and the
@@ -1350,7 +1387,7 @@ mod tests {
         // `GetSublist` checks the piece it returns, and in the segmented case
         // the list the `+` joins. None of the five call shapes above reaches
         // that case, because each asks for a contiguous range, so the helper is
-        // checked here on its own terms (`LSLList.cs` 252-336).
+        // checked here on its own terms (`LSLList.cs` 252-343).
         let small = vec![LslValue::Int(1), LslValue::Int(2), LslValue::Int(3)];
         assert_eq!(
             get_sublist(&small, 2, 0).expect("inside the cap"),
@@ -1366,6 +1403,30 @@ mod tests {
             get_sublist(&vec![LslValue::Int(0); 32_769], 1, 0),
             Err(IwListError::OverHeap { size: 32_769 * 4 }),
             "the tail is within the cap but the joined list is not"
+        );
+        // Each of the two segmented checks accepts exactly the cap as well.
+        // The joined case: a 32,768-integer list asked from 1 joins a
+        // one-entry prefix to a 32,767-entry tail, and the join lands on
+        // 131,072 bytes and is the list it was given.
+        assert_eq!(
+            get_sublist(&exact, 1, 0).expect("the joined list is exactly the cap"),
+            exact,
+            "the segmented join at the cap is allowed"
+        );
+        // The tail at exactly the cap, with the empty prefix: an end still
+        // negative after normalising makes the prefix empty (`LSLList.cs`
+        // 315-327), so the tail is the whole list at the cap and the join is
+        // the same cap again.
+        assert_eq!(
+            get_sublist(&exact, 0, -40_000).expect("the tail is exactly the cap"),
+            exact
+        );
+        // One past at the tail's own site: a 32,770-integer list asked from 1
+        // has a 32,769-entry tail, refused before the join is built.
+        assert_eq!(
+            get_sublist(&vec![LslValue::Int(0); 32_770], 1, 0),
+            Err(IwListError::OverHeap { size: 32_769 * 4 }),
+            "the tail one past the cap is refused"
         );
     }
 }
