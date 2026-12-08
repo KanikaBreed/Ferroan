@@ -825,7 +825,7 @@ mod replay {
             phantom: false,
             physical,
             convex: false,
-            dynamics: physical.then(|| crate::PrimDynamics {
+            dynamics: physical.then_some(crate::PrimDynamics {
                 density: 1000.0,
                 gravity_modifier: 1.0,
                 buoyancy: 0.0,
