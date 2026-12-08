@@ -54,7 +54,7 @@ use std::path::{Component, Path, PathBuf};
 use ferroan_diag::{
     self, Kind, LIBRARY_ELEMENT_ATTRS, LIBRARY_ELEMENT_DEPTH, LIBRARY_ENTITIES,
     LIBRARY_ENTITY_BYTES, LIBRARY_ENTITY_DEPTH, LIBRARY_FILE_BYTES, LIBRARY_FILES,
-    LIBRARY_TOTAL_BYTES,
+    LIBRARY_NS_DECLS, LIBRARY_TOTAL_BYTES,
 };
 use uuid::Uuid;
 
@@ -99,6 +99,20 @@ const MAX_ELEMENT_DEPTH: usize = 64;
 // it (probe: attrs-300-distinct). The shipped library files of the pin
 // carry at most two attributes per tag.
 const MAX_ELEMENT_ATTRS: usize = 256;
+// The total xmlns declarations the open elements of one document may carry
+// together. Resolving a prefixed attribute walks the open elements'
+// declarations in order, so one tag's attribute cost grows with the product
+// of its attribute count and this total: the `library.element-attrs` and
+// `library.element-depth` bounds keep each factor small but not the
+// product, which a second-pass review's self-review reproduced — a 63-level
+// nest of 256 declarations per level with 620 sibling tags of 256 prefixed
+// attributes each took 10.768 s to read on the debug build (1.740 s at 100
+// sibling tags: linear in the tag count, the product growing with the
+// nest). A document whose open elements carry more than this many
+// declarations is refused (docs/LIMITS.md, `library.ns-decls`), where the
+// pin's reader has no cap and loads it. The shipped library files of the
+// pin carry no xmlns declarations at all.
+const MAX_NS_DECLS: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -1453,6 +1467,23 @@ fn scan_start_tag<'a>(
         });
     }
     let decls = declarations(&attrs)?;
+    // The walk below resolves every prefixed attribute by scanning the open
+    // elements' declarations in order, so this total bounds what one tag's
+    // attributes can cost (docs/LIMITS.md, `library.ns-decls`). A
+    // self-closing tag's declarations never join the stack, so only a tag
+    // that will open is checked.
+    if !self_closing {
+        let open: usize = stack.iter().map(|frame| frame.decls.len()).sum();
+        if open + decls.len() > MAX_NS_DECLS {
+            limit_hit(
+                ctx,
+                LIBRARY_NS_DECLS,
+                MAX_NS_DECLS as u64,
+                (open + decls.len()) as u64,
+            );
+            return None;
+        }
+    }
     if !split.0.is_empty() && resolve_prefix(split.0, &decls, stack).is_none() {
         return None;
     }

@@ -716,6 +716,28 @@ fn the_element_attribute_bound_holds() {
     oversized(control(tagged(257).as_bytes()));
 }
 
+/// The ns-declaration bound counts the declarations the open elements carry
+/// together: a document declaring 64 and resolving one of them loads, and a
+/// document whose open elements carry one more is refused — the bound caps
+/// the per-attribute prefix-resolution walk (docs/LIMITS.md,
+/// `library.ns-decls`).
+#[test]
+fn the_ns_declaration_bound_holds() {
+    let doc = |root_decls: usize, child: &str| {
+        let mut doc = String::from("<Nini");
+        for i in 0..root_decls {
+            doc.push_str(&format!(" xmlns:p{i:02}=\"u\""));
+        }
+        doc.push('>');
+        doc.push_str(SEC429);
+        doc.push_str(child);
+        doc.push_str("</Nini>");
+        doc
+    };
+    loaded(&control(doc(64, "<e p00:k=\"v\"/>").as_bytes()), 429);
+    oversized(control(doc(64, "<e xmlns:q00=\"v\"></e>").as_bytes()));
+}
+
 /// The expansion bound counts the characters an entity contributes: a wide
 /// expansion inside the bound loads, and one past it is refused.
 #[test]

@@ -53,6 +53,7 @@ pub const LIBRARY_ENTITY_DEPTH: &str = "library.entity-depth";
 pub const LIBRARY_ENTITY_BYTES: &str = "library.entity-bytes";
 pub const LIBRARY_ELEMENT_DEPTH: &str = "library.element-depth";
 pub const LIBRARY_ELEMENT_ATTRS: &str = "library.element-attrs";
+pub const LIBRARY_NS_DECLS: &str = "library.ns-decls";
 pub const OAR_MEMBERS: &str = "oar.members";
 pub const OAR_MEMBER_BYTES: &str = "oar.member-bytes";
 pub const OAR_ASSET_BYTES: &str = "oar.asset-bytes";
