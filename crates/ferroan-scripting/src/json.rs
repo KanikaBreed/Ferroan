@@ -64,11 +64,24 @@
 //! UTF-16 code units without validating them, so a lone `\ud800` parses; and
 //! `TryGetInt32` true only for an integer literal inside int32.
 //!
-//! The two throws are the uncaught `GetString()` of 17777 and 18238: a string
-//! value whose UTF-16 holds a lone surrogate stops the script. [`JsonThrow`]
-//! carries the runtime's exact message, because the Phlox recording compares
-//! the stopped script's text. [`json_value_type`] never calls `GetString()`,
-//! so it cannot throw (17785–17798).
+//! A stopped script carries the runtime's exact message, because the Phlox
+//! recording compares it. [`JsonThrow`] holds two of them. The `GetString()`
+//! throws of 17777 and 18238 fire when a string value or an object key whose
+//! UTF-16 holds a lone surrogate is read; the decoder tells the escape form
+//! that produced each unit, so a high-surrogate escape followed by an escape
+//! for `a` and the same followed by a literal `a` — the same units — throw the
+//! two different texts the pin throws (FIX 3). The third throw is
+//! `TryGetProperty` itself (17815): a getter whose lookup reads past its match
+//! into a member whose name will not decode stops the script there, and
+//! [`json_value_type`] throws too even though it never calls `GetString()`
+//! (FIX 2). [`object_find`] keeps the pin's order: the last malformed member
+//! after the last match names the error, and a malformed member before the
+//! match is skipped.
+//!
+//! The pin's getters set no size limit on the text. Ferroan bounds the
+//! script-supplied document at [`JSON_BUDGET`] bytes before it parses, so the
+//! parser's allocations stay bounded; a larger document is a failed parse and
+//! reports `script.json-bytes` (FIX 5).
 //!
 //! A specifier list the host hands a null, and a nested-list element, are
 //! what the C# null arm and the `Other` arm do when a host builds them; an
@@ -77,7 +90,7 @@
 
 use std::fmt;
 
-use ferroan_diag::{Kind, SCRIPT_JSON_DEPTH, refuse};
+use ferroan_diag::{Kind, SCRIPT_JSON_BYTES, SCRIPT_JSON_DEPTH, refuse};
 
 /// The JSON special constants the getters return: U+FDD0 through U+FDD7 in
 /// the order invalid, object, array, number, string, null, true, false
@@ -97,6 +110,19 @@ pub const JSON_FALSE: &str = "\u{FDD7}";
 /// document that opens a 65th is a failed parse. The crossing reports as
 /// `script.json-depth` (docs/LIMITS.md).
 pub const JSON_DEPTH: usize = 64;
+
+/// The byte budget on the script-supplied JSON text. The pin's getters set no
+/// size limit — `JsonDocument.Parse` reads the whole string — so a script that
+/// builds a large string at runtime can drive the parser's member, element and
+/// decoded-string allocations with no checked bound. Ferroan refuses a larger
+/// document before it parses, which bounds those allocations (they grow with
+/// the text) and reports the refusal as `script.json-bytes` (docs/LIMITS.md).
+/// The value is the same buffer bound as one script chunk (`script.chunk-bytes`):
+/// one JSON document a script hands a getter is bounded by the size of one
+/// chunk. A document past the budget is a failed parse — [`JSON_INVALID`] from
+/// the getters and a one-item list of the source from `llJson2List` — the same
+/// shape as the depth crossing. This is a Ferroan guard, not a .NET refusal.
+pub const JSON_BUDGET: u64 = 1_048_576;
 
 /// One element of the LSL specifier list. C# matches `seg is int` for an
 /// array index and `seg is string` for an object member (17808–17818);
@@ -157,15 +183,17 @@ pub enum Element {
 /// `llJsonGetValue` (17770–17783): the value the specifier path names. A
 /// string comes back unquoted, true, false and null as their constants, and a
 /// number, an object or an array as its raw JSON text. A failed parse or a
-/// miss is [`JSON_INVALID`]. A string holding a lone surrogate throws: the
-/// script stops.
+/// miss is [`JSON_INVALID`]. It throws — the script stops — when the value it
+/// names is a string holding a lone surrogate ([`decode`], 17777), or when the
+/// lookup reads past its match into a member whose name will not decode
+/// ([`object_find`], 17815).
 pub fn json_get_value(json: &str, specifiers: &[Specifier<'_>]) -> Result<String, JsonThrow> {
     let stripped = strip_bom(json);
     let root = match parse_root(stripped) {
         Some(root) => root,
         None => return Ok(JSON_INVALID.to_owned()),
     };
-    match walk(&root, specifiers) {
+    match walk(&root, specifiers)? {
         None => Ok(JSON_INVALID.to_owned()),
         Some(value) => match value {
             Value::Str(string) => decode(&string.units),
@@ -180,23 +208,27 @@ pub fn json_get_value(json: &str, specifiers: &[Specifier<'_>]) -> Result<String
 }
 
 /// `llJsonValueType` (17785–17798): the constant of the value's kind. It does
-/// not call `GetString()`, so a lone surrogate is [`JSON_STRING`] here and the
-/// script lives. A failed parse or a miss is [`JSON_INVALID`].
-pub fn json_value_type(json: &str, specifiers: &[Specifier<'_>]) -> String {
+/// not call `GetString()`, so a lone surrogate inside a string value is
+/// [`JSON_STRING`] here and the script lives. A failed parse or a miss is
+/// [`JSON_INVALID`]. It still throws when the lookup itself reads past its
+/// match into a member whose name will not decode: `TryGetProperty` (17815)
+/// decodes the names it scans past, and that throw is not a `GetString()` one
+/// (FIX 2, probe for probe on .NET 10).
+pub fn json_value_type(json: &str, specifiers: &[Specifier<'_>]) -> Result<String, JsonThrow> {
     let stripped = strip_bom(json);
     let root = match parse_root(stripped) {
         Some(root) => root,
-        None => return JSON_INVALID.to_owned(),
+        None => return Ok(JSON_INVALID.to_owned()),
     };
-    match walk(&root, specifiers) {
-        None => JSON_INVALID.to_owned(),
-        Some(Value::Object(_)) => JSON_OBJECT.to_owned(),
-        Some(Value::Array(_)) => JSON_ARRAY.to_owned(),
-        Some(Value::Number(_)) => JSON_NUMBER.to_owned(),
-        Some(Value::Str(_)) => JSON_STRING.to_owned(),
-        Some(Value::True) => JSON_TRUE.to_owned(),
-        Some(Value::False) => JSON_FALSE.to_owned(),
-        Some(Value::Null) => JSON_NULL.to_owned(),
+    match walk(&root, specifiers)? {
+        None => Ok(JSON_INVALID.to_owned()),
+        Some(Value::Object(_)) => Ok(JSON_OBJECT.to_owned()),
+        Some(Value::Array(_)) => Ok(JSON_ARRAY.to_owned()),
+        Some(Value::Number(_)) => Ok(JSON_NUMBER.to_owned()),
+        Some(Value::Str(_)) => Ok(JSON_STRING.to_owned()),
+        Some(Value::True) => Ok(JSON_TRUE.to_owned()),
+        Some(Value::False) => Ok(JSON_FALSE.to_owned()),
+        Some(Value::Null) => Ok(JSON_NULL.to_owned()),
     }
 }
 
@@ -247,6 +279,20 @@ fn strip_bom(text: &str) -> &str {
 /// character, Rust calls them whitespace and fails before reading. The
 /// observable answer is the same.
 fn parse_root(stripped: &str) -> Option<Value> {
+    // The byte budget on the script-supplied text, before the parser
+    // allocates. The pin sets no size limit; this is the Ferroan guard
+    // (JSON_BUDGET, docs/LIMITS.md), and a document past it is a failed parse.
+    let len = u64::try_from(stripped.len()).unwrap_or(u64::MAX);
+    if len > JSON_BUDGET {
+        refuse(
+            SCRIPT_JSON_BYTES,
+            Kind::Hard,
+            JSON_BUDGET,
+            len,
+            "script.json",
+        );
+        return None;
+    }
     if stripped.is_empty() || stripped.chars().all(char::is_whitespace) {
         return None;
     }
@@ -266,63 +312,133 @@ fn parse_root(stripped: &str) -> Option<Value> {
 /// `TryJsonFind` (17802–17821): walk the specifier path. An integer indexes an
 /// array and a string names an object member; a negative or past-the-end index
 /// and a missing member are misses; a repeated key resolves to the last value
-/// (17815); anything else fails.
-fn walk<'tree>(root: &'tree Value, path: &[Specifier<'_>]) -> Option<&'tree Value> {
+/// (17815); anything else fails. An object step also propagates the name decode
+/// error the pin's `TryGetProperty` throws (see [`object_find`]).
+fn walk<'tree>(
+    root: &'tree Value,
+    path: &[Specifier<'_>],
+) -> Result<Option<&'tree Value>, JsonThrow> {
     let mut current = root;
     for segment in path {
-        current = match (current, segment) {
+        match (current, segment) {
             (Value::Array(array), Specifier::Index(index)) => {
-                let index = usize::try_from(*index).ok()?;
-                array.items.get(index)?
+                let Ok(index) = usize::try_from(*index) else {
+                    return Ok(None);
+                };
+                current = match array.items.get(index) {
+                    Some(value) => value,
+                    None => return Ok(None),
+                };
             }
             (Value::Object(object), Specifier::Key(key)) => {
-                &object
-                    .members
-                    .iter()
-                    .rev()
-                    .find(|(units, _)| units_match(units, key))?
-                    .1
+                current = match object_find(object, key)? {
+                    Some(value) => value,
+                    None => return Ok(None),
+                };
             }
-            _ => return None,
-        };
+            _ => return Ok(None),
+        }
     }
-    Some(current)
+    Ok(Some(current))
+}
+
+/// One object member lookup, the way `TryGetProperty` (17815) behaves: the
+/// last member whose name equals the key, or a miss. The pin keeps the lookup
+/// order and propagates a name that will not decode. A member *after* the last
+/// match holds a malformed name when `TryGetProperty` throws the runtime's
+/// decode error for the *last* such member instead of answering the match; a
+/// malformed member before the last match is skipped, because the lookup
+/// already has its answer, and with no match at all every member is scanned.
+///
+/// Probe for probe on .NET 10: `{"a":1,"\uD800":2}` with key `a` throws the
+/// missing-low text, `{"\uD800":2,"a":1}` answers `1`, and
+/// `{"a":1,"\ud800":2,"\udc00":3}` throws the `0xDC00` text — the last
+/// malformed member after the match names the error. A specifier is a valid
+/// `&str`, so a malformed name never equals it and [`units_match`] reads no
+/// surrogate.
+fn object_find<'tree>(
+    object: &'tree ObjectValue,
+    key: &str,
+) -> Result<Option<&'tree Value>, JsonThrow> {
+    let mut last_match: Option<&'tree Value> = None;
+    let mut last_match_index: Option<usize> = None;
+    for (index, (name, value)) in object.members.iter().enumerate() {
+        if units_match(name, key) {
+            last_match = Some(value);
+            last_match_index = Some(index);
+        }
+    }
+    // The members the pin's scan reads past its answer: those after the last
+    // match, or all of them when there is no match. The last malformed name
+    // there names the error.
+    let start = last_match_index.map_or(0, |index| index + 1);
+    let mut last_error: Option<JsonThrow> = None;
+    for (name, _) in object.members.iter().skip(start) {
+        if let Err(error) = decode(name) {
+            last_error = Some(error);
+        }
+    }
+    match last_error {
+        Some(error) => Err(error),
+        None => Ok(last_match),
+    }
 }
 
 /// Ordinal comparison of a stored key's units with a specifier string, the way
-/// `TryGetProperty` compares names.
-fn units_match(units: &[u16], key: &str) -> bool {
-    units.len() == key.encode_utf16().count()
-        && units.iter().zip(key.encode_utf16()).all(|(a, b)| *a == b)
+/// `TryGetProperty` compares names. A specifier is a valid `&str`, so it holds
+/// no lone surrogate; a malformed name's units never equal it, and the
+/// comparison reads no further than the first differing unit. The escape form
+/// does not participate: two names with the same units match the same key.
+fn units_match(units: &[CodeUnit], key: &str) -> bool {
+    let mut key_units = key.encode_utf16();
+    for unit in units {
+        match key_units.next() {
+            Some(value) if value == unit.value => {}
+            _ => return false,
+        }
+    }
+    key_units.next().is_none()
 }
 
 /// `GetString()` (17777, 18238): the units as a string, or the throw. The
-/// rules are the runtime's, probe for probe: a high surrogate with no low
-/// surrogate after it, or one followed by a character that is not a
-/// surrogate, is the missing-low-surrogate text; a low surrogate where the
-/// scan reaches it, and a high surrogate followed by another high surrogate,
-/// name the unit the runtime names.
-fn decode(units: &[u16]) -> Result<String, JsonThrow> {
+/// rules are the runtime's, probe for probe. A high surrogate is followed by:
+///
+/// - a low surrogate, from any escape form — a valid pair, one character;
+/// - a unit a `\uXXXX` escape produced that is not a low surrogate — the
+///   "Invalid surrogate value" text naming that unit (a second high surrogate
+///   names it too, and so does an escaped `a`);
+/// - a unit a literal or a single-character escape produced, or nothing — the
+///   missing-low-surrogate text.
+///
+/// A low surrogate the scan reaches outside a pair names itself. The escape
+/// form is what tells the second and third cases apart, which is why [`Parser`]
+/// keeps it on every unit.
+fn decode(units: &[CodeUnit]) -> Result<String, JsonThrow> {
     let mut out = String::with_capacity(units.len());
     let mut index = 0;
     while index < units.len() {
-        let unit = units[index];
+        let unit = units[index].value;
         match unit {
             0xD800..=0xDBFF => {
                 let next = units.get(index + 1).copied();
                 match next {
-                    Some(low) if (0xDC00..=0xDFFF).contains(&low) => {
+                    Some(low) if (0xDC00..=0xDFFF).contains(&low.value) => {
                         let point = 0x10000
                             + ((u32::from(unit) - 0xD800) << 10)
-                            + (u32::from(low) - 0xDC00);
+                            + (u32::from(low.value) - 0xDC00);
                         // A validated pair is always a code point, so the
                         // fallback cannot run.
                         out.push(char::from_u32(point).unwrap_or('\u{FFFD}'));
                         index += 2;
                     }
-                    Some(invalid) if (0xD800..=0xDBFF).contains(&invalid) => {
-                        return Err(JsonThrow::InvalidSurrogate(invalid));
+                    Some(n) if n.from_u_escape => {
+                        // A `\u` escape that is not a low surrogate: the
+                        // runtime names that unit, a second high surrogate
+                        // included.
+                        return Err(JsonThrow::InvalidSurrogate(n.value));
                     }
+                    // A literal, a single-character escape, or the end of the
+                    // string: the high surrogate is missing its low.
                     _ => return Err(JsonThrow::MissingLowSurrogate),
                 }
             }
@@ -428,8 +544,39 @@ struct Span {
     end: usize,
 }
 
+/// One UTF-16 code unit of a JSON string, with the escape form that produced
+/// it. The runtime's decoder tells a unit a `\uXXXX` escape produced from one
+/// a literal or a single-character escape produced when a high surrogate is
+/// followed by it: a high surrogate followed by a non-low unit that came from
+/// a `\u` escape names that unit ("Invalid surrogate value"), while one that
+/// came from a literal, a single-character escape or the end of the string
+/// reports the missing low surrogate. Probing `JsonDocument.Parse` plus
+/// `GetString()` on .NET 10 probe for probe: a JSON string whose text is a
+/// backslash-u high-surrogate escape, a backslash-u escape for `a` (U+0061),
+/// and a closing quote throws "Invalid surrogate value: '0x61'.", while the
+/// same string with a literal `a` instead of the second escape throws the
+/// missing-low-surrogate text. The two decode to the same units, so the parser
+/// keeps the escape form and [`decode`] reads it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CodeUnit {
+    value: u16,
+    /// True when a `\uXXXX` escape produced this unit. Single-character
+    /// escapes (`\n`, `\t`, …) and literal characters are `false`.
+    from_u_escape: bool,
+}
+
+impl CodeUnit {
+    /// A unit a literal character or a single-character escape produced.
+    const fn plain(value: u16) -> CodeUnit {
+        CodeUnit {
+            value,
+            from_u_escape: false,
+        }
+    }
+}
+
 struct StringValue {
-    units: Vec<u16>,
+    units: Vec<CodeUnit>,
 }
 
 struct ArrayValue {
@@ -439,7 +586,7 @@ struct ArrayValue {
 }
 
 struct ObjectValue {
-    members: Vec<(Vec<u16>, Value)>,
+    members: Vec<(Vec<CodeUnit>, Value)>,
     start: usize,
     end: usize,
 }
@@ -596,11 +743,14 @@ impl Parser<'_> {
         }))
     }
 
-    /// A JSON string to UTF-16 code units. Escapes decode to units without
-    /// validating them: a lone `\ud800` parses, and the validation happens
-    /// when the string is read (17777, 18238). An unescaped control character
-    /// is a failed parse, as in `System.Text.Json`.
-    fn string(&mut self) -> Option<Vec<u16>> {
+    /// A JSON string to UTF-16 code units, each tagged with the escape form
+    /// that produced it. Escapes decode to units without validating them: a
+    /// lone `\ud800` parses, and the validation happens when the string is read
+    /// (17777, 18238). A `\uXXXX` escape sets [`CodeUnit::from_u_escape`]; a
+    /// single-character escape and a literal character do not, because the
+    /// runtime's decoder tells those apart after a high surrogate (FIX 3). An
+    /// unescaped control character is a failed parse, as in `System.Text.Json`.
+    fn string(&mut self) -> Option<Vec<CodeUnit>> {
         if self.byte()? != b'"' {
             return None;
         }
@@ -617,35 +767,35 @@ impl Parser<'_> {
                     match self.byte()? {
                         b'"' => {
                             self.pos += 1;
-                            units.push(0x22);
+                            units.push(CodeUnit::plain(0x22));
                         }
                         b'\\' => {
                             self.pos += 1;
-                            units.push(0x5C);
+                            units.push(CodeUnit::plain(0x5C));
                         }
                         b'/' => {
                             self.pos += 1;
-                            units.push(0x2F);
+                            units.push(CodeUnit::plain(0x2F));
                         }
                         b'b' => {
                             self.pos += 1;
-                            units.push(0x08);
+                            units.push(CodeUnit::plain(0x08));
                         }
                         b'f' => {
                             self.pos += 1;
-                            units.push(0x0C);
+                            units.push(CodeUnit::plain(0x0C));
                         }
                         b'n' => {
                             self.pos += 1;
-                            units.push(0x0A);
+                            units.push(CodeUnit::plain(0x0A));
                         }
                         b'r' => {
                             self.pos += 1;
-                            units.push(0x0D);
+                            units.push(CodeUnit::plain(0x0D));
                         }
                         b't' => {
                             self.pos += 1;
-                            units.push(0x09);
+                            units.push(CodeUnit::plain(0x09));
                         }
                         b'u' => {
                             self.pos += 1;
@@ -653,7 +803,10 @@ impl Parser<'_> {
                             for _ in 0..4 {
                                 unit = unit * 16 + self.hex()?;
                             }
-                            units.push(unit);
+                            units.push(CodeUnit {
+                                value: unit,
+                                from_u_escape: true,
+                            });
                         }
                         _ => return None,
                     }
@@ -668,11 +821,11 @@ impl Parser<'_> {
                     self.pos += ch.len_utf8();
                     let point = u32::from(ch);
                     if point < 0x10000 {
-                        units.push(point as u16);
+                        units.push(CodeUnit::plain(point as u16));
                     } else {
                         let rest = point - 0x10000;
-                        units.push(0xD800u16 + ((rest >> 10) as u16));
-                        units.push(0xDC00u16 + ((rest & 0x03FF) as u16));
+                        units.push(CodeUnit::plain(0xD800u16 + ((rest >> 10) as u16)));
+                        units.push(CodeUnit::plain(0xDC00u16 + ((rest & 0x03FF) as u16)));
                     }
                 }
             }
@@ -788,16 +941,25 @@ mod tests {
 
     #[test]
     fn value_type_reports_each_kind() {
-        assert_eq!(json_value_type("{\"a\": 1}", &[]), JSON_OBJECT);
-        assert_eq!(json_value_type("[1]", &[]), JSON_ARRAY);
-        assert_eq!(json_value_type("5", &[]), JSON_NUMBER);
-        assert_eq!(json_value_type("\"abc\"", &[]), JSON_STRING);
-        assert_eq!(json_value_type("true", &[]), JSON_TRUE);
-        assert_eq!(json_value_type("false", &[]), JSON_FALSE);
-        assert_eq!(json_value_type("null", &[]), JSON_NULL);
-        assert_eq!(json_value_type("{\"a\": 1}", &[key("b")]), JSON_INVALID);
-        // It does not call GetString(): a lone surrogate is JSON_STRING here.
-        assert_eq!(json_value_type("\"\\ud800\"", &[]), JSON_STRING);
+        assert_eq!(json_value_type("{\"a\": 1}", &[]).unwrap(), JSON_OBJECT);
+        assert_eq!(json_value_type("[1]", &[]).unwrap(), JSON_ARRAY);
+        assert_eq!(json_value_type("5", &[]).unwrap(), JSON_NUMBER);
+        assert_eq!(json_value_type("\"abc\"", &[]).unwrap(), JSON_STRING);
+        assert_eq!(json_value_type("true", &[]).unwrap(), JSON_TRUE);
+        assert_eq!(json_value_type("false", &[]).unwrap(), JSON_FALSE);
+        assert_eq!(json_value_type("null", &[]).unwrap(), JSON_NULL);
+        assert_eq!(
+            json_value_type("{\"a\": 1}", &[key("b")]).unwrap(),
+            JSON_INVALID
+        );
+        // It does not call GetString(): a lone surrogate inside a string VALUE
+        // is JSON_STRING here, and an empty path reads no member name, so a
+        // malformed key in the document does not throw either (FIX 2).
+        assert_eq!(json_value_type("\"\\ud800\"", &[]).unwrap(), JSON_STRING);
+        assert_eq!(
+            json_value_type("{\"\\ud800\": 1}", &[]).unwrap(),
+            JSON_OBJECT
+        );
     }
 
     // ── llJson2List ─────────────────────────────────────────────────────────
@@ -892,12 +1054,12 @@ mod tests {
         // A document nested 64 deep parses: the innermost value is there.
         let deep64 = deep(64);
         assert_eq!(json_get_value(&deep64, &zeros(64)).unwrap(), "1");
-        assert_eq!(json_value_type(&deep64, &zeros(64)), JSON_NUMBER);
+        assert_eq!(json_value_type(&deep64, &zeros(64)).unwrap(), JSON_NUMBER);
         // Depth 65 is a failed parse: JSON_INVALID from the getters, and the
         // one-item list from llJson2List.
         let deep65 = deep(65);
         assert_eq!(json_get_value(&deep65, &zeros(65)).unwrap(), JSON_INVALID);
-        assert_eq!(json_value_type(&deep65, &zeros(65)), JSON_INVALID);
+        assert_eq!(json_value_type(&deep65, &zeros(65)).unwrap(), JSON_INVALID);
         assert_eq!(
             json_2_list(&deep65).unwrap(),
             [Element::Str(deep65.clone())]
@@ -964,10 +1126,141 @@ mod tests {
             json_get_value("\"\\ud800\\udc00\"", &[]).unwrap(),
             "\u{10000}"
         );
-        // The object key throws through json_2_list, and the value type does
-        // not throw at all.
-        assert_eq!(json_value_type("{\"\\ud800\": 1}", &[]), JSON_OBJECT);
+        // The object key throws through json_2_list. The value type with an
+        // empty path reads no member name, so the malformed key does not throw
+        // there; a path that reaches the object does (see
+        // `a_malformed_member_name_throws_through_both_getters`).
+        assert_eq!(
+            json_value_type("{\"\\ud800\": 1}", &[]).unwrap(),
+            JSON_OBJECT
+        );
         assert!(json_2_list("{\"\\ud800\": 1}").is_err());
+    }
+
+    /// FIX 2: `TryGetProperty` (17815) decodes the member names it scans past
+    /// its match, and the pin keeps that lookup order. A malformed member
+    /// *after* the last match throws the runtime's decode error for the *last*
+    /// such member; a malformed member *before* the last match is skipped,
+    /// because the lookup already has its answer. Every case here is probe for
+    /// probe on .NET 10 (`JsonDocument.Parse` plus `TryGetProperty`).
+    #[test]
+    fn a_malformed_member_name_throws_through_both_getters() {
+        // Match first, malformed after: throws the missing-low text.
+        let err = json_get_value("{\"a\":1,\"\\ud800\":2}", &[key("a")]).unwrap_err();
+        assert_eq!(err, JsonThrow::MissingLowSurrogate);
+        assert_eq!(
+            json_value_type("{\"a\":1,\"\\ud800\":2}", &[key("a")]).unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+        // Malformed first, match after: the answer, no throw.
+        assert_eq!(
+            json_get_value("{\"\\ud800\":2,\"a\":1}", &[key("a")]).unwrap(),
+            "1"
+        );
+        assert_eq!(
+            json_value_type("{\"\\ud800\":2,\"a\":1}", &[key("a")]).unwrap(),
+            JSON_NUMBER
+        );
+        // The last malformed member after the match names the error: an `a`
+        // escape after a high names 0x61, a lone low names itself.
+        assert_eq!(
+            json_get_value("{\"a\":1,\"\\ud800\":2,\"\\udc00\":3}", &[key("a")]).unwrap_err(),
+            JsonThrow::InvalidSurrogate(0xDC00)
+        );
+        assert_eq!(
+            json_get_value("{\"a\":1,\"\\udc00\":2,\"\\ud800\":3}", &[key("a")]).unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+        // A match in the middle with a malformed member after it: throws.
+        assert_eq!(
+            json_get_value("{\"a\":1,\"b\":2,\"\\ud800\":3}", &[key("b")]).unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+        // A malformed member first with the match last: the answer.
+        assert_eq!(
+            json_get_value("{\"\\ud800\":2,\"a\":1,\"b\":3}", &[key("b")]).unwrap(),
+            "3"
+        );
+        // No match at all: every member is scanned, the last malformed throws.
+        assert_eq!(
+            json_get_value("{\"a\":1,\"\\ud800\":2}", &[key("z")]).unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+        // A nested object walks the same way: [{"a":1,"\ud800":2}] with
+        // [0, "a"] throws, [{"\ud800":2,"a":1}] with [0, "a"] answers 1.
+        assert_eq!(
+            json_get_value("[{\"a\":1,\"\\ud800\":2}]", &[index(0), key("a")]).unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+        assert_eq!(
+            json_get_value("[{\"\\ud800\":2,\"a\":1}]", &[index(0), key("a")]).unwrap(),
+            "1"
+        );
+        // json_2_list walks with EnumerateObject semantics, which throw at the
+        // FIRST malformed key in document order — not the last, the getters'
+        // rule. The same document therefore throws a different text here.
+        assert_eq!(
+            json_2_list("{\"a\":1,\"\\ud800\":2,\"\\udc00\":3}").unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+    }
+
+    /// FIX 3: the runtime's decoder tells a unit a `\uXXXX` escape produced
+    /// from one a literal or a single-character escape produced, when a high
+    /// surrogate is followed by it. Probe for probe on .NET 10.
+    #[test]
+    fn the_escape_form_names_the_surrogate_error() {
+        // A high-surrogate escape followed by an `a` escape names 0x61.
+        assert_eq!(
+            json_get_value("\"\\ud800\\u0061\"", &[]).unwrap_err(),
+            JsonThrow::InvalidSurrogate(0x61)
+        );
+        // The same units with a literal `a` report the missing low surrogate.
+        assert_eq!(
+            json_get_value("\"\\ud800a\"", &[]).unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+        // A single-character escape (`\n`) is not a `\u` escape: missing low.
+        assert_eq!(
+            json_get_value("\"\\ud800\\n\"", &[]).unwrap_err(),
+            JsonThrow::MissingLowSurrogate
+        );
+        // A high followed by a high escape names the second.
+        assert_eq!(
+            json_get_value("\"\\ud800\\ud800\"", &[]).unwrap_err(),
+            JsonThrow::InvalidSurrogate(0xD800)
+        );
+        // A high followed by a low escape is a pair, whatever the form.
+        assert_eq!(
+            json_get_value("\"\\ud800\\udc00\"", &[]).unwrap(),
+            "\u{10000}"
+        );
+        // The escape form reaches an object key through json_2_list too.
+        assert_eq!(
+            json_2_list("{\"\\ud800\\u0061\": 1}").unwrap_err(),
+            JsonThrow::InvalidSurrogate(0x61)
+        );
+    }
+
+    /// FIX 5: the byte budget on the script-supplied text. A document at the
+    /// budget parses; one byte past it is a failed parse — `JSON_INVALID` from
+    /// the getters and a one-item list of the source from `llJson2List` — and
+    /// reports `script.json-bytes`. The bound and the bound plus one.
+    #[test]
+    fn the_byte_budget_bounds_the_document() {
+        let at = format!("\"{}\"", "x".repeat(JSON_BUDGET as usize - 2));
+        assert_eq!(at.len(), JSON_BUDGET as usize);
+        let got = json_get_value(&at, &[]).unwrap();
+        assert_eq!(
+            got.len(),
+            JSON_BUDGET as usize - 2,
+            "a document at the budget parses, it is not refused"
+        );
+        let over = format!("\"{}\"", "x".repeat(JSON_BUDGET as usize - 1));
+        assert_eq!(over.len(), JSON_BUDGET as usize + 1);
+        assert_eq!(json_get_value(&over, &[]).unwrap(), JSON_INVALID);
+        assert_eq!(json_value_type(&over, &[]).unwrap(), JSON_INVALID);
+        assert_eq!(json_2_list(&over).unwrap(), [Element::Str(over.clone())]);
     }
 
     // ── the parser's edges ──────────────────────────────────────────────────
@@ -976,7 +1269,7 @@ mod tests {
     fn the_number_grammar_is_strict() {
         for text in ["1.", "-", "+1", "1.0e", ".5", "00", "01", "1e", "1e+"] {
             assert_eq!(
-                json_value_type(&format!("[{text}]"), &[]),
+                json_value_type(&format!("[{text}]"), &[]).unwrap(),
                 JSON_INVALID,
                 "{text}"
             );
@@ -1226,18 +1519,24 @@ mod tests {
         ));
         cases.push(format!("g13 {}", json_get_value("True", &[]).unwrap()));
         // t01-t09: llJsonValueType.
-        cases.push(format!("t01 {}", json_value_type("{\"a\": 1}", &[])));
-        cases.push(format!("t02 {}", json_value_type("[1]", &[])));
-        cases.push(format!("t03 {}", json_value_type("5", &[])));
-        cases.push(format!("t04 {}", json_value_type("\"abc\"", &[])));
-        cases.push(format!("t05 {}", json_value_type("true", &[])));
-        cases.push(format!("t06 {}", json_value_type("false", &[])));
-        cases.push(format!("t07 {}", json_value_type("null", &[])));
+        cases.push(format!(
+            "t01 {}",
+            json_value_type("{\"a\": 1}", &[]).unwrap()
+        ));
+        cases.push(format!("t02 {}", json_value_type("[1]", &[]).unwrap()));
+        cases.push(format!("t03 {}", json_value_type("5", &[]).unwrap()));
+        cases.push(format!("t04 {}", json_value_type("\"abc\"", &[]).unwrap()));
+        cases.push(format!("t05 {}", json_value_type("true", &[]).unwrap()));
+        cases.push(format!("t06 {}", json_value_type("false", &[]).unwrap()));
+        cases.push(format!("t07 {}", json_value_type("null", &[]).unwrap()));
         cases.push(format!(
             "t08 {}",
-            json_value_type("{\"a\": 1}", &[key("b")])
+            json_value_type("{\"a\": 1}", &[key("b")]).unwrap()
         ));
-        cases.push(format!("t09 {}", json_value_type("\"\\ud800\"", &[])));
+        cases.push(format!(
+            "t09 {}",
+            json_value_type("\"\\ud800\"", &[]).unwrap()
+        ));
         // d01-d04: the depth cases.
         cases.push(format!(
             "d01 {}",
@@ -1247,7 +1546,10 @@ mod tests {
             "d02 {}",
             json_get_value(&deep(65), &zeros(65)).unwrap()
         ));
-        cases.push(format!("d03 {}", json_value_type(&deep(65), &zeros(65))));
+        cases.push(format!(
+            "d03 {}",
+            json_value_type(&deep(65), &zeros(65)).unwrap()
+        ));
         cases.push(format!("d04 {}", show(&json_2_list(&deep(65)).unwrap())));
         // j01-j09: llJson2List.
         cases.push(format!("j01 {}", show(&json_2_list("").unwrap())));
