@@ -1018,10 +1018,18 @@ mod tests {
         assert!(thread.close_permissions(19).unwrap());
 
         // Another agent, the bit itself: the granter comparison alone
-        // revokes, and the session's record agrees.
+        // revokes, and the session's record agrees. The open's own ask left
+        // the mask empty, the revoke at the first request being the no-op it
+        // is without a grant.
         let run = thread
             .open_permissions(20, other_agent, TEST_TASK, TEST_OWNER)
             .unwrap();
+        assert_eq!(
+            run.question,
+            Some((TEST_TASK.to_owned(), 4)),
+            "the open did not ask the take-controls bit"
+        );
+        assert_eq!(run.mask, 0, "the open's ask left a mask");
         let run = thread.answer_permissions(20, TEST_OWNER, 4).unwrap();
         assert_eq!(run.says.len(), 1);
         assert_eq!(
