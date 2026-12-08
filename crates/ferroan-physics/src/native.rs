@@ -7460,4 +7460,64 @@ mod tests {
             "one counted refusal"
         );
     }
+
+    /// The flying branch (4148-4164): full 3D control, ground gravity
+    /// disabled. The pinned harness has no flying scenario, so this closes
+    /// the branch structurally: the flyer's asked velocity is its intent
+    /// exactly, climb included, and it climbs, while a walker with the same
+    /// horizontal intent falls. Bit-for-bit closure against a pin-side flying
+    /// recording belongs to the flying row.
+    #[test]
+    fn a_flying_avatar_ignores_ground_gravity() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        let descriptor = |position: [f32; 3]| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let flyer = physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0]))
+            .expect("flyer");
+        let walker = physics
+            .add_scene_character(descriptor([96.0, 64.0, 30.0]))
+            .expect("walker");
+        let desired = [1.0, -2.0, 3.0];
+        physics
+            .set_scene_character_movement(flyer, desired, false, true)
+            .expect("fly movement");
+        physics
+            .set_scene_character_movement(walker, [1.0, -2.0, 0.0], false, false)
+            .expect("walk movement");
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 2);
+        // The flyer: its intent is the velocity, climb included, and it
+        // rises. The asked velocity is a passthrough, so the bits are exact
+        // on every host.
+        assert_eq!(states[0].asked_velocity, desired);
+        assert!(states[0].position[2] > 30.0, "the flyer climbs");
+        assert!(!states[0].supported, "the flyer is not held");
+        assert_eq!(states[0].ground_state, 3, "the flyer is in the air");
+        // The walker with the same horizontal intent: gravity pulls its
+        // vertical down and it falls.
+        assert!(states[1].asked_velocity[2] < 0.0, "the walker falls");
+        assert!(states[1].position[2] < 30.0);
+    }
 }

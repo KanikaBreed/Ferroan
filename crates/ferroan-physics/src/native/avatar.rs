@@ -9,10 +9,10 @@
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
 //   SupportRadiusOf 3170, MakeCharacterSettings 3172-3183,
 //   BuildStandingCapsule 3744-3758, RemoveCharacter 3760-3793,
-//   SetCharacterMovement 3954-3966, SetCharacterCarry 3991-3999,
-//   RelaxArrivalCarry 4008-4021, ApplyPushes 4031-4062, StepCharacter
-//   4102-4310, SetClear 4337-4346, the Step phase 1 at 5131-5147 and the
-//   record at 5530-5589), KanikaBreed/OpenSim-Tranquillity at
+//   SetCharacterMovement 3954-3966, RelaxArrivalCarry 4008-4021,
+//   ApplyPushes 4031-4062, StepCharacter 4102-4310, SetClear 4337-4346,
+//   the Step phase 1 at 5131-5147 and the record at 5530-5589),
+//   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MPL-2.0
@@ -25,9 +25,10 @@
 //! layer. The Step phase 1 (5131-5147) steps every controller before the
 //! solve, so it sees the world at frame start, and syncs each marker to the
 //! just-stepped pose. `StepCharacter` (4102) is the motion path: ground
-//! velocity, jump, the ground hold, the split gravity, the arrival carry, the
-//! pushes, the Z-up stair settings, the extended update, the late gravity and
-//! the placed set-out. `RemoveCharacter` (3760) is the lifecycle counterpart:
+//! velocity, jump, the ground hold, the split gravity, the flying branch's
+//! full 3D control, the arrival carry, the pushes, the Z-up stair settings,
+//! the extended update, the late gravity and the placed set-out.
+//! `RemoveCharacter` (3760) is the lifecycle counterpart:
 //! the marker body first, then the controller, then the two shapes.
 //!
 //! Paths these two recordings cannot reach are left to their own rows. Each
@@ -48,6 +49,12 @@
 //!     `SetCharacterConstantForce`, `AdvanceForceCarry`, `CapLength`,
 //!     `FinishForceCarry`): `HoverAt` and `ForceAcceleration` have no writer
 //!     here, so `hovering` and `forced` are always false;
+//!   - the arrival-carry writer `SetCharacterCarry` (3989): `StepCharacter`
+//!     reads `Carry` on the ground (4213-4214) and in flight (4154-4158),
+//!     and `RelaxArrivalCarry` (4008-4021) is ported with both reads, but
+//!     neither recording sets a carry and the pinned harness has no carry
+//!     scenario, so the fade's bits have no pin-side evidence here; the
+//!     thread API exposes the setter with the recording that has one;
 //!   - `AddCharacterImpulse` and `FadePush` (the push row): nothing sets
 //!     `Push` or `PendingPush`, so `pushed` is always false and
 //!     `ApplyPushes` returns the velocity it was given. It still runs in
@@ -354,20 +361,6 @@ impl RegionScene {
         Ok(())
     }
 
-    /// `SetCharacterCarry` (3991): the horizontal velocity the avatar
-    /// arrived with, which its controls have not yet replaced.
-    pub(crate) fn set_character_carry(
-        &mut self,
-        handle: u32,
-        velocity: [f32; 3],
-    ) -> Result<(), NativeError> {
-        if !velocity.iter().all(|v| v.is_finite()) {
-            return Err(NativeError::Bounds);
-        }
-        self.entry_mut(handle)?.carry = [velocity[0], velocity[1], 0.0];
-        Ok(())
-    }
-
     /// `RemoveCharacter` (3760): the list entry leaves, then the marker body
     /// (it native-refs the shared wrapper), then the controller (it holds a
     /// ref to the system), then the two shapes. The avatar-vs-avatar registry
@@ -521,7 +514,7 @@ impl RegionScene {
                 }
             }
         }
-        // Buoyancy scales gravity as it does on a prim (4119); with none
+        // Buoyancy scales gravity as it does on a prim (4118); with none
         // stored, `gz * 1` is `gz`.
         let gz = self.settings.gravity_z * (1.0 - self.characters[index].buoyancy);
         let push_cap = self.settings.avatar_push_max_speed;
@@ -529,58 +522,72 @@ impl RegionScene {
         let entry = &mut self.characters[index];
         let ch = entry.character;
 
-        let mut ground_velocity = zero_vec();
-        let on_walkable;
-        let mut vz;
-        // SAFETY:
-        // Ownership: `ch` is this entry's controller, alive until
-        // `remove_character` or `Drop`.
-        // Lifetime: the out-params are locals; the getters copy out.
-        // Threading: the caller holds `system_lock`.
-        // Bounds: the calls take one controller and copy one vector each.
-        unsafe {
-            JPH_CharacterVirtual_UpdateGroundVelocity(ch);
-            JPH_CharacterBase_GetGroundVelocity(base(ch), &mut ground_velocity);
-            let state = JPH_CharacterBase_GetGroundState(base(ch));
-            on_walkable = state == JPH_GroundState_OnGround;
-            let mut linear = zero_vec();
-            JPH_CharacterVirtual_GetLinearVelocity(ch, &mut linear);
-            vz = linear.z;
-            // On walkable ground and not moving up: adopt the ground's
-            // vertical velocity (moving platform) rather than the
-            // accumulated fall speed (4194).
-            if on_walkable && vz <= 0.0 {
-                vz = ground_velocity.z;
-            }
-            // Jump only from walkable ground (4198).
-            if entry.jump_requested && on_walkable {
-                vz = entry.jump_speed;
-            }
-        }
-        // The ground hold (4209): a supported avatar on a walkable slope does
-        // not slide, so gravity is not accumulated while it holds. The move
-        // below gets half a step of gravity now and the other half after the
-        // move (4207-4216).
-        let held_by_ground = on_walkable && !entry.jump_requested && gz <= 0.0;
         let mut falling = false;
-        if !held_by_ground {
-            vz += gz * dt * 0.5;
-            falling = true;
+        let mut new_vel;
+        if entry.flying {
+            // Flying: full 3D control, ground gravity disabled (4148-4164).
+            // The arrival carry fades to what the controls ask for, as it does
+            // on the ground; the climb and descent are the controls' alone.
+            // `forced` stays false: the force fields have no writer here.
+            let desired = entry.desired;
+            new_vel = desired;
+            if entry.carry != [0.0; 3] {
+                let across = relax_arrival_carry(entry, [desired[0], desired[1], 0.0], true, dt);
+                new_vel = [across[0], across[1], desired[2]];
+            }
+        } else {
+            let mut ground_velocity = zero_vec();
+            let on_walkable;
+            let mut vz;
+            // SAFETY:
+            // Ownership: `ch` is this entry's controller, alive until
+            // `remove_character` or `Drop`.
+            // Lifetime: the out-params are locals; the getters copy out.
+            // Threading: the caller holds `system_lock`.
+            // Bounds: the calls take one controller and copy one vector each.
+            unsafe {
+                JPH_CharacterVirtual_UpdateGroundVelocity(ch);
+                JPH_CharacterBase_GetGroundVelocity(base(ch), &mut ground_velocity);
+                let state = JPH_CharacterBase_GetGroundState(base(ch));
+                on_walkable = state == JPH_GroundState_OnGround;
+                let mut linear = zero_vec();
+                JPH_CharacterVirtual_GetLinearVelocity(ch, &mut linear);
+                vz = linear.z;
+                // On walkable ground and not moving up: adopt the ground's
+                // vertical velocity (moving platform) rather than the
+                // accumulated fall speed (4182-4183).
+                if on_walkable && vz <= 0.0 {
+                    vz = ground_velocity.z;
+                }
+                // Jump only from walkable ground (4186).
+                if entry.jump_requested && on_walkable {
+                    vz = entry.jump_speed;
+                }
+            }
+            // The ground hold (4198): a supported avatar on a walkable slope
+            // does not slide, so gravity is not accumulated while it holds.
+            // The move below gets half a step of gravity now (4205) and the
+            // other half after the move (4266-4273).
+            let held_by_ground = on_walkable && !entry.jump_requested && gz <= 0.0;
+            if !held_by_ground {
+                vz += gz * dt * 0.5;
+                falling = true;
+            }
+            // Horizontal = intent, plus the ground's horizontal velocity so
+            // we ride a platform being pushed sideways (4212-4218).
+            let mut horiz = [entry.desired[0], entry.desired[1], 0.0];
+            if entry.carry != [0.0; 3] {
+                horiz = relax_arrival_carry(entry, horiz, on_walkable, dt);
+            }
+            if on_walkable {
+                horiz[0] += ground_velocity.x;
+                horiz[1] += ground_velocity.y;
+            }
+            new_vel = [horiz[0], horiz[1], vz];
         }
-        // Horizontal = intent, plus the ground's horizontal velocity so we
-        // ride a platform being pushed sideways (4218-4224).
-        let mut horiz = [entry.desired[0], entry.desired[1], 0.0];
-        if entry.carry != [0.0; 3] {
-            horiz = relax_arrival_carry(entry, horiz, on_walkable, dt);
-        }
-        if on_walkable {
-            horiz[0] += ground_velocity.x;
-            horiz[1] += ground_velocity.y;
-        }
-        let mut new_vel = [horiz[0], horiz[1], vz];
         new_vel = apply_pushes(entry, new_vel, push_cap, push_recovery, dt);
         // Pushed up off the ground: from now it flies as a jump does, half a
-        // step of gravity before the move (4228-4233).
+        // step of gravity before the move (4231-4233).
         if !entry.flying && !falling && new_vel[2] > 0.0 {
             new_vel[2] += gz * dt * 0.5;
             falling = true;
@@ -597,14 +604,14 @@ impl RegionScene {
         }
         entry.step_velocity = new_vel;
         entry.jump_requested = false;
-        // The Z-up remap of the stair settings (4242-4256). The step-up stays
+        // The Z-up remap of the stair settings (4242-4254). The step-up stays
         // on: `LooseAtSide` has no writer here and `LooseObjectInStep` finds
         // no dynamic body in a scene with none. Nothing pulls a flying
         // avatar down; gravity pulls the rest.
         let step_up = !entry.loose_at_side;
         let stick = entry.flying || gz < 0.0;
         let ext = extended_update(entry.step_height, step_up, stick);
-        // A flying avatar has no weight to give (4262-4266).
+        // A flying avatar has no weight to give (4256-4262).
         let character_mass = if entry.flying {
             FLYING_CHARACTER_MASS
         } else {
@@ -634,7 +641,7 @@ impl RegionScene {
                 std::ptr::null(),
             );
             // The second half of the step's gravity, while the character is
-            // still in the air after the move (4270-4275).
+            // still in the air after the move (4266-4273).
             let mut late = 0.0;
             if falling && JPH_CharacterBase_GetGroundState(base(ch)) == JPH_GroundState_InAir {
                 late = gz * dt * 0.5;
@@ -650,7 +657,7 @@ impl RegionScene {
             }
             // What the avatar reports is how it really moved this step, plus
             // the gravity it gained after the move, not the velocity it was
-            // asked to move with (4283-4285).
+            // asked to move with (4275-4295).
             let end_pos = position_of(ch);
             let displacement = [
                 end_pos[0] - start_pos[0],
@@ -675,7 +682,7 @@ impl RegionScene {
             entry.moved_velocity = [moved[0], moved[1], moved[2] + late];
             entry.placed = false;
             // Where it stands is found again where it was left, after a
-            // set-out (4305-4309).
+            // set-out (4312-4318).
             if cleared {
                 JPH_CharacterVirtual_RefreshContacts(
                     ch,

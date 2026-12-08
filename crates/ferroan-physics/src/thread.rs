@@ -753,16 +753,6 @@ impl Physics {
         self.with_scene(move |scene| scene.set_character_movement(handle, desired, jump, flying))
     }
 
-    /// `SetCharacterCarry` (3991): the horizontal velocity the character
-    /// arrived with, which its controls have not yet replaced.
-    pub fn set_scene_character_carry(
-        &self,
-        handle: u32,
-        velocity: [f32; 3],
-    ) -> Result<(), NativeError> {
-        self.with_scene(move |scene| scene.set_character_carry(handle, velocity))
-    }
-
     /// The drain's character readout (`BuildCharacterState`, 4079) in step
     /// order after any preceding heartbeat.
     pub fn scene_character_states(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
