@@ -147,56 +147,64 @@ impl VehicleLimits {
     }
 }
 
-const F_ANG_DEF_EFF: usize = 0;
-const F_ANG_DEF_TS: usize = 1;
-const F_BANK_EFF: usize = 2;
-const F_BANK_MIX: usize = 3;
-const F_BANK_TS: usize = 4;
-const F_BUOY: usize = 5;
-const F_HOVER_EFF: usize = 6;
-const F_HOVER_H: usize = 7;
-const F_HOVER_TS: usize = 8;
-const F_LIN_DEF_EFF: usize = 9;
-const F_LIN_DEF_TS: usize = 10;
-const F_ATTR_EFF: usize = 11;
-const F_ATTR_TS: usize = 12;
-const F_INV_BANK: usize = 13;
-const F_MOUSE_ALT: usize = 14;
-const F_MOUSE_AZ: usize = 15;
-const F_BANK_AZ: usize = 16;
-const F_DISABLE_ABOVE: usize = 17;
-const F_DISABLE_AFTER: usize = 18;
-const FLOATS: usize = 19;
+// The float and vector parameter indices follow the VehFloatParam and
+// VehVectorParam declaration order; the step (P3.20a) reads them through
+// `float_at` and `vector_at`.
+pub(crate) const F_ANG_DEF_EFF: usize = 0;
+pub(crate) const F_ANG_DEF_TS: usize = 1;
+pub(crate) const F_BANK_EFF: usize = 2;
+pub(crate) const F_BANK_MIX: usize = 3;
+pub(crate) const F_BANK_TS: usize = 4;
+pub(crate) const F_BUOY: usize = 5;
+pub(crate) const F_HOVER_EFF: usize = 6;
+pub(crate) const F_HOVER_H: usize = 7;
+pub(crate) const F_HOVER_TS: usize = 8;
+pub(crate) const F_LIN_DEF_EFF: usize = 9;
+pub(crate) const F_LIN_DEF_TS: usize = 10;
+pub(crate) const F_ATTR_EFF: usize = 11;
+pub(crate) const F_ATTR_TS: usize = 12;
+pub(crate) const F_INV_BANK: usize = 13;
+pub(crate) const F_MOUSE_ALT: usize = 14;
+pub(crate) const F_MOUSE_AZ: usize = 15;
+pub(crate) const F_BANK_AZ: usize = 16;
+pub(crate) const F_DISABLE_ABOVE: usize = 17;
+pub(crate) const F_DISABLE_AFTER: usize = 18;
+pub(crate) const FLOATS: usize = 19;
 
-const V_LIN_FRIC: usize = 0;
-const V_ANG_FRIC: usize = 1;
-const V_LIN_DIR: usize = 2;
-const V_ANG_DIR: usize = 3;
-const V_LIN_OFF: usize = 4;
-const V_LIN_TS: usize = 5;
-const V_ANG_TS: usize = 6;
-const V_LIN_DECAY: usize = 7;
-const V_ANG_DECAY: usize = 8;
-const V_LIN_WIND: usize = 9;
-const V_ANG_WIND: usize = 10;
-const VECS: usize = 11;
+pub(crate) const V_LIN_FRIC: usize = 0;
+pub(crate) const V_ANG_FRIC: usize = 1;
+pub(crate) const V_LIN_DIR: usize = 2;
+pub(crate) const V_ANG_DIR: usize = 3;
+pub(crate) const V_LIN_OFF: usize = 4;
+pub(crate) const V_LIN_TS: usize = 5;
+pub(crate) const V_ANG_TS: usize = 6;
+pub(crate) const V_LIN_DECAY: usize = 7;
+pub(crate) const V_ANG_DECAY: usize = 8;
+pub(crate) const V_LIN_WIND: usize = 9;
+pub(crate) const V_ANG_WIND: usize = 10;
+pub(crate) const VECS: usize = 11;
 
-const NO_DEFLECTION_UP: i32 = 1;
-const LIMIT_ROLL_ONLY: i32 = 2;
-const HOVER_WATER_ONLY: i32 = 4;
-const HOVER_UP_ONLY: i32 = 32;
-const LIMIT_MOTOR_UP: i32 = 64;
-const LIMIT_MOTOR_DOWN: i32 = 1 << 16;
-const TORQUE_WORLD_Z: i32 = 1 << 17;
-const MOUSE_POINT_STEER: i32 = 1 << 18;
-const MOUSE_POINT_BANK: i32 = 1 << 19;
-const REACT_TO_WIND: i32 = 1 << 20;
-const REACT_TO_CURRENTS: i32 = 1 << 21;
+// The engine's flag bits (ExtendedVehicleFlags, VehicleProperties.cs).
+pub(crate) const NO_DEFLECTION_UP: i32 = 1;
+pub(crate) const LIMIT_ROLL_ONLY: i32 = 2;
+pub(crate) const HOVER_WATER_ONLY: i32 = 4;
+pub(crate) const HOVER_TERRAIN_ONLY: i32 = 8;
+pub(crate) const HOVER_GLOBAL_HEIGHT: i32 = 16;
+pub(crate) const HOVER_UP_ONLY: i32 = 32;
+pub(crate) const LIMIT_MOTOR_UP: i32 = 64;
+pub(crate) const MOUSELOOK_STEER: i32 = 128;
+pub(crate) const MOUSELOOK_BANK: i32 = 256;
+pub(crate) const LIMIT_MOTOR_DOWN: i32 = 1 << 16;
+pub(crate) const TORQUE_WORLD_Z: i32 = 1 << 17;
+pub(crate) const MOUSE_POINT_STEER: i32 = 1 << 18;
+pub(crate) const MOUSE_POINT_BANK: i32 = 1 << 19;
+pub(crate) const REACT_TO_WIND: i32 = 1 << 20;
+pub(crate) const REACT_TO_CURRENTS: i32 = 1 << 21;
 
 const P_LINEAR_FRICTION: i32 = 16;
 const P_ANGULAR_FRICTION: i32 = 17;
-const P_LINEAR_MOTOR: i32 = 18;
-const P_ANGULAR_MOTOR: i32 = 19;
+pub(crate) const P_LINEAR_MOTOR: i32 = 18;
+pub(crate) const P_ANGULAR_MOTOR: i32 = 19;
 const P_LINEAR_OFFSET: i32 = 20;
 const P_HOVER_HEIGHT: i32 = 24;
 const P_HOVER_EFFICIENCY: i32 = 25;
@@ -225,8 +233,10 @@ const P_INVERTED_BANKING: i32 = 11_006;
 const P_LINEAR_WIND: i32 = 12_001;
 const P_ANGULAR_WIND: i32 = 12_002;
 
+/// The vehicle type, as the module's own enum numbers it
+/// (`VehicleType`, VehicleProperties.cs 139-151).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     None,
     Sled,
     Car,
@@ -573,6 +583,21 @@ impl VehicleParams {
         }
     }
 
+    /// `RestoreFlagsCore`: a saved vehicle's flags, in place of every flag it has.
+    pub(crate) fn restore_flags(&mut self, script: i32) {
+        self.flags = from_script_flags(script);
+    }
+
+    /// `RestoreFlagsOverPresetCore`: a saved record's flags over the flags its
+    /// type's preset gave it. Each flag where the record differs from the
+    /// record's own preset takes the record's value; every other flag keeps what
+    /// the controller's preset set.
+    pub(crate) fn restore_flags_over_preset(&mut self, script: i32, preset: i32) {
+        let record = from_script_flags(script);
+        let changed = record ^ from_script_flags(preset);
+        self.flags = (self.flags & !changed) | (record & changed);
+    }
+
     fn inworldz(&self) -> bool {
         self.behaviour == VehicleBehaviour::InWorldz
     }
@@ -591,7 +616,7 @@ impl VehicleParams {
         self.floats[F_HOVER_TS] < self.limits.max_hover_timescale && !self.hover_off_by_legacy()
     }
 
-    fn hover_off_by_legacy(&self) -> bool {
+    pub(crate) fn hover_off_by_legacy(&self) -> bool {
         self.floats[F_HOVER_H] <= 0.0 && self.floats[F_HOVER_EFF] == 0.0
     }
 
@@ -1044,7 +1069,7 @@ fn documented_row(kind: Kind) -> Option<Documented> {
     Some(row)
 }
 
-fn kind_of(code: i32) -> Kind {
+pub(crate) fn kind_of(code: i32) -> Kind {
     match code {
         0 => Kind::None,
         1 => Kind::Sled,
@@ -1109,7 +1134,7 @@ fn held_times(value: [f32; 3], shortest: f32, longest: f32) -> [f32; 3] {
     ]
 }
 
-fn held_linear(value: [f32; 3], cap: f32) -> [f32; 3] {
+pub(crate) fn held_linear(value: [f32; 3], cap: f32) -> [f32; 3] {
     [
         clamp_f(value[0], -cap, cap),
         clamp_f(value[1], -cap, cap),
@@ -1117,7 +1142,7 @@ fn held_linear(value: [f32; 3], cap: f32) -> [f32; 3] {
     ]
 }
 
-fn held_angular(inworldz: bool, value: [f32; 3], cap: f32) -> [f32; 3] {
+pub(crate) fn held_angular(inworldz: bool, value: [f32; 3], cap: f32) -> [f32; 3] {
     if inworldz {
         return [
             clamp_f(value[0], -cap, cap),
