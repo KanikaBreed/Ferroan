@@ -118,6 +118,10 @@ use crate::executor::{
     MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
     admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
+use crate::lane::{
+    Lane, LaneClock, LaneCore, LaneFault, LaneMode, LanePark, LaneRegistration, LaneStats,
+    parse_request,
+};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -354,6 +358,27 @@ enum Command {
     Clock {
         reply: Sender<(RegionClock, ThreadId)>,
     },
+    /// Register the body an LSL function's lane call runs (P4.21).
+    LaneRegister {
+        function: String,
+        registration: LaneRegistration,
+        reply: Sender<()>,
+    },
+    /// Step the lane — the deadline sweep and the guarded apply — and report
+    /// its readout. The test seam for the deadline, as the pin's harness
+    /// steps its frozen clock by hand (`Clock.SetSourceForTesting`).
+    LaneStep {
+        reply: Sender<LaneStats>,
+    },
+    /// The lane's readout, without stepping it.
+    LaneStats {
+        reply: Sender<LaneStats>,
+    },
+    /// A posted lane return roused the loop (`PostSyscallReturn` 1116's
+    /// `m_WorkArrived`). Best effort: the loop runs the lane step at the top
+    /// of every pass, so a wake the command queue refuses is picked up on the
+    /// next pass anyway.
+    LaneWake,
     #[cfg(test)]
     Hold {
         entered: Sender<()>,
@@ -704,6 +729,7 @@ fn report_slice_cap() {
 /// the fault to the sink, then the reason, closes the session and leaves
 /// the map, as a faulted start leaves nothing held.
 fn drive_held(
+    lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
@@ -733,6 +759,55 @@ fn drive_held(
         Ok(mut state) => {
             state.paused = false;
             hand_says(&mut held.sink, &state);
+            let mut lane_fault: Option<String> = None;
+            let mut handed = false;
+            if state.lane_parked {
+                // The drive stopped in a lane host call (P4.21): hand the
+                // request it packed to the lane before the session goes
+                // anywhere. A call the lane cannot take faults the session,
+                // as a faulted drive leaves nothing held.
+                match hand_parked_call(lane, &mut held.session, item) {
+                    Ok(LanePark::Handed) => handed = true,
+                    Ok(LanePark::Inline(Ok(outcome))) => {
+                        // `LaneMode::Never` ran the body inline: store the
+                        // answer so the next drive resumes the handler. The
+                        // pin's inline path returns the result at once and
+                        // carries no sleep.
+                        let event = outcome
+                            .event
+                            .as_ref()
+                            .map(|e| (e.key.as_slice(), e.data.as_slice()));
+                        match executor::lane_answer(
+                            &mut held.session,
+                            outcome.value.kind(),
+                            outcome.value.bytes(),
+                            event,
+                        ) {
+                            Ok(()) => state.lane_parked = false,
+                            Err(error) => lane_fault = Some(error.to_string()),
+                        }
+                    }
+                    Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
+                        lane_fault = Some(fault.message);
+                    }
+                }
+            }
+            if let Some(message) = lane_fault {
+                host.forget(held_id);
+                if let Some(mut gone) = started.remove(&item) {
+                    (gone.sink)(RegionNote::Fault(message));
+                }
+                lane.forget(item);
+                return;
+            }
+            if handed {
+                // The lane owns the session until the answer resumes it:
+                // off both lists, as `schedule_held`'s park branch keeps
+                // it. The answer's apply puts it back.
+                host.forget(held_id);
+                held.state = state;
+                return;
+            }
             schedule_held(host, held_id, false, &state, region_clock(epoch));
             held.state = state;
         }
@@ -744,6 +819,7 @@ fn drive_held(
                 }
                 (gone.sink)(RegionNote::Fault(fault.error.to_string()));
             }
+            lane.forget(item);
         }
     }
 }
@@ -756,6 +832,7 @@ fn drive_held(
 /// `CheckSleepingScripts` does; each drive reads it again for its own
 /// sleep's deadline.
 fn region_work(
+    lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
     host: &mut Host,
     account: &ScriptAccount,
@@ -766,7 +843,95 @@ fn region_work(
     let _ = host.tick(region_clock(epoch));
     let runnable = std::mem::take(&mut host.running);
     for held_id in runnable {
-        drive_held(started, host, account, held_id, epoch);
+        drive_held(lane, started, host, account, held_id, epoch);
+    }
+}
+
+/// Hand the request a parked lane call packed to the lane (P4.21): take the
+/// wire the host function recorded, parse it, and defer it under the
+/// registration for its function name. The session is left to the caller:
+/// [`LanePark::Handed`] leaves it to the lane, [`LanePark::Inline`] is the
+/// caller's to store, and the fault is the caller's to close the session
+/// with.
+fn hand_parked_call(
+    lane: &mut Lane,
+    session: &mut RegionSession,
+    item: Uuid,
+) -> Result<LanePark, LaneFault> {
+    let wire = executor::lane_take_request(session).map_err(|error| LaneFault {
+        message: error.to_string(),
+    })?;
+    let (function, args) = parse_request(&wire)?;
+    lane.defer(item, &function, args)
+}
+
+/// The lane step at the top of every pass (P4.21): the deadline sweep
+/// (`ProcessServiceDeadlines` 1199-1217), then every posted return applied
+/// under the guard (`ProcessSyscallReturns` 3033-3078). An answer resumes its
+/// parked session — back on the run queue, or on the sleep heap for the sleep
+/// the answer carries; a body's fault, or an answer the engine refuses,
+/// closes the session with the fault, as a faulted drive leaves nothing held.
+fn lane_step(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    epoch: Instant,
+) {
+    lane.sweep(lane.now());
+    while let Some(ret) = lane.core().dequeue_return() {
+        let held_now = started.contains_key(&ret.item);
+        if !lane.guard_return(&ret, held_now) {
+            // The script is gone, or no longer parked in this call: a late
+            // answer, dropped and counted.
+            continue;
+        }
+        let item = ret.item;
+        let mut fault = ret.fault.clone();
+        if fault.is_none() {
+            if let Some(held) = started.get_mut(&item) {
+                let event = ret
+                    .event
+                    .as_ref()
+                    .map(|e| (e.key.as_slice(), e.data.as_slice()));
+                match executor::lane_answer(
+                    &mut held.session,
+                    ret.value.kind(),
+                    ret.value.bytes(),
+                    event,
+                ) {
+                    Ok(()) => held.state.lane_parked = false,
+                    Err(error) => fault = Some(LaneFault {
+                        message: error.to_string(),
+                    }),
+                }
+            }
+        }
+        let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
+            // Unreachable: the guard just checked the session is held.
+            continue;
+        };
+        match fault {
+            Some(fault) => {
+                host.forget(held_id);
+                if let Some(mut gone) = started.remove(&item) {
+                    (gone.sink)(RegionNote::Fault(fault.message));
+                }
+                lane.forget(item);
+            }
+            None => {
+                let now = region_clock(epoch);
+                if ret.delay_ms == 0 {
+                    let _ = host.enqueue(held_id);
+                } else {
+                    // The pin sets `NextWakeup` from `Clock.Now` at the
+                    // sleep itself (`ProcessSyscallReturns` 3068-3077).
+                    let ready = now.saturating_add(u64::from(ret.delay_ms));
+                    if host.sleep(held_id, ready, Wake::None).is_err() {
+                        let _ = host.enqueue(held_id);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -828,7 +993,29 @@ pub struct ScriptThread {
 impl ScriptThread {
     /// Start the script thread and wait until it is parked.
     pub fn start() -> Result<Self, ThreadError> {
+        Self::start_with(None)
+    }
+
+    /// Start the thread with the service lane's clock moved by the caller's
+    /// cell (P4.21): the test seam for the deadline sweep, as the pin's
+    /// oracle harness freezes `Clock` and steps it by hand
+    /// (`Clock.SetSourceForTesting`). The lane's mode stays the code default
+    /// `auto`.
+    #[cfg(test)]
+    pub(crate) fn start_with_lane_clock(clock: LaneClock) -> Result<Self, ThreadError> {
+        Self::start_with(Some(clock))
+    }
+
+    fn start_with(lane_clock: Option<LaneClock>) -> Result<Self, ThreadError> {
         let (tx, rx) = mpsc::sync_channel(JOB_SLOTS);
+        // The lane's wake: a posted return rouses the script loop, the pin's
+        // `m_WorkArrived` (`PostSyscallReturn` 1116). Best effort — the
+        // command queue may be full, and the loop runs the lane step at the
+        // top of every pass, so a refused wake is picked up on the next one.
+        let wake_tx = tx.clone();
+        let core = LaneCore::new(Arc::new(move || {
+            let _ = wake_tx.try_send(Command::LaneWake);
+        }));
         let (ready_tx, ready_rx) = mpsc::channel();
         let waiting = Arc::new(Mutex::new(Waiting {
             mailbox: 0,
@@ -837,7 +1024,7 @@ impl ScriptThread {
         let worker_waiting = Arc::clone(&waiting);
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
-            .spawn(move || script_main(ready_tx, rx, worker_waiting))
+            .spawn(move || script_main(ready_tx, rx, worker_waiting, core, lane_clock))
             .map_err(|_| ThreadError::Spawn)?;
         let ready = match ready_rx.recv() {
             Ok(ready) => ready,
@@ -1336,6 +1523,42 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
+    /// Register the body an LSL function's lane call runs (P4.21). The body
+    /// is the seam the service wiring sits behind: a lane call to a function
+    /// with no registered body faults the script's session. The registration
+    /// is applied on the script thread, so no later command can park in the
+    /// function before it.
+    pub fn lane_register(
+        &self,
+        function: &str,
+        registration: LaneRegistration,
+    ) -> Result<(), StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::LaneRegister {
+            function: function.to_owned(),
+            registration,
+            reply,
+        })?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
+    /// Step the lane and report its readout (P4.21): the deadline sweep runs
+    /// and every posted return is applied before the stats are taken. The
+    /// test seam for the deadline, as the pin's oracle harness steps its
+    /// frozen clock by hand (`Clock.SetSourceForTesting`).
+    pub fn lane_step(&self) -> Result<LaneStats, StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::LaneStep { reply })?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
+    /// The lane's readout, without stepping it (P4.21).
+    pub fn lane_stats(&self) -> Result<LaneStats, StatsError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit_stats(Command::LaneStats { reply })?;
+        rx.recv().map_err(|_| StatsError::Closed)
+    }
+
     /// Stop counting `id`. False when it was not counted.
     pub fn derez(&self, id: u64) -> Result<bool, StatsError> {
         let (reply, rx) = mpsc::channel();
@@ -1582,7 +1805,13 @@ fn release_slot(waiting: &Mutex<Waiting>, mailbox: bool) {
     }
 }
 
-fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mutex<Waiting>>) {
+fn script_main(
+    ready_tx: Sender<Ready>,
+    rx: Receiver<Command>,
+    waiting: Arc<Mutex<Waiting>>,
+    core: Arc<LaneCore>,
+    lane_clock: Option<LaneClock>,
+) {
     let name = std::thread::current()
         .name()
         .unwrap_or(THREAD_NAME)
@@ -1611,21 +1840,51 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         waiting: Vec::new(),
     };
     let epoch = Instant::now();
+    // The service-call lane's script-thread side (P4.21): the outstanding
+    // service calls, the parked map, the registrations, the mode and the
+    // clock. The mode is the code default `auto`, the pin's configuration
+    // default (`PhloxEngine.cs` 328-335).
+    let mut lane = Lane::new(
+        core,
+        LaneMode::Auto,
+        lane_clock.unwrap_or(LaneClock::Monotonic { epoch }),
+    );
     let mut account = ScriptAccount::new();
     loop {
         // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
-        // `WorkLoop`): do the due work, go round again at once while a
-        // session is runnable, otherwise wait for a command or the earliest
-        // wake. A command is taken between passes, so a busy script does not
-        // shut the thread's callers out.
-        region_work(&mut started, &mut region_host, &account, epoch);
+        // `WorkLoop`): the lane step first — the deadline sweep and the
+        // guarded apply, as `WorkLoop` runs
+        // `ProcessServiceDeadlines`/`ProcessSyscallReturns` before its work
+        // pass — then the due work, then round again at once while a session
+        // is runnable, otherwise wait for a command or the earliest wake. A
+        // command is taken between passes, so a busy script does not shut
+        // the thread's callers out.
+        lane_step(&mut lane, &mut started, &mut region_host, epoch);
+        region_work(&mut lane, &mut started, &mut region_host, &account, epoch);
+        // The pin waits at most the earliest of the next sleep wake and the
+        // earliest service deadline (`PhloxMasterScheduler.cs` 1377,
+        // `EarliestServiceDeadline` 1219-1226). The fold holds only while
+        // the lane clock shares the sessions' monotonic basis; the
+        // test-injected clock is moved by hand and stepped with `LaneStep`.
+        let deadline_wake = if lane.clock_is_monotonic() {
+            let now = region_clock(epoch);
+            lane.earliest_deadline_delta(now).map(|delta| now.saturating_add(delta))
+        } else {
+            None
+        };
+        let wake = match (region_host.next_wake(), deadline_wake) {
+            (Some(sleep), Some(deadline)) => Some(sleep.min(deadline)),
+            (Some(sleep), None) => Some(sleep),
+            (None, Some(deadline)) => Some(deadline),
+            (None, None) => None,
+        };
         let next = if !region_host.running.is_empty() {
             match rx.try_recv() {
                 Ok(command) => Some(command),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => break,
             }
-        } else if let Some(wake) = region_host.next_wake() {
+        } else if let Some(wake) = wake {
             let wait = Duration::from_millis(wake.saturating_sub(region_clock(epoch)));
             match rx.recv_timeout(wait) {
                 Ok(command) => Some(command),
@@ -1641,7 +1900,7 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
         let Some(command) = next else {
             continue;
         };
-        if !matches!(command, Command::Stop) {
+        if !matches!(command, Command::Stop | Command::LaneWake) {
             release_slot(&waiting, is_mailbox(&command));
         }
         match command {
@@ -1702,29 +1961,75 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                                 time_dilation: account.region_time_dilation(),
                             };
                             match executor::region_open(&source, change, run, clock) {
-                                Ok((session, mut state)) => {
+                                Ok((mut session, mut state)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
                                     state.paused = !run;
                                     hand_says(&mut sink, &state);
-                                    schedule_held(
-                                        &mut region_host,
-                                        held_id,
-                                        !run,
-                                        &state,
-                                        region_clock(epoch),
-                                    );
-                                    started.insert(
-                                        item,
-                                        RegionHeld {
-                                            session,
+                                    let mut lane_fault: Option<String> = None;
+                                    if state.lane_parked {
+                                        // The first drive stopped in a lane
+                                        // host call (P4.21): hand the request
+                                        // it packed to the lane before the
+                                        // session is kept. A call the lane
+                                        // cannot take faults the session, as
+                                        // a faulted drive leaves nothing
+                                        // held.
+                                        match hand_parked_call(
+                                            &mut lane,
+                                            &mut session,
+                                            item,
+                                        ) {
+                                            Ok(LanePark::Handed) => {}
+                                            Ok(LanePark::Inline(Ok(outcome))) => {
+                                                // `LaneMode::Never` ran the
+                                                // body inline: store the
+                                                // answer so the next drive
+                                                // resumes the handler.
+                                                let event = outcome.event.as_ref().map(|e| {
+                                                    (e.key.as_slice(), e.data.as_slice())
+                                                });
+                                                match executor::lane_answer(
+                                                    &mut session,
+                                                    outcome.value.kind(),
+                                                    outcome.value.bytes(),
+                                                    event,
+                                                ) {
+                                                    Ok(()) => state.lane_parked = false,
+                                                    Err(error) => {
+                                                        lane_fault = Some(error.to_string())
+                                                    }
+                                                }
+                                            }
+                                            Ok(LanePark::Inline(Err(fault)))
+                                            | Err(fault) => {
+                                                lane_fault = Some(fault.message);
+                                            }
+                                        }
+                                    }
+                                    if let Some(message) = lane_fault {
+                                        sink(RegionNote::Fault(message.clone()));
+                                        Err(ScheduleError::Engine(message))
+                                    } else {
+                                        schedule_held(
+                                            &mut region_host,
                                             held_id,
-                                            paused: !run,
-                                            sink,
-                                            state: state.clone(),
-                                        },
-                                    );
-                                    Ok(state)
+                                            !run,
+                                            &state,
+                                            region_clock(epoch),
+                                        );
+                                        started.insert(
+                                            item,
+                                            RegionHeld {
+                                                session,
+                                                held_id,
+                                                paused: !run,
+                                                sink,
+                                                state: state.clone(),
+                                            },
+                                        );
+                                        Ok(state)
+                                    }
                                 }
                                 Err(fault) => {
                                     // The says the first drive made before
@@ -1819,6 +2124,22 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 };
                 let _ = reply.send((clock, std::thread::current().id()));
             }
+            Command::LaneRegister {
+                function,
+                registration,
+                reply,
+            } => {
+                lane.register(function, registration);
+                let _ = reply.send(());
+            }
+            Command::LaneStep { reply } => {
+                lane_step(&mut lane, &mut started, &mut region_host, epoch);
+                let _ = reply.send(lane.stats());
+            }
+            Command::LaneStats { reply } => {
+                let _ = reply.send(lane.stats());
+            }
+            Command::LaneWake => {}
             Command::Grow { source, reply } => {
                 let value = match source.recv() {
                     Ok(source) => memory_grow(&source),
@@ -1952,6 +2273,10 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
         }
     }
+    // Stop the lane's workers and join them, as the pin's scheduler
+    // teardown waits for its service threads. A worker blocked in a body
+    // is the caller's to release first: the join waits for it.
+    lane.core().stop_and_join();
 }
 
 impl Drop for ScriptThread {
@@ -2149,12 +2474,39 @@ mod tests {
     /// A service lane host call parks the script (P4.21): the call records its
     /// request and suspends the handler, so the drive stops with the session
     /// lane-owned and the says before the call are the drive's whole output.
-    /// This is the park half of the lane; the answer half (the lane runs the
-    /// call and the resume pushes the value) is exercised by the recording
-    /// match below.
+    /// The body holds the call until the test releases it, so the parked state
+    /// is observed rather than raced. This is the park half of the lane; the
+    /// answer half (the lane runs the call and the resume pushes the value) is
+    /// exercised by the recording match below.
     #[test]
     fn a_lane_call_parks_the_script() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
         let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
         let source = b"default {\
             state_entry() {\
                 llSay(0, \"ask\");\
@@ -2175,8 +2527,18 @@ mod tests {
             }],
             "the says before the park are the drive's whole output"
         );
+        // The worker holds the call until the test releases it.
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
         // The session is held but off both lists while the lane owns it.
         assert!(thread.region_state(item(100)).unwrap().is_some());
+        released.store(true, Ordering::SeqCst);
         thread.stop().unwrap();
     }
 
@@ -2605,8 +2967,15 @@ mod tests {
             waiting: Vec::new(),
         };
         let epoch = Instant::now();
+        // No call is deferred on this lane, so no worker is started and the
+        // test has nothing to join.
+        let mut lane = Lane::new(
+            LaneCore::new(Arc::new(|| {})),
+            LaneMode::Auto,
+            LaneClock::Monotonic { epoch },
+        );
         let pass_start = region_clock(epoch);
-        region_work(&mut started, &mut host, &account, epoch);
+        region_work(&mut lane, &mut started, &mut host, &account, epoch);
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");

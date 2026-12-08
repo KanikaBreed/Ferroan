@@ -279,8 +279,6 @@ pub(crate) struct LaneCall {
     item: Uuid,
     /// The call's syscall sequence number (`SyscallContext.NextSeq`).
     seq: u64,
-    /// The LSL function name, for the late-answer and deadline readouts.
-    function: String,
     /// The lane clock millisecond this call's deadline is at (service only).
     deadline: u64,
     /// The pin's `TryFinish` gate: the sweep and the worker race to flip it.
@@ -379,7 +377,9 @@ pub(crate) enum LaneClock {
         /// The epoch, shared with the region sessions' wake times.
         epoch: Instant,
     },
-    /// A test cell the test moves by hand.
+    /// A test cell the test moves by hand, the seam the deadline tests use
+    /// (`Clock.SetSourceForTesting` freezes the pin's clock the same way).
+    #[cfg(test)]
     Injected {
         /// The current lane time in milliseconds.
         cell: Arc<AtomicU64>,
@@ -393,6 +393,7 @@ impl LaneClock {
             LaneClock::Monotonic { epoch } => {
                 u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
             }
+            #[cfg(test)]
             LaneClock::Injected { cell } => cell.load(Ordering::Acquire),
         }
     }
@@ -603,11 +604,6 @@ impl LaneCore {
         self.note_sweep_post();
     }
 
-    /// The number of returns waiting to be applied.
-    pub fn pending_returns(&self) -> usize {
-        self.returns.lock().expect("lane returns").len()
-    }
-
     /// Stops every worker and joins them. The script thread calls this on its
     /// way out; a worker blocked in a body (a test gate the run never opened)
     /// is the run's to release, not this method's.
@@ -633,11 +629,6 @@ impl LaneCore {
             stale_returns_dropped: self.stale_returns_dropped.load(Ordering::Acquire),
         }
     }
-
-    /// Whether a stop was requested (the workers exit on it).
-    pub(crate) fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::Acquire)
-    }
 }
 
 /// Hands a service-lane call to the lane: queue it, start a worker if the cap
@@ -658,7 +649,7 @@ pub(crate) fn perform(core: &Arc<LaneCore>, call: Arc<LaneCall>) {
 }
 
 /// The counters [`LaneCore::snapshot`] reads.
-struct CoreCounters {
+pub(crate) struct CoreCounters {
     service_threads: usize,
     service_idle: usize,
     async_workers: usize,
@@ -929,11 +920,6 @@ impl Lane {
         self.clock.is_monotonic()
     }
 
-    /// The deferral mode.
-    pub(crate) fn mode(&self) -> LaneMode {
-        self.mode
-    }
-
     /// Hands a parked call to the lane. The request's function name and parsed
     /// arguments come from the wire the host function recorded; the
     /// registration for that name decides the lane, the failure value and the
@@ -958,7 +944,6 @@ impl Lane {
             let call = Arc::new(LaneCall {
                 item,
                 seq,
-                function: function.to_owned(),
                 // The async lane has no deadline; the field is unused.
                 deadline: 0,
                 done: AtomicBool::new(false),
@@ -982,7 +967,6 @@ impl Lane {
         let call = Arc::new(LaneCall {
             item,
             seq,
-            function: function.to_owned(),
             deadline,
             done: AtomicBool::new(false),
             failure: registration.failure,
