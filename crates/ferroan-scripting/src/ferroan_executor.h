@@ -257,10 +257,11 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * passed its time bound: the elapsed milliseconds are in *result_len,
  * nothing was written into result, and the caller refuses the run on
  * script.conformance-run-milliseconds. The return is 4 when the script's
- * memory bound refused an allocation during the run: the bytes that crossed
- * the bound are in *result_len, nothing was written into result, and the
- * caller refuses the run on script.conformance-memory-bytes. A breach
- * reports even when the script caught the engine's memory error and
+ * memory bound refused the run — its initial charge, measured before the
+ * first resume, or an allocation callback refusal during the run: the bytes
+ * that crossed the bound are in *result_len, nothing was written into
+ * result, and the caller refuses the run on script.conformance-memory-bytes.
+ * A breach reports even when the script caught the engine's memory error and
  * completed. Returns 0 when the script completed, and 1 when it faulted,
  * did not finish, or the source or environment was refused, with the text in
  * err when err is non-null and err_cap is at least 1. The source is not read

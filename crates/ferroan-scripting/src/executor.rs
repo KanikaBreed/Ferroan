@@ -1183,7 +1183,11 @@ const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
 /// the direct resume does not enter, so the shim installs its own allocation
 /// callback around the resume loop and re-implements the engine's accounting
 /// against the public used-memory API. A growth past this bound is refused at
-/// the allocating instruction, on `script.conformance-memory-bytes`.
+/// the allocating instruction, on `script.conformance-memory-bytes`, and the
+/// guard also measures the initial charge — the same walk and charged
+/// bytecode — when it arms: a run whose loaded chunk already sits above the
+/// bound is refused before the first resume on the same id, with the initial
+/// total as the observed value (P4.28a4 third re-review).
 /// `kConformanceMemoryLimit` (512 KiB) in the shim is the same bound.
 #[cfg(feature = "conformance")]
 const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
@@ -1282,9 +1286,10 @@ impl ConformanceCase {
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
 /// before the shim copies it, a run whose resume loop passes
 /// [`CONFORMANCE_RUN_MILLIS`] of wall time is cut at the next safepoint and
-/// refused on `script.conformance-run-milliseconds`, and a growth past
-/// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap is refused at the
-/// allocating instruction on `script.conformance-memory-bytes`.
+/// refused on `script.conformance-run-milliseconds`, and a run past
+/// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
+/// before the first resume, or a growth during the run — is refused on
+/// `script.conformance-memory-bytes`.
 #[cfg(feature = "conformance")]
 pub(crate) fn run_conformance(
     source: &[u8],

@@ -390,10 +390,12 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
 // `the_integer_helper_refuses_unrepresentable_values` prove pinned rules —
 // `tests/SLConformance.test.cpp` at the same pin: the compare reads
 // `lua_tostring(L, -1)` (342-344), and `lua_test_integer` (138-145) is the
-// helper the fix hardens. The four bound tests prove Ferroan's own bounds
+// helper the fix hardens. The bound tests prove Ferroan's own bounds
 // (`script.conformance-result` from P4.28a1, `script.conformance-name`,
 // `script.conformance-run-milliseconds` and `script.conformance-memory-bytes`
-// from the P4.28a4 review fixes), which the bare VM does not have.
+// from the P4.28a4 review fixes), which the bare VM does not have, and the
+// third re-review's tests prove the memory bound's initial charge and the
+// yieldable helpers' checked arithmetic.
 
 /// The pinned check reads the last value on the resumed stack, so a chunk
 /// that returns two values must record the last one, not the first.
@@ -591,6 +593,50 @@ fn a_retaining_script_is_refused_on_its_memory_bound() {
     let run = worker
         .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
         .expect("the thread runs after the refusals");
+    assert_eq!(run.result, b"OK");
+    worker.stop().unwrap();
+}
+
+/// The memory bound is checked before the first resume (P4.28a4 third
+/// re-review): the review's own scenario — a script with a live 560,000-byte
+/// string literal, whose charged bytecode and retained heap already sit
+/// above the 512 KiB bound, and which allocates nothing during the run —
+/// completed `OK` under the allocation callback alone, because the engine
+/// anchors its accounting on the first allocation inside a scope (Script.cpp
+/// 1008-1035). The guard now measures the initial charge when it arms, and
+/// the run is refused on `script.conformance-memory-bytes` without resuming;
+/// the refusal beats the time bound, and the thread runs after.
+#[test]
+fn a_script_above_the_memory_bound_before_resuming_is_refused() {
+    let mut worker = ScriptThread::start().unwrap();
+    // The review's probe: a live string literal in the chunk's constants.
+    // The literal must be used — the compiler drops an unused local's
+    // constant, and a dropped literal is charged nowhere — and the use must
+    // not allocate: `type` is a runtime call the compiler cannot fold, and
+    // it passes the existing constant through without copying it. The
+    // script then allocates nothing during the run, so only the initial
+    // charge can catch it.
+    let literal = "x".repeat(560_000);
+    let source = format!(
+        "local s = \"{literal}\"\nreturn type(s) == \"string\" and \"OK\" or \"BAD\"\n"
+    );
+    let started = std::time::Instant::now();
+    let error = worker
+        .run_conformance(source.as_bytes(), "literal.lua", ConformanceCase::Value)
+        .expect_err("the initial charge is past the 512 KiB bound");
+    let text = error.to_string();
+    assert!(
+        text.contains("memory bound"),
+        "the refusal names the bound: {text}"
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(8),
+        "the refusal came from the initial charge, not the time bound: {elapsed:?}"
+    );
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
+        .expect("the thread runs after the refusal");
     assert_eq!(run.result, b"OK");
     worker.stop().unwrap();
 }

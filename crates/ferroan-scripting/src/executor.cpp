@@ -2977,6 +2977,28 @@ public:
         conformance_memory.walk_root = script->getInstanceState();
         conformance_memory.free_objects = &image.getFreeObjects();
         conformance_memory.charged_bytecode = image.getChargedBytecodeSize();
+        // The initial charge, before the first resume (P4.28a4 third
+        // re-review). The engine anchors its accounting on the first
+        // allocation inside a scope (Script.cpp 1008-1035), so a script
+        // that retains a large chunk — a live string literal in its
+        // constants, charged like any other object — and allocates nothing
+        // during the run never fires the callback's anchor, and the
+        // callback alone lets it complete above the bound. This host's
+        // bound is a host bound, so the guard measures the same sum the
+        // callback sums (Script.cpp 1025) when it arms — the walk over the
+        // instance's reachable user allocations and the image's charged
+        // bytecode — and marks the run breached before it resumes when
+        // that initial charge already passes the script's live limit. The
+        // entry reads breached() before the loop and does not resume; the
+        // observed value is the initial total, as at any refusal.
+        size_t initial =
+            lua_userthreadgc(conformance_memory.walk_root, conformance_memory.free_objects) +
+            conformance_memory.charged_bytecode;
+        size_t limit = static_cast<size_t>(conformance_memory.script->getMemoryLimit());
+        if (initial > limit) {
+            conformance_memory.breached = true;
+            conformance_memory.observed = initial;
+        }
     }
     ~ConformanceMemoryGuard() {
         conformance_memory.armed = false;
@@ -2985,10 +3007,12 @@ public:
     ConformanceMemoryGuard(const ConformanceMemoryGuard &) = delete;
     ConformanceMemoryGuard &operator=(const ConformanceMemoryGuard &) = delete;
 
-    // True when the callback refused a growth past the bound.
+    // True when the run is past the bound: the initial charge measured at
+    // the guard's construction, or the callback refused a growth during
+    // the run.
     bool breached() const { return conformance_memory.breached; }
-    // The bytes that crossed the bound at the refusal, for the limit
-    // readout's observed value.
+    // The bytes that crossed the bound — the initial total, or the growth
+    // at the refusal — for the limit readout's observed value.
     size_t observed() const { return conformance_memory.observed; }
 
 private:
@@ -3228,16 +3252,23 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         {
             ConformanceMemoryGuard memory_guard(handler, script.get(), *image);
             ConformanceDeadlineGuard guard(handler);
-            for (int slice = 0; slice < 8; slice += 1) {
-                status = lua_resume(handler, nullptr, 0);
-                if (guard.cut()) {
-                    // The hook cut this run: any LUA_BREAK it left belongs
-                    // to the deadline, not to the script's breaker, and
-                    // resuming again would only be cut again.
-                    break;
-                }
-                if (status != LUA_BREAK) {
-                    break;
+            // The guard's initial charge check runs before the first resume
+            // (P4.28a4 third re-review): a run whose loaded chunk already
+            // sits above the bound is refused without resuming, and the
+            // breach reports below with the code the callback's refusals
+            // use.
+            if (!memory_guard.breached()) {
+                for (int slice = 0; slice < 8; slice += 1) {
+                    status = lua_resume(handler, nullptr, 0);
+                    if (guard.cut()) {
+                        // The hook cut this run: any LUA_BREAK it left belongs
+                        // to the deadline, not to the script's breaker, and
+                        // resuming again would only be cut again.
+                        break;
+                    }
+                    if (status != LUA_BREAK) {
+                        break;
+                    }
                 }
             }
             cut = guard.cut();
