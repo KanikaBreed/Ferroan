@@ -38,6 +38,12 @@ use ferroan_diag::{
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
 
+/// The shim's `err` buffer: the capacity every shim call writes its
+/// diagnostic into, the trailing NUL included.
+/// `crate::routing::REFUSAL_REASON_BYTES` ties to this number, so the
+/// refusal bound and the buffer it restates cannot drift.
+pub(crate) const ERR_BYTES: usize = 512;
+
 /// Refuse a source longer than [`CHUNK_BYTES`] and report it on
 /// `script.chunk-bytes`. A caller checks this before it copies the source.
 pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
@@ -207,7 +213,7 @@ pub(crate) fn run_script(
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
     let mut message_len = 0usize;
-    let mut err = [0u8; 512];
+    let mut err = [0u8; ERR_BYTES];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` is

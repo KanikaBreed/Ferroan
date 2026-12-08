@@ -74,10 +74,13 @@
 //!
 //! The route is not a catalog id: [`ferroan_diag::refuse`] and
 //! [`ferroan_diag::drop_bound`] take counts, and a catalog id needs a
-//! [LIMITS.md](../../../docs/LIMITS.md) entry, so this report adds no LIMITS.md
-//! row. It goes through [`ferroan_diag::log_boundary`].
+//! [LIMITS.md](../../../docs/LIMITS.md) entry. The report goes through
+//! [`ferroan_diag::log_boundary`]. The reason bound is a bound on external
+//! text, so it carries its own row: a reason longer than
+//! [`REFUSAL_REASON_BYTES`] is cut at a character boundary and reported as a
+//! [`SCRIPT_REFUSAL_REASON_BYTES`] truncate.
 
-use ferroan_diag::log_boundary;
+use ferroan_diag::{Action, Hit, Kind, SCRIPT_REFUSAL_REASON_BYTES, hit, log_boundary};
 
 use crate::executor::CHUNK_BYTES;
 
@@ -298,14 +301,15 @@ pub fn yengine_only(source: &[u8], flags: u32, layout: &EngineLayout) -> bool {
 pub const YENGINE_ONLY_ROUTE: &str = "script.yengine-only";
 
 /// The bound on the compiler diagnostic a refusal carries. The executor shim
-/// writes its diagnostic into a 512-byte `err` buffer (`executor.rs`
-/// `run_script`), so a compile refusal's reason is bounded by that buffer. A
-/// caller's longer reason is cut at a character boundary before the message
-/// is formatted, and the returned refusal keeps no more than the compiler's
-/// own bound. This is the existing compiler-diagnostic bound, not a new
-/// limit, and the reporting route has no [LIMITS.md](../../../docs/LIMITS.md)
-/// row.
-pub const REFUSAL_REASON_BYTES: usize = 512;
+/// writes its diagnostic into an `err` buffer of `ERR_BYTES` in `executor.rs`
+/// (512 bytes, the trailing NUL included), and this constant ties to that
+/// number, so the refusal bound and the buffer it restates cannot drift. A
+/// reason from a compile refusal is already inside the buffer and is never
+/// cut. A caller handing this module a longer reason has it cut at a
+/// character boundary before the message is formatted, and the cut reports
+/// [`SCRIPT_REFUSAL_REASON_BYTES`] as a truncate, so neither the report nor
+/// the returned refusal retains unbounded text.
+pub const REFUSAL_REASON_BYTES: usize = crate::executor::ERR_BYTES;
 
 /// A refused script only YEngine can compile: it is not started, and the report
 /// named the object, the item and the reason.
@@ -322,9 +326,10 @@ pub struct Refusal {
 /// return the refusal so the caller does not start the script.
 ///
 /// The reason is the compiler diagnostic, which the shim bounds at
-/// [`REFUSAL_REASON_BYTES`]; a longer reason is cut at a character boundary
-/// before it is formatted, so neither the report nor the returned refusal
-/// retains unbounded text.
+/// [`REFUSAL_REASON_BYTES`]; a longer reason is cut at a character boundary,
+/// reported as a [`SCRIPT_REFUSAL_REASON_BYTES`] truncate, before it is
+/// formatted, so neither the report nor the returned refusal retains
+/// unbounded text.
 pub fn refuse_yengine_only(object: u64, item: u64, reason: &str) -> Refusal {
     let mut reason = reason;
     if reason.len() > REFUSAL_REASON_BYTES {
@@ -332,6 +337,15 @@ pub fn refuse_yengine_only(object: u64, item: u64, reason: &str) -> Refusal {
         while !reason.is_char_boundary(end) {
             end -= 1;
         }
+        hit(&Hit {
+            id: SCRIPT_REFUSAL_REASON_BYTES,
+            kind: Kind::Hard,
+            configured: u64::try_from(REFUSAL_REASON_BYTES).unwrap_or(u64::MAX),
+            observed: u64::try_from(reason.len()).unwrap_or(u64::MAX),
+            action: Action::Truncate,
+            route: YENGINE_ONLY_ROUTE,
+            agent_id: None,
+        });
         reason = &reason[..end];
     }
     let message = format!(
@@ -682,6 +696,8 @@ mod tests {
         let kept = &refusal.message[reason_at + "reason=".len()..];
         let kept = kept.strip_suffix(": only YEngine can compile this script and Ferroan does not port YEngine; keep the object on a C# region until it is ported").expect("suffix");
         assert_eq!(kept.len(), REFUSAL_REASON_BYTES);
+        // The cut reports the bound as a truncate.
+        assert!(ferroan_diag::metrics().contains(SCRIPT_REFUSAL_REASON_BYTES));
         // The cut lands on a character boundary: a reason of three-byte
         // characters keeps whole characters only.
         let wide = "世".repeat(REFUSAL_REASON_BYTES);
