@@ -119,11 +119,8 @@ async fn password_round_trip_matches_the_login_hash() {
     .await;
     // Close the pool whether the body passed or panicked: the await lets the
     // runtime run the connection-return tasks, and the close waits for them.
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -152,11 +149,8 @@ async fn set_data_item_writes_one_known_column() {
         assert_eq!(row.web_login_key, WEB_KEY);
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -259,11 +253,8 @@ async fn http_plain_methods_and_authorization_match_the_captured_documents() {
         );
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -298,13 +289,12 @@ async fn webkey_consumes_the_key_and_or_password_accepts_the_hash() {
         assert_eq!(both.get(id).await.unwrap().unwrap().web_login_key, WEB_KEY);
     })
     .await;
-    web_closer.close().await;
-    both_closer.close().await;
-    web_dir.assert_removed();
-    both_dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&web_closer).await;
+    ferroan_db::close_sqlx_pool(&both_closer).await;
+    // The first folder is checked only when the body passed, so a body
+    // panic is re-raised by `finish` instead of being hidden behind it.
+    let outcome = outcome.map(|()| web_dir.assert_removed());
+    both_dir.finish(outcome);
 }
 
 #[test]
@@ -342,6 +332,7 @@ async fn open_reads_the_fixture_and_authorization_opens_no_database() {
     let config = Config::parse(&ini).unwrap();
     let http = AuthHttp::open(&config).await.unwrap();
     assert_eq!(http.pool_occupancy().1, http.pool_occupancy().1);
+    let closer = http.closer();
     let app = http.into_router();
     let (status, _) = call(
         app,
@@ -373,13 +364,10 @@ async fn open_reads_the_fixture_and_authorization_opens_no_database() {
     open_authorization(&authorization).unwrap();
     let missing = Config::parse("[AuthorizationService]\n").unwrap();
     assert!(open_authorization(&missing).is_err());
-    // AuthHttp::open owns the pool and this test cannot reach it to close
-    // it, so let the runtime run the pool's connection-release tasks before
-    // the test ends. The router was consumed by the call above, so the
-    // release tasks hold the last pool handles: they close the connections
-    // as they finish, and no database file is open when the guard removes
-    // the folder (docs/TESTING.md).
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    // AuthHttp::open owns the pool; the closer taken before the router
+    // consumed the service closes it, so no database file is open when the
+    // guard removes the folder (docs/TESTING.md).
+    closer.close().await;
     dir.assert_removed();
 }
 
@@ -564,11 +552,8 @@ async fn auth_list_field_updates_the_row_as_in_pin8() {
         )));
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 fn webkey_row() -> AuthRow {
@@ -612,11 +597,8 @@ async fn sqlite_reset_racing_a_consume_keeps_the_key_spent() {
         reset_racing_a_consume(&pool, &service).await;
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 async fn reset_racing_a_consume<DB: sqlx::Database>(pool: &sqlx::Pool<DB>, service: &AuthService) {
@@ -702,11 +684,8 @@ async fn racing_webkey_authentications_issue_exactly_one_token() {
         );
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -739,9 +718,6 @@ async fn refused_webkey_clear_does_not_issue_a_token() {
         assert_eq!(count, 0);
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }

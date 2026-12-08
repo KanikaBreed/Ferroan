@@ -968,7 +968,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::raw_sql(sql).execute(&pool).await.unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     fn captured_map(xml: &str) -> BTreeMap<Uuid, u64> {
@@ -1480,7 +1480,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         drop(role_id);
         let client = GroupsClient::from_config(&local_ini(&connection(&db))).unwrap();
         assert!(matches!(

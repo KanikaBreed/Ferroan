@@ -653,7 +653,7 @@ async fn sqlite_login_logout_and_console_use_the_store() {
     assert!(read.contains(&format!("<LastRegionID>{REGION}</LastRegionID>")));
     assert!(read.contains("&lt;1.5, 0.25, 10&gt;"));
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 #[tokio::test]
@@ -768,7 +768,7 @@ async fn post_answers_xml_and_a_huge_body_is_413() {
     .expect("response");
     assert_eq!(refused_huge.status(), axum::http::StatusCode::FORBIDDEN);
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 #[tokio::test]
@@ -898,7 +898,7 @@ async fn replay_service_fixture(doc: &serde_json::Value) {
         }
     }
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 fn date_spellings(doc: &serde_json::Value) -> Vec<String> {

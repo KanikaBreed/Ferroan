@@ -130,7 +130,7 @@ async fn store_get_exists_and_refuses_to_overwrite() {
     .await;
     assert_eq!(kept.status, StatusCode::OK);
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 /// TB1. A stored row whose flags are 8, or 9 (Maptile mixed with that unnamed
@@ -176,7 +176,7 @@ async fn stored_unnamed_and_mixed_flags_match_the_csharp_get() {
         assert_eq!(got.body, fixture(&format!("asset/{name}.xml")), "{name}");
     }
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 #[tokio::test]
@@ -204,7 +204,7 @@ async fn long_names_are_truncated_to_64_utf16_units() {
     assert_eq!(decoded.asset.description, "d".repeat(64));
     assert_eq!(decoded.asset.data.len(), 200);
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 #[tokio::test]
@@ -247,7 +247,7 @@ async fn maptile_delete_follows_the_flags() {
     assert_eq!(gone.content_type, "text/plain");
     assert!(gone.body.is_empty());
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 #[tokio::test]
@@ -306,7 +306,7 @@ async fn missing_asset_redirects_and_unknown_commands_are_rejected() {
     assert_eq!(bad.content_type, "application/xml");
     assert!(bad.body.is_empty());
     // Close both pools before the guards remove the folders (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
     slash_closer.close().await;
 }
 
@@ -333,7 +333,7 @@ async fn shard_header_is_forbidden_except_on_exists() {
     assert_eq!(exists.status, StatusCode::OK);
     assert_eq!(exists.body, encode_bools(&[false]));
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 #[tokio::test]
@@ -358,12 +358,12 @@ async fn a_body_over_the_limit_is_refused() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     // Close the pool before the guard removes the folder (docs/TESTING.md).
-    closer.close().await;
+    ferroan_db::close_sqlx_pool(&closer).await;
 }
 
 #[tokio::test]
 async fn open_reads_the_asset_section_and_rejects_other_backends() {
-    let (path, _dir) = scratch_db();
+    let (path, dir) = scratch_db();
     let mut config = Config::default();
     config.set(
         "AssetService",
@@ -382,6 +382,7 @@ async fn open_reads_the_asset_section_and_rejects_other_backends() {
         Ok(http) => http,
         Err(error) => panic!("sqlite asset service did not open: {error}"),
     };
+    let closers = http.closers();
     let _ = http.into_router();
     config.set(
         "AssetService",
@@ -421,13 +422,14 @@ async fn open_reads_the_asset_section_and_rejects_other_backends() {
         panic!("basic auth was accepted");
     };
     assert!(error.to_string().contains("AuthType"), "{error}");
-    // AssetHttp::open owns the pool and this test cannot reach it to close
-    // it, so let the runtime run the pool's connection-release tasks before
-    // the test ends. The router was dropped above, so the release tasks
-    // hold the last pool handles: they close the connections as they finish,
-    // and no database file is open when the guard removes the folder
-    // (docs/TESTING.md).
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    // AssetHttp::open owns the pool; the closers taken before the router
+    // consumed the service close it, so no database file is open when the
+    // guard removes the folder (docs/TESTING.md). The refused opens above
+    // stop before they open the file.
+    for closer in closers {
+        closer.close().await;
+    }
+    dir.assert_removed();
 }
 
 struct Answer {

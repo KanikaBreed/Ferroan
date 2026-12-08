@@ -343,7 +343,7 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&pool).await.unwrap();
         }
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     #[tokio::test]
@@ -404,7 +404,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         let connection = format!("Data Source={};Version=3", path.display());
         let access = open_estate(&connection, region).await.unwrap().unwrap();
         assert_eq!(access.owner, Some(owner));

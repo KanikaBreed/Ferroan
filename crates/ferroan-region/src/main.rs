@@ -2683,7 +2683,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
@@ -2764,7 +2764,7 @@ mod tests {
             .execute(&seed)
             .await
             .unwrap();
-        seed.close().await;
+        ferroan_db::close_sqlx_pool(&seed).await;
         // `[DatabaseService]` names MySQL; `[SimulationDataStore]` replaces it.
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
@@ -6689,7 +6689,7 @@ mod tests {
         .await
         .unwrap()
         .rows_affected();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         assert_eq!(updated, 1);
 
         let server = ferroan_config::Config::parse(

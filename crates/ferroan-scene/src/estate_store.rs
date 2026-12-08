@@ -1521,7 +1521,7 @@ mod tests {
         for statement in SCHEMA {
             sqlx::query(statement).execute(&raw).await.unwrap();
         }
-        raw.close().await;
+        ferroan_db::close_sqlx_pool(&raw).await;
         Pool::open(
             ferroan_db::Backend::Sqlite,
             &format!("Data Source={};Version=3", path.display()),

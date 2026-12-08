@@ -82,11 +82,8 @@ async fn god_account_and_create_round_trip() {
         assert_eq!(call(&app, "METHOD=nope").await.body, FAILURE);
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -148,11 +145,8 @@ async fn flags_search_and_sqlite_multi_get() {
         assert!(updated.body.contains("<UserLevel>3</UserLevel>"));
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -179,11 +173,8 @@ async fn create_and_set_are_off_until_the_ini_says_so() {
         );
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -210,11 +201,8 @@ async fn shard_header_is_forbidden() {
         );
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -303,11 +291,8 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
         assert!(!format!("{account:?}").contains("harness-password"));
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -375,12 +360,9 @@ async fn replace_resets_active_and_stores_country() {
         assert_eq!(stored.user_country.as_deref(), Some("XX"));
     })
     .await;
-    second.close().await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&second).await;
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -401,11 +383,8 @@ async fn alias_routes_round_trip() {
         );
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 #[tokio::test]
@@ -427,11 +406,8 @@ async fn alias_command_stores_and_deletes() {
         assert!(gone.lines[0].contains("No aliases"));
     })
     .await;
-    closer.close().await;
-    dir.assert_removed();
-    if let Err(payload) = outcome {
-        std::panic::resume_unwind(payload);
-    }
+    ferroan_db::close_sqlx_pool(&closer).await;
+    dir.finish(outcome);
 }
 
 struct Answer {

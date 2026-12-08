@@ -59,7 +59,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         let mut map = open_parcels_at(Some(&connection), REGION, [256, 256], ESTATE, CLAIM)
             .await
             .unwrap();

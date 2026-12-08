@@ -1121,7 +1121,7 @@ mod tests {
         assert_eq!(reopened.cache_id, original.cache_id);
         assert_ne!(reopened.terrain_textures, original.terrain_textures);
         assert_eq!(reopened.terrain_pbr, original.terrain_textures);
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     #[tokio::test]
@@ -1155,7 +1155,7 @@ mod tests {
         assert_eq!(stored, Uuid::from_u128(DEFAULT_TEXTURES[1]).to_string());
         assert!(first.cache_id.is_some_and(|id| !id.is_nil()));
         assert_eq!(loaded(load().await.unwrap()).cache_id, first.cache_id);
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     #[tokio::test]
@@ -1185,7 +1185,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(counts, [(REGION.to_owned(), 2)]);
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     #[tokio::test]
@@ -1236,7 +1236,7 @@ mod tests {
             crate::parcels::limit_hits(REGION_SPAWN_POINTS, "truncate"),
             before + 1
         );
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     #[tokio::test]
@@ -1276,7 +1276,7 @@ mod tests {
         assert_eq!(fresh.terrain_textures[0], texture);
         assert_eq!(fresh.terrain_pbr[0], texture);
         assert_eq!(fresh.cache_id, Some(cache));
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
     }
 
     async fn settings_test_pool(connection: &str) -> sqlx::SqlitePool {
@@ -1302,7 +1302,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        pool.close().await;
+        ferroan_db::close_sqlx_pool(&pool).await;
         let settings = loaded(
             open_region_settings(
                 &connection,

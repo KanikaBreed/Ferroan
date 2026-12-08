@@ -196,7 +196,7 @@ async fn oversized_stored_value_can_be_replaced_without_reading_it() {
     };
     assert!(service.set_avatar(id, &replacement).await.unwrap());
     assert_eq!(service.get_avatar(id).await.unwrap(), replacement);
-    db.close().await;
+    ferroan_db::close_sqlx_pool(&db).await;
 }
 
 #[tokio::test]
@@ -224,5 +224,5 @@ async fn avatar_reset_recovers_a_principal_above_the_stored_row_limit() {
     ));
     assert!(service.reset_avatar(id).await.unwrap());
     assert_eq!(service.get_avatar(id).await.unwrap().avatar_type, 1);
-    db.close().await;
+    ferroan_db::close_sqlx_pool(&db).await;
 }
