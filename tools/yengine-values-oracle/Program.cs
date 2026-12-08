@@ -290,19 +290,48 @@ static CaseRow CaptureBytes(string name, bool refusal, int lead, string[] names,
 // the refusal it threw. A row marked refusal must be refused and one not
 // marked must be accepted; either mismatch fails the run, the way capture
 // mode does.
+//
+// The input is bounded before the allocation: the manifest at 64 MiB, the
+// case count at 64, and each case's hex at twice the 8 MiB snapshot cap
+// (yengine.migrate-bytes, docs/LIMITS.md), hex being two characters per
+// byte. Both file bounds are yengine.values-file-bytes.
+const long MaxManifestBytes = 64 * 1024 * 1024;
+const int MaxCases = 64;
+const long MaxBlobHexChars = 2L * 8 * 1024 * 1024;
+
 static int ReceiveFiles(string writtenDir, string outputDir, string[] names, string[] fields)
 {
-    string manifest = File.ReadAllText(Path.Combine(writtenDir, "written.json"));
+    string manifestPath = Path.Combine(writtenDir, "written.json");
+    long manifestBytes = new FileInfo(manifestPath).Length;
+    if (manifestBytes > MaxManifestBytes)
+    {
+        Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " is "
+            + manifestBytes + " bytes, past the " + MaxManifestBytes + " byte cap");
+        return 1;
+    }
+    string manifest = File.ReadAllText(manifestPath);
     var written = JsonSerializer.Deserialize<List<WrittenRow>>(manifest);
     if (written is null || written.Count == 0)
     {
-        Console.Error.WriteLine(Path.Combine(writtenDir, "written.json") + " holds no cases");
+        Console.Error.WriteLine(manifestPath + " holds no cases");
+        return 1;
+    }
+    if (written.Count > MaxCases)
+    {
+        Console.Error.WriteLine("yengine.values-file-bytes: " + manifestPath + " holds "
+            + written.Count + " cases, past the " + MaxCases + " case cap");
         return 1;
     }
     var rows = new List<ReceivedRow>();
     foreach (WrittenRow row in written)
     {
         byte[] bytes;
+        if (row.hex.Length > MaxBlobHexChars)
+        {
+            Console.Error.WriteLine("yengine.migrate-bytes: " + row.name + " holds "
+                + row.hex.Length + " hex characters, past twice the 8 MiB snapshot cap");
+            return 1;
+        }
         try
         {
             bytes = Convert.FromHexString(row.hex);

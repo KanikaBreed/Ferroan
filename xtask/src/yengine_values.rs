@@ -8,8 +8,13 @@
 //! `write-check` hands the bytes `ferroan-scripting`' writer produces to the
 //! pin's `RecvArrays` and compares the text the pin prints with the fixture.
 //! It is not part of `cargo xtask check` either.
+//!
+//! The comparison reads a fixture or received file up to
+//! `yengine.values-file-bytes` (64 MiB) before it parses it; a longer file
+//! fails the run.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,6 +24,10 @@ use crate::asset_oracle::{
 use crate::oracle_reference::prepare;
 
 const LABEL: &str = "yengine-values";
+/// The bound on a fixture or received file, `yengine.values-file-bytes`
+/// (docs/LIMITS.md): the comparison reads what its own tooling wrote, and
+/// a longer file fails the run before it is parsed.
+const FILE_BYTES: u64 = 64 * 1024 * 1024;
 const ARTIFACTS: &str = ".scratch/yengine-values/artifacts";
 const EXTENSIONS: &str = ".scratch/yengine-values/msbuild";
 const PROJECT: &str = "tools/yengine-values-oracle/YEngineValuesOracle.csproj";
@@ -182,9 +191,20 @@ fn compare_texts(root: &Path, received: &Path) -> Result<(), String> {
 }
 
 fn read_json(path: &Path) -> Result<serde_json::Value, String> {
-    let text = fs::read_to_string(path)
+    let file = fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    serde_json::from_str(&text)
+    if bytes.len() as u64 > FILE_BYTES {
+        return Err(format!(
+            "{} exceeds {} ({FILE_BYTES} bytes)",
+            path.display(),
+            ferroan_diag::YENGINE_VALUES_FILE_BYTES
+        ));
+    }
+    serde_json::from_slice(&bytes)
         .map_err(|error| format!("could not parse {}: {error}", path.display()))
 }
 

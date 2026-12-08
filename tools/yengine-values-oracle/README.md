@@ -4,6 +4,8 @@ This program calls the pinned `SendArrays` and `RecvArrays` and writes `fixtures
 
 The `--receive` mode hands bytes another program wrote to the pin's `RecvArrays`: `dotnet YEngineValuesOracle.dll --receive <written-directory> <output-directory>`. The written directory holds `written.json`, rows of `{name, lead, refusal, hex}`; the output directory gets `received.json`, one `{name, text}` per row, the text `RecvArrays` printed or `refused <type>` for a row marked `refusal`. A row the pin does not treat the way the row says fails the run, the way capture mode does. `write-check` fills the written directory from `crates/ferroan-scripting/tests/migrate_write.rs` and diffs the texts with `fixtures/yengine-values/cases.json`.
 
+The receive input is bounded before the allocation: the manifest at 64 MiB (`yengine.values-file-bytes`, [LIMITS.md](../../docs/LIMITS.md)) before it is read, the case count at 64 before a blob is decoded, and each case's hex at twice the 8 MiB snapshot cap (`yengine.migrate-bytes`) before `Convert.FromHexString`. A manifest past a bound fails the run with the bound named.
+
 YEngine calls `Microsoft.Extensions.Logging` without a package reference of its own. `Logging.props` adds that package for the YEngine project only. Copy it to `$(MSBuildUserExtensionsPath)/<MSBuildToolsVersion>/Imports/Microsoft.Common.props/ImportBefore/Logging.props` and pass `ImportUserLocationsByWildcardBeforeMicrosoftCommonProps=true`. Point `MSBuildUserExtensionsPath` and `ArtifactsPath` at a scratch directory. `UseArtifactsOutput=true` keeps the pin free of `bin` and `obj`.
 
 ```
