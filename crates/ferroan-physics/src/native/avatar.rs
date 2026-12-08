@@ -321,7 +321,7 @@ impl RegionScene {
         Ok(handle)
     }
 
-    /// The marker's body-table refusal (3105-3113): the character keeps
+    /// The marker's body-table refusal (3099-3105): the character keeps
     /// walking and queries do not see it. C# counts it; the readout reports
     /// it through the body-table bound.
     fn refuse_marker(&self) {
