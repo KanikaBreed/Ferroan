@@ -144,7 +144,7 @@ struct ShapeRecord {
     /// `HullHandles` (1844, 1853, 1861): the native hulls of a hull
     /// compound, for `SetShapeDensity`. They stay live while the compound
     /// holds its own reference to each; the density row reads them, and this
-    /// row's tests check the count.
+    /// row's tests check the count and the order.
     #[cfg_attr(not(test), allow(dead_code))]
     hull_handles: Option<Vec<NonNull<JPH_Shape>>>,
 }
@@ -1128,6 +1128,27 @@ mod tests {
                     let compound = store
                         .create_hull_compound_shape(&hulls)
                         .unwrap_or_else(|error| panic!("{name} compound did not cook: {error}"));
+                    // The record keeps the compound's hulls for
+                    // `SetShapeDensity` (1853, 1861): one native per child,
+                    // in the order the compound was built.
+                    let record = store.try_get(compound).expect("the compound record");
+                    let handles = record
+                        .hull_handles
+                        .as_deref()
+                        .expect("a hull compound records its hulls");
+                    assert_eq!(
+                        handles.len(),
+                        hulls.len(),
+                        "{name} the hull compound's handle count differs"
+                    );
+                    for (index, hull) in hulls.iter().enumerate() {
+                        let native = store.try_get(*hull).expect("a child hull is live").shape;
+                        assert_eq!(
+                            handles[index].as_ptr() as usize,
+                            native.as_ptr() as usize,
+                            "{name} hull handle {index} is not the child's native"
+                        );
+                    }
                     for hull in hulls {
                         store.release_shape(hull);
                     }
@@ -1489,12 +1510,29 @@ mod tests {
     /// and a linkset compound whose children stay live — and one record
     /// already released, so the drain must not destroy a record a release
     /// already gave up. Phase 2 opens a fresh store on the same thread: the
-    /// drain left the native state consistent, so the same cooks answer the
-    /// same bits and a normal release still ends the shape.
+    /// drain left the native state consistent, so the hull compound answers
+    /// the recorded bits in both phases and a normal release still ends the
+    /// shape. The lone tetrahedron's own bits are not in the recording (the
+    /// oracle records the compound, not a lone hull), so phase 2 checks the
+    /// lone hull cooks to a positive volume; the recording still pins the
+    /// tetrahedron cook exactly, because the two bit-identical hulls' sum
+    /// is compared against the recorded volume and doubling is exact in
+    /// f32, so the sum pins each hull to half the recorded bits.
     #[test]
     fn a_store_dropped_with_live_shapes_releases_them() {
         let _hold = hold_cooks();
-        run_on_physics(|_store| {
+        // The recording fixes the bits both phases compare against: the
+        // linkset-compound case is the same two unit-tetrahedron hulls
+        // (its child points are this tetrahedron), a compound's volume is
+        // the sum of its children with no subtraction for the overlap (the
+        // cut-box compound records 7.5000005 + 12.000001 = 19.500002), and
+        // a sum does not depend on where the children sit — so the hull
+        // compound of the two tetrahedra answers the recorded volume
+        // whatever the placement, and
+        // mesh_and_linkset_compound_match_the_recording proves the Rust
+        // cook of the recorded case matches those bits.
+        let recorded = bits(&field(&case_text("linkset-compound"), "volume"));
+        run_on_physics(move |_store| {
             let tetra = [
                 [0.0f32, 0.0, 0.0],
                 [1.0, 0.0, 0.0],
@@ -1502,10 +1540,10 @@ mod tests {
                 [0.0, 0.0, 1.0],
             ];
             // Phase 1: a store with shapes left live, then dropped.
-            let (lone_bits, compound_bits) = {
+            {
                 let mut store = ShapeStore::new()?;
                 let hull = store.create_convex_hull_shape(&tetra).expect("hull");
-                let lone_bits = store.get_shape_volume(hull).to_bits();
+                assert!(store.get_shape_volume(hull) > 0.0);
                 let mesh = store
                     .create_mesh_shape(&tetra, &[0, 1, 2, 0, 2, 3], false)
                     .expect("mesh");
@@ -1516,6 +1554,11 @@ mod tests {
                 let compound = store
                     .create_hull_compound_shape(&[hull, second])
                     .expect("hull compound");
+                assert_eq!(
+                    store.get_shape_volume(compound).to_bits(),
+                    recorded.to_bits(),
+                    "phase 1's hull compound differs from the recording"
+                );
                 let mut kids = [
                     CompoundChild {
                         shape: ShapeId::INVALID,
@@ -1538,26 +1581,22 @@ mod tests {
                 // The hulls, the compound and the linkset stay live; the
                 // store drops at the end of this block and the drain
                 // releases every one of them.
-                let compound_bits = store.get_shape_volume(compound).to_bits();
                 assert!(store.get_shape_volume(linkset) > 0.0);
-                (lone_bits, compound_bits)
-            };
-            // Phase 2: a fresh store cooks the same inputs to the same bits.
+            }
+            // Phase 2: a fresh store cooks the same inputs. The drain left
+            // the native state consistent, so the hull compound answers the
+            // recorded bits again, and a normal release still ends it.
             let mut store = ShapeStore::new()?;
             let hull = store.create_convex_hull_shape(&tetra).expect("hull");
-            assert_eq!(
-                store.get_shape_volume(hull).to_bits(),
-                lone_bits,
-                "the hull after a drained drop differs from the first store"
-            );
+            assert!(store.get_shape_volume(hull) > 0.0);
             let second = store.create_convex_hull_shape(&tetra).expect("hull");
             let compound = store
                 .create_hull_compound_shape(&[hull, second])
                 .expect("hull compound");
             assert_eq!(
                 store.get_shape_volume(compound).to_bits(),
-                compound_bits,
-                "the compound after a drained drop differs from the first store"
+                recorded.to_bits(),
+                "the hull compound after a drained drop differs from the recording"
             );
             store.release_shape(compound);
             assert_eq!(store.get_shape_volume(compound), 0.0);
