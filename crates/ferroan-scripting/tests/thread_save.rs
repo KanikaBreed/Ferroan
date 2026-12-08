@@ -235,17 +235,19 @@ fn save_scripts_saves_every_held_scripts_thread() {
     thread.stop().unwrap();
 }
 
-/// A save submitted while the thread is driving a long script still returns
-/// a payload that restores cleanly.
+/// A save submitted while the thread is actively driving a long script is
+/// taken at a drive boundary and restores cleanly.
 ///
-/// The command loop only runs between execute calls, so the save waits for
-/// the drive in flight to return; the payload is read from a resting script.
-/// Whether the loop had finished by the time the save was taken or not, the
-/// restored session is held and the scheduler drives it to rest without a
-/// fault — a save that had caught the script mid-call would be refused, and
-/// a corrupt payload would not restore.
+/// The script thread takes commands between passes of its scheduler loop, so
+/// this save — submitted at once, racing the loop's drives — is read from a
+/// resting script. The ordering is the loop's own and is not what this test
+/// forces: the shim's in-execution guard is a backstop for a mid-call save
+/// that the loop already rules out, and no test here can drive it. What this
+/// test proves is the consistency the real path produces — the payload
+/// restores, the restored session is held, and both the original and the
+/// restored script reach rest without a fault.
 #[test]
-fn a_save_during_a_busy_drive_returns_a_consistent_payload() {
+fn a_save_while_the_thread_is_busy_restores_cleanly() {
     let src = source(
         "{ integer i; integer n; for (i = 0; i < 20000000; i++) { n += i; } llSay(0, \"done\"); }",
     );
@@ -256,8 +258,7 @@ fn a_save_during_a_busy_drive_returns_a_consistent_payload() {
         .region_start(item, &src, CHANGED_REGION_START, true, sink)
         .unwrap();
 
-    // Submitted at once, so it races the scheduler's drives; the loop is long
-    // enough that the save lands while the script is still working.
+    // Submitted at once, so it races the scheduler's drives.
     let saved = thread.save_scripts().unwrap();
     assert_eq!(saved.len(), 1, "the held script is saved");
     assert!(!saved[0].state.is_empty(), "the payload is not empty");
