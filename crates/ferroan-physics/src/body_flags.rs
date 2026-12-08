@@ -2100,6 +2100,19 @@ mod tests {
         ]
     }
 
+    /// The text of a captured panic. Gated like its only caller, the
+    /// debug-only F111 trap test, so release builds do not carry dead code.
+    #[cfg(debug_assertions)]
+    fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(message) = payload.downcast_ref::<String>() {
+            return message.clone();
+        }
+        if let Some(message) = payload.downcast_ref::<&str>() {
+            return (*message).to_string();
+        }
+        String::new()
+    }
+
     /// F111: the fuzzer's 44-byte input builds an owner with
     /// `collision_steps` 2,926,117,517 (`0xAE69028D`, above `i32::MAX`),
     /// inserts the input's box twice — the table holds one body, so the
@@ -2112,7 +2125,10 @@ mod tests {
     /// this test only exists in debug builds; the release side is covered by
     /// `collision_steps_is_clamped_to_one_through_sixty_four` in
     /// `jolt_config.rs`, which pins the loader clamp the guard relies on in
-    /// every profile.
+    /// every profile. The assertion pins the trap to the guard itself: with
+    /// these fuzzed values any call in the sequence could trap for an
+    /// unrelated reason, and a removed guard crashes the whole test binary
+    /// through Jolt instead of failing one test.
     #[cfg(debug_assertions)]
     #[test]
     fn f111_extreme_step_simulate() {
@@ -2150,9 +2166,12 @@ mod tests {
             owner.integrate_slice(f32::MAX);
             let _ = owner.views();
         }));
+        let message = panic_message(
+            stepped.expect_err("F111: the fuzzed sequence ran through to Jolt instead of trapping"),
+        );
         assert!(
-            stepped.is_err(),
-            "F111: the fuzzed sequence ran through to Jolt instead of trapping"
+            message.contains("outside the configured 1..=64 range (F111)"),
+            "F111: the trap did not come from the collision_steps guard: {message}"
         );
     }
 
