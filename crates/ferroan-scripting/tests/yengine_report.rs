@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 //! The YEngine-only report goes through `log_boundary` (Q294, D125).
 //!
 //! The diagnostic ring is process-wide and keeps a route's first line per
