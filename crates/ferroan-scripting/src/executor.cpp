@@ -1323,8 +1323,9 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
                                                           const uint8_t *state, size_t state_len,
                                                           float sim_fps, float time_dilation,
                                                           float *sleep, int *finished,
-                                                          char *err, size_t err_cap) {
-    if (sleep == nullptr || finished == nullptr) {
+                                                          int64_t *memory_limit, char *err,
+                                                          size_t err_cap) {
+    if (sleep == nullptr || finished == nullptr || memory_limit == nullptr) {
         write_cstr(err, err_cap, "missing restore record");
         return nullptr;
     }
@@ -1338,6 +1339,7 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
     }
     *sleep = 0.0f;
     *finished = 0;
+    *memory_limit = 0;
     // Both sizes are refused before the engine reads them; the Rust side
     // reports the caps through ferroan_diag on the same refusals.
     if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
@@ -1423,6 +1425,25 @@ extern "C" FerroanRegion *ferroan_executor_region_restore(const uint8_t *source,
         if (!session->script->restoreState(reinterpret_cast<const char *>(state), state_len)) {
             const std::string &fault = session->script->getFaultString();
             write_cstr(err, err_cap, fault.empty() ? "the engine refused the saved state" : fault.c_str());
+            delete session;
+            return nullptr;
+        }
+        // The engine's restoreState applied the payload's own memory limit
+        // with setMemoryLimitUnsafe (Script.cpp 887), refusing only 0 and
+        // above INT32_MAX (845-847). Ferroan's runtime never allows more
+        // than kDefaultMemoryLimit: ll_set_memory_limit accepts only that
+        // value, and the engine's setMemoryLimit cannot raise a limit at or
+        // below the default (1163-1174). A stored or crossing payload is
+        // outside input, so a restored session whose limit is above the
+        // default is refused here, before the handle leaves the entry. The
+        // restored limit is written out either way, so the caller's readout
+        // reports the payload's own value on script.restored-memory.
+        const long long restored_limit = session->script->getMemoryLimit();
+        if (memory_limit != nullptr) {
+            *memory_limit = restored_limit;
+        }
+        if (restored_limit > kDefaultMemoryLimit) {
+            write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
             delete session;
             return nullptr;
         }
@@ -2391,10 +2412,14 @@ void saved_flags(const SavedSession *session, int *handler_active, float *sleep)
 
 // Builds the image from the asset and restores the payload onto a fresh
 // script, the two entries' shared half. The caps are checked before the
-// engine reads either buffer.
+// engine reads either buffer. `memory_limit` receives the limit the
+// restored session carries, written when the payload parsed; a session
+// whose limit is above the engine default is refused, as the region
+// restore entry refuses it.
 SavedSession *saved_restore(const uint8_t *asset, size_t asset_len, const uint8_t *state,
                             size_t state_len, void (*populate)(IEnvironment &, lua_State *),
-                            const char *image_name, char *err, size_t err_cap) {
+                            const char *image_name, int64_t *memory_limit, char *err,
+                            size_t err_cap) {
     if (asset == nullptr && asset_len != 0) {
         write_cstr(err, err_cap, "missing asset");
         return nullptr;
@@ -2465,6 +2490,20 @@ SavedSession *saved_restore(const uint8_t *asset, size_t asset_len, const uint8_
             delete session;
             return nullptr;
         }
+        // As the region restore entry: the engine applied the payload's own
+        // limit with setMemoryLimitUnsafe, and Ferroan's runtime never
+        // allows more than kDefaultMemoryLimit, so a session above it is
+        // refused here. The restored limit is written out either way, for
+        // the caller's readout on script.restored-memory.
+        const long long restored_limit = session->script->getMemoryLimit();
+        if (memory_limit != nullptr) {
+            *memory_limit = restored_limit;
+        }
+        if (restored_limit > kDefaultMemoryLimit) {
+            write_cstr(err, err_cap, "the saved state carries a memory limit above the engine default");
+            delete session;
+            return nullptr;
+        }
         return session;
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
@@ -2484,9 +2523,11 @@ extern "C" FerroanSaved *ferroan_executor_saved_open(const uint8_t *asset, size_
                                                      int64_t *current_handler, int64_t *sticky_handler,
                                                      int64_t *current_events, int *current_state,
                                                      int *handler_active, float *sleep,
-                                                     char *err, size_t err_cap) {
+                                                     int64_t *memory_limit, char *err,
+                                                     size_t err_cap) {
     if (current_handler == nullptr || sticky_handler == nullptr || current_events == nullptr ||
-        current_state == nullptr || handler_active == nullptr || sleep == nullptr) {
+        current_state == nullptr || handler_active == nullptr || sleep == nullptr ||
+        memory_limit == nullptr) {
         write_cstr(err, err_cap, "missing saved record");
         return nullptr;
     }
@@ -2496,8 +2537,9 @@ extern "C" FerroanSaved *ferroan_executor_saved_open(const uint8_t *asset, size_
     *current_state = 0;
     *handler_active = 0;
     *sleep = 0.0f;
-    SavedSession *session =
-        saved_restore(asset, asset_len, state, state_len, populate_print, "saved", err, err_cap);
+    *memory_limit = 0;
+    SavedSession *session = saved_restore(
+        asset, asset_len, state, state_len, populate_print, "saved", memory_limit, err, err_cap);
     if (session == nullptr) {
         return nullptr;
     }

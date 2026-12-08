@@ -439,6 +439,11 @@ pub enum ScheduleError {
     Chunk,
     /// The restored asset or the saved state is longer than its byte cap.
     Saved,
+    /// The restored payload's memory limit is above the engine default
+    /// ([`executor::DEFAULT_MEMORY_LIMIT`]): the engine applies the
+    /// payload's own limit, and the session is refused rather than hand one
+    /// script a heap past the default.
+    MemoryLimit,
     /// The clock step or the quanta is not a finite value the shim can run.
     Clock,
     /// The slice was still preempted when the resume cap stopped it.
@@ -461,6 +466,9 @@ impl fmt::Display for ScheduleError {
             Self::Parked => f.write_str("script is not due"),
             Self::Chunk => f.write_str("script chunk is too long"),
             Self::Saved => f.write_str("saved script state or asset is past its byte cap"),
+            Self::MemoryLimit => {
+                f.write_str("the saved state carries a memory limit above the engine default")
+            }
             Self::Clock => f.write_str("script clock is not finite"),
             Self::Resume => f.write_str("quanta resume did not finish"),
             Self::Engine(message) => f.write_str(message),
@@ -873,6 +881,7 @@ fn from_exec(error: ExecError) -> ScheduleError {
     match error {
         ExecError::Chunk => ScheduleError::Chunk,
         ExecError::Saved => ScheduleError::Saved,
+        ExecError::MemoryLimit => ScheduleError::MemoryLimit,
         ExecError::Clock => ScheduleError::Clock,
         ExecError::Resume => ScheduleError::Resume,
         ExecError::Backlog => ScheduleError::Backlog,

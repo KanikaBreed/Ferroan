@@ -170,7 +170,12 @@ int ferroan_executor_region_save(FerroanRegion *region, uint8_t *out, size_t cap
  * host serves it. The returned handle drives through
  * ferroan_executor_region_continue like a fresh start's, and the same close
  * frees it. *sleep is the sleep the payload carries and *finished says the
- * restored script has no work left. Null on a refusal (text in err),
+ * restored script has no work left. *memory_limit receives the memory limit
+ * the payload carried and the engine applied, written when the payload
+ * parsed; a restored session whose limit is above the engine default
+ * (kDefaultMemoryLimit, 131072) is refused, because Ferroan's runtime never
+ * allows more than that, and the refusal names the limit on
+ * script.restored-memory. Null on a refusal (text in err),
  * including a payload the engine refuses as truncated, of another version,
  * of another flavor, or naming a state the asset lacks.
  */
@@ -178,7 +183,7 @@ FerroanRegion *ferroan_executor_region_restore(const uint8_t *source, size_t len
                                                const uint8_t *state, size_t state_len,
                                                float sim_fps, float time_dilation,
                                                float *sleep, int *finished,
-                                               char *err, size_t err_cap);
+                                               int64_t *memory_limit, char *err, size_t err_cap);
 
 typedef struct FerroanSaved FerroanSaved;
 
@@ -188,16 +193,18 @@ typedef struct FerroanSaved FerroanSaved;
  * same restoreState the region path uses. The caps are the restore entry's.
  * Writes the restored registers: the handler in flight and the sticky
  * handler (bit masks, 0 between handlers), the events awaiting dispatch, the
- * current state, whether a handler is resumable, and the sleep the payload
- * carries. The script's prints are captured from here on, capped as the
- * quanta session's are. Null on a refusal (text in err).
+ * current state, whether a handler is resumable, the sleep the payload
+ * carries, and the memory limit the payload carried and the engine applied
+ * (refused above the engine default, as the region restore entry refuses
+ * it). The script's prints are captured from here on, capped as the quanta
+ * session's are. Null on a refusal (text in err).
  */
 FerroanSaved *ferroan_executor_saved_open(const uint8_t *asset, size_t asset_len,
                                           const uint8_t *state, size_t state_len,
                                           int64_t *current_handler, int64_t *sticky_handler,
                                           int64_t *current_events, int *current_state,
                                           int *handler_active, float *sleep,
-                                          char *err, size_t err_cap);
+                                          int64_t *memory_limit, char *err, size_t err_cap);
 
 /*
  * Dispatches one event at the restored script and runs it in one bounded

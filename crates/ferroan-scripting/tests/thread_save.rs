@@ -20,7 +20,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, STATE_BYTES, ScheduleError, ScriptThread,
+    CHANGED_REGION_START, DEFAULT_MEMORY_LIMIT, HostSay, RegionNote, RegionSink, STATE_BYTES,
+    ScheduleError, ScriptThread,
 };
 use uuid::Uuid;
 
@@ -371,6 +372,92 @@ fn restore_refuses_a_source_or_state_past_its_cap() {
         error,
         ScheduleError::Saved,
         "the state refusal is the saved cap"
+    );
+
+    thread.stop().unwrap();
+}
+
+/// The payload's bytes with their u32 memory-limit field set to `limit`,
+/// the layout walk validated: the two `EXEC` fingerprints and their zero
+/// required-features words, then the core section's u32 length, the f32
+/// sleep and the u32 limit — the order `Script::restoreState` reads
+/// (`Executor/src/Script.cpp` 726 at the pin). A payload that is not this
+/// layout fails here rather than patching the wrong bytes.
+fn with_memory_limit(payload: &[u8], limit: u32) -> Vec<u8> {
+    assert_eq!(&payload[0..4], b"EXEC", "the base fingerprint tag");
+    assert_eq!(&payload[20..24], b"EXEC", "the concrete fingerprint tag");
+    assert_eq!(payload[12..20], [0u8; 8], "the base required features");
+    assert_eq!(payload[32..40], [0u8; 8], "the concrete required features");
+    let core_len = usize::try_from(u32::from_le_bytes(payload[40..44].try_into().unwrap()))
+        .expect("a length fits a usize");
+    assert!(
+        44 + core_len <= payload.len() && 52 <= 44 + core_len,
+        "the memory-limit field is inside the core section"
+    );
+    let mut out = payload.to_vec();
+    out[48..52].copy_from_slice(&limit.to_le_bytes());
+    out
+}
+
+/// The `script.restored-memory` refusal count in this process's diag.
+fn restored_memory_refusals() -> u64 {
+    const PREFIX: &str =
+        "ferroan_limit_hits_total{limit=\"script.restored-memory\",action=\"refuse\"}";
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(PREFIX))
+        .and_then(|rest| rest.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// A restored payload whose memory limit is above the engine default is
+/// refused on `script.restored-memory`, on the real path: the engine's
+/// `restoreState` applies the payload's own limit, and the restore entry
+/// refuses the session before it is held. The same payload with its own
+/// limit restores, so the refusal is the limit and not the patch.
+#[test]
+fn restore_refuses_a_payload_above_the_default_memory_limit() {
+    let src = source("{ llSay(0, \"once\"); }");
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x2860b);
+    let (sink, _notes) = channel_sink();
+    thread
+        .region_start(item, asset(14), &src, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the held script is saved");
+
+    let before = restored_memory_refusals();
+    let raised = with_memory_limit(&saved[0].state, DEFAULT_MEMORY_LIMIT as u32 * 2);
+    let item2 = Uuid::from_u128(0x2860c);
+    let (sink2, _notes2) = channel_sink();
+    let error = thread
+        .restore_script(item2, asset(15), &src, &raised, sink2)
+        .expect_err("the payload's limit is above the default");
+    assert_eq!(
+        error,
+        ScheduleError::MemoryLimit,
+        "the refusal is the memory-limit one, not an unrelated failure"
+    );
+    assert_eq!(
+        restored_memory_refusals(),
+        before + 1,
+        "the refusal reports on script.restored-memory"
+    );
+    assert!(
+        thread.region_state(item2).unwrap().is_none(),
+        "the refused session is not held"
+    );
+
+    // The positive control: the same payload with its own limit restores.
+    let item3 = Uuid::from_u128(0x2860d);
+    let (sink3, _notes3) = channel_sink();
+    thread
+        .restore_script(item3, asset(16), &src, &saved[0].state, sink3)
+        .expect("the payload with the default limit restores");
+    assert!(
+        thread.region_state(item3).unwrap().is_some(),
+        "the restored session is held"
     );
 
     thread.stop().unwrap();

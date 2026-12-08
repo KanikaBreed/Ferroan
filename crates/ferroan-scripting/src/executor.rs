@@ -28,8 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS,
-    SCRIPT_STATE_BYTES, drop_bound, refuse,
+    Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_RESTORED_MEMORY,
+    SCRIPT_START_SAYS, SCRIPT_STATE_BYTES, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -76,6 +76,20 @@ pub const STATE_BYTES: u64 = 8_388_608;
 /// the engine reads its header. `FERROAN_EXECUTOR_ASSET_BYTES` in
 /// `ferroan_executor.h` is the same number.
 pub const ASSET_BYTES: u64 = 8_388_608;
+
+/// The engine's default memory limit: the most one restored script may hold.
+///
+/// `kDefaultMemoryLimit` at the pinned slua (`Executor/include/Luau/Executor.h`
+/// 24, 131,072 bytes). The engine's `restoreState` applies the payload's own
+/// limit with `setMemoryLimitUnsafe` and refuses only 0 and above
+/// `INT32_MAX` (`Executor/src/Script.cpp` 845–847, 887), so a stored or
+/// crossing payload — outside input — can carry a heap of up to 2 GiB.
+/// Ferroan's runtime never allows more than the default: `ll.SetMemoryLimit`
+/// accepts only it, and the engine's `setMemoryLimit` cannot raise a limit
+/// at or below it (`Script.cpp` 1163–1174). Both restore entries refuse a
+/// restored session above this bound before the handle is handed over, and
+/// report it on `script.restored-memory` with the payload's own limit.
+pub const DEFAULT_MEMORY_LIMIT: i64 = 131_072;
 
 /// Refuse a saved payload or a restored asset past its cap and report it on
 /// `script.state-bytes` or `script.asset-bytes`. A caller checks this before
@@ -748,7 +762,10 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
 /// sleep the payload carries parks the session until the host serves it.
 /// The item's own LSL source is compiled the way the fresh start compiles
 /// it, and the payload is bounded by [`STATE_BYTES`]; both are checked before
-/// the call and the shim checks them again before the engine reads them. The
+/// the call and the shim checks them again before the engine reads them. A
+/// payload whose memory limit is above [`DEFAULT_MEMORY_LIMIT`] is refused
+/// on `script.restored-memory`: the engine applies the payload's own limit,
+/// and Ferroan's runtime never allows more than the default. The
 /// session drives through [`region_continue`] like a fresh start's, and the
 /// record reports the restored sleep and whether any work is left.
 pub(crate) fn region_restore(
@@ -760,6 +777,7 @@ pub(crate) fn region_restore(
     admit_state_len(state.len())?;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut restored_limit = 0i64;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call returns the one handle of this session; this value
@@ -767,7 +785,7 @@ pub(crate) fn region_restore(
     // else frees it. `source` and `state` are borrowed for the call: the shim
     // compiles the source, builds the image and restores the payload from
     // them, and keeps neither.
-    // Lifetime: the shim keeps `err` and the two out scalars for the call
+    // Lifetime: the shim keeps `err` and the out scalars for the call
     // only. The record's host context points into the session itself.
     // Threading: the script thread is the caller; the handle is opened,
     // driven and closed on this thread, and `RegionSession` is not `Send`.
@@ -784,11 +802,31 @@ pub(crate) fn region_restore(
             clock.time_dilation,
             &mut sleep,
             &mut finished,
+            &mut restored_limit,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
     };
     if raw.is_null() {
+        // The shim writes the restored limit whenever the payload parsed,
+        // including the refusal below, so the readout reports the payload's
+        // own value rather than the cap.
+        if restored_limit > DEFAULT_MEMORY_LIMIT {
+            let observed = u64::try_from(restored_limit).unwrap_or(u64::MAX);
+            refuse(
+                SCRIPT_RESTORED_MEMORY,
+                Kind::Hard,
+                DEFAULT_MEMORY_LIMIT as u64,
+                observed,
+                "script.restore",
+            );
+            return Err(RegionFault {
+                says: Vec::new(),
+                error: ExecError::MemoryLimit,
+                // A refused restore never ran, so it cannot be a kill (Q336).
+                killed: false,
+            });
+        }
         return Err(RegionFault {
             says: Vec::new(),
             error: ExecError::Engine(message_from(&err)),
@@ -907,8 +945,10 @@ impl SavedThread {
     /// [`STATE_BYTES`]) and reported on `script.asset-bytes` or
     /// `script.state-bytes`. The engine refuses a payload it does not read:
     /// truncated, another version, another flavor, a handler register that
-    /// disagrees with its thread, or a state the asset lacks. The reply is
-    /// the restored registers.
+    /// disagrees with its thread, or a state the asset lacks. A payload
+    /// whose memory limit is above [`DEFAULT_MEMORY_LIMIT`] is refused on
+    /// `script.restored-memory`, as the region restore entry refuses it. The
+    /// reply is the restored registers.
     pub fn open(asset: &[u8], state: &[u8]) -> Result<(Self, SavedRegisters), ExecError> {
         admit_asset_len(asset.len())?;
         admit_state_len(state.len())?;
@@ -918,6 +958,7 @@ impl SavedThread {
         let mut current_state = 0i32;
         let mut handler_active = 0i32;
         let mut sleep = 0f32;
+        let mut restored_limit = 0i64;
         let mut err = [0u8; 512];
         // SAFETY:
         // Ownership: the call returns the one handle of this value; `Drop`
@@ -943,11 +984,26 @@ impl SavedThread {
                 &mut current_state,
                 &mut handler_active,
                 &mut sleep,
+                &mut restored_limit,
                 err.as_mut_ptr().cast::<c_char>(),
                 err.len(),
             )
         };
         if raw.is_null() {
+            // The shim writes the restored limit whenever the payload
+            // parsed, including the refusal below, so the readout reports
+            // the payload's own value rather than the cap.
+            if restored_limit > DEFAULT_MEMORY_LIMIT {
+                let observed = u64::try_from(restored_limit).unwrap_or(u64::MAX);
+                refuse(
+                    SCRIPT_RESTORED_MEMORY,
+                    Kind::Hard,
+                    DEFAULT_MEMORY_LIMIT as u64,
+                    observed,
+                    "script.restore",
+                );
+                return Err(ExecError::MemoryLimit);
+            }
             return Err(ExecError::Engine(message_from(&err)));
         }
         Ok((
@@ -1194,6 +1250,10 @@ pub enum ExecError {
     /// The saved thread payload or the restored asset is longer than
     /// [`STATE_BYTES`] or [`ASSET_BYTES`].
     Saved,
+    /// The restored payload's memory limit is above [`DEFAULT_MEMORY_LIMIT`]:
+    /// the engine applied it from the payload, and Ferroan refuses the
+    /// session rather than hand one script a heap past the default.
+    MemoryLimit,
     /// The script thread already holds its one command.
     Mailbox,
     /// The engine rejected the chunk. The text is the shim's message.
@@ -1212,6 +1272,10 @@ impl fmt::Display for ExecError {
             Self::Open => formatter.write_str("script engine did not open"),
             Self::Chunk => write!(formatter, "script chunk is longer than {CHUNK_BYTES} bytes"),
             Self::Saved => formatter.write_str("saved script state or asset is past its byte cap"),
+            Self::MemoryLimit => write!(
+                formatter,
+                "the saved state carries a memory limit above {DEFAULT_MEMORY_LIMIT}"
+            ),
             Self::Mailbox => formatter.write_str("script thread mailbox is at 1"),
             Self::Engine(message) => formatter.write_str(message),
             Self::Clock => formatter.write_str("script clock is not finite"),
@@ -1790,6 +1854,7 @@ unsafe extern "C" {
         time_dilation: f32,
         sleep: *mut f32,
         finished: *mut i32,
+        memory_limit: *mut i64,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -1804,6 +1869,7 @@ unsafe extern "C" {
         current_state: *mut i32,
         handler_active: *mut i32,
         sleep: *mut f32,
+        memory_limit: *mut i64,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanSaved;

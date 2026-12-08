@@ -100,10 +100,10 @@ mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, EVENT_MOVING_START, ExecError, Executor,
-    HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RUN_FAULT,
-    RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED, RUN_STATE_CHANGE, RegionStart,
-    START_SAY_BYTES, START_SAYS, STATE_BYTES, SavedRegisters, SavedRun, SavedThread,
+    ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, EVENT_MOVING_START,
+    ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES,
+    QuantaRun, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED, RUN_STATE_CHANGE,
+    RegionStart, START_SAY_BYTES, START_SAYS, STATE_BYTES, SavedRegisters, SavedRun, SavedThread,
     admit_asset_len, admit_source_len, admit_state_len,
 };
 

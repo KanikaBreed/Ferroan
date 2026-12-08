@@ -27,7 +27,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ferroan_scripting::{
-    EVENT_MOVING_START, RUN_OK, RUN_PREEMPTED, STATE_BYTES, SavedRegisters, SavedThread,
+    DEFAULT_MEMORY_LIMIT, EVENT_MOVING_START, ExecError, RUN_OK, RUN_PREEMPTED, STATE_BYTES,
+    SavedRegisters, SavedThread,
 };
 use sha2::{Digest, Sha256};
 
@@ -115,6 +116,69 @@ fn the_fixture_digest_is_the_pinned_capture() {
     assert_eq!(lines, 13, "the manifest covers every fixture file");
 }
 
+/// A little-endian reader over the payload's fixed layout.
+///
+/// [`payload_registers`] walks the whole payload with it and
+/// [`memory_limit_offset`] stops at the memory-limit field; both validate
+/// the tags and the words on the way, so a payload that is not this layout
+/// fails the walk rather than reading the wrong bytes.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize, what: &str) -> &'a [u8] {
+        let end = self
+            .at
+            .checked_add(len)
+            .filter(|end| *end <= self.bytes.len())
+            .unwrap_or_else(|| panic!("the payload ends inside the {what}"));
+        let slice = &self.bytes[self.at..end];
+        self.at = end;
+        slice
+    }
+
+    fn u8(&mut self, what: &str) -> u8 {
+        self.take(1, what)[0]
+    }
+
+    fn u32(&mut self, what: &str) -> u32 {
+        let b = self.take(4, what);
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+    }
+
+    fn i32(&mut self, what: &str) -> i32 {
+        self.u32(what) as i32
+    }
+
+    fn u64(&mut self, what: &str) -> u64 {
+        let b = self.take(8, what);
+        let mut buf = [0u8; 8];
+        buf.copy_from_slice(b);
+        u64::from_le_bytes(buf)
+    }
+
+    fn f32(&mut self, what: &str) -> f32 {
+        f32::from_bits(self.u32(what))
+    }
+
+    /// A length-prefixed string, skipped: the registers do not read it.
+    fn string(&mut self, what: &str) {
+        let len = usize::try_from(self.u32(what)).expect("a length fits a usize");
+        self.take(len, what);
+    }
+
+    /// A length-prefixed section, handed back bounded and stepped over.
+    fn section(&mut self, what: &str) -> Reader<'a> {
+        let len = usize::try_from(self.u32(what)).expect("a length fits a usize");
+        Reader {
+            bytes: self.take(len, what),
+            at: 0,
+        }
+    }
+}
+
 /// The registers a payload records, read from the payload's own bytes.
 ///
 /// This is the pinned engine's own record, not a Ferroan reading. The
@@ -147,63 +211,6 @@ fn the_fixture_digest_is_the_pinned_capture() {
 /// section, each a u32 byte count and its bytes. A payload that does not end
 /// exactly at the extra section is refused, as `restoreState` refuses it.
 fn payload_registers(payload: &[u8]) -> SavedRegisters {
-    struct Reader<'a> {
-        bytes: &'a [u8],
-        at: usize,
-    }
-
-    impl<'a> Reader<'a> {
-        fn take(&mut self, len: usize, what: &str) -> &'a [u8] {
-            let end = self
-                .at
-                .checked_add(len)
-                .filter(|end| *end <= self.bytes.len())
-                .unwrap_or_else(|| panic!("the payload ends inside the {what}"));
-            let slice = &self.bytes[self.at..end];
-            self.at = end;
-            slice
-        }
-
-        fn u8(&mut self, what: &str) -> u8 {
-            self.take(1, what)[0]
-        }
-
-        fn u32(&mut self, what: &str) -> u32 {
-            let b = self.take(4, what);
-            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
-        }
-
-        fn i32(&mut self, what: &str) -> i32 {
-            self.u32(what) as i32
-        }
-
-        fn u64(&mut self, what: &str) -> u64 {
-            let b = self.take(8, what);
-            let mut buf = [0u8; 8];
-            buf.copy_from_slice(b);
-            u64::from_le_bytes(buf)
-        }
-
-        fn f32(&mut self, what: &str) -> f32 {
-            f32::from_bits(self.u32(what))
-        }
-
-        /// A length-prefixed string, skipped: the registers do not read it.
-        fn string(&mut self, what: &str) {
-            let len = usize::try_from(self.u32(what)).expect("a length fits a usize");
-            self.take(len, what);
-        }
-
-        /// A length-prefixed section, handed back bounded and stepped over.
-        fn section(&mut self, what: &str) -> Reader<'a> {
-            let len = usize::try_from(self.u32(what)).expect("a length fits a usize");
-            Reader {
-                bytes: self.take(len, what),
-                at: 0,
-            }
-        }
-    }
-
     let mut reader = Reader {
         bytes: payload,
         at: 0,
@@ -256,6 +263,61 @@ fn payload_registers(payload: &[u8]) -> SavedRegisters {
         handler_active: current_handler != 0,
         sleep,
     }
+}
+
+/// The absolute byte offset of the payload's u32 memory-limit field.
+///
+/// The layout `restoreState` reads (`Executor/src/Script.cpp` 726 at the
+/// pin): the base fingerprint — the `EXEC` tag, major, minor and a zero
+/// required-features word — then the concrete fingerprint the same way, then
+/// the core section: a u32 byte count, the f32 sleep and the u32 memory
+/// limit. The walk validates the tags and the words, so a payload that is
+/// not this layout fails here rather than patching the wrong bytes.
+fn memory_limit_offset(payload: &[u8]) -> usize {
+    let mut reader = Reader {
+        bytes: payload,
+        at: 0,
+    };
+    for who in ["the base", "the concrete"] {
+        let tag = reader.take(4, &format!("{who} fingerprint tag"));
+        assert_eq!(tag, b"EXEC", "the {who} fingerprint tag");
+        reader.u32(&format!("{who} fingerprint major"));
+        reader.u32(&format!("{who} fingerprint minor"));
+        assert_eq!(
+            reader.u64(&format!("{who} required features")),
+            0,
+            "the {who} required features"
+        );
+    }
+    let core_at = reader.at;
+    let core_len =
+        usize::try_from(reader.u32("the core section length")).expect("a length fits a usize");
+    reader.f32("the sleep");
+    let limit_at = reader.at;
+    assert!(
+        limit_at + 4 <= core_at + 4 + core_len && core_at + 4 + core_len <= payload.len(),
+        "the memory-limit field is inside the core section"
+    );
+    limit_at
+}
+
+/// The payload's bytes with its u32 memory-limit field set to `limit`.
+fn with_memory_limit(payload: &[u8], limit: u32) -> Vec<u8> {
+    let at = memory_limit_offset(payload);
+    let mut out = payload.to_vec();
+    out[at..at + 4].copy_from_slice(&limit.to_le_bytes());
+    out
+}
+
+/// The `script.restored-memory` refusal count in this process's diag.
+fn restored_memory_refusals() -> u64 {
+    const PREFIX: &str =
+        "ferroan_limit_hits_total{limit=\"script.restored-memory\",action=\"refuse\"}";
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(PREFIX))
+        .and_then(|rest| rest.trim().parse().ok())
+        .unwrap_or(0)
 }
 
 /// One scenario's fixture set and what its verify reports. The registers are
@@ -657,4 +719,71 @@ fn an_unknown_event_index_is_refused() {
             "the refusal names the index {event}: {error}"
         );
     }
+}
+
+/// A restored payload whose memory limit is above the engine default is
+/// refused: the engine's `restoreState` applies the payload's own limit with
+/// `setMemoryLimitUnsafe` (`Script.cpp` 887), and Ferroan refuses the
+/// session before the handle is handed over, on `script.restored-memory`.
+/// The fixture payloads carry the engine default, read from the payload's
+/// own record, so the bound is exercised one above it and at the largest
+/// limit the engine's own parse accepts.
+#[test]
+fn a_restored_memory_limit_above_the_default_is_refused() {
+    let asset = fixture("between-handlers-lsl/exec3.0-ares7.0.sluac");
+    let state = fixture("between-handlers-lsl/exec3.0-ares7.0.state");
+    let at = memory_limit_offset(state);
+    let recorded = u32::from_le_bytes(state[at..at + 4].try_into().unwrap());
+    assert_eq!(
+        i64::from(recorded),
+        DEFAULT_MEMORY_LIMIT,
+        "the fixture payload carries the engine default limit"
+    );
+    let before = restored_memory_refusals();
+    for raised in [DEFAULT_MEMORY_LIMIT as u32 + 1, i32::MAX as u32] {
+        let error = SavedThread::open(asset, &with_memory_limit(state, raised))
+            .expect_err("the payload's limit is above the default");
+        assert!(
+            matches!(error, ExecError::MemoryLimit),
+            "the refusal is the memory-limit one, got: {error}"
+        );
+    }
+    assert_eq!(
+        restored_memory_refusals(),
+        before + 2,
+        "each refusal reports on script.restored-memory"
+    );
+}
+
+/// A payload whose limit is below the default still restores: the bound is
+/// "above the default", not "any change". The engine's own `setMemoryLimit`
+/// lowers a limit (`Script.cpp` 1163–1174), so a saved script can carry
+/// less; an implementation that refused every limit but the default would
+/// fail here.
+#[test]
+fn a_lowered_memory_limit_still_restores() {
+    let asset = fixture("between-handlers-lsl/exec3.0-ares7.0.sluac");
+    let state = fixture("between-handlers-lsl/exec3.0-ares7.0.state");
+    let recorded = payload_registers(state);
+    let before = restored_memory_refusals();
+    let (mut saved, registers) = SavedThread::open(asset, &with_memory_limit(state, 65_536))
+        .expect("the lowered limit restores");
+    assert_eq!(
+        registers, recorded,
+        "the open reads the registers the payload records"
+    );
+    let run = saved
+        .dispatch(EVENT_MOVING_START)
+        .expect("the dispatch ran");
+    assert_eq!(
+        run.status,
+        RUN_OK,
+        "the restored script runs under the lowered limit: {}",
+        run.status_name()
+    );
+    assert_eq!(
+        restored_memory_refusals(),
+        before,
+        "a restored session reports no refusal"
+    );
 }
