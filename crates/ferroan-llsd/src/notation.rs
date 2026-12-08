@@ -42,8 +42,8 @@
 use base64::Engine as _;
 use ferroan_diag::{Kind, LLSD_NOTATION_DEPTH};
 
-use crate::dotnet::{base64_decoded_len, from_base64, hex_nibble, parse_double, parse_uuid};
 use crate::date_parse::parse_date_units;
+use crate::dotnet::{base64_decoded_len, from_base64, hex_nibble, parse_double, parse_uuid};
 use crate::dotnet_uri::uri_accepts_units;
 use crate::number::{format_date, format_real};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
@@ -773,7 +773,10 @@ mod tests {
             Err(LlsdError::TooLarge)
         ));
         let mut budget = budget_with(8192 + 4096);
-        assert!(matches!(element_within(&uri, &mut budget), Ok(Llsd::Uri(_))));
+        assert!(matches!(
+            element_within(&uri, &mut budget),
+            Ok(Llsd::Uri(_))
+        ));
         assert_eq!(budget.remaining(), 8192);
     }
 

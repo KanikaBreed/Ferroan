@@ -214,7 +214,12 @@ impl<'a> Reader<'a> {
     /// Append one UTF-16 unit to `out` as `String::from_utf16_lossy` reads
     /// the whole run: a high surrogate waits in `high` for its low half,
     /// and a half left alone becomes U+FFFD.
-    fn push_unit(&mut self, out: &mut String, high: &mut Option<u16>, unit: u16) -> Result<(), Fail> {
+    fn push_unit(
+        &mut self,
+        out: &mut String,
+        high: &mut Option<u16>,
+        unit: u16,
+    ) -> Result<(), Fail> {
         if let Some(h) = high.take() {
             if (0xdc00..0xe000).contains(&unit) {
                 let code = 0x10000 + ((u32::from(h) - 0xd800) << 10) + (u32::from(unit) - 0xdc00);
@@ -669,7 +674,7 @@ impl<'a> Reader<'a> {
             if let Some((prefix, _)) = qualified.split_once(':')
                 && prefix != "xml"
                 && prefix != "xmlns"
-                && !self.prefixes.iter().any(|p| *p == prefix)
+                && !self.prefixes.contains(&prefix)
             {
                 return Err(self.xml("undeclared namespace prefix"));
             }
@@ -808,7 +813,7 @@ fn element(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
         Tok::Start { local, empty, .. } => (*local, *empty),
         _ => return Err(Fail::Llsd("expected an element")),
     };
-    if empty && kind != "map" && kind != "array" && is_value_name(&kind) {
+    if empty && kind != "map" && kind != "array" && is_value_name(kind) {
         let value = empty_value(kind);
         r.read()?;
         return Ok(value);
@@ -1147,7 +1152,9 @@ fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, L
             Ok(Llsd::Uuid(uuid.unwrap_or_default()))
         })?,
         "date" => tree_scalar(el, budget, |t, budget| {
-            Ok(Llsd::Date(parse_date_within(t.trim(), budget)?.unwrap_or(0)))
+            Ok(Llsd::Date(
+                parse_date_within(t.trim(), budget)?.unwrap_or(0),
+            ))
         })?,
         // The text was charged as it was built, and the value keeps it.
         "string" => Llsd::String(tree_text(el, budget)?),
@@ -1804,11 +1811,17 @@ mod tests {
         };
         for kind in ["date", "uuid"] {
             let doc = format!("<{kind}>{}</{kind}>", "x".repeat(4096));
-            assert!(matches!(within(&doc, 4096 + 8191), Err(LlsdError::TooLarge)));
+            assert!(matches!(
+                within(&doc, 4096 + 8191),
+                Err(LlsdError::TooLarge)
+            ));
             assert!(within(&doc, 4096 + 8192).is_ok());
         }
         let uri = format!("<uri>http://x/{}</uri>", "b".repeat(4087));
-        assert!(matches!(within(&uri, 4096 + 8191), Err(LlsdError::TooLarge)));
+        assert!(matches!(
+            within(&uri, 4096 + 8191),
+            Err(LlsdError::TooLarge)
+        ));
         assert!(matches!(within(&uri, 4096 + 8192), Ok(Llsd::Uri(_))));
         // Text a scalar does not keep is given back.
         let mut doc = String::from("<array>");

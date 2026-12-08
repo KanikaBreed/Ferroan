@@ -577,9 +577,15 @@ fn check_encoding(current: Enc, name: &str) -> Result<Enc, Fail> {
     }
     const KNOWN: &[(&[&str], Enc)] = &[
         (&["utf-8"], Enc::Utf8Throwing),
-        (&["unicode-1-1-utf-8", "unicode-2-0-utf-8"], Enc::Utf8Replacing),
+        (
+            &["unicode-1-1-utf-8", "unicode-2-0-utf-8"],
+            Enc::Utf8Replacing,
+        ),
         (&["utf-16le", "unicode"], Enc::Utf16 { big_endian: false }),
-        (&["utf-16be", "unicodefffe"], Enc::Utf16 { big_endian: true }),
+        (
+            &["utf-16be", "unicodefffe"],
+            Enc::Utf16 { big_endian: true },
+        ),
         (&["utf-32", "utf-32le"], Enc::Utf32 { big_endian: false }),
         (&["utf-32be"], Enc::Utf32 { big_endian: true }),
         (
