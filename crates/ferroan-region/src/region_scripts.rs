@@ -86,12 +86,14 @@
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
 //   Source/OpenSim.Framework/TaskInventoryItem.cs
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //   OpenMetaverse.Types/Enums.cs (InventoryType.LSL)
 //   OpenSim-NGC/libopenmetaverse @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b
-// The walk follows the scene inventory files, the running-flag gate and the
-// missing-asset skip the scene's `CreateScriptInstance` and the scheduler
-// name. The C# sources are not copied.
+// The walk follows the scene inventory files, the running-flag gate, the
+// stored `DisableScripts` gate and the missing-asset skip the scene's
+// `CreateScriptInstance` and the scheduler name, and the `llSay`-to-scene-
+// chat path the engine's `LSLSystemAPI` names. The C# sources are not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 

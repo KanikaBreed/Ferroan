@@ -1,0 +1,7 @@
+# Region trace
+
+`trace.txt` is the fresh region start as the pinned scheduler runs it: captured by `tools/region-trace-oracle` from the Tranquillity pin's own test harness (`Tests/InWorldz.Phlox.Tests` `SchedulerHarness` — a real `PhloxEngine` on a test scene, `DoWork` pumped by hand), with every scenario started through the region start's own call, `SceneObjectPartInventory.CreateScriptInstance(item, 0, false, engine, 0)`. `trace.sha256` is SHA-256 of that file.
+
+Each scenario records its one-line `source`, the `said` lines in the order they ran (`channel:message`), and the observed facts: the item's `lifetime` after the start (the interpreter the scheduler holds, its enable flags and run state), whether a later touch reaches the held instance, whether a state change dropped the posted `changed`, the parcel-paused outcome (`paused`, `local-disable`, `queued-events`), and the sleep that parks and resumes.
+
+The Rust comparison tests (`crates/ferroan-scripting/tests/region_trace.rs`) check the digest, then run the fixture's own sources on the script thread and compare the actual event order, the held lifetime and the paused outcome against the capture. The `stopped` scenario is pin-side evidence: Ferroan's counterpart is the frame's `Stopped` outcome, which fetches and starts nothing (`docs/found/Q235.md` records the deviation).
