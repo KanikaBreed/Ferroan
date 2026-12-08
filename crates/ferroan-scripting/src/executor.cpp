@@ -562,7 +562,7 @@ void register_json(lua_State *L, const char *table) {
 // them from here, so a getter resolves the same way in the default-script
 // run, in the scheduled and quanta runs and in the region start. The
 // memory-only environment stays without them: no user script runs in it, the
-// same rule docs/found/Q335.md records for the math tables.
+// same rule the Q335 math registration follows for the math tables.
 void populate_json(lua_State *L) {
     register_json(L, "ll");
     register_json(L, "llcompat");
