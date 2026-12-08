@@ -66,6 +66,12 @@
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
+//! Three refusals stand at the native boundary (Q255). A memory grow request
+//! past [`MEMORY_LIMIT_BYTES`] is refused by [`admit_memory_grow`] before the
+//! memory call. A clock pair that holds a NaN or an infinity is refused by
+//! [`ScriptThread::run_script`] before the native call. A queue post past a
+//! cap is dropped by [`EventQueue`]. The `script-fuzz` binary reads one input
+//! from stdin and drives all three; `cargo xtask check` compiles it.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -91,9 +97,9 @@ mod tokenize;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
-    admit_source_len,
+    CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MEMORY_LIMIT_BYTES,
+    MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart,
+    START_SAY_BYTES, START_SAYS, admit_memory_grow, admit_source_len,
 };
 
 pub use error::Failure;

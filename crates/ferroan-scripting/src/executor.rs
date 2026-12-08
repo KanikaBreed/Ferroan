@@ -28,7 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_CLOCK_FINITE, SCRIPT_MEMORY_GROW, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -124,6 +125,33 @@ pub struct RegionStart {
     pub paused: bool,
 }
 
+/// Bytes one script's memory account may grow to.
+///
+/// Phlox `MemoryInfo.MAX_MEMORY` is `0x20000` and Linden's
+/// `kDefaultMemoryLimit` is `1024 * 128` (`Executor.h` 23–24); both are this
+/// many bytes, and `fixtures/script-memory/header.txt` records the same limit
+/// at the pin. The VM's own limit still stops growth inside a running
+/// script; this is the bound on a grow request handed to the memory entries.
+pub const MEMORY_LIMIT_BYTES: u64 = 131_072;
+
+/// Refuse a memory grow request past [`MEMORY_LIMIT_BYTES`] and report it on
+/// `script.memory-grow`. A caller checks this before the native memory call
+/// and before any grow request is queued. The refused request allocates
+/// nothing and starts nothing.
+pub fn admit_memory_grow(bytes: u64) -> Result<(), ExecError> {
+    if bytes > MEMORY_LIMIT_BYTES {
+        refuse(
+            SCRIPT_MEMORY_GROW,
+            Kind::Hard,
+            MEMORY_LIMIT_BYTES,
+            bytes,
+            "script.memory",
+        );
+        return Err(ExecError::Memory);
+    }
+    Ok(())
+}
+
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
@@ -197,6 +225,24 @@ pub(crate) fn run_script(
             "script.chunk",
         );
         return Err(ExecError::Chunk);
+    }
+    // The clock pair is two floats the native call reads. The pin returns the
+    // stored `LastReportedSimFPS` and `Scene.TimeDilation` as they are
+    // (`LSLSystemAPI.cs` 1852–1853) and does not reject a non-finite float.
+    // Ferroan refuses a pair whose either float is a NaN or an infinity here,
+    // on `script.clock-finite`, before the native call. A finite pair,
+    // including 0 and a negative value, reaches the engine as it is.
+    let non_finite =
+        usize::from(!clock.sim_fps.is_finite()) + usize::from(!clock.time_dilation.is_finite());
+    if non_finite > 0 {
+        refuse(
+            SCRIPT_CLOCK_FINITE,
+            Kind::Hard,
+            2,
+            u64::try_from(non_finite).unwrap_or(u64::MAX),
+            "script.clock",
+        );
+        return Err(ExecError::Clock);
     }
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
@@ -635,6 +681,8 @@ pub enum ExecError {
     Resume,
     /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
     Backlog,
+    /// A memory grow request is past [`MEMORY_LIMIT_BYTES`].
+    Memory,
 }
 
 impl fmt::Display for ExecError {
@@ -650,6 +698,10 @@ impl fmt::Display for ExecError {
                 formatter,
                 "script command queue is at {}",
                 crate::thread::COMMAND_QUEUE
+            ),
+            Self::Memory => write!(
+                formatter,
+                "memory grow is past the {MEMORY_LIMIT_BYTES}-byte limit"
             ),
         }
     }
@@ -1612,6 +1664,55 @@ seen = 1
         let (said, _) = worker.run_script(lua.as_bytes(), false).unwrap();
         assert_eq!(said.channel, limit);
         assert_eq!(said.message, b"limit");
+    }
+
+    /// Q255: a memory grow request past the pin's limit is refused before the
+    /// native memory call. The limit is the pin's: `tools/memory-oracle`
+    /// records it in `fixtures/script-memory/header.txt` at Pin10. A request
+    /// at the limit is admitted; one byte past it is not. The refused request
+    /// starts no thread and allocates nothing.
+    #[test]
+    fn an_oversize_memory_grow_is_refused_before_the_native_call() {
+        let header = include_str!("../../../fixtures/script-memory/header.txt");
+        let limit = field(header, "limit");
+        assert_eq!(u64::try_from(limit).unwrap(), MEMORY_LIMIT_BYTES);
+        assert!(admit_memory_grow(MEMORY_LIMIT_BYTES).is_ok());
+        assert!(admit_memory_grow(MEMORY_LIMIT_BYTES - 1).is_ok());
+        let error = admit_memory_grow(MEMORY_LIMIT_BYTES + 1).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        let error = admit_memory_grow(u64::MAX).unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+    }
+
+    /// Q255: a non-finite float argument never reaches the native call. The
+    /// account stores what the last frame posted, and `run_script` hands that
+    /// pair to the engine. A NaN or an infinity in either float is refused
+    /// here, on `script.clock-finite`, before the native call. A finite pair,
+    /// including 0 and a negative value the pin stores, still runs.
+    #[test]
+    fn a_non_finite_clock_is_refused_before_the_native_call() {
+        let source = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let thread = ScriptThread::start().unwrap();
+        thread.end_scene_frame(f32::NAN).unwrap();
+        let error = thread.run_script(source, true).unwrap_err();
+        assert!(matches!(error, ExecError::Clock), "{error}");
+        thread
+            .end_frame(crate::RegionClock {
+                sim_fps: f32::INFINITY,
+                time_dilation: 1.0,
+            })
+            .unwrap();
+        let error = thread.run_script(source, true).unwrap_err();
+        assert!(matches!(error, ExecError::Clock), "{error}");
+        thread
+            .end_frame(crate::RegionClock {
+                sim_fps: 45.0,
+                time_dilation: 1.0,
+            })
+            .unwrap();
+        let (said, _) = thread.run_script(source, true).unwrap();
+        assert_eq!(said.channel, 0);
+        assert_eq!(said.message, b"Script running");
     }
 
     #[test]
