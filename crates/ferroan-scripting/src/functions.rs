@@ -507,15 +507,19 @@ pub fn base64_to_integer(src: &[u8]) -> i32 {
 /// `llXorBase64Strings` (15862-15905). The 300 ms `ScriptSleep` the body
 /// runs first is the shim's, written into the run record before this is
 /// called; wiring that sleep to the run queue is P4.23's table. The padding
-/// repair of a second string whose length is not a multiple of four, the
-/// validation of both payloads and the quirks the comment at 15856-15861
-/// names are the body's: an empty first string is `""` after the sleep, an
-/// empty second returns the first, a bad payload is `""`, and the padding
-/// the first string carried is appended to the output even when the data
-/// does not need it. The XOR indexes the second key at `pos % d2.Length`
-/// with no guard, so a second key that is empty while the first is not —
-/// `"Q"` repairs to `""`, and `Convert.FromBase64String("")` accepts it —
-/// divides by zero on the pin and kills the script ([`DivideZero`]).
+/// repair of a second string whose length is not a multiple of four strips
+/// with the pin's culture-sensitive string overload `EndsWith("=")` (15873):
+/// the completely ignorable characters at the end are skipped, so
+/// `"YQ=" + llChar(173) + "="` repairs to `"YQ"` and `"YQ=="` xors with it
+/// to `"AA=="` (docs/found/Q342.md). The validation of both payloads and
+/// the quirks the comment at 15856-15861 names are the body's: an empty
+/// first string is `""` after the sleep, an empty second returns the first,
+/// a bad payload is `""`, and the padding the first string carried is
+/// appended to the output even when the data does not need it. The XOR
+/// indexes the second key at `pos % d2.Length` with no guard, so a second
+/// key that is empty while the first is not — `"Q"` repairs to `""`, and
+/// `Convert.FromBase64String("")` accepts it — divides by zero on the pin
+/// and kills the script ([`DivideZero`]).
 pub fn xor_base64_strings(str1: &[u8], str2: &[u8]) -> Result<Vec<u8>, DivideZero> {
     let mut s1 = units(str1);
     let mut s2 = units(str2);
@@ -525,12 +529,11 @@ pub fn xor_base64_strings(str1: &[u8], str2: &[u8]) -> Result<Vec<u8>, DivideZer
     if s2.is_empty() {
         return Ok(str1.to_vec());
     }
-    // The repair (15872-15880): strip the padding, then cut or pad the
-    // remainder to a multiple of four.
+    // The repair (15872-15880): strip the padding with the pin's
+    // culture-sensitive `EndsWith("=")`, then cut or pad the remainder to a
+    // multiple of four.
     if !s2.len().is_multiple_of(4) {
-        while s2.last() == Some(&(b'=' as u16)) {
-            s2.pop();
-        }
+        strip_culture_padding(&mut s2);
         match s2.len() % 4 {
             1 => {
                 s2.pop();
@@ -828,6 +831,164 @@ fn alphabet_unit(unit: u16) -> u8 {
         if v == 255 { 0 } else { v }
     } else {
         0
+    }
+}
+
+/// The completely ignorable code points of the invariant culture's root
+/// collation, as the pin's runtime compares them: every code point the probe
+/// compares equal to the empty string with
+/// `CompareInfo.Compare(x, "", CompareOptions.None)`. The pin's repair loop
+/// (15872-15880) strips while `str2.EndsWith("=")` — the culture-sensitive
+/// *string* overload — and that overload skips these characters and takes
+/// the first one left ordinally (docs/found/Q342.md). Probed against the
+/// pin's runtime (.NET 10.0.15 under the harness's invariant culture) over
+/// every code point on 2026-12-07, and the rule cross-checked against the
+/// observed `EndsWith` over the whole BMP; the ranges are the probe's
+/// result, not a table copied from the C# source. A lone surrogate has
+/// weight and is not in the set.
+const CULTURE_IGNORABLE: &[(u32, u32)] = &[
+    (0x0000, 0x0008),
+    (0x000E, 0x001F),
+    (0x007F, 0x0084),
+    (0x0086, 0x009F),
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x0488, 0x0489),
+    (0x0591, 0x05AF),
+    (0x05BD, 0x05BD),
+    (0x05C4, 0x05C5),
+    (0x0600, 0x0605),
+    (0x0610, 0x061A),
+    (0x061C, 0x061C),
+    (0x0640, 0x0640),
+    (0x06D6, 0x06DD),
+    (0x06DF, 0x06E4),
+    (0x06E7, 0x06E8),
+    (0x06EA, 0x06ED),
+    (0x070F, 0x070F),
+    (0x0740, 0x0740),
+    (0x0743, 0x0744),
+    (0x0747, 0x074A),
+    (0x07FA, 0x07FA),
+    (0x0890, 0x0891),
+    (0x0898, 0x089D),
+    (0x08CA, 0x08E2),
+    (0x08EA, 0x08EF),
+    (0x08F3, 0x08F3),
+    (0x0951, 0x0952),
+    (0x0F18, 0x0F19),
+    (0x0F35, 0x0F35),
+    (0x0F37, 0x0F37),
+    (0x0F3E, 0x0F3F),
+    (0x0F86, 0x0F87),
+    (0x0FC6, 0x0FC6),
+    (0x17B4, 0x17B5),
+    (0x17D3, 0x17D3),
+    (0x180A, 0x180F),
+    (0x1A7F, 0x1A7F),
+    (0x1B6B, 0x1B73),
+    (0x1CD0, 0x1CE8),
+    (0x1CF4, 0x1CF4),
+    (0x1CF7, 0x1CF9),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0x2D7F, 0x2D7F),
+    (0xA670, 0xA672),
+    (0xA8E0, 0xA8F1),
+    (0xFE00, 0xFE0F),
+    (0xFE21, 0xFE21),
+    (0xFE23, 0xFE26),
+    (0xFE28, 0xFE28),
+    (0xFE2A, 0xFE2D),
+    (0xFE2F, 0xFE2F),
+    (0xFE73, 0xFE73),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x102E0, 0x102E0),
+    (0x10EFB, 0x10EFB),
+    (0x10EFD, 0x10EFF),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x11366, 0x1136C),
+    (0x11370, 0x11374),
+    (0x113E1, 0x113E2),
+    (0x13430, 0x13440),
+    (0x13447, 0x13455),
+    (0x16FE4, 0x16FE4),
+    (0x1BCA0, 0x1BCA3),
+    (0x1CF00, 0x1CF2D),
+    (0x1CF30, 0x1CF46),
+    (0x1D165, 0x1D169),
+    (0x1D16D, 0x1D182),
+    (0x1D185, 0x1D18B),
+    (0x1D1AA, 0x1D1AD),
+    (0x1D242, 0x1D244),
+    (0x1DA00, 0x1DA36),
+    (0x1DA3B, 0x1DA6C),
+    (0x1DA75, 0x1DA75),
+    (0x1DA84, 0x1DA84),
+    (0x1DA9B, 0x1DA9F),
+    (0x1DAA1, 0x1DAAF),
+    (0x1E8D0, 0x1E8D6),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+    (0xE0100, 0xE01EF),
+];
+
+/// Whether `cp` is completely ignorable in the invariant culture's root
+/// collation. The table is the hundred-odd sorted ranges the probe found.
+fn culture_ignorable(cp: u32) -> bool {
+    CULTURE_IGNORABLE
+        .iter()
+        .any(|&(start, end)| (start..=end).contains(&cp))
+}
+
+/// The pin's repair loop (15873): `while (str2.EndsWith("=")) str2 =
+/// str2[..^1];` — the culture-sensitive string overload, which skips the
+/// completely ignorable characters at the end and takes the first character
+/// left ordinally, so a soft hyphen uncovers a `=` below it. One unit comes
+/// off per pass while that character is `=`, so the ignorables above it and
+/// the `=` itself all come off; this pops them in one descending walk, the
+/// same result as the pin's loop without its repeated re-walk of one tail.
+/// A surrogate pair is one character, so a non-BMP ignorable steps over two
+/// units; [`units`] never yields a lone surrogate, and the pairing test stays
+/// total for the engine's bytes.
+fn strip_culture_padding(units: &mut Vec<u16>) {
+    let mut len = units.len();
+    while len > 0 {
+        // The last character that is not completely ignorable, if any.
+        let mut at = len;
+        let mut last: Option<(usize, u32)> = None;
+        while at > 0 {
+            at -= 1;
+            let (cp, width) = if at >= 1 && is_low(units[at]) && is_high(units[at - 1]) {
+                (pair_value(units[at - 1], units[at]) as u32, 2)
+            } else {
+                (units[at] as u32, 1)
+            };
+            if culture_ignorable(cp) {
+                if width == 2 {
+                    // Step the pair whole; the walk continues below it.
+                    at -= 1;
+                }
+                continue;
+            }
+            last = Some((at, cp));
+            break;
+        }
+        let (at, cp) = match last {
+            Some(found) => found,
+            None => break,
+        };
+        if cp != 0x003D {
+            // The last character left is not the padding; the pin stops.
+            break;
+        }
+        // The `=` and everything above it come off, as the pin's pops do.
+        units.truncate(at);
+        len = at;
     }
 }
 
@@ -1795,6 +1956,90 @@ mod tests {
             xor_base64_strings_correct(b"YWJj", b"!!!!"),
             Err(IndexOutside)
         ));
+    }
+
+    #[test]
+    fn the_repair_strips_with_the_culture_sensitive_ends_with() {
+        // The review's probe: the pin's repair loop strips while
+        // `str2.EndsWith("=")` — the culture-sensitive string overload,
+        // which skips the completely ignorable characters — so the soft
+        // hyphen in the key is skipped and the padding it uncovers comes
+        // off too: `"YQ=="` xors with the repaired `"YQ"` to `"AA=="`. The
+        // literal-equality strip stopped at the soft hyphen, the payload
+        // then failed validation, and the call said `""`. Every value here
+        // is the probe's, run through the pin's body on .NET 10 under the
+        // harness's invariant culture (docs/found/Q342.md).
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "YQ=\u{AD}=".as_bytes()).unwrap(),
+            b"AA=="
+        );
+        assert_eq!(
+            xor_base64_strings(b"AAAA", "YQ=\u{AD}=".as_bytes()).unwrap(),
+            b"YQYQ"
+        );
+        assert_eq!(
+            xor_base64_strings(b"YWJj", "YQ=\u{AD}=".as_bytes()).unwrap(),
+            b"AGRz"
+        );
+        // A zero-width space uncovers the padding the same way.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "YQ=\u{200B}=".as_bytes()).unwrap(),
+            b"AA=="
+        );
+        // The strip stops — the last character left is a `Q` — and the
+        // mod-one cut then pops the ignorable itself.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQQQ\u{0591}".as_bytes()).unwrap(),
+            b"IA=="
+        );
+        // A key of nothing but ignorables repairs to empty and divides by
+        // zero, as `"Q"` does.
+        assert!(matches!(
+            xor_base64_strings(b"YQ==", "\u{AD}".as_bytes()),
+            Err(DivideZero)
+        ));
+        // An ignorable after the data stops the strip: the last character
+        // left is not `=`, so the payload stays bad.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{200B}".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{200B}=".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{AD}".as_bytes()).unwrap(),
+            b""
+        );
+        // A character with weight is never skipped: TAB, DEL and a space.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{0009}".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "QQ\u{007F}=".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(xor_base64_strings(b"YQ==", b"QQ ").unwrap(), b"");
+        // A non-BMP ignorable is one character: skipped in the walk, and a
+        // lone high surrogate left by the pop keeps the payload bad.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "Q\u{1D189}".as_bytes()).unwrap(),
+            b""
+        );
+        // A key made only of ignorables has no non-ignorable character at
+        // all, and the probed EndsWith says false: nothing strips, the mod
+        // pads the ignorables with "=", the payload is no longer ASCII, and
+        // the call says "".
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "\u{AD}\u{AD}".as_bytes()).unwrap(),
+            b""
+        );
+        assert_eq!(
+            xor_base64_strings(b"AAAA", "\u{200B}\u{200B}".as_bytes()).unwrap(),
+            b""
+        );
     }
 
     #[test]

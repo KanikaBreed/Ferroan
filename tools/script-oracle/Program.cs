@@ -333,6 +333,11 @@ internal static class Program
                 llSay(7, "sleep.empty1|" + x2);
                 string x3 = llXorBase64Strings("zz", "");
                 llSay(7, "sleep.empty2|" + x3);
+                // The review's probe: the repair strip is the
+                // culture-sensitive EndsWith("="), so the soft hyphen in the
+                // key is skipped and the padding it uncovers comes off.
+                string x4 = llXorBase64Strings("YQ==", "YQ=" + llChar(173) + "=");
+                llSay(7, "sleep.repair|" + x4);
                 llSay(7, "sleep.end|done");
 
                 llSay(7, "done|before-throw");
@@ -1282,7 +1287,20 @@ internal static class Program
             if (sleep3 != 300)
                 throw new InvalidOperationException($"the third sleep is {sleep3} ms, not 300");
 
-            // Phase 5: the last wake runs the remaining says and the kill.
+            // Phase 5: the same step for the fourth call — the review's
+            // repair case, whose key parks like every other sleep call.
+            now += 300;
+            if (!h.PumpUntil(
+                    () => Says7() >= before + 3
+                        && State() is { RunState: RuntimeState.Status.Sleeping } st
+                        && st.NextWakeup >= now + 300,
+                    Cap))
+                throw new InvalidOperationException("the script did not wake at the fourth sleep: " + h.Diagnose(item));
+            long sleep4 = SleepOf();
+            if (sleep4 != 300)
+                throw new InvalidOperationException($"the fourth sleep is {sleep4} ms, not 300");
+
+            // Phase 6: the last wake runs the remaining says and the kill.
             // PhloxExecutionScheduler.TerminateWithError sets RunState to
             // Killed and shouts the error on DEBUG_CHANNEL; either signal
             // ends the pump, and the shout is recorded like every other say.
@@ -1306,6 +1324,8 @@ internal static class Program
             Line(sb, "sleep " + sleep2.ToString(CultureInfo.InvariantCulture));
             Line(sb, "wake300 ran");
             Line(sb, "sleep " + sleep3.ToString(CultureInfo.InvariantCulture));
+            Line(sb, "wake300 ran");
+            Line(sb, "sleep " + sleep4.ToString(CultureInfo.InvariantCulture));
             Line(sb, "wake300 ran");
             Line(sb, "state " + h.RunStateOf(item));
             return sb.ToString();

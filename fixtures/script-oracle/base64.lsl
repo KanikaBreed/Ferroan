@@ -96,6 +96,11 @@ default {
         llSay(7, "sleep.empty1|" + x2);
         string x3 = llXorBase64Strings("zz", "");
         llSay(7, "sleep.empty2|" + x3);
+        // The review's probe: the repair strip is the
+        // culture-sensitive EndsWith("="), so the soft hyphen in the
+        // key is skipped and the padding it uncovers comes off.
+        string x4 = llXorBase64Strings("YQ==", "YQ=" + llChar(173) + "=");
+        llSay(7, "sleep.repair|" + x4);
         llSay(7, "sleep.end|done");
 
         llSay(7, "done|before-throw");
