@@ -1129,9 +1129,18 @@ internal static class Program
             "the worker-first run said [" + string.Join(",", ScriptLines(h)) + "]");
 
         // Both finish: the clock moves past the call's deadline. The sweep finds the call finished
-        // and drops it without delivering again - one delivery, not two. The window that proves no
-        // second delivery is a fixed window: a window that proves something did NOT happen.
+        // and drops it without delivering again - one delivery, not two. The transcript alone cannot
+        // show a return the sweep posted for the finished call: the script is no longer parked, so
+        // the sequence guard would drop it and no say changes. The sweep therefore runs on its own
+        // here and the scheduler's return queue is read around it, before any drain can take a
+        // posted return away: a deadline pass that posted again leaves its return there. The window
+        // that proves no second delivery then is a fixed window: a window that proves something did
+        // NOT happen.
         now += (ulong)exe.ServiceCallTimeoutMs;
+        int returnsBefore = SyscallReturnQueueCount(exe);
+        RunDeadlineSweep(exe);
+        int posted = SyscallReturnQueueCount(exe) - returnsBefore;
+        Require(posted == 0, "the deadline pass posted " + posted + " return(s) for the finished call");
         h.PumpExeFor(TimeSpan.FromMilliseconds(300));
         Require(OutstandingServiceCalls(exe).Count == 0, "the finished call survived the deadline pass");
         Require(ScriptLines(h).SequenceEqual(new[] { "ask", "got [First User]", "done" }),
@@ -1143,6 +1152,7 @@ internal static class Program
         foreach (string s in ScriptLines(h)) Line(workerBody, "said " + s);
         Line(workerBody, "deliveries " + CountSaid(h, "got [First User]"));
         Line(workerBody, "runstate Waiting");
+        Line(workerBody, "sweep returns " + posted);
         Line(workerBody, "outstanding after deadline 0");
         Line(workerBody, "deliveries after deadline " + CountSaid(h, "got [First User]"));
         return (new Section(h.Engine.Name, parkedBody.ToString()),
@@ -1301,6 +1311,27 @@ internal static class Program
 
     private static List<DeferredServiceCall> OutstandingServiceCalls(PhloxExecutionScheduler exe)
         => (List<DeferredServiceCall>)PrivateField(exe, "m_OutstandingServiceCalls")!;
+
+    /// <summary>The scheduler's queue of posted syscall returns (PhloxExecutionScheduler
+    /// m_SyscallReturns), read under the pin's own lock.</summary>
+    private static int SyscallReturnQueueCount(PhloxExecutionScheduler exe)
+    {
+        object returns = PrivateField(exe, "m_SyscallReturns")!;
+        lock (returns) return ((System.Collections.ICollection)returns).Count;
+    }
+
+    /// <summary>
+    /// Runs the pin's deadline sweep on its own (PhloxExecutionScheduler.ProcessServiceDeadlines,
+    /// private), so the caller can read the return queue around it before DoWork's drain takes a
+    /// posted return away.
+    /// </summary>
+    private static void RunDeadlineSweep(PhloxExecutionScheduler exe)
+    {
+        MethodInfo sweep = exe.GetType().GetMethod("ProcessServiceDeadlines",
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("the pin's scheduler has no ProcessServiceDeadlines");
+        sweep.Invoke(exe, null);
+    }
 
     private static int AsyncWorkerCount(PhloxExecutionScheduler exe)
         => (int)PrivateField(exe, "m_AsyncWorkers")!;

@@ -695,6 +695,7 @@ mod tests {
         "worker-first|said done",
         "worker-first|deliveries 1",
         "worker-first|runstate Waiting",
+        "worker-first|sweep returns 0",
         "worker-first|outstanding after deadline 0",
         "worker-first|deliveries after deadline 1",
         // deadline-first: the failure value when the deadline wins, the late answer dropped

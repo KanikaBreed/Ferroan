@@ -27,6 +27,7 @@ said got [First User]
 said done
 deliveries 1
 runstate Waiting
+sweep returns 0
 outstanding after deadline 0
 deliveries after deadline 1
 section deadline-first
