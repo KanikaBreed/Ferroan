@@ -470,6 +470,15 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
 
 namespace {
 
+// One dataserver event a lane call's body posted: the query key, then the
+// answer text (LSLBuiltins.h 83 and builtins.txt 1639: event dataserver(
+// key queryid, string data )). The session record queues these in answer
+// order; see the `lane_events` field below.
+struct LaneEventData {
+    std::vector<uint8_t> key;
+    std::vector<uint8_t> data;
+};
+
 // The says one drive of a region-start session produced: the drive's
 // outbox. The caller takes it after every drive and routes each say once,
 // so the outbox is emptied at the start of the next drive. It stops at the
@@ -513,9 +522,17 @@ struct StartRecord {
     // The sleep the answer carries is the scheduler's own (the pin's return
     // Delay parks the script on its sleep heap, ProcessSyscallReturns
     // 3068-3077); the record does not hold it, the lane schedules with it.
-    bool lane_event = false;        // a dataserver event the call's body posted
-    std::vector<uint8_t> lane_event_key;
-    std::vector<uint8_t> lane_event_data;
+    // The dataserver events the call bodies posted, in answer order
+    // (P4.21). The pin queues every event its script posts to the script's
+    // own event queue (PostDataserverEvent → PostDataserverToPrim →
+    // PostScriptEvent, LSLSystemAPI.cs 19538-19547, PhloxEngine.cs
+    // 2137-2163) and delivers them when the script runs; one slot per
+    // session would lose the first event when the handler parks on a second
+    // lane call before the first dispatches. The queue holds
+    // FERROAN_EXECUTOR_LANE_EVENTS, the pin's event-queue count; an event
+    // arriving past the cap is dropped and counted for the scheduler's
+    // report.
+    std::vector<LaneEventData> lane_events;
 
     // Empty the outbox for the next drive. The caller took the last one.
     void begin_drive() {
@@ -780,10 +797,11 @@ static int ferroan_lane_call(lua_State *L) {
 // compares the same representation both sides hold.
 void push_lane_event(lua_State *handler, void *ctx) {
     auto *record = static_cast<StartRecord *>(ctx);
-    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(record->lane_event_key.data()),
-                          record->lane_event_key.size());
-    lua_pushlstring(handler, reinterpret_cast<const char *>(record->lane_event_data.data()),
-                    record->lane_event_data.size());
+    const LaneEventData &event = record->lane_events.front();
+    luaSL_pushuuidlstring(handler, reinterpret_cast<const char *>(event.key.data()),
+                          event.key.size());
+    lua_pushlstring(handler, reinterpret_cast<const char *>(event.data.data()),
+                    event.data.size());
 }
 
 // Register the lane's host functions in one table. The compiler imports a
@@ -1057,10 +1075,11 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
                 event = Luau::LSLEvent::StateEntry;
             } else if (session.changed_owed && session.has_changed) {
                 event = Luau::LSLEvent::Changed;
-            } else if (session.record.lane_event) {
+            } else if (!session.record.lane_events.empty()) {
                 // A dataserver event the lane call's body posted (P4.21): the
-                // pin's scheduler queues it (PostDataserverEvent) and delivers
-                // it the next time the script runs, after the queued events.
+                // oldest one. The pin queues every event its script posts
+                // (PostDataserverEvent) and delivers them the next time the
+                // script runs, after the queued events, in order.
                 event = Luau::LSLEvent::Dataserver;
             } else {
                 out.finished = true;
@@ -1070,9 +1089,9 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
                 const uint64_t bit = Luau::lslEventBit(event);
                 if ((script->getEventHandlers() & bit) == 0) {
                     // The pin drops an event no handler takes; a lane dataserver
-                    // event is consumed with it.
+                    // event is consumed with it, one per dispatch.
                     if (event == Luau::LSLEvent::Dataserver) {
-                        session.record.lane_event = false;
+                        session.record.lane_events.erase(session.record.lane_events.begin());
                     }
                     script->setCurrentEvents(current & ~bit);
                     continue;
@@ -1090,9 +1109,10 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
             // The lane's dataserver event: the query key and the data the
             // call's body posted (the pin's PostDataserverEvent shape). The
             // event is consumed here, as the pin's scheduler pops it off the
-            // delivery queue when it dispatches.
-            session.record.lane_event = false;
+            // delivery queue when it dispatches: the push closure reads the
+            // queue's front during the call, so the entry is erased after.
             result = script->callEventHandler(event, push_lane_event, &session.record);
+            session.record.lane_events.erase(session.record.lane_events.begin());
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -1146,7 +1166,8 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
     out.more = script->isHandlerActive() || script->isStateChangePending() ||
                (script->getCurrentEvents() &
                    (Luau::LSLEventBit::StateExit | Luau::LSLEventBit::StateEntry)) != 0 ||
-               (session.changed_owed && session.has_changed) || session.record.lane_event;
+               (session.changed_owed && session.has_changed) ||
+               !session.record.lane_events.empty();
     out.finished = !out.more;
     return 0;
 }
@@ -1497,16 +1518,25 @@ extern "C" int ferroan_executor_lane_take_request(FerroanRegion *handle, uint8_t
 //
 // `value_kind` is LANE_VALUE_NONE / LANE_VALUE_STRING / LANE_VALUE_KEY;
 // `has_event` with `event_key`/`event_data` is the dataserver event the
-// call's body posted (the pin's PostDataserverEvent), delivered after the
-// value's handler runs. Returns 0, or 1 with the reason in err when the
-// session is not parked or a piece does not fit the contract.
+// call's body posted (the pin's PostDataserverEvent): it joins the session's
+// event queue in answer order and dispatches when the handler goes inactive,
+// up to FERROAN_EXECUTOR_LANE_EVENTS; an event arriving past the cap is
+// dropped and `events_dropped` is set to 1 for the scheduler's report. An
+// answer without an event leaves the pending events in place: the handler
+// may park on another lane call before the queue dispatches. Returns 0, or 1
+// with the reason in err when the session is not parked or a piece does not
+// fit the contract.
 extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value_kind,
                                             const uint8_t *value, size_t value_len, int has_event,
                                             const uint8_t *event_key, size_t event_key_len,
                                             const uint8_t *event_data, size_t event_data_len,
-                                            char *err, size_t err_cap) {
+                                            char *err, size_t err_cap, int *events_dropped) {
     if (handle == nullptr) {
         write_cstr(err, err_cap, "missing region session");
+        return 1;
+    }
+    if (events_dropped == nullptr) {
+        write_cstr(err, err_cap, "missing drop counter");
         return 1;
     }
     auto *session = reinterpret_cast<RegionSession *>(handle);
@@ -1537,14 +1567,19 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
     } else {
         record.lane_value.clear();
     }
+    *events_dropped = 0;
     if (has_event != 0) {
-        record.lane_event = true;
-        record.lane_event_key.assign(event_key, event_key + event_key_len);
-        record.lane_event_data.assign(event_data, event_data + event_data_len);
-    } else {
-        record.lane_event = false;
-        record.lane_event_key.clear();
-        record.lane_event_data.clear();
+        if (record.lane_events.size() >= FERROAN_EXECUTOR_LANE_EVENTS) {
+            // The pin's script event queue holds 64 and drops an incoming
+            // ordinary event when full; a dataserver event is ordinary there.
+            // Count this one for the scheduler's report.
+            *events_dropped = 1;
+        } else {
+            record.lane_events.push_back(LaneEventData{
+                std::vector<uint8_t>(event_key, event_key + event_key_len),
+                std::vector<uint8_t>(event_data, event_data + event_data_len),
+            });
+        }
     }
     record.lane_answered = true;
     record.lane_parked = false;

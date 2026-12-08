@@ -34,6 +34,11 @@ extern "C" {
  * src/executor.rs. */
 #define FERROAN_EXECUTOR_REGION_START_SLICES 8
 
+/* Dataserver events one session's lane event queue holds. Keep this equal
+ * to LANE_EVENTS in src/executor.rs. The pin's script event queue holds 64
+ * and drops an incoming ordinary event when full. */
+#define FERROAN_EXECUTOR_LANE_EVENTS 64
+
 typedef struct FerroanExecutor FerroanExecutor;
 
 /* One environment. Null if the engine did not start. */
@@ -142,16 +147,20 @@ int ferroan_executor_lane_take_request(FerroanRegion *region, uint8_t *buf, size
  * or the sleep heap; the next drive resumes the host function with it.
  * value_kind is 0 (no value), 1 (string) or 2 (key); value is the answer's
  * bytes. has_event with event_key/event_data is the dataserver event the
- * call's body posted, delivered after the value's handler runs. The answer's
- * bytes are the service's own answer, not outside input. Returns 0, or 1
- * with the reason in err when the session is not parked or a piece does not
- * fit the contract.
+ * call's body posted: it joins the session's event queue in answer order
+ * and dispatches when the handler goes inactive, as the pin queues every
+ * event its script posts. The queue holds FERROAN_EXECUTOR_LANE_EVENTS; an
+ * event arriving past the cap is dropped and events_dropped is set to 1 (the
+ * scheduler reports it on script.lane-events). An answer without an event
+ * leaves the pending events in place. The answer's bytes are the service's
+ * own answer, not outside input. Returns 0, or 1 with the reason in err when
+ * the session is not parked or a piece does not fit the contract.
  */
 int ferroan_executor_lane_answer(FerroanRegion *region, uint8_t value_kind,
                                  const uint8_t *value, size_t value_len, int has_event,
                                  const uint8_t *event_key, size_t event_key_len,
                                  const uint8_t *event_data, size_t event_data_len,
-                                 char *err, size_t err_cap);
+                                 char *err, size_t err_cap, int *events_dropped);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.

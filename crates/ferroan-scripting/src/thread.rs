@@ -2610,6 +2610,105 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// One handler makes two lane calls, each answer carrying a dataserver
+    /// event (P4.21): both events arrive, in answer order. The pin queues
+    /// every event the body posts to the script's own event queue; one slot
+    /// on the session record would lose the first event when the handler
+    /// parks on the second call before the first dispatches — the mutation
+    /// that keeps only the newest event fails this test (only the `dsB` say
+    /// arrives).
+    #[test]
+    fn two_lane_calls_keep_both_dataserver_events() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        // The two recorded keys' raw 16 bytes: a270 and b270.
+        let key_a: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xa2, 0x70,
+        ];
+        let key_b: Vec<u8> = vec![
+            0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xb2, 0x70,
+        ];
+        let mut thread = ScriptThread::start().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_calls = Arc::clone(&calls);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        // The calls park one at a time, so the counter is
+                        // the call's own index: the first answers with the
+                        // a270 key and the second with the b270 key, and
+                        // each posts that key's dataserver event.
+                        let (value, event) = if body_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                LaneAnswer::Key(key_a.clone()),
+                                LaneEvent {
+                                    key: key_a.clone(),
+                                    data: b"one".to_vec(),
+                                },
+                            )
+                        } else {
+                            (
+                                LaneAnswer::Key(key_b.clone()),
+                                LaneEvent {
+                                    key: key_b.clone(),
+                                    data: b"two".to_vec(),
+                                },
+                            )
+                        };
+                        Ok(LaneOutcome {
+                            value,
+                            delay_ms: 0,
+                            event: Some(event),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"key gA = NULL_KEY;\
+            key gB = NULL_KEY;\
+            default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                gA = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                gB = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\");\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                if (query_id == gA) llSay(0, \"dsA [\" + data + \"]\");\
+                if (query_id == gB) llSay(0, \"dsB [\" + data + \"]\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(102),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        let says = collect_says(&notes, 4);
+        assert_eq!(
+            says,
+            vec![
+                say(0, b"ask"),
+                say(0, b"done"),
+                say(0, b"dsA [one]"),
+                say(0, b"dsB [two]"),
+            ],
+            "both dataserver events must arrive, in answer order"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     #[test]
     fn a_region_start_never_runs_on_rez() {
         let mut thread = ScriptThread::start().unwrap();

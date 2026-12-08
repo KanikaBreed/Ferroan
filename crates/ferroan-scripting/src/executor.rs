@@ -28,7 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS,
+    drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -76,6 +77,15 @@ pub const START_SAY_BYTES: usize = 65_536;
 /// reported as the `script.region-start-slices` delay. The same count is
 /// `FERROAN_EXECUTOR_REGION_START_SLICES` in `ferroan_executor.h`.
 pub const REGION_START_SLICES: u32 = 8;
+
+/// Dataserver events one session's lane event queue holds. The pin queues
+/// every dataserver event its script posts to the script's own event queue,
+/// and that queue holds 64, dropping an incoming ordinary event when full
+/// (`EventQueue`; the lane's events arrive through `PostDataserverEvent`).
+/// An event arriving past this cap is dropped and reported on
+/// `script.lane-events`. The same count is `FERROAN_EXECUTOR_LANE_EVENTS`
+/// in `ferroan_executor.h`.
+pub const LANE_EVENTS: usize = 64;
 
 /// The `changed()` bit a fresh region start posts. Phlox `ArrivalChange`
 /// returns `CHANGED_REGION_START` (`0x400`) for `StateSource.RegionStart`,
@@ -685,10 +695,13 @@ pub(crate) fn lane_take_request(session: &mut RegionSession) -> Result<Vec<u8>, 
 ///
 /// `value_kind` is 0 (no value), 1 (string) or 2 (key); `value` is the
 /// answer's bytes. `event` is the dataserver event the call's body posted
-/// (query key, answer text), delivered after the value's handler runs. The
-/// answer's bytes are the service's own answer, not outside input; its bound
-/// arrives with the service wiring, as the pin carries the result object with
-/// no copy.
+/// (query key, answer text): it joins the session's event queue in answer
+/// order and dispatches when the handler goes inactive, up to [`LANE_EVENTS`];
+/// an event arriving past the cap is dropped and reported on
+/// `script.lane-events`. An answer without an event leaves the pending events
+/// in place. The answer's bytes are the service's own answer, not outside
+/// input; its bound arrives with the service wiring, as the pin carries the
+/// result object with no copy.
 ///
 /// Returns an error when the session is not parked or a piece does not fit
 /// the contract.
@@ -699,6 +712,7 @@ pub(crate) fn lane_answer(
     event: Option<(&[u8], &[u8])>,
 ) -> Result<(), ExecError> {
     let mut err = [0u8; 512];
+    let mut events_dropped = 0i32;
     let (has_event, event_key, event_key_len, event_data, event_data_len) = match event {
         Some((key, data)) => (1, key.as_ptr(), key.len(), data.as_ptr(), data.len()),
         None => (0, ptr::null(), 0, ptr::null(), 0),
@@ -707,12 +721,14 @@ pub(crate) fn lane_answer(
     // Ownership: `session.raw` is the handle `region_open` returned and this
     // value still owns; the call does not free it. `value`, `event_key` and
     // `event_data` are borrowed for the call: the shim copies what it reads
-    // into the session's own record. `err` is ours.
+    // into the session's own record. `err` and `events_dropped` are ours;
+    // the shim writes the counter only on success.
     // Lifetime: the shim keeps every argument for the call only.
     // Threading: the script thread is the caller and owns this value; the
     // shim flags an answer from another thread.
     // Bounds: `value`, `event_key` and `event_data` are the lane's own answer
-    // bytes (not outside input), and the shim copies each at its own length.
+    // bytes (not outside input), and the shim copies each at its own length;
+    // the queued events the counter reports are capped by `LANE_EVENTS`.
     let code = unsafe {
         ferroan_executor_lane_answer(
             session.raw,
@@ -726,10 +742,22 @@ pub(crate) fn lane_answer(
             event_data_len,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
+            &mut events_dropped,
         )
     };
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
+    }
+    if events_dropped != 0 {
+        // The pin's event queue drops an incoming ordinary event when full;
+        // the readout carries the depth the dropped event would have made.
+        refuse(
+            SCRIPT_LANE_EVENTS,
+            Kind::Hard,
+            LANE_EVENTS as u64,
+            LANE_EVENTS as u64 + 1,
+            "lane event",
+        );
     }
     Ok(())
 }
@@ -1368,6 +1396,7 @@ unsafe extern "C" {
         event_data_len: usize,
         err: *mut c_char,
         err_cap: usize,
+        events_dropped: *mut c_int,
     ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
