@@ -6835,7 +6835,15 @@ mod tests {
             ];
             let box_linear = from_bits(fixture_bits(block, "box_lin"));
             let box_angular = from_bits(fixture_bits(block, "box_ang"));
+            // The parser's own asserts (beat order, beat count, report
+            // counts against the headers) run on every host; only linux-x64
+            // binds the reports for the bit compare, so the binding is
+            // gated with the loop that reads it and the other hosts run the
+            // call unbound instead of carrying an unused variable.
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             let recorded = parse_contact_beats(block, case, beats);
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            let _ = parse_contact_beats(block, case, beats);
             let got = run_scene(move |scene| {
                 scene.add_scenario_box(
                     platform_half,
