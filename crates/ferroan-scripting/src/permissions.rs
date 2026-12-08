@@ -23,18 +23,38 @@
 //! The acceptance check itself — the same source run on Ferroan's bound
 //! engine, with the run compared to this file, the denial text included
 //! (the Phase 4 plan's section 4) — is the pass rule of P4.12 (Q246), the
-//! row that implements the grants. The manager took that decision in #513:
+//! row that implements the grants: the manager took that decision in #513,
 //! the P4.19h row records the C# side, and "the Rust match against that
 //! file, including that text, is the pass rule of P4.12" (TASKS.md P4.19h
-//! and P4.12). `llGetPermissions`, `llTakeControls` and
-//! `llRequestPermissions` are not implemented in Ferroan's engine
-//! environment yet, so `permissions.lsl` has no run to compare until Q246
-//! lands; its expected values are this recording, not the C# lines the
-//! plan cites.
+//! and P4.12). Q246 lands that check: the engine session in
+//! `executor.rs` and `executor.cpp` implements `llGetPermissions`,
+//! `llTakeControls` and `llRequestPermissions` (beside `llGetOwner` and the
+//! session's say) against the pin's grant flow, and
+//! `the_permission_run_matches_the_p4_19h_recording` below runs
+//! `permissions.lsl` on that session through the real script thread and
+//! compares the run with this file field for field. The expected values are
+//! the recording, not the C# lines the plan cites.
+//!
+//! What the session does not carry is the region's half of the pin's flow:
+//! the granter's presence and child-agent check, the controls registration,
+//! the parcel check, implicit grants for sitters and attachments, the absent
+//! and muted granter, the zero-agent and zero-mask lifecycle, and the
+//! instance lifecycle — those belong to the region wiring that carries the
+//! dialog packet, the follow-on the P4.12 row names. Saving the granter and
+//! the mask is P4.13d. The recording the run is matched against stays Q264's
+//! (P4.19h), verified byte-identical at the pin; docs/found/Q246.md records
+//! this row's evidence.
 
 #![cfg(test)]
 
 mod tests {
+    use crate::{PERMS_EVENTS, PERMS_SESSIONS, PERMS_SAYS, ScheduleError, ScriptThread};
+
+    /// The keys the recording's prim and owner carry. The run test opens its
+    /// session with the same keys, so the question's task is the recording's.
+    const TEST_TASK: &str = "00000000-0000-0000-0000-000000001111";
+    const TEST_OWNER: &str = "00000000-0000-0000-0000-000000002222";
+
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         Sha256::digest(bytes)
@@ -189,5 +209,342 @@ mod tests {
         assert_eq!(controls, Some((268435456, 1, 0)));
 
         assert_eq!(queue, Some("0"), "the script's queue is not empty");
+    }
+
+    /// What the recording's run lines say, in the shapes the run compares.
+    struct Recording {
+        script_hash: String,
+        source: String,
+        owner: String,
+        granter: String,
+        events: Vec<(String, bool)>,
+        says: Vec<(i32, Vec<u8>)>,
+        question: (String, i32),
+        answer: i32,
+        controls: (i32, i32, i32),
+        queue: usize,
+    }
+
+    /// Parse the recording's run lines. The header lines the recording-side
+    /// test checks are skipped; every run line is taken, and an event that
+    /// did not run is refused here so a run compare cannot pass on a recording
+    /// whose event the scheduler dropped.
+    fn parse_recording(text: &str) -> Recording {
+        let mut rec = Recording {
+            script_hash: String::new(),
+            source: String::new(),
+            owner: String::new(),
+            granter: String::new(),
+            events: Vec::new(),
+            says: Vec::new(),
+            question: (String::new(), 0),
+            answer: 0,
+            controls: (0, 0, 0),
+            queue: 0,
+        };
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["script", hash] => rec.script_hash = (*hash).to_owned(),
+                ["prim", "Prim", source, "owner", owner, "at", ..] => {
+                    rec.source = (*source).to_owned();
+                    rec.owner = (*owner).to_owned();
+                }
+                ["granter", who, "at", ..] => rec.granter = (*who).to_owned(),
+                ["event", name, "ran"] => rec.events.push(((*name).to_owned(), true)),
+                ["said", channel, hex] => rec
+                    .says
+                    .push((channel.parse().unwrap(), hex_bytes(hex))),
+                ["question", task, mask] => {
+                    rec.question = ((*task).to_owned(), mask.parse().unwrap())
+                }
+                ["answer", mask] => rec.answer = mask.parse().unwrap(),
+                ["controls", taken, accept, pass_on] => {
+                    rec.controls = (
+                        taken.parse().unwrap(),
+                        accept.parse().unwrap(),
+                        pass_on.parse().unwrap(),
+                    )
+                }
+                ["queue", left] => rec.queue = left.parse().unwrap(),
+                ["pin", ..] | ["engine", ..] => {}
+                _ => panic!("unknown line in permissions.txt: {line}"),
+            }
+        }
+        rec
+    }
+
+    /// The row's pass: `permissions.lsl` runs on Ferroan's bound engine
+    /// through the real script thread, and the run matches the P4.19h
+    /// recording field for field — the events in order, the script's two
+    /// says and the pin's denial with its text, the question and the answer,
+    /// the Control record the proceeded call writes, and the empty queue.
+    /// The expected values are the recording, not the C# lines.
+    #[test]
+    fn the_permission_run_matches_the_p4_19h_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let text = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/permissions.lsl");
+
+        // The recording is the file the digest covers, and its script line is
+        // this source: the run is matched against Q264's recording, not a copy.
+        // The digest joins the four recordings in the set's order (Q263's
+        // reset recording joined after it landed).
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{reset}{text}").as_bytes()),
+            digest.trim()
+        );
+        let rec = parse_recording(text);
+        assert_eq!(rec.script_hash, sha256(script.as_bytes()));
+        assert_eq!(rec.source, TEST_TASK, "the recording's prim is not the test key");
+        assert_eq!(rec.owner, TEST_OWNER, "the recording's owner is not the test key");
+
+        // The recorder's flow: the answer grants exactly the bit asked, and
+        // the granter recorded is the owner the script asked.
+        assert_eq!(rec.answer, rec.question.1);
+        assert_eq!(rec.granter, rec.owner);
+
+        let mut thread = ScriptThread::start().unwrap();
+
+        // The open runs `state_entry`: the empty-mask read, the refused call's
+        // denial on DEBUG_CHANNEL, and the question to the prim's owner. The
+        // grant has not happened, so no Control record and no granter yet.
+        let first = thread
+            .open_permissions(1, script.as_bytes(), TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(first.events, vec![("STATE_ENTRY".to_owned(), true)]);
+        assert_eq!(first.says.len(), 2, "state_entry did not say exactly twice");
+        assert_eq!(first.says[0].channel, rec.says[0].0);
+        assert_eq!(first.says[0].message, rec.says[0].1);
+        assert_eq!(first.says[1].channel, rec.says[1].0);
+        assert_eq!(first.says[1].message, rec.says[1].1);
+        assert_eq!(
+            first.question,
+            Some((rec.source.clone(), rec.question.1)),
+            "the open did not ask the recording's question"
+        );
+        assert_eq!(first.controls, None, "the refused call left a Control record");
+        assert_eq!(first.granter, None, "the grant has not been answered yet");
+        assert_eq!(first.mask, 0);
+        assert_eq!(first.queue, 0);
+        assert_eq!((first.dropped_says, first.dropped_events), (0, 0));
+
+        // The answer: the granter the pin noted, the grant masked to what was
+        // asked, and `run_time_permissions` with the granted mask. The run
+        // now holds the whole recording.
+        let second = thread
+            .answer_permissions(1, &rec.granter, rec.answer)
+            .unwrap();
+        assert_eq!(second.events, rec.events, "the events are not the recording's");
+        assert_eq!(second.says.len(), rec.says.len());
+        for (run, recorded) in second.says.iter().zip(&rec.says) {
+            assert_eq!(run.channel, recorded.0);
+            assert_eq!(run.message, recorded.1);
+        }
+        assert_eq!(
+            second.question,
+            Some((rec.source.clone(), rec.question.1))
+        );
+        assert_eq!(
+            second.controls,
+            Some(rec.controls),
+            "the proceeded call did not leave the recording's Control record"
+        );
+        assert_eq!(second.granter, Some(rec.granter.clone()));
+        assert_eq!(second.mask, rec.answer, "the session's mask is not the grant");
+        assert_eq!(second.queue, rec.queue);
+        assert_eq!((second.dropped_says, second.dropped_events), (0, 0));
+
+        assert!(thread.close_permissions(1).unwrap());
+        thread.stop().unwrap();
+    }
+
+    /// The say log is bounded: a session whose script says past the cap keeps
+    /// [`PERMS_SAYS`] says, in order, and reports the drops once — the answer's
+    /// readout reports none again, as the counters drain at every readout.
+    #[test]
+    fn the_permission_say_log_stops_at_the_bound_and_reports_the_drop() {
+        // The engine's LSL dialect takes the for's init as an expression, so
+        // the loop variable is declared before the loop.
+        let script = br#"default {
+    state_entry() {
+        integer i;
+        for (i = 0; i < 70; i = i + 1) llSay(0, (string)i);
+        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);
+    }
+}"#;
+        let mut thread = ScriptThread::start().unwrap();
+        let first = thread
+            .open_permissions(2, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(first.says.len(), PERMS_SAYS as usize);
+        assert_eq!(first.dropped_says, 70 - PERMS_SAYS);
+        assert_eq!(first.dropped_events, 0);
+        for (index, say) in first.says.iter().enumerate() {
+            assert_eq!(say.channel, 0);
+            assert_eq!(say.message, format!("{index}").as_bytes());
+        }
+        // The answer's readout reports no drop again: the open's readout
+        // drained the counters. This script holds no handler, so the pin's
+        // drop of an event no handler takes is the event line the log keeps.
+        let second = thread.answer_permissions(2, TEST_OWNER, 4).unwrap();
+        assert_eq!(second.dropped_says, 0);
+        assert_eq!(second.says.len(), PERMS_SAYS as usize);
+        assert_eq!(
+            second.events,
+            vec![
+                ("STATE_ENTRY".to_owned(), true),
+                ("RUN_TIME_PERMISSIONS".to_owned(), false),
+            ]
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The thread bounds the sessions it holds: the sixty-fifth open is
+    /// refused with [`ScheduleError::Perms`] before the engine opens one, and
+    /// closing an open session frees its slot for the next.
+    #[test]
+    fn the_permission_session_bound_refuses_the_sixty_fifth() {
+        let script = b"default { state_entry() { llSay(0, \"x\"); } }";
+        let mut thread = ScriptThread::start().unwrap();
+        for id in 1..=PERMS_SESSIONS as u64 {
+            thread
+                .open_permissions(id, script, TEST_TASK, TEST_OWNER)
+                .unwrap_or_else(|err| panic!("session {id} was refused: {err}"));
+        }
+        match thread.open_permissions(
+            PERMS_SESSIONS as u64 + 1,
+            script,
+            TEST_TASK,
+            TEST_OWNER,
+        ) {
+            Err(ScheduleError::Perms) => {}
+            other => panic!("the sixty-fifth session was not refused: {other:?}"),
+        }
+        assert!(thread.close_permissions(1).unwrap());
+        thread
+            .open_permissions(
+                PERMS_SESSIONS as u64 + 1,
+                script,
+                TEST_TASK,
+                TEST_OWNER,
+            )
+            .unwrap();
+        thread.stop().unwrap();
+    }
+
+    /// The answer path follows the pin: an answer to a question no longer
+    /// waiting is refused, both for a script that never asked and for a second
+    /// answer after the first ran the event.
+    #[test]
+    fn the_answer_path_refuses_when_no_question_is_pending() {
+        let never_asks = b"default { state_entry() { llSay(0, \"x\"); } }";
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .open_permissions(3, never_asks, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        let err = thread
+            .answer_permissions(3, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no question is pending"),
+            "the refusal is not the pin's: {err}"
+        );
+
+        // A script that asks once: the first answer runs the event, and the
+        // second is refused because the question is no longer pending.
+        let asks_once = b"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+}";
+        thread
+            .open_permissions(4, asks_once, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        thread
+            .answer_permissions(4, TEST_OWNER, 4)
+            .unwrap();
+        let err = thread
+            .answer_permissions(4, TEST_OWNER, 4)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("no question is pending"),
+            "the second refusal is not the pin's: {err}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The event log is bounded: a script that asks again inside
+    /// `run_time_permissions` grows the log past the cap, the next event line
+    /// is dropped while the event still runs, and the readout reports the
+    /// count once.
+    #[test]
+    fn the_permission_event_log_stops_at_the_bound_and_reports_the_drop() {
+        let script = b"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) {
+        if (mask != 0) { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    }
+}";
+        let mut thread = ScriptThread::start().unwrap();
+        let mut run = thread
+            .open_permissions(5, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(run.events, vec![("STATE_ENTRY".to_owned(), true)]);
+        assert_eq!(run.dropped_events, 0);
+        // One event per answer: the open's state_entry plus one dispatch each.
+        // Past the cap the line is dropped and the count reported once.
+        for answer in 1..=PERMS_EVENTS {
+            run = thread.answer_permissions(5, TEST_OWNER, 4).unwrap();
+            if answer < PERMS_EVENTS {
+                assert_eq!(run.dropped_events, 0, "a drop was reported at {answer}");
+                assert_eq!(run.events.len(), (answer + 1) as usize);
+            }
+        }
+        assert_eq!(run.events.len(), PERMS_EVENTS as usize);
+        assert_eq!(run.dropped_events, 1);
+        assert_eq!(run.says.len(), 0);
+        assert_eq!(run.dropped_says, 0);
+        thread.stop().unwrap();
+    }
+
+    /// The say log cuts chat as the pin cuts it: a text past the pin's 1024
+    /// chat bytes is cut there, and a character the cut would split is dropped
+    /// whole.
+    #[test]
+    fn the_permission_say_log_cuts_chat_as_the_pin_cuts_it() {
+        // 3000 plain bytes cut at 1024; 400 three-byte characters (1200 bytes)
+        // cut so the split character is dropped whole, leaving 341 of them.
+        let script = r#"default {
+    state_entry() {
+        string plain = "";
+        integer i;
+        for (i = 0; i < 3000; i = i + 1) plain = plain + "x";
+        llSay(0, plain);
+        string wide = "";
+        for (i = 0; i < 400; i = i + 1) wide = wide + "€";
+        llSay(1, wide);
+    }
+}"#;
+        let mut thread = ScriptThread::start().unwrap();
+        let run = thread
+            .open_permissions(6, script.as_bytes(), TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(run.says.len(), 2);
+        assert_eq!(run.dropped_says, 0);
+        assert_eq!(run.says[0].channel, 0);
+        assert_eq!(run.says[0].message.len(), 1024);
+        assert!(run.says[0].message.iter().all(|byte| *byte == b'x'));
+        assert_eq!(run.says[1].channel, 1);
+        assert_eq!(run.says[1].message.len(), 1023);
+        let mut kept = vec![0u8; 1023];
+        for chunk in kept.chunks_exact_mut(3) {
+            chunk.copy_from_slice("€".as_bytes());
+        }
+        assert_eq!(run.says[1].message, kept);
+        thread.stop().unwrap();
     }
 }

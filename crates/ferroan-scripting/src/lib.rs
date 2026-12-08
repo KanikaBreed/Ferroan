@@ -101,7 +101,8 @@ mod write;
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
+    MemoryHost, MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, QUANTA_RESUMES, PermsRun,
+    QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
     admit_source_len,
 };
 
@@ -123,9 +124,9 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP,
-    Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
-    ThreadError, Wake,
+    DEBUG_CHANNEL, PERMS_SESSIONS, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink,
+    RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError,
+    THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
