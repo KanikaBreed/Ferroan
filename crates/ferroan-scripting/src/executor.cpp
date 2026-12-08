@@ -1876,6 +1876,15 @@ extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_
         write_cstr(err, err_cap, "missing source");
         return 1;
     }
+    // The symmetric guard for the blob: a mismatched pair is refused here,
+    // so the parse condition below only checks the length. The Rust wrapper
+    // passes a slice's pointer and length together and cannot produce the
+    // mismatch; this is the C boundary's own contract, as `missing source`
+    // is for the source.
+    if (blob == nullptr && blob_len != 0) {
+        write_cstr(err, err_cap, "missing globals blob");
+        return 1;
+    }
     if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
         write_cstr(err, err_cap, "source exceeds the byte cap");
         return 1;
@@ -1896,7 +1905,7 @@ extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_
             return 1;
         }
         std::vector<ParsedGlobal> globals;
-        if (blob != nullptr && blob_len != 0) {
+        if (blob_len != 0) {
             SnapshotParse parse;
             if (!parse_globals(blob, blob_len, globals, parse)) {
                 if (parse.crossed) {
