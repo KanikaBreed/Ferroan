@@ -28,8 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_SAYS, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS,
+    SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -1572,13 +1572,28 @@ pub struct PermsRun {
     pub dropped_events: u64,
 }
 
-/// One host-supplied key string: present, at most [`PERMS_KEY_BYTES`], and
+/// One host-supplied key string: at most [`PERMS_KEY_BYTES`], present, and
 /// every byte printable without a space. Checked before the command is sent,
-/// and again at the shim.
+/// and again at the shim. A key past the bound is refused on
+/// `script.perms-key`; an empty or non-printable key is a validation error,
+/// not a bound hit.
 pub(crate) fn check_perms_key(key: &str) -> Result<(), ExecError> {
-    if key.is_empty() || key.len() > PERMS_KEY_BYTES {
+    let len = u64::try_from(key.len()).unwrap_or(u64::MAX);
+    if len > PERMS_KEY_BYTES as u64 {
+        refuse(
+            SCRIPT_PERMS_KEY,
+            Kind::Hard,
+            PERMS_KEY_BYTES as u64,
+            len,
+            "script.perms",
+        );
         return Err(ExecError::Engine(
-            "a permission session key is missing or too long".to_owned(),
+            "a permission session key is too long".to_owned(),
+        ));
+    }
+    if key.is_empty() {
+        return Err(ExecError::Engine(
+            "a permission session key is missing".to_owned(),
         ));
     }
     if !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
@@ -1638,22 +1653,25 @@ impl PermsSession {
         if raw.is_null() {
             return Err(ExecError::Engine(message_from(&err)));
         }
-        let session = PermsSession {
-            raw,
-            _nosend: PhantomData,
-        };
-        let run = match session.readout() {
+        // The readout runs before the session value exists, so the failure
+        // arm's close is the one free and `Drop` never sees the handle.
+        let run = match Self::readout_raw(raw) {
             Ok(run) => run,
             Err(error) => {
                 // SAFETY:
-                // Ownership: `raw` is the handle just returned and no borrow
-                // of it outlives this call. This is the one free.
+                // Ownership: `raw` is the handle just returned and the
+                // `PermsSession` value is not built, so this is the one free
+                // and `Drop` cannot free it again.
                 // Lifetime: none.
                 // Threading: the script thread owns the handle.
                 // Bounds: the call takes that one pointer.
                 unsafe { ferroan_executor_perms_close(raw) }
                 return Err(error);
             }
+        };
+        let session = PermsSession {
+            raw,
+            _nosend: PhantomData,
         };
         Ok((session, run))
     }
@@ -1692,19 +1710,28 @@ impl PermsSession {
     /// The run's observations so far. The readout drains the drop counters,
     /// so each drop is reported once, here.
     fn readout(&self) -> Result<PermsRun, ExecError> {
+        Self::readout_raw(self.raw)
+    }
+
+    /// The readout over one live handle. The caller guarantees `raw` is an
+    /// open session handle it owns: [`Self::open`] passes the handle it just
+    /// opened, before the session value exists, and [`Self::readout`] passes
+    /// the handle its value owns until `Drop`.
+    fn readout_raw(raw: *mut FerroanPerms) -> Result<PermsRun, ExecError> {
         let mut buffer = vec![0u8; PERMS_READOUT_BYTES];
         let mut out_len = 0usize;
         let mut err = [0u8; 512];
         // SAFETY:
-        // Ownership: `raw` is the handle `open` returned and this value still
-        // owns. The call writes the log into `buffer`, which is ours.
+        // Ownership: `raw` is the open handle the caller owns, as documented
+        // on this function. The call writes the log into `buffer`, which is
+        // ours.
         // Lifetime: the shim does not keep `buffer` or `err`.
         // Threading: the script thread is the caller.
         // Bounds: `buffer.len()` is the capacity the shim writes; `err.len()`
         // is the capacity the shim writes, including the trailing NUL.
         let code = unsafe {
             ferroan_executor_perms_readout(
-                self.raw,
+                raw,
                 buffer.as_mut_ptr(),
                 buffer.len(),
                 &mut out_len,

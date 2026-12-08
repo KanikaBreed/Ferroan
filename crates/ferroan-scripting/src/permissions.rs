@@ -48,7 +48,9 @@
 #![cfg(test)]
 
 mod tests {
-    use crate::{PERMS_EVENTS, PERMS_SAYS, PERMS_SESSIONS, ScheduleError, ScriptThread};
+    use crate::{
+        PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PERMS_SESSIONS, ScheduleError, ScriptThread,
+    };
 
     /// The keys the recording's prim and owner carry. The run test opens its
     /// session with the same keys, so the question's task is the recording's.
@@ -433,6 +435,28 @@ mod tests {
         thread
             .open_permissions(PERMS_SESSIONS as u64 + 1, script, TEST_TASK, TEST_OWNER)
             .unwrap();
+        thread.stop().unwrap();
+    }
+
+    /// The host-supplied key is bounded before it is copied: a task key past
+    /// [`PERMS_KEY_BYTES`] is refused with the Rust-side reason — the shim's
+    /// own rejection text is different, so the equality pins the refusal to
+    /// the bound that reports on `script.perms-key`.
+    #[test]
+    fn the_session_key_bound_refuses_a_long_key() {
+        let long_key = "a".repeat(PERMS_KEY_BYTES + 1);
+        let script = b"default { state_entry() { llSay(0, \"x\"); } }";
+        let mut thread = ScriptThread::start().unwrap();
+        let err = thread
+            .open_permissions(8, script, &long_key, TEST_OWNER)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            err, "a permission session key is too long",
+            "the refusal is not the bound's: {err}"
+        );
+        // The session was never opened, so the bound left no session behind.
+        assert!(!thread.close_permissions(8).unwrap());
         thread.stop().unwrap();
     }
 

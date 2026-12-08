@@ -2832,6 +2832,12 @@ extern "C" int ferroan_executor_perms_readout(FerroanPerms *handle, uint8_t *out
         log += "granter " + record.granter + "\n";
     }
     log += "mask " + std::to_string(record.mask) + "\n";
+    // The session dispatches run_time_permissions inside the answer, so
+    // nothing stays posted between the two counters: the queue reads 0, as
+    // the pin's queue reads 0 after the run (the recording's queue line).
+    // The counters would carry a pending event if a later row made the
+    // dispatch deferred; the recording has no mid-run queue line to check
+    // one against, so the field stays and the invariant is stated here.
     log += "queue " + std::to_string(record.posted - record.dispatched) + "\n";
     // The drop counters drain with the readout: what happened since the last
     // readout, so a drop is reported once (script.perms-says,
