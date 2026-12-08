@@ -735,7 +735,9 @@ impl Physics {
     /// Add a character controller (an avatar) to the same native scene, and
     /// return its handle. `CreateCharacter`
     /// (`JoltPhysicsBackend.cs` 3024); a non-finite position or an unusable
-    /// orientation is refused.
+    /// orientation is refused. A character past 256 live characters is
+    /// refused before any allocation and reported as
+    /// `physics.scene-characters`; removal frees the slot.
     pub fn add_scene_character(&self, desc: crate::MarkerDesc) -> Result<u32, NativeError> {
         self.with_scene(move |scene| scene.add_character(&desc))
     }

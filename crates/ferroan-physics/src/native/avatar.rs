@@ -196,7 +196,25 @@ impl RegionScene {
     /// body on the AvatarQuery layer that never enters it, so a body-table
     /// refusal leaves the character walking without one (3105-3113), reported
     /// through `physics.scene-bodies` as the table bound it is.
+    ///
+    /// The character count itself is a Ferroan bound: Pin9's `_characters`
+    /// `HandleTable` doubles when full (5388-5420) and `CreateCharacter` has
+    /// no count check, so `add_character` refuses a character past
+    /// `REGION_MAX_CHARACTERS` live characters with `Bounds` before any
+    /// allocation and stores nothing for it, reported through
+    /// `physics.scene-characters`. Removal frees the slot, so the bound
+    /// counts live characters, not arrivals.
     pub(crate) fn add_character(&mut self, desc: &MarkerDesc) -> Result<u32, NativeError> {
+        if self.characters.len() >= super::REGION_MAX_CHARACTERS {
+            ferroan_diag::refuse(
+                ferroan_diag::PHYSICS_SCENE_CHARACTERS,
+                ferroan_diag::Kind::Hard,
+                super::REGION_MAX_CHARACTERS as u64,
+                self.characters.len() as u64 + 1,
+                "physics.scene",
+            );
+            return Err(NativeError::Bounds);
+        }
         if !desc.position.iter().all(|v| v.is_finite()) || !usable_orientation(desc.orientation) {
             return Err(NativeError::Bounds);
         }
@@ -223,7 +241,8 @@ impl RegionScene {
         // Bounds: the capsule clamps are the C# `MathF.Max` values; the
         // marker layer is `LAYER_QUERY`, one of the ten configured layers;
         // at most one body is added, against the table the system was created
-        // with.
+        // with; the entry this pushes is one of at most
+        // `REGION_MAX_CHARACTERS`, checked before this block runs.
         unsafe {
             let capsule = JPH_CapsuleShape_Create(half, radius);
             if capsule.is_null() {

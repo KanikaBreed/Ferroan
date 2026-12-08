@@ -378,6 +378,15 @@ const REGION_MAX_BODY_PAIRS: u32 = 65_536;
 const REGION_MAX_CONTACT_CONSTRAINTS: u32 = 16_384;
 /// `PhysicsScratchBytes`.
 const SCRATCH_BYTES: u32 = 8 * 1024 * 1024;
+/// The characters the scene stores. A Ferroan bound: Pin9's `_characters`
+/// is a `HandleTable` that doubles its slot array when full
+/// (`JoltPhysicsBackend.cs` 5388-5420) and `CreateCharacter` has no count
+/// check, so an arrival flood would grow a controller, two cooked capsule
+/// shapes and a query marker per character without limit. 256 matches the
+/// depth this crate gives its other per-scene queues
+/// (`physics.request-queue`); removal frees a slot, so the bound counts
+/// live characters, not arrivals. Reported as `physics.scene-characters`.
+const REGION_MAX_CHARACTERS: usize = 256;
 /// `JoltMaxJobs` and `JoltMaxBarriers`.
 const JOB_MAX: u32 = 2048;
 const JOB_BARRIERS: u32 = 8;
@@ -7458,6 +7467,87 @@ mod tests {
             crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - before,
             1,
             "one counted refusal"
+        );
+    }
+
+    /// Ferroan's bound on the character count (`physics.scene-characters`):
+    /// Pin9's `_characters` `HandleTable` doubles when full and
+    /// `CreateCharacter` has no count check (`JoltPhysicsBackend.cs`
+    /// 5388-5420), so the scene bounds live characters itself. The character
+    /// past the bound is refused with `Bounds` before any allocation, stores
+    /// nothing and counts one refusal; every marker fits the default body
+    /// table, so this bound is the character one and not the body one;
+    /// removal frees the slot, so the bound counts live characters, not
+    /// arrivals.
+    #[test]
+    fn characters_past_the_bound_are_refused() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let _lock = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_CHARACTERS);
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        let descriptor = |position: [f32; 3]| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let mut handles = Vec::new();
+        for index in 0..super::REGION_MAX_CHARACTERS {
+            let position = [
+                8.0 + 6.0 * (index % 16) as f32,
+                8.0 + 6.0 * (index / 16) as f32,
+                30.0,
+            ];
+            handles.push(
+                physics
+                    .add_scene_character(descriptor(position))
+                    .expect("character"),
+            );
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), super::REGION_MAX_CHARACTERS);
+        assert!(
+            states.iter().all(|state| state.marker_body != 0),
+            "every marker fits the default body table"
+        );
+        // The character past the bound is refused as the bound, and nothing
+        // is stored for it.
+        assert_eq!(
+            physics.add_scene_character(descriptor([8.0, 8.0, 30.0])),
+            Err(crate::NativeError::Bounds),
+            "the refusal is the character bound"
+        );
+        assert_eq!(
+            physics.scene_character_states().expect("states").len(),
+            super::REGION_MAX_CHARACTERS,
+            "nothing is stored past the bound"
+        );
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_CHARACTERS) - before,
+            1,
+            "one counted refusal"
+        );
+        // Removal frees the slot: the bound counts live characters, not
+        // arrivals.
+        physics.remove_scene_character(handles[0]).expect("remove");
+        physics
+            .add_scene_character(descriptor([8.0, 8.0, 30.0]))
+            .expect("re-add");
+        assert_eq!(
+            physics.scene_character_states().expect("states").len(),
+            super::REGION_MAX_CHARACTERS
         );
     }
 
