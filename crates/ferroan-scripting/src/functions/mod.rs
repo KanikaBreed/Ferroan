@@ -70,6 +70,19 @@ pub enum IwParseError {
     /// caught, so the scheduler stops the script (Encoding.cs 45-83, probed
     /// at Q362). The field is the substring .NET tried to parse.
     CastToIntFormat { parsed: String },
+    /// The walk's `Substring(cindex + cdeli.Length)` (16574-16575) read past
+    /// the end of the source. The culture-aware match can end before the
+    /// delimiter's own characters when the delimiter carries completely
+    /// ignorable characters the source never had to carry (probed at the Q362
+    /// review: `"ab".IndexOf("a\u{200B}b")` is 0, and an all-ignorable
+    /// delimiter matches vacuously even on the source the walk has emptied),
+    /// so `cindex + cdeli.Length` can exceed `src.Length`. C# throws
+    /// `ArgumentOutOfRangeException` there, nothing in the method catches it,
+    /// and the engine stops the script — the same path as
+    /// [`IwParseError::CastToIntFormat`], recorded as TB254. The fields are
+    /// the start index the call asked for and the length of the source it
+    /// read.
+    SubstringOutOfRange { start_index: usize, length: usize },
 }
 
 impl std::fmt::Display for IwParseError {
@@ -81,6 +94,13 @@ impl std::fmt::Display for IwParseError {
                     "The input string '{parsed}' was not in a correct format."
                 )
             }
+            Self::SubstringOutOfRange { .. } => {
+                // The .NET 10 message the verbatim walk probe printed.
+                write!(
+                    f,
+                    "startIndex cannot be larger than length of string. (Parameter 'startIndex')"
+                )
+            }
         }
     }
 }
@@ -90,8 +110,9 @@ impl std::error::Error for IwParseError {}
 /// Phlox's `iwParseString2List` (`LSLSystemAPI.cs` 16453-16585) at the pin.
 ///
 /// `src` is the source string, `separators` and `spacers` the two delimiter
-/// lists and `args` the option pairs. The result is the parsed list; the one
-/// throw is [`IwParseError::CastToIntFormat`].
+/// lists and `args` the option pairs. The result is the parsed list; the
+/// throws are [`IwParseError::CastToIntFormat`] and
+/// [`IwParseError::SubstringOutOfRange`].
 pub fn iw_parse_string2_list(
     src: &str,
     separators: &[LslValue],
@@ -114,8 +135,9 @@ pub fn iw_parse_string2_list(
     let mut auto_cast = 0;
 
     // 16467-16493: the args walk pairs. Only a string element is a name; its
-    // value reads through GetLSLIntegerItem, which is where the one throw
-    // comes from. The last odd element has no value and reads as 0.
+    // value reads through GetLSLIntegerItem, which is where the
+    // CastToIntFormat throw comes from. The last odd element has no value and
+    // reads as 0.
     let mut index = 0;
     while index < args.len() {
         let name = match args.get(index) {
@@ -261,6 +283,20 @@ pub fn iw_parse_string2_list(
                 }
             }
             let next = cindex + cdeli.chars().count();
+            // 16574-16575: the Substring reads past the end when the match
+            // ended before the delimiter's own characters — a delimiter
+            // carrying ignorable characters, or an all-ignorable one on the
+            // source the walk emptied (probed at the Q362 review, TB254).
+            // C# throws ArgumentOutOfRangeException there and nothing catches
+            // it, so the port surfaces the same stop instead of slicing. The
+            // 16558 break above precedes the Substring and never needs this:
+            // cindex is always within the source.
+            if next > source.len() {
+                return Err(IwParseError::SubstringOutOfRange {
+                    start_index: next,
+                    length: source.len(),
+                });
+            }
             if max_splits > 0 && total_splits >= max_splits {
                 // 16574: this break consumes the delimiter.
                 source = source[next..].to_vec();
@@ -373,7 +409,7 @@ fn auto_cast_string(text: &str) -> Result<LslValue, IwParseError> {
 /// `GetLSLIntegerItem` (`LSLList.cs` 414-434) for one args value: a missing
 /// index or another type is 0, an int is itself, a float goes through
 /// `LslConvert.FloatToInteger` and a string through `Encoding.CastToInt`,
-/// which is the one throw.
+/// which is this helper's one throw.
 fn lsl_integer_item(item: Option<&LslValue>) -> Result<i32, IwParseError> {
     match item {
         None => Ok(0),
@@ -503,6 +539,59 @@ mod tests {
             IwParseError::CastToIntFormat {
                 parsed: "x1F".to_string()
             }
+        );
+    }
+
+    /// The Q362 review probe (TB254, docs/found/Q362.md): a delimiter whose
+    /// ignorable characters run past the end of the source matches at 0, and
+    /// the 16574-16575 Substring then reads out of range. The verbatim walk
+    /// on .NET 10 under the harness culture threw
+    /// `ArgumentOutOfRangeException` at that Substring for every shape
+    /// below; the port surfaces the same stop instead of slicing.
+    #[test]
+    fn a_delimiter_past_the_end_of_the_source_throws() {
+        // The source, the delimiter, the start index the C# Substring asked
+        // for, and the source length at the throw.
+        let cases: &[(&str, &str, usize, usize)] = &[
+            ("ab", "a\u{200B}b", 3, 2),
+            ("ab", "ab\u{200B}", 3, 2),
+            ("ab", "ab\u{FEFF}", 3, 2),
+            ("a", "\u{200B}\u{200B}", 2, 1),
+            ("axb", "\u{200B}\u{200B}", 2, 1),
+            ("axb", "\u{200B}", 1, 0),
+        ];
+        for (src, ds, start, len) in cases {
+            let err = iw_parse_string2_list(src, &[LslValue::Str((*ds).into())], &[], &[])
+                .expect_err("the throw");
+            assert_eq!(
+                err,
+                IwParseError::SubstringOutOfRange {
+                    start_index: *start,
+                    length: *len
+                },
+                "src {src:?} ds {ds:?}"
+            );
+        }
+    }
+
+    /// The 16558 break precedes the throwing Substring: the verbatim walk
+    /// completed with maxsplits 1 (the probe's ret was the empty field and
+    /// "ab"), so the port returns that list instead of an error.
+    #[test]
+    fn the_maxsplits_break_completes_before_the_out_of_range_substring() {
+        let out = iw_parse_string2_list(
+            "ab",
+            &[LslValue::Str("a\u{200B}b".into())],
+            &[],
+            &[LslValue::Str("maxsplits".into()), LslValue::Int(1)],
+        )
+        .expect("the break completes");
+        assert_eq!(
+            out,
+            vec![
+                LslValue::Str(String::new()),
+                LslValue::Str("ab".to_string())
+            ]
         );
     }
 

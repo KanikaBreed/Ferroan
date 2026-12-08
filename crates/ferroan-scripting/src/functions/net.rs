@@ -95,10 +95,19 @@ fn is_ignorable(c: char) -> bool {
 /// The C# call indexes UTF-16 code units; this walks `char`s, which is one
 /// unit per character below the astral planes and two above them. Every case
 /// the recording carries is below the planes; docs/found/Q362.md records the
-/// difference. An empty `source` answers `None` where C# would answer 0 for
-/// an empty `ds`; the port never makes that call (16529 skips empty
-/// delimiters and 16456 returns before an empty source).
+/// difference. An empty `source` answers `Some(0)` for an all-ignorable `ds`
+/// and `None` otherwise, as C# answers 0 and -1 (the review probe); the walk
+/// reaches that call only mid-walk, when a previous delimiter consumed the
+/// source (16456 returns before an empty entry source), and the vacuous
+/// match then walks into the out-of-range Substring the walk surfaces as
+/// [`super::IwParseError::SubstringOutOfRange`].
 pub fn culture_index_of(source: &[char], ds: &[char]) -> Option<usize> {
+    if source.is_empty() {
+        // C# answers 0 for an all-ignorable ds on an empty source and -1 for
+        // any ds with a character it does not skip (probe). An empty ds never
+        // reaches this call (16529 skips it), and "" would answer 0 there too.
+        return ds.iter().all(|c| is_ignorable(*c)).then_some(0);
+    }
     for (start, &c) in source.iter().enumerate() {
         if is_ignorable(c) {
             continue;
@@ -499,7 +508,10 @@ pub fn float_to_integer(f: f32) -> i32 {
 mod tests {
     use super::*;
 
-    /// probe1, invariant and en-US alike: the culture-aware IndexOf answers.
+    /// probe1 and the Q362 review probe, invariant and en-US alike: the
+    /// culture-aware IndexOf answers, including the delimiter shapes whose
+    /// ignorable characters run past the end of the source and the empty
+    /// source the walk reaches mid-walk.
     #[test]
     fn the_index_of_probes_answer_the_same() {
         let chars = |s: &str| s.chars().collect::<Vec<char>>();
@@ -526,6 +538,17 @@ mod tests {
             ("a\u{200B}bXab", "ab", Some(0)),
             ("ab\u{200B}cd", "ab", Some(0)),
             ("xx", "a\u{200B}b", None),
+            // The review probe: the delimiter's ignorable characters can run
+            // past the end of the source, and an empty source matches an
+            // all-ignorable delimiter vacuously.
+            ("ab", "ab\u{200B}", Some(0)),
+            ("ab", "ab\u{FEFF}", Some(0)),
+            ("a", "\u{200B}\u{200B}", Some(0)),
+            ("axb", "\u{200B}\u{200B}", Some(0)),
+            ("", "\u{200B}", Some(0)),
+            ("", "ab", None),
+            ("", "a\u{200B}b", None),
+            ("", "a\u{FEFF}b", None),
         ];
         for (src, ds, want) in cases {
             assert_eq!(
