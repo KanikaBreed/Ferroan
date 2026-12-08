@@ -1,0 +1,104 @@
+# The completely ignorable code points of the invariant culture, as the
+# pin's runtime compares them. Written by tools/culture-oracle (Q342);
+# regenerate with the command in README.md beside this file. The pin's
+# repair loop (LSLSystemAPI.cs:15873) strips while str2.EndsWith("="),
+# the culture-sensitive string overload, and that overload skips these
+# code points (docs/found/Q342.md). Every line that is not a comment is
+# one inclusive range of hex code points, ascending.
+#
+# runtime: .NET 10.0.15
+# pin: 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# culture: Invariant Language (Invariant Country)
+# method: CompareInfo.Compare(new string(code point), "", CompareOptions.None) == 0, scanned over every code point 0000..10FFFF
+# cross-check: ("=" + code point).EndsWith("=") — the pin's call shape — agrees for every code point; U+003D is the padding character and matches literally, the one exception
+# surrogates: D800..DFFF are not code points; the lone surrogate characters have weight and are in no range
+# count: 962
+# ranges (inclusive, ascending, hex):
+0000-0008
+000E-001F
+007F-0084
+0086-009F
+00AD-00AD
+034F-034F
+0488-0489
+0591-05AF
+05BD-05BD
+05C4-05C5
+0600-0605
+0610-061A
+061C-061C
+0640-0640
+06D6-06DD
+06DF-06E4
+06E7-06E8
+06EA-06ED
+070F-070F
+0740-0740
+0743-0744
+0747-074A
+07FA-07FA
+0890-0891
+0898-089D
+08CA-08E2
+08EA-08EF
+08F3-08F3
+0951-0952
+0F18-0F19
+0F35-0F35
+0F37-0F37
+0F3E-0F3F
+0F86-0F87
+0FC6-0FC6
+17B4-17B5
+17D3-17D3
+180A-180F
+1A7F-1A7F
+1B6B-1B73
+1CD0-1CE8
+1CF4-1CF4
+1CF7-1CF9
+200B-200F
+202A-202E
+2060-2064
+2066-206F
+2D7F-2D7F
+A670-A672
+A8E0-A8F1
+FE00-FE0F
+FE21-FE21
+FE23-FE26
+FE28-FE28
+FE2A-FE2D
+FE2F-FE2F
+FE73-FE73
+FEFF-FEFF
+FFF9-FFFB
+102E0-102E0
+10EFB-10EFB
+10EFD-10EFF
+110BD-110BD
+110CD-110CD
+11366-1136C
+11370-11374
+113E1-113E2
+13430-13440
+13447-13455
+16FE4-16FE4
+1BCA0-1BCA3
+1CF00-1CF2D
+1CF30-1CF46
+1D165-1D169
+1D16D-1D182
+1D185-1D18B
+1D1AA-1D1AD
+1D242-1D244
+1DA00-1DA36
+1DA3B-1DA6C
+1DA75-1DA75
+1DA84-1DA84
+1DA9B-1DA9F
+1DAA1-1DAAF
+1E8D0-1E8D6
+E0001-E0001
+E0020-E007F
+E0100-E01EF

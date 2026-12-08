@@ -61,3 +61,5 @@ tools/region-start-oracle/bin/
 tools/region-start-oracle/obj/
 tools/region-trace-oracle/bin/
 tools/region-trace-oracle/obj/
+tools/culture-oracle/bin/
+tools/culture-oracle/obj/

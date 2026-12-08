@@ -844,8 +844,15 @@ fn alphabet_unit(unit: u16) -> u8 {
 /// pin's runtime (.NET 10.0.15 under the harness's invariant culture) over
 /// every code point on 2026-12-07, and the rule cross-checked against the
 /// observed `EndsWith` over the whole BMP; the ranges are the probe's
-/// result, not a table copied from the C# source. A lone surrogate has
-/// weight and is not in the set.
+/// result, not a table copied from the C# source. The probe is committed:
+/// `tools/culture-oracle` scans every code point, cross-checks each against
+/// the pin's call shape `("=" + x).EndsWith("=")` over the whole space, not
+/// only the BMP, and writes `fixtures/culture-ignorable/ignorable.txt`;
+/// `the_culture_ignorable_table_matches_the_pin_recording` binds this table
+/// to that recording exactly, and
+/// `strip_culture_padding_walks_the_recorded_boundaries` walks every range's
+/// boundaries through `strip_culture_padding` against the recording's
+/// verdicts. A lone surrogate has weight and is not in the set.
 const CULTURE_IGNORABLE: &[(u32, u32)] = &[
     (0x0000, 0x0008),
     (0x000E, 0x001F),
@@ -2040,6 +2047,113 @@ mod tests {
             xor_base64_strings(b"AAAA", "\u{200B}\u{200B}".as_bytes()).unwrap(),
             b""
         );
+    }
+
+    /// The recording `tools/culture-oracle` wrote at the pin: every
+    /// non-comment line is one inclusive range of completely ignorable code
+    /// points, ascending (fixtures/culture-ignorable/README.md).
+    fn recorded_ignorable_ranges() -> Vec<(u32, u32)> {
+        const RECORDING: &str = include_str!("../../../fixtures/culture-ignorable/ignorable.txt");
+        RECORDING
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let mut parts = line.split('-');
+                let start =
+                    u32::from_str_radix(parts.next().expect("a range start"), 16).expect("hex");
+                let end = u32::from_str_radix(parts.next().expect("a range end"), 16).expect("hex");
+                assert!(
+                    parts.next().is_none(),
+                    "a range line holds exactly two code points: {line}"
+                );
+                assert!(start <= end, "a recorded range ascends: {line}");
+                (start, end)
+            })
+            .collect()
+    }
+
+    /// Appends `cp` to `units` the way the engine's bytes reach the strip: a
+    /// BMP code point is one unit and an astral one a pair. A surrogate value
+    /// is not a code point and no recording holds one, but the helper stays
+    /// total for any recording the probe can write: it goes in as the lone
+    /// unit it is.
+    fn push_recorded_unit(units: &mut Vec<u16>, cp: u32) {
+        if cp < 0x10000 {
+            units.push(cp as u16);
+        } else {
+            let v = cp - 0x10000;
+            units.push(0xD800u16 + (v >> 10) as u16);
+            units.push(0xDC00u16 + (v & 0x3FF) as u16);
+        }
+    }
+
+    #[test]
+    fn the_culture_ignorable_table_matches_the_pin_recording() {
+        // The table the repair strip reads is the pin's recording, not an
+        // assertion: tools/culture-oracle scanned every code point of the
+        // runtime the pin's harness ran on under the invariant culture and
+        // wrote the ranges. The comparison is exact, so a wrong, missing or
+        // extra bound in any of the ranges — not only the few the end-to-end
+        // tests reach — changes the strip and fails here, and so does a
+        // recording edited away from the table.
+        let recorded = recorded_ignorable_ranges();
+        assert!(!recorded.is_empty(), "the recording holds no ranges");
+        assert_eq!(
+            CULTURE_IGNORABLE.to_vec(),
+            recorded,
+            "the table and the recording of tools/culture-oracle differ"
+        );
+    }
+
+    #[test]
+    fn strip_culture_padding_walks_the_recorded_boundaries() {
+        // One boundary code point per recorded range — its first and last,
+        // and the code point on each side of them — through the real strip.
+        // The pin's repair loop (LSLSystemAPI.cs:15873) strips
+        // "AB=" + cp + "=" down to "AB" when cp is completely ignorable:
+        // the EndsWith comparison skips it, uncovers the '=' below, and the
+        // pops take both. Otherwise the last character that is not
+        // completely ignorable is cp itself, not the pad, and the strip
+        // stops at "AB=" + cp. The verdicts are the recording's, not the
+        // table's, so a wrong classification or a wrong walk fails here. No
+        // recorded range touches U+003D, so '=' — the one character the
+        // pin's EndsWith matches literally — is never a boundary; the
+        // expected value carries the exception anyway, total for any
+        // recording.
+        let recorded = recorded_ignorable_ranges();
+        for &(start, end) in &recorded {
+            let mut boundaries = vec![start, end];
+            if start > 0 {
+                boundaries.push(start - 1);
+            }
+            if end < 0x10FFFF {
+                boundaries.push(end + 1);
+            }
+            for cp in boundaries {
+                let ignorable = recorded.iter().any(|&(s, e)| (s..=e).contains(&cp));
+                assert_eq!(
+                    culture_ignorable(cp),
+                    ignorable,
+                    "U+{cp:X} is classified against the recording"
+                );
+                let mut units: Vec<u16> = "AB=".encode_utf16().collect();
+                push_recorded_unit(&mut units, cp);
+                units.extend("=".encode_utf16());
+                strip_culture_padding(&mut units);
+                // An ignorable cp lets the strip reach the '=' below and
+                // take it too; '=' itself, the one literal match, comes
+                // off every pass; anything else stops the strip and stays.
+                let expected: Vec<u16> = if ignorable || cp == 0x003D {
+                    "AB".encode_utf16().collect()
+                } else {
+                    let mut kept = "AB=".encode_utf16().collect::<Vec<u16>>();
+                    push_recorded_unit(&mut kept, cp);
+                    kept
+                };
+                assert_eq!(units, expected, "U+{cp:X} strips against the recording");
+            }
+        }
     }
 
     #[test]
