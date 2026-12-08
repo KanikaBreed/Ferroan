@@ -421,10 +421,13 @@ mod tests {
     /// One parsed case: its policy inputs, its cast and its recorded hits.
     /// `x` and `y` are the case's column on the ground, taken from the
     /// recorded cast's origin (a gate case casts nothing and stays at 0).
+    /// `avatar_height` is the recording's header value, which fixes the
+    /// policy's half-height: the replay reads it rather than retyping it.
     struct Case {
         name: String,
         ground: f32,
         ask: f32,
+        avatar_height: f32,
         x: f32,
         y: f32,
         flags: u32,
@@ -435,6 +438,15 @@ mod tests {
     }
 
     fn cases(text: &str) -> Vec<Case> {
+        // The recording's avatar height, read from the fixture the way the
+        // replay test reads the teleport bits: the half-height shifts every
+        // landing height, so it comes from the recording, not a literal.
+        let avatar_height = text
+            .lines()
+            .find_map(|line| line.strip_prefix("avatar_height "))
+            .and_then(|bits| u32::from_str_radix(bits, 16).ok())
+            .map(f32::from_bits)
+            .expect("avatar_height");
         let mut out: Vec<Case> = Vec::new();
         for line in text.lines().filter(|line| line.starts_with("case ")) {
             let t: Vec<&str> = line.split(' ').collect();
@@ -442,6 +454,7 @@ mod tests {
                 name: t[1].to_owned(),
                 ground: hex(t[3]),
                 ask: hex(t[5]),
+                avatar_height,
                 x: 0.0,
                 y: 0.0,
                 flags: u32::from_str_radix(t[7], 16).expect("flags"),
@@ -479,7 +492,7 @@ mod tests {
         Arrival {
             position: [case.x, case.y, case.ask],
             ground_height: case.ground,
-            avatar_height: Some(hex("40000000")),
+            avatar_height: Some(case.avatar_height),
             carried: case.carried,
             position_changed: case.changed,
             supports_filtered: true,
