@@ -1085,13 +1085,8 @@ mod tests {
     /// symbol either.
     #[test]
     fn the_infinity_float_delimiter_matches() {
-        let out = iw_parse_string2_list(
-            "A\u{221E}B",
-            &[LslValue::Float(f32::INFINITY)],
-            &[],
-            &[],
-        )
-        .expect("no throw");
+        let out = iw_parse_string2_list("A\u{221E}B", &[LslValue::Float(f32::INFINITY)], &[], &[])
+            .expect("no throw");
         assert_eq!(
             out,
             vec![
