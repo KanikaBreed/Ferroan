@@ -136,6 +136,13 @@ impl FsAssetService {
         self.store.pool_occupancy()
     }
 
+    /// Closers for the store's pool and, when configured, the fallback's.
+    pub fn closers(&self) -> Vec<ferroan_db::PoolCloser> {
+        let mut closers = vec![self.store.closer()];
+        closers.extend(self.fallback.as_ref().map(AssetStore::closer));
+        closers
+    }
+
     pub fn start_writer(&mut self) {
         if !self.main || self.writer.is_some() {
             return;

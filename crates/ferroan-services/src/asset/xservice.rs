@@ -75,6 +75,13 @@ impl XAssetService {
         self.store.pool_occupancy()
     }
 
+    /// Closers for the store's pool and, when configured, the chain's.
+    pub fn closers(&self) -> Vec<ferroan_db::PoolCloser> {
+        let mut closers = vec![self.store.closer()];
+        closers.extend(self.chain.as_ref().map(AssetStore::closer));
+        closers
+    }
+
     /// `Get`. A local error is a miss and does not read the chain.
     pub async fn get(&self, id: &str) -> Option<Asset> {
         let uuid = parse_id(id)?;
