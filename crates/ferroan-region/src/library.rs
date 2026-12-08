@@ -52,8 +52,8 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use ferroan_diag::{
-    self, Kind, LIBRARY_ENTITIES, LIBRARY_ENTITY_BYTES, LIBRARY_ENTITY_DEPTH, LIBRARY_FILE_BYTES,
-    LIBRARY_FILES, LIBRARY_TOTAL_BYTES,
+    self, Kind, LIBRARY_ELEMENT_DEPTH, LIBRARY_ENTITIES, LIBRARY_ENTITY_BYTES,
+    LIBRARY_ENTITY_DEPTH, LIBRARY_FILE_BYTES, LIBRARY_FILES, LIBRARY_TOTAL_BYTES,
 };
 use uuid::Uuid;
 
@@ -78,6 +78,15 @@ const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_ENTITIES: usize = 1024;
 const MAX_ENTITY_DEPTH: usize = 64;
 const MAX_ENTITY_EXPANSION: u64 = 2 * 1024 * 1024;
+// The open-element depth of one document. The pin's reader has no depth
+// cap; the file-byte allowance bounds the file but not the nesting, and
+// every open element holds a record far larger than the start tag that
+// opened it: 2 MiB of unclosed 3-byte tags would otherwise stack about
+// 700,000 records, tens of megabytes from a 2 MiB allowance. A document
+// nesting unclosed elements past this depth is refused
+// (docs/LIMITS.md, `library.element-depth`), the same shape as the OAR
+// reader's `oar.xml-depth`.
+const MAX_ELEMENT_DEPTH: usize = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -1169,6 +1178,19 @@ fn parse_document<'a>(text: &'a str, ctx: &mut Ctx<'a>) -> Option<Vec<HashMap<St
             self_closing,
             end,
         } = scan_start_tag(text, index, &stack, ctx)?;
+        // Every non-self-closing start tag opens an element the walk holds
+        // until its close tag, and the record it holds outweighs the tag:
+        // past the depth bound the file is refused (docs/LIMITS.md,
+        // `library.element-depth`), where the pin's reader refuses nothing.
+        if !self_closing && stack.len() >= MAX_ELEMENT_DEPTH {
+            limit_hit(
+                ctx,
+                LIBRARY_ELEMENT_DEPTH,
+                MAX_ELEMENT_DEPTH as u64,
+                (stack.len() + 1) as u64,
+            );
+            return None;
+        }
         match state {
             State::Prolog => {
                 if name != "Nini" {

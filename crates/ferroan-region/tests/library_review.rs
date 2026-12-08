@@ -433,7 +433,7 @@ fn wide_encodings_need_the_bom_or_their_own_endianness() {
 fn oversized(result: Result<Library, LibraryError>) {
     assert!(
         matches!(result, Err(LibraryError::TooLarge)),
-        "the entity bound must refuse this file; got {result:?}"
+        "the bound must refuse this file; got {result:?}"
     );
 }
 
@@ -647,6 +647,32 @@ fn the_entity_depth_bound_holds() {
     };
     loaded(&control(chain(64).as_bytes()), 429);
     oversized(control(chain(65).as_bytes()));
+}
+
+/// The open-element depth bound: a document whose unclosed elements nest to
+/// the bound loads, and one nesting past it is refused (docs/LIMITS.md,
+/// `library.element-depth`). The pin's reader has no depth cap; the file-byte
+/// allowance bounds the file, not the nesting, and every open element holds
+/// a record far larger than the start tag that opened it.
+#[test]
+fn the_element_depth_bound_holds() {
+    let nested = |elements: usize| {
+        let mut doc =
+            String::from("<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"429\"/>");
+        for _ in 0..elements {
+            doc.push_str("<a>");
+        }
+        for _ in 0..elements {
+            doc.push_str("</a>");
+        }
+        doc.push_str("</Section></Nini>");
+        doc
+    };
+    // The root and the section hold two of the depth: 62 nested elements
+    // reach the bound of 64 open elements and load.
+    loaded(&control(nested(62).as_bytes()), 429);
+    // A 63rd element would hold 65: the file is refused.
+    oversized(control(nested(63).as_bytes()));
 }
 
 /// The expansion bound counts the characters an entity contributes: a wide
