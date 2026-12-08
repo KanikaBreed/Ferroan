@@ -4,6 +4,10 @@
 //! Rebuild `tools/yengine-values-oracle` against a task-owned clone of the pin
 //! and write or diff `fixtures/yengine-values`. The shared reference checkout
 //! is only read. This command is not part of `cargo xtask check`.
+//!
+//! `write-check` hands the bytes `ferroan-scripting`' writer produces to the
+//! pin's `RecvArrays` and compares the text the pin prints with the fixture.
+//! It is not part of `cargo xtask check` either.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,6 +25,8 @@ const PROJECT: &str = "tools/yengine-values-oracle/YEngineValuesOracle.csproj";
 const LOGGING: &str = "tools/yengine-values-oracle/Logging.props";
 const FIXTURE: &str = "fixtures/yengine-values";
 const FRESH: &str = ".scratch/yengine-values/fresh";
+const WRITTEN: &str = ".scratch/yengine-values/written";
+const RECEIVED: &str = ".scratch/yengine-values/received";
 const DLL_NAME: &str = "YEngineValuesOracle.dll";
 const PUBLISHED: &[&str] = &["cases.json", "digest.json"];
 
@@ -30,6 +36,156 @@ pub fn generate() -> ExitCode {
 
 pub fn verify() -> ExitCode {
     run(false)
+}
+
+/// Write the cases with the Rust writer, hand them to the pin's `RecvArrays`,
+/// and compare the text the pin prints with the fixture.
+pub fn write_check() -> ExitCode {
+    let (dll, reference) = match build_oracle() {
+        Ok(built) => built,
+        Err(code) => return code,
+    };
+    let root = crate::repo_root();
+    let written = root.join(WRITTEN);
+    let received = root.join(RECEIVED);
+    for dir in [&written, &received] {
+        if dir.exists()
+            && let Err(error) = fs::remove_dir_all(dir)
+        {
+            eprintln!("{LABEL}: could not clear {}: {error}", dir.display());
+            return ExitCode::FAILURE;
+        }
+        if let Err(error) = fs::create_dir_all(dir) {
+            eprintln!("{LABEL}: could not create {}: {error}", dir.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    if !write_cases(&root, &written) {
+        return ExitCode::FAILURE;
+    }
+    if !run_receive(&root, &dll, &reference, &written, &received) {
+        return ExitCode::FAILURE;
+    }
+    match compare_texts(&root, &received) {
+        Ok(()) => {
+            println!("{LABEL}: the pin's RecvArrays returns the values Ferroan wrote");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{LABEL}: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Run the writer's own test with `FERROAN_WRITE_CASES` set, so it writes the
+/// cases it compares against the fixture for the oracle to receive. The test
+/// also compares those bytes with the fixture's captured bytes.
+fn write_cases(root: &Path, written: &Path) -> bool {
+    let status = std::process::Command::new("cargo")
+        .current_dir(root)
+        .env("FERROAN_WRITE_CASES", written)
+        .args(["test", "-p", "ferroan-scripting", "--test", "migrate_write"])
+        .status();
+    match status {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            eprintln!("{LABEL}: the writer test exited with {status}");
+            false
+        }
+        Err(error) => {
+            eprintln!("{LABEL}: could not run cargo: {error}");
+            false
+        }
+    }
+}
+
+fn run_receive(root: &Path, dll: &Path, reference: &Path, written: &Path, received: &Path) -> bool {
+    let mut command = crate::dotnet_ci::command("dotnet");
+    command
+        .current_dir(root)
+        .env("FERROAN_REF", reference)
+        .arg(dll)
+        .arg("--receive")
+        .arg(written)
+        .arg(received);
+    println!(
+        "$ FERROAN_REF=.scratch/oracle-sources dotnet {} --receive {} {}",
+        display(root, dll),
+        display(root, written),
+        display(root, received)
+    );
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("{LABEL}: could not run dotnet: {error}");
+            return false;
+        }
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        eprint!("{stderr}");
+    }
+    if !output.status.success() {
+        eprintln!(
+            "{LABEL}: oracle exited with {}\n{}",
+            output.status,
+            stdout.trim()
+        );
+        return false;
+    }
+    if !stdout.trim().is_empty() {
+        println!("{}", stdout.trim());
+    }
+    true
+}
+
+/// The text the pin's `RecvArrays` printed for the written bytes is the text
+/// the fixture holds for the same case.
+fn compare_texts(root: &Path, received: &Path) -> Result<(), String> {
+    let fixture = read_json(&root.join(FIXTURE).join("cases.json"))?;
+    let got = read_json(&received.join("received.json"))?;
+    let fixture_rows = fixture["cases"]
+        .as_array()
+        .ok_or("cases.json holds no cases")?;
+    let got_rows = got["cases"]
+        .as_array()
+        .ok_or("received.json holds no cases")?;
+    if got_rows.is_empty() {
+        return Err("received.json holds no cases".to_string());
+    }
+    let mut problems = Vec::new();
+    for row in got_rows {
+        let name = row["name"].as_str().ok_or("a received row has no name")?;
+        let text = row["text"].as_str().ok_or("a received row has no text")?;
+        match fixture_rows
+            .iter()
+            .find(|fixture_row| fixture_row["name"].as_str() == Some(name))
+        {
+            None => problems.push(format!("received {name}, which the fixture does not hold")),
+            Some(fixture_row) => {
+                let expected = fixture_row["text"].as_str().unwrap_or_default();
+                if text != expected {
+                    problems.push(format!(
+                        "{name}: the pin received different text\n--- expected\n{expected}--- received\n{text}"
+                    ));
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+fn read_json(path: &Path) -> Result<serde_json::Value, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    serde_json::from_str(&text)
+        .map_err(|error| format!("could not parse {}: {error}", path.display()))
 }
 
 fn run(write_fixture: bool) -> ExitCode {

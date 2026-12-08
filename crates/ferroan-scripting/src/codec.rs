@@ -75,22 +75,22 @@ pub const MIGRATE_DEPTH: u64 = 64;
 /// bytes. This cap is above that string.
 pub const MIGRATE_STRING: u64 = 2 * 1024 * 1024;
 
-const TAG_NULL: u8 = 0;
-const TAG_LSLFLOAT: u8 = 2;
-const TAG_LSLINT: u8 = 3;
-const TAG_LSLKEY: u8 = 4;
-const TAG_LSLLIST: u8 = 5;
-const TAG_LSLROT: u8 = 6;
+pub(crate) const TAG_NULL: u8 = 0;
+pub(crate) const TAG_LSLFLOAT: u8 = 2;
+pub(crate) const TAG_LSLINT: u8 = 3;
+pub(crate) const TAG_LSLKEY: u8 = 4;
+pub(crate) const TAG_LSLLIST: u8 = 5;
+pub(crate) const TAG_LSLROT: u8 = 6;
 const TAG_LSLSTR: u8 = 7;
-const TAG_LSLVEC: u8 = 8;
-const TAG_SYSARRAY: u8 = 9;
-const TAG_SYSDOUB: u8 = 10;
-const TAG_SYSFLOAT: u8 = 11;
-const TAG_SYSINT: u8 = 12;
-const TAG_SYSSTR: u8 = 13;
-const TAG_DUPREF: u8 = 15;
-const TAG_SYSBOOL: u8 = 16;
-const TAG_SYSCHAR: u8 = 20;
+pub(crate) const TAG_LSLVEC: u8 = 8;
+pub(crate) const TAG_SYSARRAY: u8 = 9;
+pub(crate) const TAG_SYSDOUB: u8 = 10;
+pub(crate) const TAG_SYSFLOAT: u8 = 11;
+pub(crate) const TAG_SYSINT: u8 = 12;
+pub(crate) const TAG_SYSSTR: u8 = 13;
+pub(crate) const TAG_DUPREF: u8 = 15;
+pub(crate) const TAG_SYSBOOL: u8 = 16;
+pub(crate) const TAG_SYSCHAR: u8 = 20;
 
 const SLOT_NAMES: [&str; 11] = [
     "arrays",
@@ -1033,7 +1033,7 @@ fn array_item(nodes: &[Node], id: usize, index: usize) -> Result<Slot, Failure> 
     }
 }
 
-fn element_code(slot: GlobalArray) -> &'static str {
+pub(crate) fn element_code(slot: GlobalArray) -> &'static str {
     match slot {
         GlobalArray::Arrays => "xa",
         GlobalArray::Chars => "ch",
@@ -1065,7 +1065,7 @@ fn display_code(slot: GlobalArray) -> &'static str {
     }
 }
 
-fn known_type(code: &str) -> bool {
+pub(crate) fn known_type(code: &str) -> bool {
     let mut rest = code;
     while let Some(inner) = rest.strip_suffix("[]") {
         rest = inner;

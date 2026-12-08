@@ -15,9 +15,10 @@ using System.Text;
 using System.Text.Json;
 using OpenSim.Region.ScriptEngine.Yengine;
 
-if (args.Length != 1)
+if (args.Length != 1 && !(args.Length == 3 && args[0] == "--receive"))
 {
     Console.Error.WriteLine("usage: yengine-values-oracle <output-directory>");
+    Console.Error.WriteLine("   or: yengine-values-oracle --receive <written-directory> <output-directory>");
     return 2;
 }
 
@@ -54,6 +55,11 @@ string[] fields =
     "iarArrays", "iarChars", "iarFloats", "iarIntegers", "iarLists", "iarObjects",
     "iarRotations", "iarStrings", "iarVectors", "iarSDTClObjs", "iarSDTIntfObjs",
 };
+
+if (args.Length == 3 && args[0] == "--receive")
+{
+    return ReceiveFiles(args[1], args[2], names, fields);
+}
 
 var rows = new List<CaseRow>
 {
@@ -223,6 +229,46 @@ static CaseRow Capture(string name, bool refusal, int lead, string[] names, stri
 static CaseRow CaptureBytes(string name, bool refusal, int lead, string[] names, string[] fields, byte[] bytes)
 {
     return Receive(name, refusal, lead, names, fields, bytes);
+}
+
+// The --receive mode: hand bytes another program wrote to the pin's
+// RecvArrays. written.json holds {name, lead, refusal, hex} rows; the reply
+// is received.json, one {name, text} per row, the text RecvArrays printed or
+// the refusal it threw. A row marked refusal must be refused and one not
+// marked must be accepted; either mismatch fails the run, the way capture
+// mode does.
+static int ReceiveFiles(string writtenDir, string outputDir, string[] names, string[] fields)
+{
+    string manifest = File.ReadAllText(Path.Combine(writtenDir, "written.json"));
+    var written = JsonSerializer.Deserialize<List<WrittenRow>>(manifest);
+    if (written is null || written.Count == 0)
+    {
+        Console.Error.WriteLine(Path.Combine(writtenDir, "written.json") + " holds no cases");
+        return 1;
+    }
+    var rows = new List<ReceivedRow>();
+    foreach (WrittenRow row in written)
+    {
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromHexString(row.hex);
+        }
+        catch (FormatException)
+        {
+            Console.Error.WriteLine(row.name + ": hex is not hex");
+            return 1;
+        }
+        CaseRow received = Receive(row.name, row.refusal, row.lead, names, fields, bytes);
+        rows.Add(new ReceivedRow { name = received.name, text = received.text });
+    }
+    Directory.CreateDirectory(outputDir);
+    var json = new JsonSerializerOptions { WriteIndented = true };
+    File.WriteAllText(
+        Path.Combine(outputDir, "received.json"),
+        JsonSerializer.Serialize(new ReceivedFile { runtime = Pins.Runtime, pin = Pins.Pin, cases = rows }, json) + "\n");
+    Console.WriteLine(rows.Count + " received");
+    return 0;
 }
 
 static (XMRInstAbstract, XMRInstArrays) Fresh()
@@ -742,4 +788,25 @@ sealed class DigestFile
     public string pin { get; set; }
     public string digest { get; set; }
     public int cases { get; set; }
+}
+
+sealed class WrittenRow
+{
+    public string name { get; set; }
+    public int lead { get; set; }
+    public bool refusal { get; set; }
+    public string hex { get; set; }
+}
+
+sealed class ReceivedRow
+{
+    public string name { get; set; }
+    public string text { get; set; }
+}
+
+sealed class ReceivedFile
+{
+    public string runtime { get; set; }
+    public string pin { get; set; }
+    public List<ReceivedRow> cases { get; set; }
 }

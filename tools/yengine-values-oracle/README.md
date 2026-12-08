@@ -1,6 +1,8 @@
 # YEngine value oracle
 
-This program calls the pinned `SendArrays` and `RecvArrays` and writes `fixtures/yengine-values`. `cargo xtask yengine-values generate` builds it and writes that fixture. `cargo xtask yengine-values verify` builds it again and diffs the fixture. Neither command is part of `cargo xtask check`.
+This program calls the pinned `SendArrays` and `RecvArrays` and writes `fixtures/yengine-values`. `cargo xtask yengine-values generate` builds it and writes that fixture. `cargo xtask yengine-values verify` builds it again and diffs the fixture. `cargo xtask yengine-values write-check` also uses its `--receive` mode. Neither command is part of `cargo xtask check`.
+
+The `--receive` mode hands bytes another program wrote to the pin's `RecvArrays`: `dotnet YEngineValuesOracle.dll --receive <written-directory> <output-directory>`. The written directory holds `written.json`, rows of `{name, lead, refusal, hex}`; the output directory gets `received.json`, one `{name, text}` per row, the text `RecvArrays` printed or `refused <type>` for a row marked `refusal`. A row the pin does not treat the way the row says fails the run, the way capture mode does. `write-check` fills the written directory from `crates/ferroan-scripting/tests/migrate_write.rs` and diffs the texts with `fixtures/yengine-values/cases.json`.
 
 YEngine calls `Microsoft.Extensions.Logging` without a package reference of its own. `Logging.props` adds that package for the YEngine project only. Copy it to `$(MSBuildUserExtensionsPath)/<MSBuildToolsVersion>/Imports/Microsoft.Common.props/ImportBefore/Logging.props` and pass `ImportUserLocationsByWildcardBeforeMicrosoftCommonProps=true`. Point `MSBuildUserExtensionsPath` and `ArtifactsPath` at a scratch directory. `UseArtifactsOutput=true` keeps the pin free of `bin` and `obj`.
 
