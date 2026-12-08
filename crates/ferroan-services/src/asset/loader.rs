@@ -820,7 +820,10 @@ mod tests {
                 &case["after"],
             );
         }
-        drop(store);
+        // Close the pool before the guard removes the folder: a dropped pool
+        // can still hold the database file open (docs/TESTING.md).
+        store.close().await;
+        dir.assert_removed();
     }
 
     fn row_asset(id: Uuid, row: &serde_json::Value) -> Asset {

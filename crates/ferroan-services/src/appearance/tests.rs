@@ -132,6 +132,9 @@ async fn viewer_bake_replies_and_rows_match_pin9() {
     let avatar_pool = ferroan_db::open_sqlite_file(&dir.path().join("Avatar.db"), &["Avatar"])
         .await
         .unwrap();
+    // The stores and services take the pools; the closers taken here close
+    // them before the guard removes the folder (docs/TESTING.md).
+    let avatar_closer = avatar_pool.closer();
     let avatar_store = AvatarStore::new(avatar_pool, "Avatars").unwrap();
     let agent = fixture["seed"]["agent"].as_str().unwrap();
     for row in fixture["seed"]["rows"].as_array().unwrap() {
@@ -152,6 +155,7 @@ async fn viewer_bake_replies_and_rows_match_pin9() {
         ferroan_db::open_sqlite_file(&dir.path().join("AssetStore.db"), &["AssetStore"])
             .await
             .unwrap();
+    let asset_closer = asset_pool.closer();
     let asset_store = AssetStore::new(asset_pool).unwrap();
     for row in fixture["seed"]["assets"].as_array().unwrap() {
         let data = STANDARD.decode(row["data"].as_str().unwrap()).unwrap();
@@ -237,6 +241,9 @@ async fn viewer_bake_replies_and_rows_match_pin9() {
             .unwrap_or_default();
         assert_eq!(encoded, row["data"].as_str().unwrap(), "{}", row["id"]);
     }
+    asset_closer.close().await;
+    avatar_closer.close().await;
+    dir.assert_removed();
 }
 
 #[tokio::test]
@@ -258,6 +265,9 @@ async fn appearance_modules_read_the_named_asset_store() {
     let avatar_pool = ferroan_db::open_sqlite_file(&dir.path().join("Avatar.db"), &["Avatar"])
         .await
         .unwrap();
+    // The stores and services take the pools; the closers taken here close
+    // them before the guard removes the folder (docs/TESTING.md).
+    let avatar_closer = avatar_pool.closer();
     let avatar_store = AvatarStore::new(avatar_pool, "Avatars").unwrap();
     avatar_store
         .upsert(agent, "Bake:Head", grid_id)
@@ -272,6 +282,7 @@ async fn appearance_modules_read_the_named_asset_store() {
     let grid_pool = ferroan_db::open_sqlite_file(&grid_path, &["AssetStore"])
         .await
         .unwrap();
+    let grid_closer = grid_pool.closer();
     let grid_store = AssetStore::new(grid_pool).unwrap();
     grid_store
         .store_new(&stored_asset(grid_id, grid_bytes.clone()))
@@ -287,7 +298,7 @@ async fn appearance_modules_read_the_named_asset_store() {
         .store_new(&stored_asset(bake_id, bake_bytes.clone()))
         .await
         .unwrap();
-    drop(bake_store);
+    bake_store.close().await;
 
     let stock_avatar = "OpenSim.Services.AvatarService.dll:AvatarService";
     let stock_asset = "OpenSim.Services.AssetService.dll:AssetService";
@@ -348,8 +359,10 @@ async fn appearance_modules_read_the_named_asset_store() {
     );
     let other = AppearanceHttp::open(&config, "AppearanceService", &avatars, grid_assets.clone())
         .await
-        .unwrap()
-        .into_router();
+        .unwrap();
+    // `open` opened the `[BakeAssets]` store itself; its closers close it.
+    let mut opened = other.closers();
+    let other = other.into_router();
     let (status, body) = bake_reply(&other, &texture_path(agent, "head", grid_id)).await;
     assert_eq!(status, 404);
     assert_ne!(body, grid_bytes);
@@ -393,8 +406,9 @@ async fn appearance_modules_read_the_named_asset_store() {
     let inherited =
         AppearanceHttp::open(&config, "AppearanceService", &avatars, grid_assets.clone())
             .await
-            .unwrap()
-            .into_router();
+            .unwrap();
+    opened.extend(inherited.closers());
+    let inherited = inherited.into_router();
     let (status, body) = bake_reply(&inherited, &texture_path(agent, "head", grid_id)).await;
     assert_eq!(status, 404);
     assert_ne!(body, grid_bytes);
@@ -404,10 +418,17 @@ async fn appearance_modules_read_the_named_asset_store() {
     config.set("AppearanceService", "AssetService", &named);
     let equal = AppearanceHttp::open(&config, "AppearanceService", &avatars, grid_assets)
         .await
-        .unwrap()
-        .into_router();
+        .unwrap();
+    opened.extend(equal.closers());
+    let equal = equal.into_router();
     let (status, body) = bake_reply(&equal, &texture_path(agent, "upper", bake_id)).await;
     assert_eq!((status, body), (200, bake_bytes));
+    for closer in opened {
+        closer.close().await;
+    }
+    grid_closer.close().await;
+    avatar_closer.close().await;
+    dir.assert_removed();
 }
 
 #[tokio::test]
@@ -423,6 +444,9 @@ async fn the_advertised_port_serves_the_bake_and_the_network_port_does_not() {
     let avatar_pool = ferroan_db::open_sqlite_file(&dir.path().join("Avatar.db"), &["Avatar"])
         .await
         .unwrap();
+    // The stores and services take the pools; the closers taken here close
+    // them before the guard removes the folder (docs/TESTING.md).
+    let avatar_closer = avatar_pool.closer();
     let avatar_store = AvatarStore::new(avatar_pool, "Avatars").unwrap();
     avatar_store
         .upsert(agent, "Bake:Head", bake_id)
@@ -433,6 +457,7 @@ async fn the_advertised_port_serves_the_bake_and_the_network_port_does_not() {
         ferroan_db::open_sqlite_file(&dir.path().join("AssetStore.db"), &["AssetStore"])
             .await
             .unwrap();
+    let asset_closer = asset_pool.closer();
     let asset_store = AssetStore::new(asset_pool).unwrap();
     asset_store
         .store_new(&stored_asset(bake_id, bake_bytes.clone()))
@@ -504,6 +529,9 @@ async fn the_advertised_port_serves_the_bake_and_the_network_port_does_not() {
     assert_ne!(body, bake_bytes);
     public_task.abort();
     network_task.abort();
+    asset_closer.close().await;
+    avatar_closer.close().await;
+    dir.assert_removed();
 }
 
 fn stored_asset(id: &str, data: Vec<u8>) -> Asset {
