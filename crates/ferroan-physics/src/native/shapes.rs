@@ -149,6 +149,13 @@ struct ShapeRecord {
 /// from the mesher and the asset hull list, already bounded by
 /// `physics.prim-points`, `physics.mesh-points` and
 /// `physics.asset-hull-limit`, and the cell count by `physics.prim-cells`.
+///
+/// Dropping the store drains the table and gives up the store's one
+/// reference on every live record, as `Dispose` does
+/// (`JoltPhysicsBackend.cs` 1364-1372): a cook followed by an early return
+/// does not leak the shape, and a leaked compound does not keep its children
+/// alive either. `release_shape` and the drain each relinquish a record's
+/// reference exactly once, because a released record leaves the table.
 pub struct ShapeStore {
     slots: Vec<Option<ShapeRecord>>,
     generations: Vec<u8>,
@@ -649,6 +656,38 @@ impl ShapeStore {
             self.generations[index] + 1
         };
         self.free.push_back(index);
+    }
+}
+
+impl Drop for ShapeStore {
+    /// `Dispose` empties the shape table and disposes every record left in
+    /// it — "Shapes the callers never released" (`JoltPhysicsBackend.cs`
+    /// 1364-1372). The store holds one reference per record, so the drain
+    /// gives that one up exactly once, the same destroy `release_shape`
+    /// does at a count of zero or less. A body or a compound that `Create`d
+    /// with the shape holds its own native reference, so the native survives
+    /// the drain until it releases that reference (2003-2006); the hull
+    /// handles of a hull compound die with the compound's own destroy, not
+    /// here.
+    fn drop(&mut self) {
+        for slot in &mut self.slots {
+            if let Some(record) = slot.take() {
+                // SAFETY:
+                // Ownership: the record owns the store's one reference to the
+                // native shape; this call releases it exactly once. A body or
+                // a compound that AddRef'd the native at Create holds its own
+                // reference and keeps the native alive. The slot is emptied
+                // first, so no later read — and no second drain — reaches the
+                // record again, and a record a release already destroyed is
+                // not in the table.
+                // Lifetime: the pointer is not used again after this call.
+                // Threading: the physics thread owns the store; the store is
+                // neither `Send` nor `Sync`, so no other thread holds it
+                // while it drops.
+                // Bounds: the call takes that one pointer.
+                unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
+            }
+        }
     }
 }
 
@@ -1264,6 +1303,89 @@ mod tests {
             store.add_shape_ref(fresh);
             store.add_shape_ref(stale);
             store.release_shape(first);
+            Ok(())
+        });
+    }
+
+    /// The teardown drain: `Dispose` empties the shape table and disposes
+    /// every record left in it (`JoltPhysicsBackend.cs` 1364-1372), so a
+    /// shape a caller never released does not outlive the store. Phase 1
+    /// drops a store with a hull, a hull compound whose two hulls stay live
+    /// and a linkset compound whose children stay live — and one record
+    /// already released, so the drain must not destroy a record a release
+    /// already gave up. Phase 2 opens a fresh store on the same thread: the
+    /// drain left the native state consistent, so the same cooks answer the
+    /// same bits and a normal release still ends the shape.
+    #[test]
+    fn a_store_dropped_with_live_shapes_releases_them() {
+        let _hold = hold_cooks();
+        run_on_physics(|_store| {
+            let tetra = [
+                [0.0f32, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ];
+            // Phase 1: a store with shapes left live, then dropped.
+            let (lone_bits, compound_bits) = {
+                let mut store = ShapeStore::new()?;
+                let hull = store.create_convex_hull_shape(&tetra).expect("hull");
+                let lone_bits = store.get_shape_volume(hull).to_bits();
+                let mesh = store
+                    .create_mesh_shape(&tetra, &[0, 1, 2, 0, 2, 3], false)
+                    .expect("mesh");
+                // The mesh is released before the drop: the drain must skip
+                // the record the release already gave up.
+                store.release_shape(mesh);
+                let second = store.create_convex_hull_shape(&tetra).expect("hull");
+                let compound = store
+                    .create_hull_compound_shape(&[hull, second])
+                    .expect("hull compound");
+                let mut kids = [
+                    CompoundChild {
+                        shape: ShapeId::INVALID,
+                        position: [0.0; 3],
+                        orientation: [0.0, 0.0, 0.0, 1.0],
+                        user_data: 1,
+                    },
+                    CompoundChild {
+                        shape: ShapeId::INVALID,
+                        position: [0.0; 3],
+                        orientation: [0.0, 0.0, 0.0, 1.0],
+                        user_data: 2,
+                    },
+                ];
+                kids[0].shape = store.create_convex_hull_shape(&tetra).expect("root hull");
+                kids[1].shape = store.create_convex_hull_shape(&tetra).expect("child hull");
+                let linkset = store
+                    .create_compound_shape(&kids)
+                    .expect("linkset compound");
+                // The hulls, the compound and the linkset stay live; the
+                // store drops at the end of this block and the drain
+                // releases every one of them.
+                let compound_bits = store.get_shape_volume(compound).to_bits();
+                assert!(store.get_shape_volume(linkset) > 0.0);
+                (lone_bits, compound_bits)
+            };
+            // Phase 2: a fresh store cooks the same inputs to the same bits.
+            let mut store = ShapeStore::new()?;
+            let hull = store.create_convex_hull_shape(&tetra).expect("hull");
+            assert_eq!(
+                store.get_shape_volume(hull).to_bits(),
+                lone_bits,
+                "the hull after a drained drop differs from the first store"
+            );
+            let second = store.create_convex_hull_shape(&tetra).expect("hull");
+            let compound = store
+                .create_hull_compound_shape(&[hull, second])
+                .expect("hull compound");
+            assert_eq!(
+                store.get_shape_volume(compound).to_bits(),
+                compound_bits,
+                "the compound after a drained drop differs from the first store"
+            );
+            store.release_shape(compound);
+            assert_eq!(store.get_shape_volume(compound), 0.0);
             Ok(())
         });
     }
