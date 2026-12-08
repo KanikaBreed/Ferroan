@@ -82,6 +82,14 @@ const INITIAL_SLOTS: usize = 1024;
 /// next registration at the cap and reports `physics.shape-slots`.
 const MAX_SLOTS: usize = 1 << INDEX_BITS;
 
+/// Test-only: the number of `JPH_Shape_Destroy` calls this module has made.
+/// joltc exposes no shape reference count to read back, so the call itself
+/// is the observable: a test reads this before and after the release, the
+/// refusal or the drain whose give-up it asserts, and the count proves the
+/// reference was given up exactly once. Production builds carry no counter.
+#[cfg(test)]
+static DESTROYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// `ShapeId` (`IPhysicsBackend.cs` 64-76): an opaque handle into the shape
 /// table. `Invalid` is zero and never live.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -694,6 +702,8 @@ impl ShapeStore {
             // Threading: the physics thread owns the store; no step runs
             // against a shape this release just gave up.
             // Bounds: the call takes that one pointer.
+            #[cfg(test)]
+            DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
         }
         self.remove_at(index);
@@ -756,6 +766,8 @@ impl ShapeStore {
                     // store is neither `Send` nor `Sync`, so no other
                     // thread holds it.
                     // Bounds: the call takes that one pointer.
+                    #[cfg(test)]
+                    DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
                     refuse(
                         PHYSICS_SHAPE_SLOTS,
@@ -851,6 +863,8 @@ impl Drop for ShapeStore {
                 // neither `Send` nor `Sync`, so no other thread holds it
                 // while it drops.
                 // Bounds: the call takes that one pointer.
+                #[cfg(test)]
+                DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
             }
         }
@@ -883,8 +897,8 @@ mod tests {
     use crate::prim_rings::{PRIM_POINTS, PrimRings, StraightPrim, straight_rings};
 
     use super::{
-        CompoundChild, INDEX_BITS, INDEX_MASK, INITIAL_SLOTS, MAX_SLOTS, NativeError, ShapeId,
-        ShapeStore,
+        CompoundChild, DESTROYS, INDEX_BITS, INDEX_MASK, INITIAL_SLOTS, MAX_SLOTS, NativeError,
+        ShapeId, ShapeStore,
     };
     use crate::cook_select::ASSET_HULL_LIMIT;
 
@@ -1582,7 +1596,11 @@ mod tests {
     /// drops a store with a hull, a hull compound whose two hulls stay live
     /// and a linkset compound whose children stay live — and one record
     /// already released, so the drain must not destroy a record a release
-    /// already gave up. Phase 2 opens a fresh store on the same thread: the
+    /// already gave up. Every give-up is counted by the test-only destroy
+    /// counter: the release gives the mesh's reference up exactly once, the
+    /// drain gives the six live records' references up exactly once each,
+    /// and phase 2's compound release gives its own up once. Phase 2 opens
+    /// a fresh store on the same thread: the
     /// drain left the native state consistent, so the hull compound answers
     /// the recorded bits in both phases and a normal release still ends the
     /// shape. The lone tetrahedron's own bits are not in the recording (the
@@ -1612,8 +1630,9 @@ mod tests {
                 [0.0, 1.0, 0.0],
                 [0.0, 0.0, 1.0],
             ];
-            // Phase 1: a store with shapes left live, then dropped.
-            {
+            // Phase 1: a store with shapes left live, then dropped. The six
+            // live records' give-ups are counted across the block's drop.
+            let before_drain = {
                 let mut store = ShapeStore::new()?;
                 let hull = store.create_convex_hull_shape(&tetra).expect("hull");
                 assert!(store.get_shape_volume(hull) > 0.0);
@@ -1621,8 +1640,15 @@ mod tests {
                     .create_mesh_shape(&tetra, &[0, 1, 2, 0, 2, 3], false)
                     .expect("mesh");
                 // The mesh is released before the drop: the drain must skip
-                // the record the release already gave up.
+                // the record the release already gave up, and the give-up
+                // is counted once.
+                let before_release = destroys();
                 store.release_shape(mesh);
+                assert_eq!(
+                    destroys() - before_release,
+                    1,
+                    "the release did not give up the record's reference exactly once"
+                );
                 let second = store.create_convex_hull_shape(&tetra).expect("hull");
                 let compound = store
                     .create_hull_compound_shape(&[hull, second])
@@ -1653,12 +1679,20 @@ mod tests {
                     .expect("linkset compound");
                 // The hulls, the compound and the linkset stay live; the
                 // store drops at the end of this block and the drain
-                // releases every one of them.
+                // releases every one of them. The count is read here, before
+                // the drop, so the assertion below reads across it.
                 assert!(store.get_shape_volume(linkset) > 0.0);
-            }
+                destroys()
+            };
+            assert_eq!(
+                destroys() - before_drain,
+                6,
+                "the drain did not give up every live record's reference exactly once"
+            );
             // Phase 2: a fresh store cooks the same inputs. The drain left
             // the native state consistent, so the hull compound answers the
-            // recorded bits again, and a normal release still ends it.
+            // recorded bits again, and a normal release still ends it,
+            // counted once.
             let mut store = ShapeStore::new()?;
             let hull = store.create_convex_hull_shape(&tetra).expect("hull");
             assert!(store.get_shape_volume(hull) > 0.0);
@@ -1671,10 +1705,23 @@ mod tests {
                 recorded.to_bits(),
                 "the hull compound after a drained drop differs from the recording"
             );
+            let before_final = destroys();
             store.release_shape(compound);
+            assert_eq!(
+                destroys() - before_final,
+                1,
+                "the final release did not give up the compound's reference exactly once"
+            );
             assert_eq!(store.get_shape_volume(compound), 0.0);
             Ok(())
         });
+    }
+
+    /// The `JPH_Shape_Destroy` calls the module has made so far. The shapes
+    /// tests hold the crate-wide lock and only this module destroys shapes,
+    /// so no test's destroys interleave with another's.
+    fn destroys() -> u64 {
+        DESTROYS.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Refusals counted for `id` so far, from the process-wide metrics text.
@@ -1786,12 +1833,11 @@ mod tests {
     /// arrays double from the seeded size, the handle at the last legal
     /// slot keeps the generation bits clear, the next cook is refused with
     /// a structured, reported error, every existing handle stays valid, and
-    /// a released slot is reused before the cap refuses again. What no
-    /// in-process test can observe is the refusal's single destroy of the
-    /// shape it just cooked — joltc exposes no shape reference count to
-    /// read back (docs/found/Q391.md records the gap against the row that
-    /// wires the scene) — so the refusal is asserted by its error, its
-    /// report and the table it leaves behind.
+    /// a released slot is reused before the cap refuses again. The refusal
+    /// gives up the shape it just cooked exactly once — counted by the
+    /// test-only destroy counter, joltc exposing no shape reference count
+    /// to read back (docs/found/Q391.md) — on top of its error, its report
+    /// and the table it leaves behind.
     #[test]
     fn the_registry_refuses_at_its_slot_cap() {
         let _hold = hold_cooks();
@@ -1834,14 +1880,21 @@ mod tests {
                 assert_eq!(handles[5].0 & INDEX_MASK, 5);
                 assert_eq!(handles[5].0 >> INDEX_BITS, 1);
 
-                // The next cook is refused: structured, reported, and the
-                // table keeps every existing handle, including the one at
-                // the last legal slot.
+                // The next cook is refused: structured, reported, its
+                // cooked shape given up exactly once, and the table keeps
+                // every existing handle, including the one at the last
+                // legal slot.
                 let before = limit_hits(PHYSICS_SHAPE_SLOTS);
+                let before_destroys = destroys();
                 assert!(matches!(
                     store.create_convex_hull_shape(&tetra),
                     Err(NativeError::ShapeTable)
                 ));
+                assert_eq!(
+                    destroys() - before_destroys,
+                    1,
+                    "the refusal did not give up the cooked shape's reference exactly once"
+                );
                 assert!(limit_hits(PHYSICS_SHAPE_SLOTS) > before);
                 for &hull in &handles {
                     assert!(store.get_shape_volume(hull) > 0.0);
