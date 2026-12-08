@@ -663,6 +663,7 @@ dependencies = [
  "ferroan-diag",
  "glam",
  "serde_json",
+ "sha2",
  "thiserror",
  "uuid",
 ]
