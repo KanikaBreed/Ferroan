@@ -705,6 +705,103 @@ fn the_snapshot_byte_cap_holds_at_the_cap_and_one_past_it() {
     );
 }
 
+/// The migration stream whose one list holds a null LSL string: the empty
+/// `"ch"` array in the chars slot consumes ident 0, and the list's Data
+/// element is an `LSLSTR` wrapping a `DUPREF` onto it, which the codec reads
+/// as `LslStr(None)`. The list walk accepts it, and the encoder refuses it.
+fn null_lsl_string_stream() -> Vec<u8> {
+    let mut out = vec![0u8]; // arrays: null
+    // chars: a zero-length "ch" array, which is null on the wire and takes
+    // the ident the DUPREF below resolves to.
+    out.extend_from_slice(&[9, 2, b'c', b'h', 0, 0, 0, 0]);
+    out.extend_from_slice(&[0u8; 2]); // floats, integers: null
+    // lists: one list whose Data is a one-element "ob" array holding
+    // LSLSTR(DUPREF 0).
+    out.extend_from_slice(&[9, 2, b'l', b'i', 1, 0, 0, 0]);
+    out.push(5); // TAG_LSLLIST
+    out.extend_from_slice(&[9, 2, b'o', b'b', 1, 0, 0, 0]);
+    out.extend_from_slice(&[7, 15, 0, 0, 0, 0]); // LSLSTR + DUPREF 0
+    out.extend_from_slice(&[0u8; 6]); // objects through sdt-interfaces: null
+    out
+}
+
+/// The guards a decoded stream can reach, and the shim's own depth bound.
+/// The encoder's `Bool`, `Char` and `Array` arms and its `MAX_DEPTH` are
+/// defensive only: the codec's element storage and list walk refuse those
+/// values before they decode, and its depth walk bounds list paths to 64, so
+/// no stream can place them where the encoder would see them.
+#[test]
+fn the_reachable_snapshot_guards_refuse_with_their_own_messages() {
+    // A null LSL string inside a list: the encoder refuses it.
+    let arrays = read_migrate_arrays(&null_lsl_string_stream()).expect("null string stream");
+    let globals = [Global {
+        name: "gList".to_string(),
+        type_name: "iarLists".to_string(),
+        index: 0,
+    }];
+    let error = snapshot_globals(&arrays, &globals).unwrap_err();
+    assert!(
+        matches!(error, Failure::Object(ref message) if *message == "null LSL string"),
+        "the null LSL string should be refused, got {error}"
+    );
+
+    // A global outside the six ordinary arrays: the type is refused before
+    // any value is read.
+    let arrays = read_migrate_arrays(&integer_stream(1)).expect("integer stream");
+    for type_name in ["iarChars", "iarObjects", "banana"] {
+        let globals = [Global {
+            name: "gX".to_string(),
+            type_name: type_name.to_string(),
+            index: 0,
+        }];
+        let wanted = format!("global type {type_name}");
+        let error = snapshot_globals(&arrays, &globals).unwrap_err();
+        assert!(
+            matches!(error, Failure::Object(ref message) if *message == wanted),
+            "the type {type_name} should be refused, got {error}"
+        );
+    }
+
+    // A blob nested past the shim's depth bound: the shim's parser refuses a
+    // value deeper than 64 list levels, and the run reports it as malformed.
+    // The blob is otherwise well formed — every list has its one item and the
+    // innermost list holds a null — so the refusal is the depth bound and not
+    // a truncated tail.
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    blob.extend_from_slice(&3u16.to_le_bytes());
+    blob.extend_from_slice(b"_gd");
+    for _ in 0..66 {
+        blob.push(6); // kind list
+        blob.extend_from_slice(&1u32.to_le_bytes());
+    }
+    blob.push(0); // the innermost list's null item
+    let source = b"default {\n    state_entry() {\n        llSay(0, \"loaded\");\n    }\n}\n";
+    let thread = ScriptThread::start().unwrap();
+    let error = thread.run_snapshot_script(source, &blob).unwrap_err();
+    assert!(
+        error.to_string().contains("malformed"),
+        "the deep blob should be malformed, got {error}"
+    );
+
+    // One level fewer — 65 nested lists, the deepest well formed shape, with
+    // the innermost list empty — parses and runs.
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    blob.extend_from_slice(&3u16.to_le_bytes());
+    blob.extend_from_slice(b"_gd");
+    for _ in 0..64 {
+        blob.push(6); // kind list
+        blob.extend_from_slice(&1u32.to_le_bytes());
+    }
+    blob.push(6); // the 65th list
+    blob.extend_from_slice(&0u32.to_le_bytes()); // empty
+    let (say, _) = thread
+        .run_snapshot_script(source, &blob)
+        .unwrap_or_else(|error| panic!("65 levels should parse, got {error}"));
+    assert_eq!(String::from_utf8_lossy(&say.message), "loaded");
+}
+
 /// The shim's element budget, on both charge sites: a list whose 900,000 null
 /// items charge 900,000 x sizeof(ParsedValue), and a blob of 600,000 entries
 /// charging 600,000 x sizeof(ParsedGlobal), each past the 64 MiB budget while
