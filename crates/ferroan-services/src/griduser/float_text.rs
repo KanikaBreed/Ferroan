@@ -7,6 +7,10 @@
 //! exponent is below -4 or at least 9. The marker is `E`, with a sign and at
 //! least two digits. Infinities are U+221E. Two equal-length spellings at the
 //! same distance keep the even final digit.
+//!
+//! `format_f32` hands the scientific and fixed helpers and `bump` the ASCII
+//! digit string of the value's own spelling. Those helpers are not a parser
+//! of outside text.
 
 pub(crate) fn format_f32(value: f32) -> String {
     if value.is_nan() {
@@ -129,6 +133,13 @@ fn render(digits: &str, exponent: i32) -> String {
 }
 
 fn scientific(digits: &str, exponent: i32) -> String {
+    // `format_f32` returns before this for NaN, infinities and zero.
+    // `shortest_parts` of every other finite value keeps the digits of the
+    // value's debug spelling, which is ASCII.
+    debug_assert!(
+        !digits.is_empty() && digits.is_ascii(),
+        "digits are the ASCII spelling of a finite value"
+    );
     let mut text = String::new();
     text.push(digits.as_bytes()[0] as char);
     if digits.len() > 1 {
@@ -142,6 +153,10 @@ fn scientific(digits: &str, exponent: i32) -> String {
 }
 
 fn fixed(digits: &str, exponent: i32) -> String {
+    debug_assert!(
+        digits.is_ascii(),
+        "digits are the ASCII spelling of a finite value"
+    );
     if exponent < 0 {
         let mut text = String::from("0.");
         let zeros = usize::try_from(-exponent - 1).unwrap_or(0);
@@ -164,6 +179,9 @@ fn fixed(digits: &str, exponent: i32) -> String {
     text
 }
 
+/// Steps the digit string by `delta` places. `closest_even` only passes the
+/// digits `shortest_parts` built from the value's own spelling, and `bump_one`
+/// only writes digits back.
 fn bump(digits: &str, exponent: i32, delta: i32) -> Option<(String, i32)> {
     if delta == 0 || digits.is_empty() {
         return None;
@@ -177,6 +195,12 @@ fn bump(digits: &str, exponent: i32, delta: i32) -> Option<(String, i32)> {
 }
 
 fn bump_one(digits: &str, exponent: i32, sign: i32) -> Option<(String, i32)> {
+    // Every byte is a digit, so it is at least `b'0'` and the subtraction
+    // below cannot underflow. `bump` rejects the empty string first.
+    debug_assert!(
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()),
+        "digits are the ASCII spelling of a finite value"
+    );
     let mut bytes: Vec<u8> = digits.bytes().collect();
     let mut index = bytes.len() - 1;
     let mut carry = sign;
@@ -449,7 +473,82 @@ fn big_sub(left: &Big, right: &Big) -> Big {
 
 #[cfg(test)]
 mod tests {
-    use super::format_f32;
+    use super::{format_f32, render, shortest_parts};
+
+    /// Every finite non-zero value's digits are non-empty ASCII: the debug
+    /// spelling of an f32 holds only digits, `.`, `e`, `-` and `+`, and
+    /// `shortest_parts` keeps its digits. Checked over every exponent, the
+    /// zero, one and largest mantissa and both signs; an exhaustive walk of
+    /// all 2^32 bit patterns found the same charset.
+    fn finite_digits_are_ascii() {
+        for exp in 0u32..=255 {
+            for mant in [0u32, 1, 0x7f_ffff] {
+                for sign in [0u32, 1] {
+                    let value = f32::from_bits((sign << 31) | (exp << 23) | mant);
+                    if value.is_finite() && value != 0.0 {
+                        let (digits, _) = shortest_parts(value.abs()).expect("parts");
+                        assert!(
+                            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()),
+                            "{value:?} {digits}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// F013: the saved bytes are not a digit string. `from_utf8_lossy`
+    /// leaves `*` (0x2A) in the string, below `b'0'`, and the private
+    /// `bump` call subtracted with overflow when the carry reached it.
+    /// `format_f32` never hands `bump` such a string.
+    #[test]
+    fn f013_bump_overflow() {
+        let bytes: [u8; 10] = [0xe2, 0x4d, 0xe9, 0x2a, 0xb0, 0xf5, 0x86, 0x6d, 0x3d, 0xbb];
+        let digits = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(!digits.bytes().all(|byte| byte.is_ascii_digit()));
+        // The one private call the finding made, with the finding's digits,
+        // exponent and delta. A debug build panics at the `debug_assert` or
+        // at the subtraction; a release build wraps the subtraction instead,
+        // so the call is checked only where the finding's panic exists.
+        #[cfg(debug_assertions)]
+        {
+            let exponent = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let delta = i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::bump(&digits, exponent, delta)
+                }))
+                .is_err()
+            );
+        }
+        finite_digits_are_ascii();
+        // The value the finding's first four bytes encode still spells.
+        assert_eq!(format_f32(f32::from_bits(0x2ae94de2)), "4.1443156E-13");
+    }
+
+    /// F014: the saved bytes are not a digit string. `from_utf8_lossy`
+    /// leaves U+FFFD at the start, and the private `render` call sliced
+    /// inside that scalar in `scientific`. The slice panics in every
+    /// profile, so the call is checked as the finding made it.
+    #[test]
+    fn f014_scientific_boundary() {
+        let bytes: [u8; 10] = [0xe2, 0x25, 0xd1, 0x1a, 0x34, 0x5c, 0xe2, 0x8d, 0x54, 0x1e];
+        let digits = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(!digits.is_ascii());
+        let exponent = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        assert!(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render(&digits, exponent)
+            }))
+            .is_err()
+        );
+        finite_digits_are_ascii();
+        // The value the finding's first four bytes encode still spells.
+        assert_eq!(format_f32(f32::from_bits(0x1ad125e2)), "8.650158E-23");
+        assert_eq!(format_f32(1.0), "1");
+        assert_eq!(format_f32(f32::NAN), "NaN");
+        assert_eq!(format_f32(f32::INFINITY), "∞");
+    }
 
     #[test]
     fn float_text_matches_the_en_us_capture() {
