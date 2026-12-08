@@ -295,6 +295,7 @@ mod tests {
             sleep: 0.0,
             finished: false,
             paused: true,
+            lane_parked: false,
         };
         assert_eq!(
             RegionScriptOutcome::from_start(start, false),
