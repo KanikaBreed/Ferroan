@@ -23,18 +23,25 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// The cast this module sends reuses the `CastAll` port in `camera_ray.rs`,
-// which follows `JoltScene.cs` (MPL-2.0, Copyright (c) 2026 Legion Builds);
-// those MPL-2.0 parts remain available under MPL-2.0.
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (1418-1421, 1528-1602)
 //   Source/OpenSim.Framework/Constants.cs (TeleportFlags, 109-152)
-//   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs (45-64, 80-86, 2488-2493 via Scene.cs)
+//   Source/OpenSim.Region.PhysicsModules.SharedBase/PhysicsScene.cs (45-64, 80-86)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (RayCastFiltered 2488-2493)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs (2283-2284, 2415-2448, 2485-2494)
-//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+//   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
+// The arrival cast's entry and count clamp transcribe `JoltScene.cs`'s
+// `CastAll` (2415-2448) and remain available under MPL-2.0; the landing
+// policy, the teleport flags and the filter's source lines remain available
+// under BSD-3-Clause. Both form part of Ferroan's GPL-3.0-or-later work.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MPL-2.0 AND BSD-3-Clause
 
 //! The arrival landing ray (P3.16).
 //!
