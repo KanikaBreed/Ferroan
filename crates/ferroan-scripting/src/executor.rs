@@ -671,20 +671,22 @@ pub(crate) fn run_script_says(
     let mut out = vec![0u8; out_cap];
     let mut out_len = 0usize;
     let mut says = 0usize;
+    let mut say_over = 0u64;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` is
     // borrowed for the call. `out` and `err` are ours.
-    // Lifetime: the shim does not keep `source`, `out`, `out_len`, `says`
-    // or `err`.
+    // Lifetime: the shim does not keep `source`, `out`, `out_len`, `says`,
+    // `say_over` or `err`.
     // Threading: the script thread is the caller. The environment stays on
     // this thread. A second call does not share it. The say callback runs
     // on this same thread, and the shim rejects a callback from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
     // `FERROAN_EXECUTOR_CHUNK_BYTES`. The caps are [`SAY_LIST_COUNT`] and
     // [`SAY_LIST_BYTES`], and `out.len()` covers every record at those
-    // caps. `err.len()` is the capacity the shim writes.
+    // caps. `say_over` is one `u64` the shim writes under codes 3 and 4.
+    // `err.len()` is the capacity the shim writes.
     let code = unsafe {
         ferroan_executor_run_script_says(
             source.as_ptr(),
@@ -698,20 +700,31 @@ pub(crate) fn run_script_says(
             out.len(),
             &mut out_len,
             &mut says,
+            &mut say_over,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
     };
-    if code == 3 {
-        let observed = SAY_LIST_COUNT.saturating_add(1);
+    if code == 3 || code == 4 {
+        // Code 3 is the line cap and code 4 the byte cap. The shim reports
+        // the value that crossed: one more than the cap for lines, the
+        // message-byte total including the refused say for bytes.
+        let configured = if code == 3 {
+            SAY_LIST_COUNT
+        } else {
+            SAY_LIST_BYTES
+        };
         refuse(
             SCRIPT_SAY_LIST,
             Kind::Hard,
-            SAY_LIST_COUNT,
-            observed,
+            configured,
+            say_over,
             "script.say",
         );
-        return Err(ExecError::SayList);
+        return Err(ExecError::SayList {
+            configured,
+            observed: say_over,
+        });
     }
     if code != 0 {
         // Code 1 is the script or a say failing. The recorded says before
@@ -798,8 +811,10 @@ pub enum ExecError {
     Resume,
     /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
     Backlog,
-    /// A recorded run said more than [`SAY_LIST_COUNT`] lines.
-    SayList,
+    /// A recorded run said past a say-list cap: the cap that tripped
+    /// ([`SAY_LIST_COUNT`] lines or [`SAY_LIST_BYTES`] message bytes) and
+    /// the value that crossed it.
+    SayList { configured: u64, observed: u64 },
 }
 
 impl fmt::Display for ExecError {
@@ -816,9 +831,12 @@ impl fmt::Display for ExecError {
                 "script command queue is at {}",
                 crate::thread::COMMAND_QUEUE
             ),
-            Self::SayList => write!(
+            Self::SayList {
+                configured,
+                observed,
+            } => write!(
                 formatter,
-                "script said more than {SAY_LIST_COUNT} lines in one run"
+                "a recorded run said past the script.say-list cap of {configured} (observed {observed})"
             ),
         }
     }
@@ -1382,6 +1400,7 @@ unsafe extern "C" {
         out_cap: usize,
         out_len: *mut usize,
         says: *mut usize,
+        say_over: *mut u64,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -1893,6 +1912,50 @@ seen = 1
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = run_script(&source, true, crate::RegionClock::default()).unwrap_err();
         assert!(matches!(error, ExecError::Chunk));
+    }
+
+    /// The say-list refusal reports the cap that tripped, not one number for
+    /// both: the line cap reads one more than the cap, the byte cap the
+    /// message-byte total that crossed it. Both leave the `script.say-list`
+    /// refusal in ferroan-diag.
+    fn assert_say_list_refused(error: ExecError, configured: u64, observed: u64) {
+        let ExecError::SayList {
+            configured: got_configured,
+            observed: got_observed,
+        } = error
+        else {
+            panic!("the run did not refuse on the say-list cap: {error:?}");
+        };
+        assert_eq!(got_configured, configured);
+        assert_eq!(got_observed, observed);
+        assert!(
+            ferroan_diag::metrics().lines().any(|line| line.starts_with(
+                "ferroan_limit_hits_total{limit=\"script.say-list\",action=\"refuse\"}"
+            )),
+            "the say-list refusal is not in the metrics"
+        );
+    }
+
+    #[test]
+    fn a_run_past_the_line_cap_is_refused() {
+        // 300 says against the 256-line cap: the 257th say crosses it, the
+        // script runs to the end, and the run stops at 256 recorded lines.
+        let source = b"for i = 1, 300 do ll.Say(7, \"line \" .. i) end";
+        let error = run_script_says(source, false, crate::RegionClock::default()).unwrap_err();
+        assert_say_list_refused(error, SAY_LIST_COUNT, SAY_LIST_COUNT + 1);
+    }
+
+    #[test]
+    fn a_run_past_the_byte_cap_is_refused() {
+        // One 60,000-byte string held in a local and said 20 times: the VM's
+        // memory limit bounds what a script holds, while the record's byte
+        // cap counts every recorded message. The 17 recorded says carry
+        // 1,020,000 bytes; the 18th would take the total past 1,048,576, so
+        // the run stops at 17 lines with the byte total the cap refused —
+        // not the line count, which is far under its cap.
+        let source = b"local big = string.rep(\"a\", 60000)\nfor i = 1, 20 do ll.Say(7, big) end";
+        let error = run_script_says(source, false, crate::RegionClock::default()).unwrap_err();
+        assert_say_list_refused(error, SAY_LIST_BYTES, 1_080_000);
     }
 
     fn sha256(bytes: &[u8]) -> String {

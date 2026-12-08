@@ -337,10 +337,14 @@ struct SayRecord {
     // P4.F1.7: the every-say entry records each say, in order, up to two
     // caps the Rust side passes. The first-say fields above stay the first
     // say, so the default-script path reads them as before. A say past a cap
-    // sets `say_list_over` and stops the list; a say the record cannot take
-    // sets `bad`.
+    // sets `say_over` and stops the list: 1 is the line cap, 2 the byte cap.
+    // `say_over_observed` is the value that crossed it — the line count
+    // including the say past the line cap, or the message-byte total
+    // including the say past the byte cap. A say the record cannot take sets
+    // `bad`.
     bool list_all = false;
-    bool say_list_over = false;
+    int say_over = 0;
+    uint64_t say_over_observed = 0;
     size_t say_count_cap = 0;
     size_t say_bytes_cap = 0;
     size_t say_bytes = 0;
@@ -348,8 +352,9 @@ struct SayRecord {
 };
 
 // Appends one say in list mode. The caps come from the Rust side; a say past
-// either cap sets `say_list_over`, which the entry reports as the say-list
-// limit. The bounds are the same ones `ll.Say` below applies to one message.
+// a cap sets `say_over` to that cap — 1 the line cap, 2 the byte cap — with
+// the value that crossed it, which the entry reports as the say-list limit.
+// The bounds are the same ones `ll.Say` below applies to one message.
 void say_list_append(SayRecord *record, lua_State *L) {
     if (std::this_thread::get_id() != record->owner) {
         record->off_thread = true;
@@ -368,9 +373,15 @@ void say_list_append(SayRecord *record, lua_State *L) {
         record->bad = true;
         return;
     }
-    if (record->says.size() >= record->say_count_cap ||
-        record->say_bytes + text_len > record->say_bytes_cap) {
-        record->say_list_over = true;
+    if (record->says.size() >= record->say_count_cap) {
+        record->say_over = 1;
+        record->say_over_observed = static_cast<uint64_t>(record->says.size()) + 1;
+        return;
+    }
+    if (static_cast<uint64_t>(record->say_bytes) + text_len >
+        static_cast<uint64_t>(record->say_bytes_cap)) {
+        record->say_over = 2;
+        record->say_over_observed = static_cast<uint64_t>(record->say_bytes) + text_len;
         return;
     }
     record->says.push_back(PureSay{channel, std::string(text, text_len)});
@@ -392,7 +403,7 @@ int ll_say(lua_State *L) {
         return 0;
     }
     if (record->list_all) {
-        if (!record->bad && !record->say_list_over) {
+        if (!record->bad && record->say_over == 0) {
             say_list_append(record, L);
         }
         return 0;
@@ -900,7 +911,7 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
         write_cstr(fault, fault_cap, "say ran off the calling thread");
         return 1;
     }
-    if (record.say_list_over) {
+    if (record.say_over != 0) {
         return 2;
     }
     return 0;
@@ -1877,12 +1888,16 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
 // script faulted or the list cap stopped it, so the compare sees everything
 // the script said before that. Returns 0 finished, 1 the script or a say
 // failed (text in `err`), 2 the buffer is too small (`*out_len` is the size
-// it needs), 3 a say passed the list cap.
+// it needs), 3 a say passed the line cap, 4 a say passed the byte cap. Under
+// 3 and 4 `*say_over` is the value that crossed: the line count including the
+// say past the line cap, or the message-byte total including the say past the
+// byte cap.
 extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
                                                 float sim_fps, float time_dilation,
                                                 size_t say_count_cap, size_t say_bytes_cap,
                                                 uint8_t *out, size_t out_cap, size_t *out_len,
-                                                size_t *says, char *err, size_t err_cap) {
+                                                size_t *says, uint64_t *say_over, char *err,
+                                                size_t err_cap) {
     if (out_len == nullptr || says == nullptr) {
         write_cstr(err, err_cap, "missing say record");
         return 1;
@@ -1937,7 +1952,10 @@ extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t le
             return 1;
         }
         if (status == 2) {
-            return 3;
+            if (say_over != nullptr) {
+                *say_over = record.say_over_observed;
+            }
+            return record.say_over == 2 ? 4 : 3;
         }
         return 0;
     } catch (const std::exception &ex) {
