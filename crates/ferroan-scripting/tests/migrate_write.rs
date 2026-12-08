@@ -56,6 +56,8 @@ fn all_cases() -> Vec<Case> {
         null_in_list(),
         equal_strings(),
         shared_array(),
+        widened_int(),
+        slot_string_array(),
     ]
 }
 
@@ -306,6 +308,56 @@ fn null_in_list() -> Case {
                 }))],
             )),
             None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ],
+    }
+}
+
+/// The oracle's `WidenedInt`: an `int[]` whose char was stored with
+/// `Array.SetValue` and whose null became the default. The pin's sender
+/// reads the typed array back, so the widened char leaves as the stored
+/// int and the null leaves as the stored default.
+fn widened_int() -> Case {
+    Case {
+        name: "widened-int",
+        refusal: false,
+        lead: vec![],
+        slots: [
+            None,
+            None,
+            None,
+            Some(array("in", vec![Encode::Char('A'), Encode::Null])),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ],
+    }
+}
+
+/// The oracle's `SlotStringArray`: a `string[]` in the objects slot. The
+/// pin's `RecvArrays` casts with `(object[])recver()`
+/// (`XMRInstAbstract.cs` 230) and array covariance lets the cast pass, so
+/// the slot comes back as the `string[]` itself.
+fn slot_string_array() -> Case {
+    Case {
+        name: "slot-string-array",
+        refusal: false,
+        lead: vec![],
+        slots: [
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(array("st", vec![Encode::Str(Rc::from("x"))])),
             None,
             None,
             None,

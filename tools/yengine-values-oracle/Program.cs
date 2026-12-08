@@ -78,6 +78,9 @@ var rows = new List<CaseRow>
     Capture("shared-array", false, 0, names, fields, SharedArray),
     CaptureBytes("string-in-int-array", true, 0, names, fields, StringInIntArray()),
     CaptureBytes("char-4byte", true, 0, names, fields, CharFourByte()),
+    Capture("widened-int", false, 0, names, fields, WidenedInt),
+    Capture("slot-string-array", false, 0, names, fields, SlotStringArray),
+    CaptureBytes("int-in-object-jagged", true, 0, names, fields, IntInObjectJagged()),
 };
 
 var digest = new StringBuilder();
@@ -246,6 +249,50 @@ static byte[] CharFourByte()
         1, 0, 0, 0,
         20, 0xF0, 0x9F, 0xA6, 0x80,
         0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+}
+
+static void WidenedInt(XMRInstArrays arrays)
+{
+    // An int[] a char was stored in with Array.SetValue and a null in.
+    // SetValue widens the char to int 65 and stores the null as the
+    // default; the pinned sender reads the typed array back
+    // (XMRInstAbstract.cs 1673), so the elements leave as the stored
+    // ints, not as a SYSCHAR or a null tag.
+    int[] ints = new int[2];
+    ints.SetValue('A', 0);
+    ints.SetValue(null, 1);
+    Set(arrays, "iarIntegers", ints);
+}
+
+static void SlotStringArray(XMRInstArrays arrays)
+{
+    // A string[] in the objects slot. RecvArrays casts the slot with
+    // (object[])recver() (XMRInstAbstract.cs 230) and array covariance
+    // lets a string[] pass that cast, so the pinned sender writes the
+    // slot with its own element type and the pinned reader restores it
+    // with its string-array type intact.
+    Set(arrays, "iarObjects", new[] { "x" });
+}
+
+static byte[] IntInObjectJagged()
+{
+    // An ob[] whose element is an ob[] holding an int[]. RecvObjValue
+    // stores elements with Array.SetValue (XMRInstAbstract.cs 1927), and
+    // array covariance needs a reference element type: int is not one, so
+    // the int[] is not an object[] and the typed assignment raises
+    // InvalidCastException.
+    return new byte[]
+    {
+        0, 0, 0, 0, 0,
+        9, 2, (byte)'o', (byte)'b',
+        1, 0, 0, 0,
+        9, 4, (byte)'o', (byte)'b', (byte)'[', (byte)']',
+        1, 0, 0, 0,
+        9, 2, (byte)'i', (byte)'n',
+        1, 0, 0, 0,
+        12, 1, 0, 0, 0,
+        0, 0, 0, 0, 0,
     };
 }
 
