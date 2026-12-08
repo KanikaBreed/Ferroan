@@ -197,7 +197,10 @@ impl RegionScene {
     /// The controller is stepped outside the solve; the marker is a kinematic
     /// body on the AvatarQuery layer that never enters it, so a body-table
     /// refusal leaves the character walking without one (3105-3113), reported
-    /// through `physics.scene-bodies` as the table bound it is.
+    /// through `physics.scene-bodies` as the table bound it is. A null
+    /// creation settings is an allocation failure and not that bound: the call
+    /// answers `System` and the controller and the two shapes leave with it,
+    /// counting no refusal.
     ///
     /// The character count itself is a Ferroan bound: Pin9's `_characters`
     /// `HandleTable` doubles when full (5388-5420) and `CreateCharacter` has
@@ -294,22 +297,31 @@ impl RegionScene {
                 LAYER_QUERY,
             );
             if creation.is_null() {
+                // A null creation settings is an allocation failure, not the
+                // body table being full: the call answers `System` as the null
+                // controller above does, and the body-table bound (`physics.
+                // scene-bodies`) is the `INVALID_BODY` path's alone (3099-3105)
+                // — reporting it here would name a bound the attempted count
+                // had not reached. The controller and the two shapes leave
+                // together, controller first as `remove_character` orders them.
+                JPH_CharacterBase_Destroy(base(character));
+                JPH_Shape_Destroy(wrapper);
+                JPH_Shape_Destroy(inner);
+                return Err(NativeError::System);
+            }
+            JPH_BodyCreationSettings_SetUserData(creation, u64::from(desc.user_data));
+            let id = JPH_BodyInterface_CreateAndAddBody(
+                self.bodies,
+                creation,
+                JPH_Activation_DontActivate,
+            );
+            JPH_BodyCreationSettings_Destroy(creation);
+            if id == INVALID_BODY {
                 self.refuse_marker();
             } else {
-                JPH_BodyCreationSettings_SetUserData(creation, u64::from(desc.user_data));
-                let id = JPH_BodyInterface_CreateAndAddBody(
-                    self.bodies,
-                    creation,
-                    JPH_Activation_DontActivate,
-                );
-                JPH_BodyCreationSettings_Destroy(creation);
-                if id == INVALID_BODY {
-                    self.refuse_marker();
-                } else {
-                    marker_id = id;
-                    self.register_handle(id);
-                    marker_slot = self.handles.get(&id).copied().unwrap_or(0);
-                }
+                marker_id = id;
+                self.register_handle(id);
+                marker_slot = self.handles.get(&id).copied().unwrap_or(0);
             }
             handle = self.char_slots.add();
             marker = marker_id;
