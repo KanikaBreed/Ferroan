@@ -210,6 +210,39 @@ fn weak_table_oom_faults_in_the_script() {
     worker.stop().unwrap();
 }
 
+/// A refused allocation faults with the engine's memory label alone: a
+/// `LUA_ERRMEM` fault's extended string starts with the fault string
+/// itself (`Script.cpp` 505-527 — the label `LUA_MEMERRMSG` is the
+/// message, then the traceback), so the entry appends the extended string
+/// only when it adds to the label, and the label appears exactly once. No
+/// pinned script produces this fault on this host — the raised 512 KiB
+/// limit refuses none of the corpus's allocations, and the two OoM cases
+/// stop at their own asserts — so the probe is a test literal: a
+/// top-level `table.create` past the limit, with no `pcall` to catch the
+/// refusal. Appending the extended string without the prefix check would
+/// repeat the label and fail the count below.
+#[test]
+fn a_refused_allocation_faults_with_the_fault_string_once() {
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(
+            b"local t = table.create(100_000, 0)\nreturn #t\n",
+            ConformanceCase::Value,
+        )
+        .expect_err("the host's limit refuses the 1.6 MB table");
+    let text = error.to_string();
+    assert!(
+        text.contains("not enough memory"),
+        "the fault names the refused allocation: {text}"
+    );
+    assert_eq!(
+        text.matches("not enough memory").count(),
+        1,
+        "the memory fault's extended string starts with the fault string and is not appended twice: {text}"
+    );
+    worker.stop().unwrap();
+}
+
 // The three review fixes below are regression tests for the pinned rule the
 // cases above cannot show on their own: each pinned script that returns a
 // result returns one `OK`, so none of them tells the first value from the
