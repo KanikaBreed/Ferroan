@@ -80,7 +80,9 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::{ExecError, HostSay, RegionClock, RegionSink, RezError, RezRouting, ScriptThread};
+use ferroan_scripting::{
+    ExecError, HostSay, RegionClock, RegionSink, RezError, RezRouting, ScriptThread,
+};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;

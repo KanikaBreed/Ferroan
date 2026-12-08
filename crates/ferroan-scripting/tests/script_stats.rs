@@ -339,7 +339,11 @@ fn a_refused_or_repeated_rez_is_not_counted() {
     // point: `is_ok()` is false for either error, so a routing that answered
     // `Refused` here would still have passed.
     assert!(outcomes[0].is_ok(), "{:?}", outcomes[0]);
-    assert!(matches!(outcomes[1], Err(RezError::Rezzed)), "{:?}", outcomes[1]);
+    assert!(
+        matches!(outcomes[1], Err(RezError::Rezzed)),
+        "{:?}",
+        outcomes[1]
+    );
     assert!(
         matches!(
             &outcomes[2],
