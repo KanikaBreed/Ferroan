@@ -165,7 +165,10 @@ pub fn escape(s: &str, out: &mut String) {
 
 /// Parse a complete XML document and return its root element.
 ///
-/// Whatever follows the root element is not read.
+/// Whatever follows the root element is not read. Only the depth is
+/// bounded (`llsd.xml-depth`); the tree is not charged to
+/// `llsd.parsed-bytes`. It grows linearly with `src` (up to about 45 bytes
+/// per input byte), so callers bound `src` itself.
 pub fn parse(src: &[u8]) -> Result<Element, XmlError> {
     let mut p = Parser::new(src);
     p.prolog()?;
