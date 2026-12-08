@@ -1,0 +1,596 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// The routing decision is ported from Scene.Inventory.cs. Cite its lines
+// 108-202. The text is licenses/OpenSimulator-BSD-3-Clause.txt.
+
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//   (ResolveScriptEngine, lines 108-202)
+//   and
+//   Source/OpenSim.Framework/ScriptCompileTarget.cs
+//   (ScriptEngineChoices, lines 187-262)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+// The routing decision remains available under BSD-3-Clause. The engine-choice
+// flag decode remains available under MPL-2.0. Both form part of Ferroan's
+// GPL-3.0-or-later work.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors.
+// SPDX-License-Identifier: MPL-2.0 AND BSD-3-Clause
+
+//! Engine routing and the refusal of a script only YEngine can compile
+//! (P4.29, Q294, [D125](../../../docs/DECISIONS.md)).
+//!
+//! [`resolve_engine`] is `Scene.ResolveScriptEngine`
+//! (`Scene.Inventory.cs` 108-202) over the two engines this routing considers,
+//! YEngine and Phlox: the engine a script reaches from its saved choice, its
+//! first-line header, saved state and the region's default. [`EngineLayout`]
+//! carries the region's engine layout and the item's saved state, and `flags`
+//! is the script item's flags.
+//!
+//! A script is YEngine-only when [`resolve_engine`] gives YEngine and `slua`'s
+//! compile refuses it. [`refuse_yengine_only_if`] ties the two together: when
+//! the script would route to YEngine and the compile refused, it reports the
+//! refusal under [`YENGINE_ONLY_ROUTE`] naming the object, the item and the
+//! reason, and the caller does not start the script. The operator keeps that
+//! object on a C# region until it is ported. Any other compile failure is an
+//! ordinary error and this leaves it alone.
+//!
+//! The route is not a catalog id: [`ferroan_diag::refuse`] and
+//! [`ferroan_diag::drop_bound`] take counts, and a catalog id needs a
+//! [LIMITS.md](../../../docs/LIMITS.md) entry, so this report adds no LIMITS.md
+//! row. It goes through [`ferroan_diag::log_boundary`].
+
+use ferroan_diag::log_boundary;
+
+/// The mask of the engine number a script item saves (`ScriptEngineChoices.Mask`).
+const CHOICE_MASK: u32 = 0x0E00_0000;
+/// The position of the lowest bit of [`CHOICE_MASK`] (`ScriptEngineChoices.Shift`).
+const CHOICE_SHIFT: u32 = 25;
+/// `ScriptEngineChoices.YEngine`.
+const CHOICE_YENGINE: u32 = 1;
+/// `ScriptEngineChoices.Phlox`.
+const CHOICE_PHLOX: u32 = 2;
+/// The one header alias a loaded Phlox answers to
+/// (`PhloxEngineHeader.PhloxAlias`). YEngine implements no alias: it does not
+/// implement `IScriptEngineSelection`.
+const PHLOX_HEADER_ALIAS: &str = "Phlox";
+
+/// A script engine `ResolveScriptEngine` chooses between at the pin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Engine {
+    /// `XMREngine.ScriptEngineName`.
+    YEngine,
+    /// `PhloxEngine.ScriptEngineName`.
+    Phlox,
+}
+
+impl Engine {
+    /// The engine's `ScriptEngineName`, the name a header, a saved choice or
+    /// the default engine config compares against.
+    pub fn name(self) -> &'static str {
+        match self {
+            Engine::YEngine => "YEngine",
+            Engine::Phlox => "InWorldz.Phlox",
+        }
+    }
+}
+
+/// The engine a script item's flags save, decoded from bits 25 to 27
+/// (`ScriptEngineChoices.FromFlags`). `None` for no choice and for a number the
+/// fixed table does not know.
+pub fn choice_from_flags(flags: u32) -> Option<Engine> {
+    let code = (flags & CHOICE_MASK) >> CHOICE_SHIFT;
+    match code {
+        CHOICE_YENGINE => Some(Engine::YEngine),
+        CHOICE_PHLOX => Some(Engine::Phlox),
+        _ => None,
+    }
+}
+
+/// The engine a script's first line names, the parse `ResolveScriptEngine`
+/// shares with YEngine (`Scene.Inventory.cs` 146-165). It is the text before
+/// the colon, trimmed at the end, or `None` when the source does not carry a
+/// first-line header: a source that starts `//` with a newline past index 5 and
+/// a colon at index 3 or later in the trimmed slice up to the newline. A source
+/// that is not valid UTF-8 carries no header here and falls through.
+pub fn header_engine(source: &[u8]) -> Option<String> {
+    // `scriptSource.StartsWith("//")`.
+    if source.get(..2) != Some(&b"//"[..]) {
+        return None;
+    }
+    let line_end = source.iter().position(|byte| *byte == b'\n')?;
+    if line_end <= 5 {
+        return None;
+    }
+    let firstline = std::str::from_utf8(source.get(2..line_end)?).ok()?.trim();
+    let colon = firstline.find(':')?;
+    if colon < 3 {
+        return None;
+    }
+    Some(firstline[..colon].trim_end().to_owned())
+}
+
+/// The region's engine layout and the item's saved state: the inputs
+/// `ResolveScriptEngine` reads beyond the source and the item's flags.
+#[derive(Clone, Debug)]
+pub struct EngineLayout {
+    /// `[Startup] DefaultScriptEngine` (`Scene.cs` 1077): the code default is
+    /// `YEngine` when the key is absent, and the shipped ini sets
+    /// `InWorldz.Phlox`. The name the region passes as `defaultEngine`.
+    pub default_engine: String,
+    /// `[YEngine] Enabled`: whether `XMREngine` is loaded.
+    pub yengine_loaded: bool,
+    /// `[InWorldz.Phlox] Enabled`: whether `PhloxEngine` is loaded.
+    pub phlox_loaded: bool,
+    /// YEngine `HasSavedScriptState(item, asset)`; read only when YEngine is loaded.
+    pub yengine_state: bool,
+    /// Phlox `HasSavedScriptState(item, asset)`; read only when Phlox is loaded.
+    pub phlox_state: bool,
+}
+
+impl EngineLayout {
+    /// A layout with the given default engine and both engines loaded, no saved
+    /// state. Used by the tests and by a region that keeps no saved state.
+    pub fn new(default_engine: &str) -> Self {
+        EngineLayout {
+            default_engine: default_engine.to_owned(),
+            yengine_loaded: true,
+            phlox_loaded: true,
+            yengine_state: false,
+            phlox_state: false,
+        }
+    }
+}
+
+/// The engine `ResolveScriptEngine` (`Scene.Inventory.cs` 108-202) gives a
+/// script, or `None` when no loaded engine takes it.
+///
+/// Step 1, the viewer compile target (115-128), selects nothing: YEngine does
+/// not implement `IScriptEngineSelection` and Phlox leaves `AcceptsCompileTarget`
+/// at its false default, so no loaded engine accepts a Luau target. Step 5,
+/// `ClaimsScript` (193-200), selects nothing: Phlox returns false and YEngine
+/// does not implement the interface. The four routes that reach YEngine are the
+/// saved choice (step 2), the `//YEngine:` header (step 3), saved YEngine state
+/// (step 4) and a YEngine default engine (step 6). A choice or a header for an
+/// engine that is not loaded falls through to the steps below.
+pub fn resolve_engine(source: &[u8], flags: u32, layout: &EngineLayout) -> Option<Engine> {
+    // Step 2: the engine saved with the item, when that engine is loaded. A
+    // choice for an engine that is not loaded falls through.
+    if let Some(chosen) = choice_from_flags(flags).filter(|chosen| is_loaded(*chosen, layout)) {
+        return Some(chosen);
+    }
+    // Step 3: the first line `//Name:`, when it names a loaded engine.
+    if let Some(engine) = header_engine(source).and_then(|named| engine_for_header(&named, layout))
+    {
+        return Some(engine);
+    }
+    // The default module: the loaded engine whose name is the configured one.
+    let default_module = default_module(layout);
+    // Step 4: saved state, the default engine first, then the other loaded
+    // engines in load order, YEngine stacked before Phlox.
+    if let Some(module) = default_module.filter(|module| holds_state(*module, layout)) {
+        return Some(module);
+    }
+    for engine in [Engine::YEngine, Engine::Phlox] {
+        if Some(engine) == default_module {
+            continue;
+        }
+        if holds_state(engine, layout) {
+            return Some(engine);
+        }
+    }
+    // Step 6: the default engine, which may be no loaded engine at all.
+    default_module
+}
+
+/// Whether a script would route to YEngine, the first half of the YEngine-only
+/// rule. The other half is `slua`'s compile refusing it.
+pub fn yengine_only(source: &[u8], flags: u32, layout: &EngineLayout) -> bool {
+    resolve_engine(source, flags, layout) == Some(Engine::YEngine)
+}
+
+/// The route a YEngine-only refusal is reported under. It is not a catalog id.
+pub const YENGINE_ONLY_ROUTE: &str = "script.yengine-only";
+
+/// A refused script only YEngine can compile: it is not started, and the report
+/// named the object, the item and the reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// The route the report is logged under, [`YENGINE_ONLY_ROUTE`].
+    pub route: &'static str,
+    /// The message `log_boundary` received.
+    pub message: String,
+}
+
+/// Refuse a script only YEngine can compile: report it under
+/// [`YENGINE_ONLY_ROUTE`] naming the object, the item and the reason, and
+/// return the refusal so the caller does not start the script.
+pub fn refuse_yengine_only(object: u64, item: u64, reason: &str) -> Refusal {
+    let message = format!(
+        "object={object} item={item} reason={reason}: only YEngine can compile this script and Ferroan does not port YEngine; keep the object on a C# region until it is ported"
+    );
+    log_boundary(YENGINE_ONLY_ROUTE, &message);
+    Refusal {
+        route: YENGINE_ONLY_ROUTE,
+        message,
+    }
+}
+
+/// Refuse a script only YEngine can compile, or pass the compile result through.
+///
+/// `refused` is the reason `slua`'s compile gave, or `None` when it did not
+/// refuse. When the script would route to YEngine and the compile refused, this
+/// reports [`refuse_yengine_only`] and returns `Some(refusal)`; the caller does
+/// not start the script. Otherwise it returns `None` and the caller handles the
+/// compile result as an ordinary error.
+pub fn refuse_yengine_only_if(
+    source: &[u8],
+    flags: u32,
+    layout: &EngineLayout,
+    object: u64,
+    item: u64,
+    refused: Option<&str>,
+) -> Option<Refusal> {
+    let reason = refused?;
+    if resolve_engine(source, flags, layout) == Some(Engine::YEngine) {
+        Some(refuse_yengine_only(object, item, reason))
+    } else {
+        None
+    }
+}
+
+fn is_loaded(engine: Engine, layout: &EngineLayout) -> bool {
+    match engine {
+        Engine::YEngine => layout.yengine_loaded,
+        Engine::Phlox => layout.phlox_loaded,
+    }
+}
+
+fn holds_state(engine: Engine, layout: &EngineLayout) -> bool {
+    match engine {
+        Engine::YEngine => layout.yengine_loaded && layout.yengine_state,
+        Engine::Phlox => layout.phlox_loaded && layout.phlox_state,
+    }
+}
+
+fn default_module(layout: &EngineLayout) -> Option<Engine> {
+    if layout.default_engine == Engine::YEngine.name() && layout.yengine_loaded {
+        Some(Engine::YEngine)
+    } else if layout.default_engine == Engine::Phlox.name() && layout.phlox_loaded {
+        Some(Engine::Phlox)
+    } else {
+        None
+    }
+}
+
+fn engine_for_header(named: &str, layout: &EngineLayout) -> Option<Engine> {
+    // An engine is selected when its name equals the header, or a loaded engine
+    // that implements IScriptEngineSelection lists the header as an alias.
+    // YEngine implements no interface and so has no alias.
+    if named == Engine::YEngine.name() && layout.yengine_loaded {
+        return Some(Engine::YEngine);
+    }
+    if (named == Engine::Phlox.name() || named == PHLOX_HEADER_ALIAS) && layout.phlox_loaded {
+        return Some(Engine::Phlox);
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The routing cases `cargo xtask script-engine generate` wrote from the
+    /// pin: the real `ScriptEngineChoices` flag decode and the
+    /// `ResolveScriptEngine` steps, checked against the pinned selection tests.
+    const FIXTURE_CASES: &str = include_str!("../../../fixtures/script-engine/cases.json");
+    const FIXTURE_DIGEST: &str = include_str!("../../../fixtures/script-engine/digest.json");
+
+    fn layout(default: &str) -> EngineLayout {
+        EngineLayout::new(default)
+    }
+
+    fn choice(code: u32) -> u32 {
+        code << CHOICE_SHIFT
+    }
+
+    #[test]
+    fn the_choice_is_bits_25_to_27_and_only_the_table_engines() {
+        assert_eq!(choice_from_flags(0), None);
+        assert_eq!(choice_from_flags(choice(1)), Some(Engine::YEngine));
+        assert_eq!(choice_from_flags(choice(2)), Some(Engine::Phlox));
+        // A number the table does not know is no choice.
+        assert_eq!(choice_from_flags(choice(0)), None);
+        assert_eq!(choice_from_flags(choice(3)), None);
+        assert_eq!(choice_from_flags(choice(7)), None);
+        // The choice bits do not touch the other flag bits.
+        assert_eq!(
+            choice_from_flags(0x4000_0100 | choice(1)),
+            Some(Engine::YEngine)
+        );
+        assert_eq!(
+            choice_from_flags(0x0100_0000 | choice(2)),
+            Some(Engine::Phlox)
+        );
+    }
+
+    #[test]
+    fn the_header_is_the_first_line_name_past_a_colon() {
+        assert_eq!(header_engine(b"//YEngine:\nx").as_deref(), Some("YEngine"));
+        assert_eq!(header_engine(b"//Phlox:\nx").as_deref(), Some("Phlox"));
+        assert_eq!(
+            header_engine(b"//InWorldz.Phlox:\nx").as_deref(),
+            Some("InWorldz.Phlox")
+        );
+        // Trailing space before the colon is trimmed off the name.
+        assert_eq!(header_engine(b"//YEngine :\nx").as_deref(), Some("YEngine"));
+        // No header: no "//", no newline past index 5, or no colon at index 3
+        // or later in the trimmed first line.
+        assert_eq!(header_engine(b"x"), None);
+        assert_eq!(header_engine(b"//\nshort"), None);
+        assert_eq!(header_engine(b"//Y\nEngine:\nx"), None);
+        // The first line "ab:xxxxxxx" puts its colon at index 2, before the
+        // index a colon must reach.
+        assert_eq!(header_engine(b"//ab:xxxxxxx\n"), None);
+        // The name is what precedes the first colon.
+        assert_eq!(header_engine(b"//Nobody:\nx").as_deref(), Some("Nobody"));
+    }
+
+    #[test]
+    fn a_saved_choice_reaches_yengine_and_beats_the_header_and_default() {
+        // A saved YEngine choice reaches YEngine over a Phlox header and a
+        // Phlox default.
+        assert_eq!(
+            resolve_engine(b"//Phlox:\nx", choice(1), &layout("InWorldz.Phlox")),
+            Some(Engine::YEngine)
+        );
+        assert_eq!(
+            resolve_engine(b"x", choice(1), &layout("InWorldz.Phlox")),
+            Some(Engine::YEngine)
+        );
+        // A saved Phlox choice reaches Phlox over a YEngine header.
+        assert_eq!(
+            resolve_engine(b"//YEngine:\nx", choice(2), &layout("YEngine")),
+            Some(Engine::Phlox)
+        );
+    }
+
+    #[test]
+    fn a_header_reaches_yengine_when_no_choice_is_saved() {
+        assert_eq!(
+            resolve_engine(b"//YEngine:\nx", 0, &layout("InWorldz.Phlox")),
+            Some(Engine::YEngine)
+        );
+        assert_eq!(
+            resolve_engine(b"//Phlox:\nx", 0, &layout("YEngine")),
+            Some(Engine::Phlox)
+        );
+    }
+
+    #[test]
+    fn saved_yengine_state_reaches_yengine() {
+        let mut with_state = layout("InWorldz.Phlox");
+        with_state.yengine_state = true;
+        // Phlox default, Phlox holds no state: YEngine's saved state places it.
+        assert_eq!(resolve_engine(b"x", 0, &with_state), Some(Engine::YEngine));
+        // A YEngine default with saved state places it at the default-first step.
+        let y_default = EngineLayout {
+            yengine_state: true,
+            ..layout("YEngine")
+        };
+        assert_eq!(resolve_engine(b"x", 0, &y_default), Some(Engine::YEngine));
+    }
+
+    #[test]
+    fn a_yengine_default_engine_reaches_yengine() {
+        assert_eq!(
+            resolve_engine(b"x", 0, &layout("YEngine")),
+            Some(Engine::YEngine)
+        );
+    }
+
+    #[test]
+    fn a_choice_or_header_for_an_engine_that_is_not_loaded_falls_through() {
+        // Only YEngine is loaded. A saved Phlox choice falls through to the
+        // YEngine default.
+        let only_y = EngineLayout {
+            default_engine: "YEngine".to_owned(),
+            yengine_loaded: true,
+            phlox_loaded: false,
+            yengine_state: false,
+            phlox_state: false,
+        };
+        assert_eq!(
+            resolve_engine(b"x", choice(2), &only_y),
+            Some(Engine::YEngine)
+        );
+        // A YEngine header still reaches YEngine when only YEngine is loaded.
+        assert_eq!(
+            resolve_engine(b"//YEngine:\nx", choice(2), &only_y),
+            Some(Engine::YEngine)
+        );
+
+        // Only Phlox is loaded. A YEngine header falls through to the Phlox
+        // default.
+        let only_p = EngineLayout {
+            default_engine: "InWorldz.Phlox".to_owned(),
+            yengine_loaded: false,
+            phlox_loaded: true,
+            yengine_state: false,
+            phlox_state: false,
+        };
+        assert_eq!(
+            resolve_engine(b"//YEngine:\nx", 0, &only_p),
+            Some(Engine::Phlox)
+        );
+    }
+
+    #[test]
+    fn a_yoption_body_is_not_a_routing_signal() {
+        // On a Phlox-default region a yoption body with no header, no saved
+        // choice and no saved YEngine state reaches Phlox at step 6.
+        let body = b"yoption arrays\ninteger x;\n";
+        assert_eq!(
+            resolve_engine(body, 0, &layout("InWorldz.Phlox")),
+            Some(Engine::Phlox)
+        );
+        // The same body with a saved YEngine choice reaches YEngine, because the
+        // choice routes it, not the body.
+        assert_eq!(
+            resolve_engine(body, choice(1), &layout("InWorldz.Phlox")),
+            Some(Engine::YEngine)
+        );
+    }
+
+    #[test]
+    fn no_loaded_engine_takes_a_script_whose_default_is_not_loaded() {
+        // The default names YEngine, which is not loaded, and Phlox holds no
+        // state and is not the default: ResolveScriptEngine returns null.
+        let neither = EngineLayout {
+            default_engine: "YEngine".to_owned(),
+            yengine_loaded: false,
+            phlox_loaded: true,
+            yengine_state: false,
+            phlox_state: false,
+        };
+        assert_eq!(resolve_engine(b"x", 0, &neither), None);
+    }
+
+    #[test]
+    fn a_refusal_names_the_object_the_item_and_the_reason() {
+        let refusal = refuse_yengine_only(7, 42, "compile failed");
+        assert_eq!(refusal.route, YENGINE_ONLY_ROUTE);
+        assert!(refusal.message.contains("object=7"));
+        assert!(refusal.message.contains("item=42"));
+        assert!(refusal.message.contains("reason=compile failed"));
+    }
+
+    #[test]
+    fn the_report_goes_through_log_boundary() {
+        refuse_yengine_only(1, 2, "yoption arrays");
+        // The first report under the route is kept in the diagnostic ring.
+        assert!(ferroan_diag::render().contains(YENGINE_ONLY_ROUTE));
+    }
+
+    #[test]
+    fn a_yengine_routed_refusal_is_refused_and_an_ordinary_error_is_not() {
+        // YEngine-routed and refused: the refusal, not an ordinary error.
+        let refusal = refuse_yengine_only_if(
+            b"//YEngine:\nx",
+            0,
+            &layout("InWorldz.Phlox"),
+            3,
+            9,
+            Some("compile failed"),
+        );
+        assert!(refusal.is_some());
+        // Phlox-routed and refused: an ordinary error, no refusal.
+        let ordinary = refuse_yengine_only_if(
+            b"yoption arrays\n",
+            0,
+            &layout("InWorldz.Phlox"),
+            3,
+            9,
+            Some("compile failed"),
+        );
+        assert!(ordinary.is_none());
+        // YEngine-routed and not refused: nothing to refuse.
+        let ran =
+            refuse_yengine_only_if(b"//YEngine:\nx", 0, &layout("InWorldz.Phlox"), 3, 9, None);
+        assert!(ran.is_none());
+    }
+
+    #[test]
+    fn the_routing_matches_the_pin_fixture() {
+        use sha2::{Digest, Sha256};
+
+        // The digest covers cases.json exactly as the oracle wrote it, so a
+        // stale or edited fixture fails here before any case is compared.
+        let digest: serde_json::Value = serde_json::from_str(FIXTURE_DIGEST).expect("digest json");
+        assert_eq!(
+            digest["revision"].as_str().expect("revision"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the fixture is not generated at the Pin10 revision"
+        );
+        let want = digest["sha256"].as_str().expect("sha256");
+        let got = format!("{:x}", Sha256::digest(FIXTURE_CASES.as_bytes()));
+        assert_eq!(want, got, "cases.json does not match its digest");
+
+        let cases: serde_json::Value = serde_json::from_str(FIXTURE_CASES).expect("cases json");
+        let mut checked = 0;
+        for case in cases["cases"].as_array().expect("cases array") {
+            let name = case["name"].as_str().expect("name");
+            let source = case["source"].as_str().expect("source");
+            let flags = case["flags"].as_u64().expect("flags") as u32;
+            let case_layout = EngineLayout {
+                default_engine: case["default_engine"].as_str().expect("default").to_owned(),
+                yengine_loaded: case["yengine_loaded"].as_bool().expect("yengine_loaded"),
+                phlox_loaded: case["phlox_loaded"].as_bool().expect("phlox_loaded"),
+                yengine_state: case["yengine_state"].as_bool().expect("yengine_state"),
+                phlox_state: case["phlox_state"].as_bool().expect("phlox_state"),
+            };
+            let got = resolve_engine(source.as_bytes(), flags, &case_layout);
+            // `engine` is present for every case: a name, or null when no
+            // loaded engine takes the script.
+            let want = case.get("engine").and_then(|engine| engine.as_str());
+            match want {
+                Some("YEngine") => assert_eq!(got, Some(Engine::YEngine), "{name}"),
+                Some("InWorldz.Phlox") => assert_eq!(got, Some(Engine::Phlox), "{name}"),
+                None => assert_eq!(got, None, "{name}"),
+                other => {
+                    panic!("{name}: the fixture names an engine this does not know, {other:?}")
+                }
+            }
+            checked += 1;
+        }
+        assert!(checked >= 20, "the fixture only carried {checked} cases");
+    }
+
+    #[test]
+    fn a_yengine_routed_script_that_slua_refuses_is_refused() {
+        // The header routes the script to YEngine. The yoption body is what
+        // only YEngine can compile, so slua's LSL compiler refuses it, and the
+        // pair is the refusal rather than an ordinary error.
+        let source = b"//YEngine:\nyoption arrays\ninteger x = 1;\n";
+        let case = layout("InWorldz.Phlox");
+        assert_eq!(resolve_engine(source, 0, &case), Some(Engine::YEngine));
+
+        let reason = match crate::executor::run_script(source, true, crate::RegionClock::default())
+        {
+            Err(crate::ExecError::Engine(reason)) => reason,
+            other => panic!("expected slua to refuse the yoption source, got {other:?}"),
+        };
+        let refusal =
+            refuse_yengine_only_if(source, 0, &case, 7, 42, Some(&reason)).expect("refused");
+        assert_eq!(refusal.route, YENGINE_ONLY_ROUTE);
+        assert!(refusal.message.contains("object=7"));
+        assert!(refusal.message.contains("item=42"));
+    }
+}

@@ -1,0 +1,224 @@
+{
+  "cases": [
+    {
+      "name": "saved_choice_yengine_over_phlox_default",
+      "source": "x",
+      "flags": 33554432,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "saved_choice_yengine_over_phlox_header",
+      "source": "//InWorldz.Phlox:\nx",
+      "flags": 33554432,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "saved_choice_yengine_over_phlox_alias_header",
+      "source": "//Phlox:\nx",
+      "flags": 33554432,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "saved_choice_phlox",
+      "source": "x",
+      "flags": 67108864,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "saved_choice_phlox_over_yengine_header",
+      "source": "//YEngine:\nx",
+      "flags": 67108864,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "choice_beats_another_engine_state",
+      "source": "x",
+      "flags": 67108864,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": true,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "luau_target_with_yengine_choice",
+      "source": "x",
+      "flags": 33554433,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "no_choice_yengine_default",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "no_choice_phlox_header_yengine_default",
+      "source": "//Phlox:\nx",
+      "flags": 0,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "no_choice_yengine_header_phlox_default",
+      "source": "//YEngine:\nx",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "phlox_alias_header",
+      "source": "//Phlox:\nx",
+      "flags": 0,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "yengine_header_not_loaded_falls_to_phlox_default",
+      "source": "//YEngine:\nx",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": false,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "choice_phlox_not_loaded_falls_through",
+      "source": "x",
+      "flags": 67108864,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": false,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "choice_phlox_not_loaded_header_yengine",
+      "source": "//YEngine:\nx",
+      "flags": 67108864,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": false,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "saved_yengine_state_phlox_default",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": true,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "saved_yengine_state_yengine_default",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": true,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "saved_phlox_state_yengine_default",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": true,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "yengine_default_engine",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "YEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": false,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "yoption_body_phlox_default_is_phlox",
+      "source": "yoption arrays\ninteger x;\n",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "default_names_unloaded_engine",
+      "source": "x",
+      "flags": 0,
+      "default_engine": "YEngine",
+      "yengine_loaded": false,
+      "phlox_loaded": true,
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": null
+    }
+  ]
+}

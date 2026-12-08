@@ -91,6 +91,12 @@
 //! prints with the fixture. None of them starts the live harness, and none is
 //! part of `cargo xtask check`.
 //!
+//! `script-engine generate` rebuilds the `ResolveScriptEngine` routing oracle
+//! at the pin and writes `fixtures/script-engine`. `script-engine verify`
+//! diffs that fixture. It compiles the pinned `ScriptCompileTarget.cs` flag
+//! decode and mirrors `Scene.ResolveScriptEngine`. Neither starts a region, and
+//! neither is part of `cargo xtask check`.
+//!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
 //! does not start the live harness.
@@ -219,6 +225,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask throttle verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
+       cargo xtask script-engine generate
+       cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
        cargo xtask jolt substeps
@@ -426,6 +434,18 @@ fn main() -> ExitCode {
             "compressed-split",
             "CompressedSplitOracle.csproj",
             &repo_root().join("fixtures/compressed-split"),
+            "verify",
+        ),
+        ["script-engine", "generate"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
+            "generate",
+        ),
+        ["script-engine", "verify"] => fixture_oracle::run(
+            "script-engine",
+            "ScriptEngineOracle.csproj",
+            &repo_root().join("fixtures/script-engine"),
             "verify",
         ),
         ["viewer-bakes", "generate"] => fixture_oracle::run(
