@@ -358,7 +358,17 @@ mod tests {
     /// The fixture's scene: flat 25 m terrain, the case shapes, one step to
     /// activate them, as the harness run does before its heartbeat-1 casts.
     fn recorded_scene(text: &str) -> crate::Physics {
-        let config = ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n").expect("config");
+        // The replay casts under the parser's ceiling on the simulator
+        // budget, not the production 5 ms default: the recording raised
+        // `[Jolt] RayCastSimulatorBudgetMs` to an hour so a busy machine
+        // could not cut its casts short, and the replay must not be cut
+        // short either, or the hit counts would move with the load. The
+        // production parser accepts at most 1000 ms, a million times the
+        // microsecond-scale work of these casts.
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 1000\n",
+        )
+        .expect("config");
         let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
         let terrain = hex(text
             .lines()
@@ -855,7 +865,13 @@ mod tests {
     /// `[1, RayCastMaxHits]`.
     #[test]
     fn the_cast_refuses_what_castall_refuses() {
-        let config = ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n").expect("config");
+        // The parser's ceiling on the simulator budget, as `recorded_scene`
+        // sets it: the ordinary cast below must not be cut short by the
+        // production 5 ms default on a busy machine.
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 1000\n",
+        )
+        .expect("config");
         let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
         physics
             .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
@@ -897,5 +913,59 @@ mod tests {
             .expect("answered");
         assert_eq!(one.len(), 1, "a zero count clamps to one hit");
         assert_eq!(one[0].id, 7301);
+    }
+
+    /// A cut-short cast answers no hits, as Pin9's gives them:
+    /// `ClosestHits.Add` sets `CutShort` past `MaxTested` candidates or past
+    /// the deadline (`JoltPhysicsBackend.RayCasts.cs` 106–110), `RayCastBounded`
+    /// then hands back nothing (325–331), and the five-argument entry returns
+    /// that empty list. `RayCastMaxTestedHits = 1` cuts the cast at the second
+    /// candidate of the two-box column with no clock involved, so the answer
+    /// cannot move with the machine's load; the control answers both hits
+    /// without the cut.
+    #[test]
+    fn a_cut_short_cast_answers_no_hits() {
+        let column = |physics: &crate::Physics| {
+            physics
+                .set_scene_terrain(&vec![25.0; crate::native::REGION_METRES.pow(2)])
+                .expect("terrain");
+            physics
+                .add_scene_static(
+                    crate::AnalyticKind::Box,
+                    [4.0, 4.0, 1.0],
+                    [64.5, 64.5, 40.0],
+                    7321,
+                )
+                .expect("shape");
+            physics
+                .add_scene_static(
+                    crate::AnalyticKind::Box,
+                    [4.0, 4.0, 1.0],
+                    [64.5, 64.5, 70.0],
+                    7322,
+                )
+                .expect("shape");
+            physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        };
+        let cut = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastMaxTestedHits = 1\nRayCastSimulatorBudgetMs = 1000\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&cut, 1.0 / 11.0).expect("thread");
+        column(&physics);
+        let hits = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert!(hits.is_empty(), "the second candidate cuts the cast short");
+        let open = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nRayCastSimulatorBudgetMs = 1000\n",
+        )
+        .expect("config");
+        let physics = crate::Physics::start_unbudgeted(&open, 1.0 / 11.0).expect("thread");
+        column(&physics);
+        let hits = physics
+            .arrival_ray([64.5, 64.5, 300.0], 275.0, 30)
+            .expect("answered");
+        assert_eq!(hits.len(), 2, "the ordinary cast answers both boxes");
     }
 }
