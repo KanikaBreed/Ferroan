@@ -4,6 +4,8 @@ script 4d15d10b35f8c35fddcf7b1b3fafa85aa3df8a94f4f3be78650039e51ab32a4c
 section restore
 item 00000000-0000-0000-0000-000000006666
 asset 00000000-0000-0000-0000-000000007777
+requested InWorldz.Phlox
+held YEngine
 document 4ca5956202451c59634d04218158bb405219b3dfb37f1c56b77692e4699d1760
 state two
 running true
@@ -27,6 +29,8 @@ state-entry none
 section stopped
 item 00000000-0000-0000-0000-000000008888
 asset 00000000-0000-0000-0000-000000009999
+requested InWorldz.Phlox
+held YEngine
 document 1a5cfb61902627bca32e42346fde0bcf63f24c5e9ba5f78027715a0a61591305
 state two
 running false

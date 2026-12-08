@@ -43,11 +43,13 @@
 //   variables.txt    P4.19i's <Variables> globals (Q265): a <State Engine="XEngine">
 //                    document carried as YEngine's saved state, which the region then
 //                    places on YEngine and processXstate reads. Two sections, a restored
-//                    one and a stopped one, each recording the globals by name, by the
-//                    array the compiler put them in and the value the engine holds, the
-//                    state name, the running flag, the entries the reader refused and the
-//                    lines the running script itself said. variables.lsl is the script,
-//                    variables.xml and variables-stopped.xml the two documents.
+//                    one and a stopped one, each recording the engine the run asked for
+//                    beside the engine the region's own script modules report holding the
+//                    item, the globals by name, by the array the compiler put them in and
+//                    the value the engine holds, the state name, the running flag, the
+//                    entries the reader refused and the lines the running script itself
+//                    said. variables.lsl is the script, variables.xml and
+//                    variables-stopped.xml the two documents.
 //
 // digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt,
 // int.txt, int-kill.txt and variables.txt joined in that order.
@@ -73,6 +75,7 @@ using OpenSim.Region.ClientStack.LindenUDP;
 using OpenSim.Region.CoreModules.Avatar.Chat;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Tests.Common;
+using IScriptModule = OpenSim.Region.Framework.Interfaces.IScriptModule;
 using TokenBucket = OpenSim.Region.ClientStack.LindenUDP.TokenBucket;
 using XMRInst = OpenSim.Region.ScriptEngine.Yengine.XMRInstance;
 
@@ -1367,17 +1370,19 @@ internal static class Program
     /// <summary>
     /// P4.19i's recording, and the one run that needs YEngine on the scene whatever the
     /// command line asked for: <c>processXstate</c> is YEngine's reader
-    /// (XMRInstCtor.cs 800-1147).
+    /// (XMRInstCtor.cs 800-1147). The engine name the recording carries is not written here. Each
+    /// section takes it from <see cref="CarriedScript"/>, which asks the scene's own script modules
+    /// which of them holds the item; that call throws unless exactly one module holds it and that
+    /// module is the engine whose reader the run then reads, so the name is the region's choice
+    /// and not a label this tool puts on its own run.
     /// </summary>
     private static string RunVariables(string revision)
     {
         Section[] sections = { RunVariablesRestore(), RunVariablesStopped() };
-        foreach (Section section in sections)
-            RequireVars(section.Engine == "YEngine", "a <Variables> section ran on " + section.Engine);
 
         var sb = new StringBuilder();
         Line(sb, "pin " + revision);
-        Line(sb, "engine YEngine");
+        Line(sb, "engine " + sections[0].Engine);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(VariablesScript))));
         foreach (Section section in sections) sb.Append(section.Body);
         return sb.ToString();
@@ -1388,7 +1393,9 @@ internal static class Program
     /// the engine that has it: Phlox is the shipped default and holds no row for the item,
     /// and YEngine holds the <c>.state</c> file <c>SetXMLState</c> wrote
     /// (SceneObjectPartInventory.cs 553-556, Scene.Inventory.cs 176-190). Nothing here asks
-    /// for YEngine by name, so the document alone is what moved the script.
+    /// for YEngine by name, so the document alone is what moved the script, and the recording
+    /// carries both ends of that: the engine the run asked <c>CreateScriptInstances</c> for and
+    /// the engine <see cref="CarriedScript"/> found holding the item afterwards.
     /// </summary>
     private static Section RunVariablesRestore()
     {
@@ -1402,7 +1409,7 @@ internal static class Program
                 "the restored script never reported: " + string.Join(" | ", h.Said));
         h.PumpFor(TimeSpan.FromMilliseconds(500));
 
-        RequireVars(h.YEngine.HasScript(VariablesItem, out bool running), "the script is not on YEngine");
+        (string engine, bool running) = CarriedScript(h, VariablesItem);
         RequireVars(running, "the document's Running flag did not start the script");
         XMRInst instance = h.YEngine.GetInstance(VariablesItem);
         if (instance is null)
@@ -1417,6 +1424,8 @@ internal static class Program
         Line(sb, "section restore");
         Line(sb, "item " + VariablesItem);
         Line(sb, "asset " + VariablesAsset);
+        Line(sb, "requested " + PhloxEngineName);
+        Line(sb, "held " + engine);
         Line(sb, "document " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(document))));
         Line(sb, "state " + state);
         Line(sb, "running " + (running ? "true" : "false"));
@@ -1446,14 +1455,14 @@ internal static class Program
             Line(sb, "said " + message);
         }
         Line(sb, "state-entry none");
-        return new Section("YEngine", sb.ToString());
+        return new Section(engine, sb.ToString());
     }
 
     /// <summary>
-    /// The stopped run: the same document with <c>Running</c> false. The reader still
-    /// restores the globals and the state and the script still ends up on YEngine, but it is
-    /// not running, so the region-start event is not posted (XMRInstCtor.cs 396-421) and the
-    /// script says nothing.
+    /// The stopped run: the same document with <c>Running</c> false. The reader still restores
+    /// the globals and the state, and <see cref="CarriedScript"/> still finds the item on the
+    /// engine the document moved it to, but it is not running, so the region-start event is not
+    /// posted (XMRInstCtor.cs 396-421) and the script says nothing.
     /// </summary>
     private static Section RunVariablesStopped()
     {
@@ -1462,8 +1471,7 @@ internal static class Program
         StartCarriedScript(h, VariablesStoppedItem, VariablesStoppedAsset, document);
         h.PumpFor(TimeSpan.FromSeconds(2));
 
-        RequireVars(h.YEngine.HasScript(VariablesStoppedItem, out bool running),
-            "the script is not on YEngine");
+        (string engine, bool running) = CarriedScript(h, VariablesStoppedItem);
         RequireVars(!running, "the document's Running false did not stop the script");
         RequireVars(h.Said.Count == 0, "a stopped script said " + string.Join(" | ", h.Said));
         XMRInst instance = h.YEngine.GetInstance(VariablesStoppedItem);
@@ -1479,6 +1487,8 @@ internal static class Program
         Line(sb, "section stopped");
         Line(sb, "item " + VariablesStoppedItem);
         Line(sb, "asset " + VariablesStoppedAsset);
+        Line(sb, "requested " + PhloxEngineName);
+        Line(sb, "held " + engine);
         Line(sb, "document " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(document))));
         Line(sb, "state " + state);
         Line(sb, "running " + (running ? "true" : "false"));
@@ -1487,7 +1497,7 @@ internal static class Program
             "the stopped reader restored " + restored + " globals, not seven");
         Line(sb, "said-count " + h.SaidOn.Count);
         Line(sb, "state-entry none");
-        return new Section("YEngine", sb.ToString());
+        return new Section(engine, sb.ToString());
     }
 
     /// <summary>
@@ -1507,6 +1517,36 @@ internal static class Program
         h.Prim.ParentGroup.ResumeScripts();
     }
 
+    /// <summary>
+    /// Which script engine the region placed the item on, and whether it is running: every script
+    /// module registered on the scene, each asked whether it holds the item. That is the region's
+    /// own walk (SceneBase.cs 505, and the saved-state lookup in Scene.Inventory.cs 176-190 that
+    /// <c>CreateScriptInstance</c> reaches through SceneObjectPartInventory.cs 553-556), so the
+    /// name that comes back is the engine the region chose for a script it was asked to put on
+    /// <see cref="PhloxEngineName"/>. Exactly one module may hold the item, and it has to be the
+    /// engine whose <c>GetInstance</c> the caller then reads: the globals in the recording are
+    /// <c>processXstate</c>'s, and an engine that is not YEngine would make them mean nothing.
+    /// Asking one engine only, which is what this replaces, cannot show any of that - it answers
+    /// "does YEngine have it" whether or not the region had moved the script there.
+    /// </summary>
+    private static (string Engine, bool Running) CarriedScript(SchedulerHarness h, UUID item)
+    {
+        string? held = null;
+        bool running = false;
+        foreach (IScriptModule module in h.Scene.RequestModuleInterfaces<IScriptModule>())
+        {
+            if (!module.HasScript(item, out bool moduleRunning)) continue;
+            RequireVars(held is null, "both " + held + " and " + module.ScriptEngineName
+                + " hold the item, so the region did not choose an engine for it");
+            held = module.ScriptEngineName;
+            running = moduleRunning;
+        }
+        RequireVars(held is not null, "no script engine on the scene holds the item");
+        RequireVars(held == h.YEngine.ScriptEngineName, "the region placed the script on " + held
+            + ", not on " + h.YEngine.ScriptEngineName + ", whose reader is the one this run reads");
+        return (held!, running);
+    }
+
     private static SchedulerHarness VariablesHarness()
     {
         var h = new SchedulerHarness(withYEngine: true);
@@ -1516,11 +1556,14 @@ internal static class Program
     }
 
     /// <summary>
-    /// Record what the engine holds for the document's entries, in document order. An entry
-    /// whose name is no global of this script has no slot and is recorded as refused for
-    /// want of one; an entry whose value the engine did not take is recorded as refused for
-    /// its type. The rest are recorded by name, by the array the compiler put them in and
-    /// the value the engine holds there.
+    /// Record what the engine holds for the document's entries, in document order, so the two
+    /// refusals are visible beside the seven globals they belong to. <c>no-such-global</c> is
+    /// read and not inferred: the name is in none of the compiler's <c>globalVarNames</c>
+    /// arrays, so it has no slot. <c>type-not-accepted</c> is derived, and the way to read it
+    /// is that the engine holds a value this entry does not carry - for the second <c>gi</c>
+    /// it holds the 7 the first entry put there, not the 99 this one asks for. The reader
+    /// reports no refusal of its own to record; it drops an entry in silence, which is why
+    /// the document is recorded and hashed beside the globals.
     /// </summary>
     private static int RecordGlobals(StringBuilder sb, XMRInst instance)
     {

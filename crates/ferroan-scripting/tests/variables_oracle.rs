@@ -16,7 +16,13 @@
 //! global slot walk:
 //!
 //! - the digest covers `variables.txt` with the six recordings that came before it;
-//! - the recording names Pin10, names YEngine, and hashes `variables.lsl`;
+//! - the recording names Pin10, hashes `variables.lsl`, and names the engine the run ended up
+//!   on. That name is not a label the tool writes: the harness asks every script module
+//!   registered on the scene whether it holds the item — the region's own walk, `SceneBase.cs`
+//!   505 and `Scene.Inventory.cs` 176-190 — and records the name the module that answers
+//!   reports (`XMREngine.cs` 1107-1114). Each section carries the engine the run asked
+//!   `CreateScriptInstances` for beside the engine that answered, so the two lines together
+//!   are the evidence that the document alone moved the script;
 //! - each section hashes the document it was fed, and the state and running flag it records
 //!   are the ones that document carries;
 //! - every `global` line's name and array is the slot `assign_global_slots` gives that name
@@ -36,8 +42,9 @@
 //! `<ScriptState>` as the item's `.state` file, and the region's saved-state engine choice
 //! (`SceneObjectPartInventory.cs` 553-556, `Scene.Inventory.cs` 176-190), which places the
 //! script on YEngine because YEngine holds that file and Phlox, the shipped default, holds
-//! no row for the item. Nothing in the run names YEngine: the document alone moves the
-//! script. Two facts about the reader are worth carrying forward, and both are in
+//! no row for the item. Nothing in the run asks for YEngine, and the recording says so in two
+//! lines per section: the engine asked for and the engine found. Two facts about the reader are
+//! worth carrying forward, and both are in
 //! `docs/found/Q265.md`. The `type` attribute is a .NET type name resolved by `Type.GetType`
 //! and then by the same name qualified with `OpenSim.Region.ScriptEngine.Shared`
 //! (XMRInstCtor.cs 1204-1212), and the seven `LSL_Types` members are nested, so the documents
@@ -58,6 +65,10 @@ use sha2::{Digest, Sha256};
 
 /// The Pin10 revision in `docs/REFERENCES.md`, which every recording names.
 const PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The engine the run asks `SceneObjectGroup.CreateScriptInstances` for: the pin's shipped
+/// default (`PhloxEngineHeader.cs` 69), and the one a script with no saved state would land on.
+const REQUESTED_ENGINE: &str = "InWorldz.Phlox";
 
 fn sha256(text: &str) -> String {
     Sha256::digest(text.as_bytes())
@@ -169,7 +180,7 @@ fn the_variables_recording_is_what_the_row_names() {
     assert_eq!(pin, PIN);
     assert_eq!(
         engine, "YEngine",
-        "the carried document did not move the script"
+        "the carried document did not move the script off the engine the run asked for"
     );
     assert_eq!(
         script_hash,
@@ -219,6 +230,28 @@ fn the_variables_recording_is_what_the_row_names() {
         assert!(
             is_uuid(section.only("asset")),
             "{} names no asset id",
+            section.name
+        );
+        // Which engine the region placed the script on, against the one the run asked for. Both
+        // lines come out of the harness: the first is the argument it handed to
+        // CreateScriptInstances, the second the name the module that holds the item reports.
+        assert_eq!(
+            section.only("requested"),
+            REQUESTED_ENGINE,
+            "{} does not name the engine the run asked for",
+            section.name
+        );
+        assert_eq!(
+            section.only("held"),
+            engine,
+            "{} is not on the engine the recording carries",
+            section.name
+        );
+        assert_ne!(
+            section.only("held"),
+            REQUESTED_ENGINE,
+            "{}: the region left the script on the engine the run asked for, so the document \
+             alone did not move it",
             section.name
         );
         assert_eq!(
@@ -350,6 +383,8 @@ fn the_variables_recording_is_what_the_row_names() {
     for (key, count) in [
         ("item", 2),
         ("asset", 2),
+        ("requested", 2),
+        ("held", 2),
         ("document", 2),
         ("state", 2),
         ("running", 2),
