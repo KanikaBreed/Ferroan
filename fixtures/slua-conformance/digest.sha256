@@ -1,11 +1,12 @@
-# The conformance scripts of P4.28a1, P4.28a2 and P4.28a3, secondlife/slua at
-# a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md), as shipped:
-# tests/conformance/<name>, read unedited from the tree the build stages under
-# OUT_DIR. The expected result of each is the string OK, which
-# tests/SLConformance.test.cpp requires of the bare VM at that pin. The first
-# four are the P4.28a1 cases, the next four the P4.28a2 cases, and the last
-# four the P4.28a3 cases, in the order the pinned suite lists them (1035,
-# 1056, 1061 and 1066).
+# The conformance scripts of P4.28a1, P4.28a2, P4.28a3 and P4.28a4,
+# secondlife/slua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1
+# (docs/REFERENCES.md), as shipped: tests/conformance/<name>, read unedited
+# from the tree the build stages under OUT_DIR. The expected result of each
+# is the string OK, which tests/SLConformance.test.cpp requires of the bare
+# VM at that pin. The first four are the P4.28a1 cases, the next four the
+# P4.28a2 cases, the next four the P4.28a3 cases (1035, 1056, 1061 and
+# 1066), and the last five the P4.28a4 cases, in the order the pinned suite
+# lists them (1076, 1097, 1155, 1740 and 1836).
 d18ca0312bb19ba7a96257c92eedc47dc7cd72f5a6a61f6d98b104b74603424f  uuid_table_keys.lua
 720cde1e2254601d8233d1d3ab0e557659eb4dbfeb69b4459415c5e2707419d9  uuid.lua
 9350fb4354fa87c9fc399004fc3876186af61fe0ae073cf764a59c54ef3a426e  quaternion.lua
@@ -18,3 +19,8 @@ ce66829a191845d5c60109d512c1b5e991d37ad6b56e5ef78e1c03eefc5045d1  llbase64.lua
 2e18477f7eb1a46e574ae05b308222d91a75080a030e52def4958423ed4fd94e  fake_require.lua
 52216e4de427fc64fb3e245d818ae336b8e213f55d9332b185853c3eb0f42df8  sl_ares.lua
 8ce66604d5281d9d874634399abcb529e13b1a271b49714907dcbbf1361cf0cd  ares_scavenger.lua
+c2f1295c54c7ae2a6e3793408ee2b7791c28bdc8fb121600b026233bea69ada0  llevents.lua
+e69f45a7cd50e24ac3ccac84b1cc33c46fc92ec9a15d71769512b619a16641fa  lltimers.lua
+5bf3bc9bcb5efb105efe48fbc412469a16861bb9ed1c9b4f3e1af7eacaa36fc8  llprim.lua
+2b130d46592d89f9f2cf9b0c2aebdafe105b6549706a5ff4f148f4657065ad1f  lyieldable.luau
+bddf3649ab8ec3fcb40ce56ea587c61b9cbba3af6e027674e8f441fb56aa80fa  llprim_particle.lua

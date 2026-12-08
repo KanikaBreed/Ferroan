@@ -29,7 +29,7 @@
 
 use std::path::PathBuf;
 
-use ferroan_scripting::{ScriptThread, set_conformance_coroutine_finally};
+use ferroan_scripting::{ConformanceCase, ScriptThread, set_conformance_coroutine_finally};
 
 /// dangerouslyexecuterequiredmodule under LuauCoroutineFinally
 /// (tests/SLConformance.test.cpp 1038-1045, the `finally` subcase).
@@ -45,7 +45,11 @@ fn dangerouslyexecuterequiredmodule_passes_under_coroutine_finally() {
     // the VM reads leaves this "nil", and the case below unproven.
     let mut worker = ScriptThread::start().unwrap();
     let probe = worker
-        .run_conformance(b"return tostring(type(coroutine.finally))\n")
+        .run_conformance(
+            b"return tostring(type(coroutine.finally))\n",
+            "coroutine_finally_probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the coroutine table probe runs");
     assert_eq!(
         probe.result, b"function",
@@ -60,12 +64,14 @@ fn dangerouslyexecuterequiredmodule_passes_under_coroutine_finally() {
         .join("conformance")
         .join("dangerouslyexecuterequiredmodule.lua");
     let script = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    let run = worker.run_conformance(&script).unwrap_or_else(|error| {
-        panic!(
-            "dangerouslyexecuterequiredmodule.lua did not pass under \
-             LuauCoroutineFinally: {error}"
-        )
-    });
+    let run = worker
+        .run_conformance(&script, "dangerouslyexecuterequiredmodule.lua", ConformanceCase::Value)
+        .unwrap_or_else(|error| {
+            panic!(
+                "dangerouslyexecuterequiredmodule.lua did not pass under \
+                 LuauCoroutineFinally: {error}"
+            )
+        });
     assert_eq!(run.result, b"OK", "the script did not return OK");
     worker.stop().unwrap();
 }

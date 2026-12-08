@@ -67,10 +67,12 @@
 //! [`ScriptThread::run_quanta`] runs one slice on that thread.
 //! With the crate's `conformance` feature on, `ScriptThread::run_conformance`
 //! runs one conformance script on that thread through the shim's test-only
-//! host and records the script's last returned value (P4.28a1), and
-//! `set_conformance_coroutine_finally` sets the process-wide coroutine-finally
-//! flag the pinned suite's second require configuration runs under (P4.28a3).
-//! The default library carries neither the command nor the native entries.
+//! host and records the script's last returned value (P4.28a1); the
+//! `ConformanceCase` argument carries the pinned case whose registrations the
+//! run adds (P4.28a4), and `set_conformance_coroutine_finally` sets the
+//! process-wide coroutine-finally flag the pinned suite's second require
+//! configuration runs under (P4.28a3). The default library carries neither
+//! the command nor the native entries.
 //! [`EventQueue`] holds 64 events, drops the next ordinary one, and takes the
 //! oldest first.
 //! The memory account runs on that thread. Ordinary evaluation installs the
@@ -105,7 +107,7 @@ pub use executor::{
     admit_source_len,
 };
 #[cfg(feature = "conformance")]
-pub use executor::{ConformanceRun, set_conformance_coroutine_finally};
+pub use executor::{ConformanceCase, ConformanceRun, set_conformance_coroutine_finally};
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};

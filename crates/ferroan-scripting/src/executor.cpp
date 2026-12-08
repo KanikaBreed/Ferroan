@@ -1979,6 +1979,75 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
 // default library carries neither this section nor the entry point.
 // ---------------------------------------------------------------------------
 #ifdef FERROAN_CONFORMANCE
+// The yieldable closure framework and the ruleset builder, both public
+// headers of the pinned tree (VM/include). They carry the P4.28a4 Lyieldable
+// and llparticle cases' test-only code below.
+#include "llruleset_builder.h"
+#include "lyieldablemacros.h"
+
+// The pinned macros read the thread's status field directly, `(L)->status`,
+// which needs the complete lua_State of the VM-internal lstate.h
+// (SLConformance.test.cpp 26). The shim does not include VM internals, so
+// the four status-touching macros are redefined below to read the same
+// field through the engine's public lua_status (lua.h 363, whose body is
+// `return L->status;`, lapi.cpp 1348-1351). Every other line of the four
+// bodies is the pinned header's own. The closures copied below call the
+// macros by name and stay byte-identical to the pinned file.
+#undef YIELD_STATUS_CHECK
+#define YIELD_STATUS_CHECK(L)                                                       \
+    if (lua_status(L) != LUA_YIELD && lua_status(L) != LUA_BREAK)                   \
+        _yieldable_slots.badStatus()
+
+#undef YIELD_CHECK
+#define YIELD_CHECK(L, phase_name, reason)                                          \
+    do                                                                              \
+    {                                                                               \
+        (_yieldable_phase) = Phase::phase_name;                                     \
+        if (lua_status(L) == LUA_OK)                                                \
+        {                                                                           \
+            void (*_yc_int)(lua_State *, int) =                                     \
+                Luau::opaque_load(&_yieldable_slots.callbacks->interrupt);          \
+            if (LUAU_LIKELY(!!_yc_int))                                             \
+                _yc_int((L), (reason));                                             \
+        }                                                                           \
+        if (lua_status(L) != LUA_OK)                                                \
+        {                                                                           \
+            YIELD_STATUS_CHECK(L);                                                  \
+            _yieldable_slots.flushForYield(true);                                   \
+            return _yieldable_on_yield();                                           \
+        }                                                                           \
+    _yieldable_label_##phase_name: ;                                                \
+    } while (0)
+
+#undef YIELD_CALL
+#define YIELD_CALL(L, nargs, nresults, phase_name)                                  \
+    do                                                                              \
+    {                                                                               \
+        (_yieldable_phase) = Phase::phase_name;                                     \
+        lua_call(L, nargs, nresults);                                               \
+        if (lua_status(L) != LUA_OK)                                                \
+        {                                                                           \
+            YIELD_STATUS_CHECK(L);                                                  \
+            _yieldable_slots.flushForYield(false);                                  \
+            return _yieldable_on_yield();                                           \
+        }                                                                           \
+    _yieldable_label_##phase_name: ;                                                \
+    } while (0)
+
+#undef YIELD_HELPER
+#define YIELD_HELPER(L, phase_name, ...)                                            \
+    do                                                                              \
+    {                                                                               \
+        (_yieldable_phase) = Phase::phase_name;                                     \
+    _yieldable_label_##phase_name:                                                  \
+        __VA_ARGS__;                                                                \
+        if (lua_status(L) != LUA_OK)                                                \
+        {                                                                           \
+            YIELD_STATUS_CHECK(L);                                                  \
+            return _yieldable_on_yield();                                           \
+        }                                                                           \
+    } while (0)
+
 namespace {
 
 struct ConformanceRecord {
@@ -2089,38 +2158,420 @@ int give_quaternion(lua_State *L) {
     return 1;
 }
 
-// conformance_main wraps the staged main chunk. The bare VM resumes the chunk
-// with no result limit and reads the last value off the resumed thread's
-// stack (SLConformance.test.cpp 342-344: REQUIRE(lua_gettop(L)),
-// REQUIRE(lua_isstring(L, -1)), then the compare with "OK"); the Executor
-// drops the values when the handler completes, so the wrapper keeps every
-// returned value and records the last one here. A script error longjmps to
-// the resume's protection point, which is how the engine turns it into a
-// fault, as the bare VM's checkStatus fails the case. The wrapper holds no
-// objects with destructors across the call.
-int conformance_main(lua_State *L) {
-    Script *script = Script::fromLuaState(L);
-    auto *record = script != nullptr ? static_cast<ConformanceRecord *>(script->getHostContext()) : nullptr;
-    lua_pushvalue(L, lua_upvalueindex(1));
-    lua_call(L, 0, LUA_MULTRET);
-    int top = lua_gettop(L);
-    if (record != nullptr && top >= 1) {
-        size_t len = 0;
-        const char *text = lua_tolstring(L, top, &len);
-        if (text != nullptr) {
-            record->result_len = len;
-            // The cap is enforced before the host copy: an overlong value is
-            // never assigned, only its full length is kept for the readout.
-            if (len > record->result_cap) {
-                record->overflow = true;
-            } else {
-                record->result.assign(text, len);
-                record->have_result = true;
-            }
-        }
+// ---------------------------------------------------------------------------
+// P4.28a4: the event, timer and prim cases.
+//
+// The five cases below register, in the test-only part of the shim, what
+// each case's setup registers on the bare VM (tests/SLConformance.test.cpp):
+// the LLEvents case (1076) the breaker global, the event registration
+// callback that refuses "disallowed" (1082-1089) and the AdjustDamage stub
+// (1071-1074, 1091); the LLTimers case (1097) the breaker global and the
+// setclock, getclock and get_last_interval globals (1102-1124) with the
+// clock provider and the timer event callback; the Lyieldable case (1740)
+// the yieldable closures (1374-1627, 1729-1739) and their registration
+// (1741-1768); the llprim case (1155) the SetLinkPrimitiveParamsFast stub
+// (1140-1153, 1157); and the llparticle case (1836) serialize_particles
+// (1826-1833, 1837-1867). The interrupt-between-handlers case (1161) and
+// LyieldableCheck (1774) stay on P4.28b: the first drives the run through
+// the bare VM's yield hook, and the second replaces
+// lua_callbacks(L)->interrupt (1812), which on the Executor is
+// Script::interruptHandler (Script.cpp 177).
+//
+// The Executor's openVM runs luaopen_sl with expose_internal_funcs false
+// (Executor/src/Executor.cpp 102), so its LLEvents and LLTimers metatables
+// carry no _handleEvent or _tick (lllevents.cpp 752-756, llltimers.cpp
+// 748-752). The bare VM opens the library with the flag true (245), and the
+// LLEvents and LLTimers scripts call both. The two cases below re-open the
+// sl library with the engine's own public luaopen_sl and the flag true, the
+// same pull runConformance makes: it re-creates the module tables and
+// re-pins the two metatables with the internal functions exposed, before
+// the sandbox and the GC fixing openVM runs after the populate callback.
+//
+// The pin keeps the LLTimers clock and the Lyieldable ABI version in file
+// statics. This port keeps them thread-local: the conformance host runs one
+// script per VM on the calling thread, and two ScriptThreads could run the
+// same case at the same time. Everything the callbacks read runs on the
+// script thread that opened the environment.
+// ---------------------------------------------------------------------------
+
+// The AdjustDamage stub, SLConformance.test.cpp 1071-1074, copied as
+// shipped. DetectedEvent:adjustDamage routes through ll.AdjustDamage
+// (lllevents.cpp 71-82).
+static const luaL_Reg test_ll_events_lib[] = {
+    {"AdjustDamage", [](lua_State *L) { return 0; }},
+    {nullptr, nullptr}};
+
+// eventHandlerRegistrationCb, 1082-1089: reject any attempt to work with an
+// event named "disallowed", allow everything else. The bare VM's setup
+// writes it on the SL VM state; the Executor copies HostCallbacks' field
+// into the script's runtime state (Script.cpp 133), the same field
+// lllevents.cpp 265 and 315 consult.
+bool conformance_event_registration(lua_State *, const char *event_name, bool) {
+    if (!std::strcmp(event_name, "disallowed")) {
+        // reject any attempt to work with an event named "disallowed".
+        return false;
     }
-    lua_pop(L, top);
+    return true;
+}
+
+// The LLTimers clock and the last interval, 1094-1095, thread-local for the
+// reason the section header gives. The pinned case resets both before each
+// run (1099-1100); the entry below does the same.
+thread_local double conformance_test_clock_time = 0.0;
+thread_local double conformance_last_timer_interval = -1.0;
+
+// setclock and getclock, 1108-1116, copied as shipped.
+int conformance_setclock(lua_State *L) {
+    conformance_test_clock_time = luaL_checknumber(L, 1);
     return 0;
+}
+
+int conformance_getclock(lua_State *L) {
+    lua_pushnumber(L, conformance_test_clock_time);
+    return 1;
+}
+
+// get_last_interval, 1118-1123, copied as shipped.
+int conformance_get_last_interval(lua_State *L) {
+    lua_pushnumber(L, conformance_last_timer_interval);
+    return 1;
+}
+
+// The clock provider and the timer event callback, 1118-1123's setup. The
+// pinned setup writes performanceClockProvider, clockProvider and
+// setTimerEventCb on the SL VM state; the Executor copies the same three
+// from HostCallbacks into the script's runtime state (Script.cpp 129-133).
+double conformance_timer_clock(lua_State *) {
+    return conformance_test_clock_time;
+}
+
+void conformance_timer_event(lua_State *, double interval) {
+    // In real usage, this would schedule a timer event.
+    // For tests, we manually call _tick() and capture the interval.
+    conformance_last_timer_interval = interval;
+}
+
+// The ABI version the test yieldables write and answer with, so a test can
+// move it between persisting and unpersisting, 1374-1376, thread-local for
+// the reason the section header gives. The pinned Lyieldable setup resets
+// it to 0 before registering (1742).
+thread_local uint8_t conformance_test_abi_version = 0;
+
+// Yieldable C function test using lyieldable.h framework.
+// Takes a callback and a count n, calls callback(i) for i=1..n,
+// accumulates return values and returns the sum, 1378-1431, copied as
+// shipped.
+DEFINE_YIELDABLE(test_yieldable_sum, conformance_test_abi_version)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+
+    // If you want to be able to yield at this function call level,
+    // you need to define names for all the places you might yield.
+    // So we know where to jump to when we resume.
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        CALL_CALLBACK = 1,
+    };
+
+    // All slots must be finalized before we do any init code.
+    SlotManager slots(L, is_init, abi_version);
+
+    // Phase storage is explicit
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, i, 1);
+    DEFINE_SLOT(int32_t, n, 0);
+    DEFINE_SLOT(int32_t, accumulator, 0);
+
+    slots.finalize();
+
+    // Args always start at position 2.
+    if (is_init)
+    {
+        luaL_checktype(L, 2, LUA_TFUNCTION);
+        n = luaL_checkinteger(L, 3);
+    }
+
+    // Denotes where we can actually begin yielding. Any setup should be
+    // done by this point.
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(CALL_CALLBACK);
+    YIELD_DISPATCH_END();
+
+    for (; i <= n; ++i)
+    {
+        // Push callback and argument
+        lua_pushvalue(L, 2);
+        lua_pushinteger(L, i);
+        YIELD_CALL(L, 1, 1, CALL_CALLBACK);
+        // Accumulate the return value
+        accumulator += lua_tointeger(L, -1);
+        lua_pop(L, 1);
+    }
+
+    lua_pushinteger(L, accumulator);
+    return 1;
+}
+
+// Helper function with chained SlotManager. Calls callback(i) for
+// i=start..start+count-1, accumulates results into the parent's accumulator
+// slot (passed by reference), 1433-1470, copied as shipped.
+static void test_yieldable_inner(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
+    YIELDABLE_RETURNS_VOID;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        CALL_CALLBACK = 1,
+    };
+
+    SlotManager slots(parentSlots);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, i, 0);
+    DEFINE_SLOT(int32_t, end, 0);
+    slots.finalize();
+
+    if (slots.isInit()) {
+        // Args: [2: callback] [3: start] [4: count]
+        i = luaL_checkinteger(L, 3);
+        end = i + luaL_checkinteger(L, 4);
+    }
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(CALL_CALLBACK);
+    YIELD_DISPATCH_END();
+
+    for (; i < end; ++i) {
+        lua_pushvalue(L, 2);
+        lua_pushinteger(L, i);
+        YIELD_CALL(L, 1, 1, CALL_CALLBACK);
+        accumulator += lua_tointeger(L, -1);
+        lua_pop(L, 1);
+    }
+}
+
+// Outer yieldable function that delegates to test_yieldable_inner.
+// Takes (callback, start, count) and returns accumulated sum.
+// Calls callback(0) first (a yieldable call in the parent) before
+// delegating to the helper — this proves that slots.isInit() in the
+// helper returns true even when the parent has already yielded & resumed,
+// 1472-1509, copied as shipped.
+DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        PRE_CALL = 1,
+        HELPER_CALL = 2,
+    };
+
+    SlotManager slots(L, is_init, abi_version);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, accumulator, 0);
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(PRE_CALL);
+    YIELD_DISPATCH(HELPER_CALL);
+    YIELD_DISPATCH_END();
+
+    // Call callback(0) in the parent before entering the helper.
+    // The result is added to accumulator, but callback(0) typically
+    // returns 0 so it doesn't affect the sum.
+    lua_pushvalue(L, 2);
+    lua_pushinteger(L, 0);
+    YIELD_CALL(L, 1, 1, PRE_CALL);
+    accumulator += lua_tointeger(L, -1);
+    lua_pop(L, 1);
+
+    YIELD_HELPER(L, HELPER_CALL, test_yieldable_inner(L, slots, accumulator));
+
+    lua_pushinteger(L, accumulator);
+    return 1;
+}
+
+// Recursive helper: calls callback(n), accumulates result, then recurses
+// with n-1. Stack layout: [1: nil/buf] [2: callback] [3: n],
+// 1511-1553, copied as shipped.
+static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
+    YIELDABLE_RETURNS_VOID;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        CALL_CALLBACK = 1,
+        RECURSE = 2,
+    };
+
+    SlotManager slots(parentSlots);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, n, 0);
+    slots.finalize();
+
+    if (slots.isInit()) {
+        n = luaL_checkinteger(L, 3);
+    }
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(CALL_CALLBACK);
+    YIELD_DISPATCH(RECURSE);
+    YIELD_DISPATCH_END();
+
+    if (n > 0) {
+        // Call callback(n) — callback is at position 2
+        lua_pushvalue(L, 2);
+        lua_pushinteger(L, n);
+        YIELD_CALL(L, 1, 1, CALL_CALLBACK);
+        accumulator += lua_tointeger(L, -1);
+        lua_pop(L, 1);
+
+        // Recurse with n-1
+        lua_pushinteger(L, n - 1);
+        lua_replace(L, 3);
+        YIELD_HELPER(L, RECURSE, test_yieldable_recursive_sum(L, slots, accumulator));
+    }
+}
+
+// Outer yieldable: takes (callback, n), returns sum of callback(i) for
+// i=n..1, 1555-1577, copied as shipped.
+DEFINE_YIELDABLE(test_yieldable_recursive, 0)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        HELPER_CALL = 1,
+    };
+
+    SlotManager slots(L, is_init, abi_version);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(int32_t, accumulator, 0);
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(HELPER_CALL);
+    YIELD_DISPATCH_END();
+
+    YIELD_HELPER(L, HELPER_CALL, test_yieldable_recursive_sum(L, slots, accumulator));
+
+    lua_pushinteger(L, accumulator);
+    return 1;
+}
+
+// A slot wide enough that two of them across a chain overflow the uint16
+// region offsets. finalize has to refuse the layout, 1579-1583, copied as
+// shipped.
+struct YieldPad {
+    char bytes[40000];
+};
+
+static void test_yieldable_wide_inner(lua_State *L, SlotManager &parentSlots) {
+    YIELDABLE_RETURNS_VOID;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+    };
+
+    SlotManager slots(parentSlots);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(YieldPad, pad, {});
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH_END();
+}
+
+DEFINE_YIELDABLE(test_yieldable_wide, 0)
+{
+    YIELDABLE_RETURNS_DEFAULT;
+    enum class Phase : uint8_t {
+        DEFAULT = 0,
+        HELPER_CALL = 1,
+    };
+
+    SlotManager slots(L, is_init, abi_version);
+    DEFINE_SLOT(Phase, phase, Phase::DEFAULT);
+    DEFINE_SLOT(YieldPad, pad, {});
+    slots.finalize();
+
+    YIELD_DISPATCH_BEGIN(phase, slots);
+    YIELD_DISPATCH(HELPER_CALL);
+    YIELD_DISPATCH_END();
+
+    YIELD_HELPER(L, HELPER_CALL, test_yieldable_wide_inner(L, slots));
+
+    lua_pushboolean(L, true);
+    return 1;
+}
+
+// Runs test_yieldable_sum's continuation over hand-built yield state bytes:
+// (bytes, callback, n, pending callback result) -> whatever the resume
+// returns, 1729-1739, copied as shipped. The length comes from the script's
+// own string; SlotManager::finalize bounds every region it reads and the
+// engine refuses a corrupt buffer, which the script's assertions check.
+static int call_test_sum_k(lua_State *L) {
+    size_t len;
+    const char *bytes = luaL_checklstring(L, 1, &len);
+    void *buffer = lua_newuserdatatagged(L, len, UTAG_YIELD_STATE);
+    std::memcpy(buffer, bytes, len);
+    lua_replace(L, 1);
+    return test_yieldable_sum_k(L, 0);
+}
+
+// set_test_abi_version, 1757-1765, copied as shipped.
+int conformance_set_test_abi_version(lua_State *L) {
+    conformance_test_abi_version = (uint8_t)luaL_checkinteger(L, 1);
+    return 0;
+}
+
+// The SetLinkPrimitiveParamsFast stub, 1140-1153, copied as shipped.
+static const luaL_Reg test_ll_prim_lib[] = {
+    // llprim.ParamSetter:apply() routes through this on the base globals.
+    // We capture its args into Lua globals so the test can verify them.
+    {"SetLinkPrimitiveParamsFast", [](lua_State *L) {
+         luaL_checkinteger(L, 1);
+         luaL_checktype(L, 2, LUA_TTABLE);
+         lua_pushvalue(L, 1);
+         lua_setglobal(L, "captured_apply_link");
+         lua_pushvalue(L, 2);
+         lua_setglobal(L, "captured_apply_rules");
+         return 0;
+     }},
+    {nullptr, nullptr}};
+
+// The llparticle descriptor tables and builder, 1837-1852, copied as
+// shipped. The builder's pointer has process lifetime, as
+// llruleset_builder.h says, and the names are interned into each VM by
+// slua_ruleset_fix_names during that VM's setup.
+static const RulesetParamDescriptor kConformanceParticleDescs[] = {
+    {"flags", 'i', 0},
+    {"color_begin", 'v', 1},
+    {"alpha_begin", 'f', 2},
+    {"burst_rate", 'f', 13},
+};
+static const RulesetFlagDescriptor kConformanceParticleFlagDescs[] = {
+    {"color_interp", 0x1, 0},
+    {"scale_interp", 0x2, 0},
+    {"bounce", 0x4, 0},
+    {"emissive", 0x100, 0},
+};
+
+RulesetBuilderDef *conformance_particle_def() {
+    static RulesetBuilderDef *def = [] {
+        auto *d = ruleset_builder_def_build(kConformanceParticleDescs, std::size(kConformanceParticleDescs));
+        ruleset_builder_def_add_flags(d, kConformanceParticleFlagDescs, std::size(kConformanceParticleFlagDescs));
+        return d;
+    }();
+    return def;
+}
+
+// Expose fn as a global with def as upvalue 1, registerRulesetTestFn,
+// 1826-1833, copied as shipped.
+static void register_ruleset_test_fn(lua_State *L, const char *name, lua_CFunction fn,
+                                     const RulesetBuilderDef *def) {
+    lua_pushlightuserdata(L, (void *)def);
+    lua_pushcclosurek(L, fn, name, 1, nullptr);
+    lua_setglobal(L, name);
+}
+
+// The serialize_particles body, 1861-1865, copied as shipped.
+int conformance_serialize_particles(lua_State *L) {
+    const auto *def = (const RulesetBuilderDef *)lua_tolightuserdata(L, lua_upvalueindex(1));
+    slua_ruleset_serialize(L, 1, def);
+    return 1;
 }
 
 // The conformance environment. The bare VM opens the libraries, then calls
@@ -2129,7 +2580,13 @@ int conformance_main(lua_State *L) {
 // flag, the same pull CLI/src/Harness.cpp makes. The Executor's openVM runs
 // before this callback, and loadDefaultState leaves LLEvents and LLTimers to
 // the Executor. The shim does not set GL->userdata.
-void populate_conformance(IEnvironment &, lua_State *L) {
+// expose_sl_internals re-opens the sl library with the engine's public
+// luaopen_sl and its expose_internal_funcs flag true, for the P4.28a4
+// LLEvents and LLTimers cases, whose scripts call _handleEvent and _tick.
+// luaopen_sl balances its own stack and leaves nothing to pop (llsl.cpp
+// 1876-1877); the bare VM and openVM both call it without a pop (245,
+// Executor.cpp 102).
+void populate_conformance_core(IEnvironment &, lua_State *L, bool expose_sl_internals) {
     // P4.28a3: the Executor's environment withholds two things the bare VM's
     // luaL_openlibs gives every conformance script, and the require and Ares
     // cases read both. open_safe_libs nils getfenv and setfenv (Executor.cpp
@@ -2158,6 +2615,9 @@ void populate_conformance(IEnvironment &, lua_State *L) {
     lua_setglobal(L, "gcinfo");
     luaopen_eris(L);
     lua_pop(L, 1);
+    if (expose_sl_internals) {
+        luaopen_sl(L, true);
+    }
     luaSL_set_constant_globals(L);
     luaopen_ll(L, true);
     lua_pop(L, 1);
@@ -2169,6 +2629,78 @@ void populate_conformance(IEnvironment &, lua_State *L) {
     lua_setglobal(L, "give_uuid");
     lua_pushcfunction(L, give_quaternion, "give_quaternion");
     lua_setglobal(L, "give_quaternion");
+}
+
+// The P4.28a1 to P4.28a3 cases: the environment above, nothing else.
+void populate_conformance_values(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+}
+
+// The LLEvents case (1076-1092): the environment with the internal functions
+// exposed, the breaker global (1079-1080) and the AdjustDamage stub (1091),
+// copied as shipped. The registration callback is a HostCallbacks field the
+// entry below sets, not a registration here.
+void populate_conformance_llevents(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, true);
+    lua_pushcfunction(L, lua_break, "breaker");
+    lua_setglobal(L, "breaker");
+    luaL_register_noclobber(L, LUA_LLLIBNAME, test_ll_events_lib);
+}
+
+// The LLTimers case (1097-1124): the environment with the internal
+// functions exposed, the breaker global (1103-1104) and the setclock,
+// getclock and get_last_interval globals (1106-1124), copied as shipped.
+// The clock provider, the performance clock provider and the timer event
+// callback are HostCallbacks fields the entry below sets.
+void populate_conformance_lltimers(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, true);
+    lua_pushcfunction(L, lua_break, "breaker");
+    lua_setglobal(L, "breaker");
+    lua_pushcfunction(L, conformance_setclock, "setclock");
+    lua_setglobal(L, "setclock");
+    lua_pushcfunction(L, conformance_getclock, "getclock");
+    lua_setglobal(L, "getclock");
+    lua_pushcfunction(L, conformance_get_last_interval, "get_last_interval");
+    lua_setglobal(L, "get_last_interval");
+}
+
+// The Lyieldable case (1740-1768): the environment, the ABI version reset
+// (1742) and the four yieldable closures, the version setter and the raw
+// bytes runner (1744-1768), copied as shipped. LyieldableCheck's closures
+// and interrupt replacement stay on P4.28b.
+void populate_conformance_lyieldable(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+    conformance_test_abi_version = 0;
+    lua_pushcclosurek(L, test_yieldable_sum, "test_yieldable_sum", 0, test_yieldable_sum_k);
+    lua_setglobal(L, "yieldable_sum");
+    lua_pushcclosurek(L, test_yieldable_chained, "test_yieldable_chained", 0, test_yieldable_chained_k);
+    lua_setglobal(L, "yieldable_chained");
+    lua_pushcclosurek(L, test_yieldable_recursive, "test_yieldable_recursive", 0, test_yieldable_recursive_k);
+    lua_setglobal(L, "yieldable_recursive");
+    lua_pushcclosurek(L, test_yieldable_wide, "test_yieldable_wide", 0, test_yieldable_wide_k);
+    lua_setglobal(L, "yieldable_wide");
+    lua_pushcfunction(L, conformance_set_test_abi_version, "set_test_abi_version");
+    lua_setglobal(L, "set_test_abi_version");
+    lua_pushcfunction(L, call_test_sum_k, "call_test_sum_k");
+    lua_setglobal(L, "call_test_sum_k");
+}
+
+// The llprim case (1155-1159): the environment and the
+// SetLinkPrimitiveParamsFast stub (1157), copied as shipped.
+void populate_conformance_llprim(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+    luaL_register_noclobber(L, LUA_LLLIBNAME, test_ll_prim_lib);
+}
+
+// The llparticle case (1836-1867): the environment, the name interning
+// (1860) and serialize_particles (1867), copied as shipped. The pinned
+// REQUIRE that the interned name is fixed (1859) reads VM internals
+// (isfixed, gcvalue, luaA_toobject) and is not copied, as the row says.
+void populate_conformance_llparticle(IEnvironment &environment, lua_State *L) {
+    populate_conformance_core(environment, L, false);
+    slua_ruleset_fix_names(L, conformance_particle_def());
+    register_ruleset_test_fn(L, "serialize_particles", conformance_serialize_particles,
+                             conformance_particle_def());
 }
 
 } // namespace
@@ -2191,7 +2723,8 @@ extern "C" void ferroan_executor_conformance_coroutine_finally(int set) {
     FFlag::LuauCoroutineFinally.value = set != 0;
 }
 
-extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
+extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *name,
+                                            size_t name_len, int conformance_case, uint8_t *result,
                                             size_t result_cap, size_t *result_len, char *err,
                                             size_t err_cap) {
     if (result_len == nullptr) {
@@ -2205,6 +2738,18 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
     }
     if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
         write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (conformance_case < FERROAN_CONFORMANCE_CASE_VALUE ||
+        conformance_case > FERROAN_CONFORMANCE_CASE_LLPARTICLE) {
+        write_cstr(err, err_cap, "unknown conformance case");
+        return 1;
+    }
+    // The name is bounded and NUL-free: the entry builds "=" + name into a
+    // stack buffer of that cap for luau_load.
+    if (name == nullptr || name_len == 0 || name_len > FERROAN_CONFORMANCE_NAME_BYTES ||
+        std::memchr(name, 0, name_len) != nullptr) {
+        write_cstr(err, err_cap, "the conformance script name is invalid");
         return 1;
     }
     try {
@@ -2222,16 +2767,69 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
             return 1;
         }
 
+        // The pinned LLTimers case resets the clock and the last interval
+        // before each run (1099-1100).
+        if (conformance_case == FERROAN_CONFORMANCE_CASE_LLTIMERS) {
+            conformance_test_clock_time = 0.0;
+            conformance_last_timer_interval = -1.0;
+        }
+
         ConformanceRecord record;
         record.result_cap = result_cap;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
-        callbacks.populateEnvironment = populate_conformance;
+        switch (conformance_case) {
+        case FERROAN_CONFORMANCE_CASE_LLEVENTS:
+            callbacks.eventHandlerRegistrationCb = conformance_event_registration;
+            callbacks.populateEnvironment = populate_conformance_llevents;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LLTIMERS:
+            callbacks.clockProvider = conformance_timer_clock;
+            callbacks.performanceClockProvider = conformance_timer_clock;
+            callbacks.setTimerEventCb = conformance_timer_event;
+            callbacks.populateEnvironment = populate_conformance_lltimers;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LYIELDABLE:
+            callbacks.populateEnvironment = populate_conformance_lyieldable;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LLPRIM:
+            callbacks.populateEnvironment = populate_conformance_llprim;
+            break;
+        case FERROAN_CONFORMANCE_CASE_LLPARTICLE:
+            callbacks.populateEnvironment = populate_conformance_llparticle;
+            break;
+        default:
+            callbacks.populateEnvironment = populate_conformance_values;
+            break;
+        }
         auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = provisioner->createEnvironment(false, 0);
         if (!environment || environment->getBaseState() == nullptr) {
             write_cstr(err, err_cap, "script environment did not open");
             return 1;
+        }
+
+        // The Lyieldable case persists a coroutine suspended inside a
+        // yieldable call, and the LLTimers case persists the timer manager
+        // (lltimers.lua 486: ares.unpersist(ares.persist(LLTimers))); those
+        // stacks hold closures the serializer must write by value. openVM
+        // turns ares strict mode on after the populate callback (Executor.cpp
+        // 121-127), and strict refuses protos by value (ares.cpp 2195, 2321);
+        // the bare VM runs the engine's default kStrict = false (ares.cpp 94)
+        // and both pinned cases pass under it. These cases restore that
+        // setting through the engine's public eris_set_setting (lua.h 832,
+        // ares.cpp 4562) on the base state, before the image is built: the
+        // setting lives in the registry (get/set_setting, ares.cpp 783-801),
+        // which every thread of the VM shares, so the instance's persist and
+        // unpersist read it. The other cases
+        // keep the Executor's strict configuration, which P4.28a3's cases
+        // pass under.
+        if (conformance_case == FERROAN_CONFORMANCE_CASE_LYIELDABLE ||
+            conformance_case == FERROAN_CONFORMANCE_CASE_LLTIMERS) {
+            lua_State *base = environment->getBaseState();
+            lua_pushboolean(base, false);
+            eris_set_setting(base, "strict", -1);
+            lua_pop(base, 1);
         }
 
         ImageConfig image_config;
@@ -2249,7 +2847,6 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
         }
 
         ScriptConfig script_config;
-        script_config.hostContext = &record;
         script_config.memoryLimit = kConformanceMemoryLimit;
         auto script = provisioner->instantiateScript(image, script_config);
         if (!script || !script->loadDefaultState()) {
@@ -2257,47 +2854,113 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
             return 1;
         }
 
-        // loadDefaultState stages the chunk on the handler thread: the
-        // instance stack holds that thread at 1 and the handler holds the
-        // main closure at 1. Replace it with the recording wrapper and keep
-        // that staged shape, which is what the resume expects.
+        // loadDefaultState stages the image's main closure on the handler
+        // thread: the instance stack holds that thread at 1 and the handler
+        // holds the main closure at 1. The named chunk replaces it in the
+        // staged slot, and the resume below runs that chunk as the outermost
+        // frame, which is the shape the bare VM resumes.
         lua_State *instance = script->getInstanceState();
         lua_State *handler = instance != nullptr ? lua_tothread(instance, 1) : nullptr;
         if (handler == nullptr || !lua_isfunction(handler, 1)) {
             write_cstr(err, err_cap, "the staged main is not a function");
             return 1;
         }
-        lua_pushcclosure(handler, conformance_main, "conformance_main", 1);
+        // The bare VM loads each chunk under "=" + the case's file name
+        // (SLConformance.test.cpp: chunkname = "=" + name), and the lltimers
+        // script reads that name back through debug.info; the Executor's
+        // image load hardcodes "=lua_script" (Executor.cpp 200). Compile the
+        // source again as raw bytecode and load it on the handler thread
+        // under the pinned name; the named chunk takes the staged slot. The
+        // handler thread carries the user memcat (loadDefaultState asserts
+        // it), so the chunk's protos and constants are charged to the
+        // script's memory like the image's are.
+        char chunkname[FERROAN_CONFORMANCE_NAME_BYTES + 2];
+        chunkname[0] = '=';
+        std::memcpy(chunkname + 1, name, name_len);
+        chunkname[name_len + 1] = '\0';
+        size_t raw_len = 0;
+        FreeBuf raw_asset;
+        raw_asset.bytes = luau_compile(text, len, nullptr, &raw_len);
+        if (raw_asset.bytes == nullptr || raw_len == 0 ||
+            static_cast<unsigned char>(raw_asset.bytes[0]) == 0) {
+            write_cstr(err, err_cap, "the conformance source did not compile");
+            return 1;
+        }
+        if (luau_load(handler, chunkname, raw_asset.bytes, raw_len, 0) != 0) {
+            const char *msg = lua_tolstring(handler, -1, nullptr);
+            write_cstr(err, err_cap,
+                       msg != nullptr ? msg : "the conformance source did not load");
+            lua_settop(handler, 0);
+            return 1;
+        }
+        // The named chunk sits above the image main and takes its slot.
+        lua_replace(handler, 1);
 
-        // The first resume is the staged main. A conformance script is a
-        // straight-line chunk that finishes in one window; the bound stops a
-        // preempted script from spinning this call.
-        RunResult outcome;
+        // The bare VM resumes the chunk itself and loops on LUA_BREAK
+        // (SLConformance.test.cpp 331-338), then reads the last value off
+        // the resumed thread's stack (342-344). The entry mirrors that loop
+        // with the public lua_resume, and no wrapper stands between the
+        // resume and the chunk:
+        // - a wrapper frame would sit one level below the chunk where the
+        //   lltimers debug section expects no frame at all (its debug.info
+        //   walk ends at level 4);
+        // - a C frame between the resume and the chunk adds one nCcalls
+        //   level that lua_break and lua_yield refuse to cross (ldo.cpp
+        //   954-959, 942-952), which faulted the llevents and lltimers
+        //   breaker sections; and
+        // - the Executor's own resume path destroys the handler thread when
+        //   the script completes, taking the returned values with it, while
+        //   a direct resume leaves them on the handler's stack for the
+        //   entry to read.
+        // The bound stops a script that keeps breaking from spinning this
+        // call; the breaker sections' breaks plus the completion stay well
+        // inside it. The engine's interrupt callback stays parked for the
+        // direct resume: Script::interruptHandler returns early outside a
+        // handler scope (Script.cpp 907-915), so the run has no quanta
+        // window, as the bare VM's has none.
+        int status = 0;
         for (int slice = 0; slice < 8; slice += 1) {
-            RunWindow window(*script, 1.0);
-            outcome = script->resumeEventHandler();
-            if (outcome.status != HandlerRunStatus::Preempted) {
+            status = lua_resume(handler, nullptr, 0);
+            if (status != LUA_BREAK) {
                 break;
             }
         }
-
-        if (outcome.status == HandlerRunStatus::Fault) {
-            const char *fault = script->getFaultString().c_str();
-            if (fault == nullptr || fault[0] == '\0') {
-                fault = "script faulted";
-            }
-            write_cstr(err, err_cap, fault);
-            return 1;
-        }
-        if (outcome.status != HandlerRunStatus::Ok) {
+        if (status == LUA_BREAK) {
             write_cstr(err, err_cap, "conformance script did not finish");
             return 1;
         }
-        // A chunk whose last value is not a string leaves the record empty;
-        // the bare VM's REQUIRE(lua_isstring) fails that case, and so does a
-        // compare against the expected result. An overlong last value was
-        // never copied; the full length is reported so the caller can refuse
-        // it through its limit id.
+        if (status == LUA_YIELD) {
+            write_cstr(err, err_cap, "thread yielded unexpectedly");
+            return 1;
+        }
+        if (status != LUA_OK) {
+            const char *msg = lua_tolstring(handler, -1, nullptr);
+            write_cstr(err, err_cap, msg != nullptr ? msg : "Unknown error");
+            return 1;
+        }
+        // The last value on the completed thread's stack is the record, as
+        // the bare VM reads it (342-344). A chunk that returns nothing, or
+        // whose last value is not a string or a number, leaves the record
+        // empty; the bare VM's REQUIRE(lua_gettop(L)) and REQUIRE(lua_isstring)
+        // fail those cases, and so does a compare against the expected
+        // result. An overlong last value was never copied; the full length
+        // is reported so the caller can refuse it through its limit id.
+        int top = lua_gettop(handler);
+        if (top >= 1) {
+            size_t len = 0;
+            const char *value = lua_tolstring(handler, top, &len);
+            if (value != nullptr) {
+                record.result_len = len;
+                // The cap is enforced before the host copy: an overlong
+                // value is never assigned, only its full length is kept.
+                if (len > record.result_cap) {
+                    record.overflow = true;
+                } else {
+                    record.result.assign(value, len);
+                    record.have_result = true;
+                }
+            }
+        }
         *result_len = record.result_len;
         if (record.overflow) {
             write_cstr(err, err_cap, "result exceeds the conformance record cap");

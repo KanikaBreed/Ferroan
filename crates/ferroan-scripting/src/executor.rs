@@ -28,7 +28,7 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 #[cfg(feature = "conformance")]
-use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
+use ferroan_diag::{SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RESULT};
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
@@ -1127,6 +1127,15 @@ pub(crate) fn run_quanta(
 #[cfg(feature = "conformance")]
 const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
+/// Bytes one conformance script name may hold (P4.28a4). The bare VM names
+/// each chunk after the case's script file with no cap; the shim builds
+/// "=" + the name into a stack buffer of this size for `luau_load`, so Rust
+/// refuses a longer name before the call, on `script.conformance-name`.
+/// `FERROAN_CONFORMANCE_NAME_BYTES` in `ferroan_executor.h` is the same
+/// number.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_NAME_BYTES: usize = 256;
+
 /// One conformance script's run (P4.28a1).
 #[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
@@ -1162,41 +1171,119 @@ pub fn set_conformance_coroutine_finally(set: bool) {
     }
 }
 
+/// Which pinned suite case a conformance run carries (P4.28a4).
+///
+/// Each variant names a `TEST_CASE` in `tests/SLConformance.test.cpp` at the
+/// `slua` pin. The value covers the P4.28a1 to P4.28a3 cases, which need no
+/// registration beyond the test-only part's defaults; the other five carry
+/// the registrations their pinned setups make, through the test-only part of
+/// the shim.
+#[cfg(feature = "conformance")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConformanceCase {
+    /// The values, UUID, integer, base64, require and Ares cases.
+    Value,
+    /// LLEvents (1076).
+    LLEvents,
+    /// LLTimers (1097).
+    LLTimers,
+    /// Lyieldable (1740).
+    Lyieldable,
+    /// llprim (1155).
+    Llprim,
+    /// llparticle (1836).
+    Llparticle,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceCase {
+    /// The `FERROAN_CONFORMANCE_CASE_*` value in `ferroan_executor.h`.
+    fn as_i32(self) -> c_int {
+        match self {
+            Self::Value => 0,
+            Self::LLEvents => 1,
+            Self::LLTimers => 2,
+            Self::Lyieldable => 3,
+            Self::Llprim => 4,
+            Self::Llparticle => 5,
+        }
+    }
+}
+
 /// Run one conformance script on the Executor host through the shim.
 ///
 /// The script thread is the caller. The shim compiles the source with
-/// `luau_compile_asset`, builds the image, instantiates the script and runs
-/// its staged main under the Resident policy, with the test-only helpers of
-/// the conformance paragraph registered. The script's last returned value is
-/// the result, as the pinned suite checks the last value on the stack. A
-/// fault is an `ExecError::Engine` carrying the engine's fault text; the
-/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
+/// `luau_compile_asset`, builds the image and instantiates the script, with
+/// the test-only helpers of the conformance paragraph registered and the
+/// `case`'s own registrations added. `name` is the case's script file name;
+/// the shim compiles the source a second time as raw bytecode, loads it
+/// under the bare VM's name for the case ("=" + the file name, which the
+/// lltimers case reads back through debug.info), stages it in place of the
+/// image main and resumes that chunk directly — the bare VM's own loop
+/// (`tests/SLConformance.test.cpp` 331-338), with no wrapper frame between
+/// the resume and the chunk. The script's last returned value is the
+/// result, read off the completed thread's stack as the pinned suite checks
+/// the last value there. A run that did not complete is an `ExecError::Engine`
+/// carrying the error text the bare VM's status check would report; the
+/// source is bounded by [`CHUNK_BYTES`], `name` by [`CONFORMANCE_NAME_BYTES`]
+/// on `script.conformance-name`, and a returned value longer than
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
 /// before the shim copies it.
 #[cfg(feature = "conformance")]
-pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+pub(crate) fn run_conformance(
+    source: &[u8],
+    name: &str,
+    case: ConformanceCase,
+) -> Result<ConformanceRun, ExecError> {
     bound_source(source)?;
+    let name_len = u64::try_from(name.len()).unwrap_or(u64::MAX);
+    if name_len > CONFORMANCE_NAME_BYTES as u64 {
+        refuse(
+            SCRIPT_CONFORMANCE_NAME,
+            Kind::Hard,
+            CONFORMANCE_NAME_BYTES as u64,
+            name_len,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "the conformance script name is too long".to_owned(),
+        ));
+    }
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
     let mut result_len = 0usize;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment, image and script and
-    // frees them before returning. `source` is borrowed for the call.
-    // `result` and `err` are ours.
-    // Lifetime: the shim does not keep `source`, `result` or `err`. The
-    // record the wrapper writes lives in this call's frame.
-    // Threading: the script thread is the caller. The Resident policy checks
-    // the clock on this thread and does not start a watchdog, and no other
-    // thread reaches this environment.
+    // frees them before returning. `source` and `name` are borrowed for the
+    // call. `result` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `name`, `result` or `err`.
+    // The conformance record it writes lives in its frame for this call.
+    // Threading: the script thread is the caller and the resume runs on it.
+    // The shim's Resident policy installs the engine's interrupt callback,
+    // which returns early outside a handler scope, so the direct resume
+    // carries no quanta clock and starts no watchdog; the allocation
+    // callback still enforces the script's memory limit on this thread, and
+    // no other thread reaches this environment. The case's thread-local
+    // clock and ABI state live on this thread for the call.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
-    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `result.len()` and `err.len()` are the
-    // capacities the shim writes, including the trailing NUL in `err`. The
-    // shim writes at most `result.len()` bytes into `result`; on the cap
-    // refusal it writes nothing and reports the full length in `result_len`.
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`. `name.len()` is at most
+    // `CONFORMANCE_NAME_BYTES`; this function refuses a longer name on
+    // `script.conformance-name` before the call, and the shim bounds it at
+    // FERROAN_CONFORMANCE_NAME_BYTES, refuses NUL bytes and empty names
+    // without reading past them. `result.len()` and `err.len()`
+    // are the capacities the shim writes, including the trailing NUL in
+    // `err`. The shim writes at most `result.len()` bytes into `result`; on
+    // the cap refusal it writes nothing and reports the full length in
+    // `result_len`. `case` is one of the six values the shim accepts; it
+    // validates the range and refuses anything else without reading the
+    // source.
     let code = unsafe {
         ferroan_executor_conformance(
             source.as_ptr(),
             source.len(),
+            name.as_ptr().cast::<c_char>(),
+            name.len(),
+            case.as_i32(),
             result.as_mut_ptr(),
             result.len(),
             &mut result_len,
@@ -1415,6 +1502,9 @@ unsafe extern "C" {
     fn ferroan_executor_conformance(
         source: *const u8,
         len: usize,
+        name: *const c_char,
+        name_len: usize,
+        conformance_case: c_int,
         result: *mut u8,
         result_cap: usize,
         result_len: *mut usize,

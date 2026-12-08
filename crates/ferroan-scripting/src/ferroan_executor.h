@@ -195,15 +195,54 @@ int ferroan_executor_quanta_resume(FerroanQuanta *script, int *status, int *yiel
 void ferroan_executor_quanta_close(FerroanQuanta *script);
 
 /*
+ * The conformance cases of P4.28a4, each named by its TEST_CASE in
+ * tests/SLConformance.test.cpp at the pin. The value covers the P4.28a1 to
+ * P4.28a3 cases, which need no registration beyond the test-only part's
+ * defaults.
+ */
+#ifdef FERROAN_CONFORMANCE
+#define FERROAN_CONFORMANCE_CASE_VALUE 0
+#define FERROAN_CONFORMANCE_CASE_LLEVENTS 1
+#define FERROAN_CONFORMANCE_CASE_LLTIMERS 2
+#define FERROAN_CONFORMANCE_CASE_LYIELDABLE 3
+#define FERROAN_CONFORMANCE_CASE_LLPRIM 4
+#define FERROAN_CONFORMANCE_CASE_LLPARTICLE 5
+/* The largest script name the entry accepts; the name bounds the chunk name
+ * the entry builds for luau_load. */
+#define FERROAN_CONFORMANCE_NAME_BYTES 256
+#endif
+
+/*
  * Runs one conformance script (P4.28a1) on the Executor host: the source is
  * compiled with luau_compile_asset, the image is built, the script is
- * instantiated and its staged main runs under the Resident policy. The
+ * instantiated, and its staged chunk — the named chunk described below — is
+ * resumed directly with lua_resume, the same loop the bare VM runs
+ * (SLConformance.test.cpp 331-338): resume, loop while LUA_BREAK, then read
+ * the last value off the completed thread's stack. No wrapper frame stands
+ * between the resume and the chunk, so the chunk is the outermost frame and
+ * the run carries no quanta window; the engine's interrupt callback returns
+ * early outside a handler scope and the memory limit still applies through
+ * the allocation callback. The Lyieldable and LLTimers cases restore ares
+ * strict mode to the engine's default (false) before the image is built,
+ * because both persist stacks that hold closures the serializer must write by
+ * value, which strict mode refuses. The
  * test-only part of the shim registers integer, collectgarbage, give_uuid and
  * give_quaternion, and the environment carries the constant globals and the
  * luaopen_ll testing helpers. It also re-opens the base and ares libraries,
  * which the Executor's safe subset withholds (getfenv and setfenv, the
  * `ares` global), so the P4.28a3 cases run as shipped. LLEvents and LLTimers
  * stay with the Executor.
+ * conformance_case selects the pinned case (the FERROAN_CONFORMANCE_CASE_*
+ * values above). A case above its range is refused without reading the
+ * source. The LLEvents, LLTimers, Lyieldable, llprim and llparticle cases
+ * (P4.28a4) register what their pinned setups register: the breaker global,
+ * the event registration callback that refuses "disallowed", the
+ * SetLinkPrimitiveParamsFast and AdjustDamage stubs, the setclock, getclock
+ * and get_last_interval globals with the timer clock and callback, the
+ * yieldable closures, and serialize_particles. The LLEvents and LLTimers
+ * cases also re-open the sl library with the engine's public luaopen_sl and
+ * its expose_internal_funcs flag true, which is what the bare VM does and
+ * what exposes _handleEvent and _tick the scripts call.
  * The script's last return value is recorded when it is a string or a
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the
@@ -213,13 +252,24 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * refused, with the text in err when err is non-null and err_cap is at least
  * 1. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.
  *
+ * `name`/`name_len` is the case's script file name (the TEST_CASE's
+ * argument, e.g. "lltimers.lua"). The bare VM loads each chunk under
+ * "=" + that name (SLConformance.test.cpp), and the lltimers script reads
+ * the name back through debug.info; the Executor's image load hardcodes
+ * "=lua_script" (Executor.cpp 200), so the entry compiles the source a
+ * second time as raw bytecode, loads the chunk on the handler thread under
+ * the pinned name and stages it in place of the image main. A null, empty,
+ * overlong (above FERROAN_CONFORMANCE_NAME_BYTES) or NUL-containing name is
+ * refused without reading the source.
+ *
  * This entry exists only under the crate's `conformance` feature (the build
  * defines FERROAN_CONFORMANCE for it); the default library has neither this
  * declaration nor the implementation.
  */
 #ifdef FERROAN_CONFORMANCE
-int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
-                                 size_t result_cap, size_t *result_len, char *err, size_t err_cap);
+int ferroan_executor_conformance(const uint8_t *source, size_t len, const char *name, size_t name_len,
+                                 int conformance_case, uint8_t *result, size_t result_cap, size_t *result_len,
+                                 char *err, size_t err_cap);
 
 /*
  * Sets the process-wide FFlag::LuauCoroutineFinally for the conformance host

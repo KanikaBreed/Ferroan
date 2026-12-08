@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! P4.28a1, P4.28a2 and P4.28a3: the conformance cases of the Phase 4
-//! plan's conformance paragraph, run as shipped on Ferroan's `Executor`
-//! host through the shim.
+//! P4.28a1, P4.28a2, P4.28a3 and P4.28a4: the conformance cases of the
+//! Phase 4 plan's conformance paragraph, run as shipped on Ferroan's
+//! `Executor` host through the shim.
 //!
 //! These tests exist only under the crate's `conformance` feature: that
 //! feature carries the test-only part of the shim, so the default library
@@ -42,6 +42,25 @@
 //! the engine's default here, and the flag's true value in
 //! `conformance_coroutine_finally.rs`, its own test process. The with-breaks
 //! companion of 1035 and the interrupt-count cases stay on P4.28b.
+//!
+//! The five P4.28a4 cases (LLEvents, LLTimers, Lyieldable, llprim and
+//! llparticle, `tests/SLConformance.test.cpp` 1076, 1097, 1740, 1155 and
+//! 1836) each carry the registrations their pinned setup makes, through the
+//! test-only part of the shim under the MIT notice from `slua`: the
+//! `breaker` global, the event registration callback that refuses
+//! "disallowed", the `AdjustDamage` and `SetLinkPrimitiveParamsFast` stubs,
+//! the `setclock`, `getclock` and `get_last_interval` globals with the timer
+//! clock and callback, the yieldable closures, and `serialize_particles`.
+//! The `LLEvents` and `LLTimers` cases also re-open the sl library with the
+//! engine's own public `luaopen_sl` and its `expose_internal_funcs` flag
+//! true — the pull `runConformance` makes at 245 — which is what exposes
+//! `_handleEvent` and `_tick` the scripts call; the `Executor`'s `openVM`
+//! opens the library with the flag false. The interrupt-between-handlers
+//! case (1161) and `LyieldableCheck` (1774) stay on P4.28b: the first drives
+//! the run through the bare VM's yield hook, and the second replaces
+//! `lua_callbacks(L)->interrupt` (1812), which on the `Executor` is
+//! `Script::interruptHandler` (`Script.cpp` 177). The `llparticle` setup's
+//! `REQUIRE(isfixed(...))` (1859) reads VM internals and is not copied.
 
 #![cfg(feature = "conformance")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -50,14 +69,17 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
-use ferroan_scripting::ScriptThread;
+use ferroan_scripting::{ConformanceCase, ScriptThread};
 use sha2::{Digest, Sha256};
 
 /// The scripts the conformance cases run, in the order the digest file lists
 /// them: the four P4.28a1 cases, then the four P4.28a2 cases, then the four
-/// P4.28a3 cases. `uuid.lua` and `quaternion.lua` call the test-only
-/// `give_uuid` and `give_quaternion`; the other ten copy no C function.
-const SCRIPTS: [&str; 12] = [
+/// P4.28a3 cases, then the five P4.28a4 cases in the order the pinned suite
+/// lists them (1076, 1097, 1155, 1740 and 1836). `uuid.lua` and
+/// `quaternion.lua` call the test-only `give_uuid` and `give_quaternion`;
+/// the other ten copy no C function; the five P4.28a4 cases carry the
+/// registrations their `ConformanceCase` adds.
+const SCRIPTS: [&str; 17] = [
     "uuid_table_keys.lua",
     "uuid.lua",
     "quaternion.lua",
@@ -70,6 +92,11 @@ const SCRIPTS: [&str; 12] = [
     "fake_require.lua",
     "sl_ares.lua",
     "ares_scavenger.lua",
+    "llevents.lua",
+    "lltimers.lua",
+    "llprim.lua",
+    "lyieldable.luau",
+    "llprim_particle.lua",
 ];
 
 fn pinned_script(name: &str) -> Vec<u8> {
@@ -111,16 +138,18 @@ fn the_scripts_are_the_pinned_ones() {
     }
     assert!(
         rows.next().is_none(),
-        "the digest file lists a script beyond the twelve"
+        "the digest file lists a script beyond the seventeen"
     );
 }
 
-fn runs_ok(name: &str) {
+fn runs_ok(name: &str, case: ConformanceCase) {
     let script = pinned_script(name);
     let mut worker = ScriptThread::start().unwrap();
-    let run = worker.run_conformance(&script).unwrap_or_else(|error| {
-        panic!("{name} did not pass: {error}");
-    });
+    let run = worker
+        .run_conformance(&script, name, case)
+        .unwrap_or_else(|error| {
+            panic!("{name} did not pass: {error}");
+        });
     assert_eq!(run.result, b"OK", "{name} did not return OK");
     worker.stop().unwrap();
 }
@@ -151,22 +180,22 @@ fn refusal_series() -> &'static Mutex<()> {
 
 #[test]
 fn uuid_table_keys_passes_with_ok() {
-    runs_ok("uuid_table_keys.lua");
+    runs_ok("uuid_table_keys.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn push_uuid_string_passes_with_ok() {
-    runs_ok("uuid.lua");
+    runs_ok("uuid.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn push_quaternion_passes_with_ok() {
-    runs_ok("quaternion.lua");
+    runs_ok("quaternion.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn slfunctions_passes_with_ok() {
-    runs_ok("slfunctions.lua");
+    runs_ok("slfunctions.lua", ConformanceCase::Value);
 }
 
 // The four P4.28a2 cases below run the same host. They copy no C function:
@@ -178,25 +207,25 @@ fn slfunctions_passes_with_ok() {
 /// Integer bitwise operations (tests/SLConformance.test.cpp 951).
 #[test]
 fn integer_bitwise_passes_with_ok() {
-    runs_ok("integer_bitwise.lua");
+    runs_ok("integer_bitwise.lua", ConformanceCase::Value);
 }
 
 /// bit32.s32 (tests/SLConformance.test.cpp 956).
 #[test]
 fn bit32_s32_passes_with_ok() {
-    runs_ok("bit32_s32.lua");
+    runs_ok("bit32_s32.lua", ConformanceCase::Value);
 }
 
 /// llbase64 (tests/SLConformance.test.cpp 1025).
 #[test]
 fn llbase64_passes_with_ok() {
-    runs_ok("llbase64.lua");
+    runs_ok("llbase64.lua", ConformanceCase::Value);
 }
 
 /// llcompat (tests/SLConformance.test.cpp 1030).
 #[test]
 fn llcompat_passes_with_ok() {
-    runs_ok("llcompat.lua");
+    runs_ok("llcompat.lua", ConformanceCase::Value);
 }
 
 // The four P4.28a3 cases below run the same host. They copy no C function:
@@ -218,7 +247,10 @@ fn llcompat_passes_with_ok() {
 /// dangerouslyexecuterequiredmodule (tests/SLConformance.test.cpp 1035).
 #[test]
 fn dangerouslyexecuterequiredmodule_passes_with_ok() {
-    runs_ok("dangerouslyexecuterequiredmodule.lua");
+    runs_ok(
+        "dangerouslyexecuterequiredmodule.lua",
+        ConformanceCase::Value,
+    );
 }
 
 /// The control for the coroutine-finally configuration: this suite's process
@@ -232,7 +264,11 @@ fn dangerouslyexecuterequiredmodule_passes_with_ok() {
 fn the_default_configuration_has_no_coroutine_finally() {
     let mut worker = ScriptThread::start().unwrap();
     let probe = worker
-        .run_conformance(b"return tostring(type(coroutine.finally))\n")
+        .run_conformance(
+            b"return tostring(type(coroutine.finally))\n",
+            "coroutine_finally_probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the coroutine table probe runs");
     assert_eq!(
         probe.result, b"nil",
@@ -244,19 +280,61 @@ fn the_default_configuration_has_no_coroutine_finally() {
 /// Fake require() (tests/SLConformance.test.cpp 1056).
 #[test]
 fn fake_require_passes_with_ok() {
-    runs_ok("fake_require.lua");
+    runs_ok("fake_require.lua", ConformanceCase::Value);
 }
 
 /// SL Ares (tests/SLConformance.test.cpp 1061).
 #[test]
 fn sl_ares_passes_with_ok() {
-    runs_ok("sl_ares.lua");
+    runs_ok("sl_ares.lua", ConformanceCase::Value);
 }
 
 /// Ares Scavenger (tests/SLConformance.test.cpp 1066).
 #[test]
 fn ares_scavenger_passes_with_ok() {
-    runs_ok("ares_scavenger.lua");
+    runs_ok("ares_scavenger.lua", ConformanceCase::Value);
+}
+
+// The five P4.28a4 cases below run the same host with the registrations
+// their pinned setups make, through the test-only part of the shim under the
+// MIT notice from `slua`. The `LLEvents` and `LLTimers` cases re-open the sl
+// library with the engine's public `luaopen_sl` and the `expose_internal_funcs`
+// flag true, the pull `runConformance` makes at 245: that is what exposes
+// `_handleEvent` and `_tick`, which the `Executor`'s `openVM` (102, flag
+// false) withholds. The interrupt-between-handlers case (1161) and
+// `LyieldableCheck` (1774) stay on P4.28b.
+
+/// LLEvents (tests/SLConformance.test.cpp 1076).
+#[test]
+fn llevents_passes_with_ok() {
+    runs_ok("llevents.lua", ConformanceCase::LLEvents);
+}
+
+/// LLTimers (tests/SLConformance.test.cpp 1097).
+#[test]
+fn lltimers_passes_with_ok() {
+    runs_ok("lltimers.lua", ConformanceCase::LLTimers);
+}
+
+/// llprim (tests/SLConformance.test.cpp 1155).
+#[test]
+fn llprim_passes_with_ok() {
+    runs_ok("llprim.lua", ConformanceCase::Llprim);
+}
+
+/// Lyieldable (tests/SLConformance.test.cpp 1740).
+#[test]
+fn lyieldable_passes_with_ok() {
+    runs_ok("lyieldable.luau", ConformanceCase::Lyieldable);
+}
+
+/// llparticle (tests/SLConformance.test.cpp 1836). Its setup's
+/// `REQUIRE(isfixed(gcvalue(luaA_toobject(...))))` (1859) reads VM internals
+/// and is not copied, as the row says; the script's own assertions are the
+/// check.
+#[test]
+fn llparticle_passes_with_ok() {
+    runs_ok("llprim_particle.lua", ConformanceCase::Llparticle);
 }
 
 /// The host keeps the Executor's per-script `gcinfo` when it re-opens the
@@ -277,7 +355,7 @@ fn ares_scavenger_passes_with_ok() {
 fn the_host_keeps_the_executors_per_script_gcinfo() {
     let mut worker = ScriptThread::start().unwrap();
     let run = worker
-        .run_conformance(b"return gcinfo()\n")
+        .run_conformance(b"return gcinfo()\n", "gcinfo_probe.lua", ConformanceCase::Value)
         .expect("the gcinfo probe runs");
     assert!(
         !run.result.is_empty(),
@@ -300,13 +378,17 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
     worker.stop().unwrap();
 }
 
-// The three review fixes below are regression tests for the pinned rule the
-// twelve cases above cannot show on their own: each pinned script returns one
-// `OK`, so none of them tells the first value from the last, and none reaches
-// the result cap or the integer helper's conversion. The scripts are test
-// literals; the pinned rule they prove is `tests/SLConformance.test.cpp` at
-// the same pin: the compare reads `lua_tostring(L, -1)` (342-344), and
-// `lua_test_integer` (138-145) is the helper the fix hardens.
+// The fixes below are regression tests the seventeen cases above cannot show
+// on their own: each pinned script returns one `OK`, so none of them tells
+// the first value from the last, and none reaches the result cap, the name
+// cap or the integer helper's conversion. The scripts are test literals.
+// `the_record_is_the_last_returned_value` and
+// `the_integer_helper_refuses_unrepresentable_values` prove pinned rules —
+// `tests/SLConformance.test.cpp` at the same pin: the compare reads
+// `lua_tostring(L, -1)` (342-344), and `lua_test_integer` (138-145) is the
+// helper the fix hardens. The two cap tests prove Ferroan's own bounds
+// (`script.conformance-result` from P4.28a1, `script.conformance-name` from
+// P4.28a4), which the bare VM does not have.
 
 /// The pinned check reads the last value on the resumed stack, so a chunk
 /// that returns two values must record the last one, not the first.
@@ -314,11 +396,19 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
 fn the_record_is_the_last_returned_value() {
     let mut worker = ScriptThread::start().unwrap();
     let run = worker
-        .run_conformance(b"return \"OK\", \"NO\"\n")
+        .run_conformance(
+            b"return \"OK\", \"NO\"\n",
+            "record.lua",
+            ConformanceCase::Value,
+        )
         .expect("the two-value chunk runs");
     assert_eq!(run.result, b"NO", "the first value must not win");
     let run = worker
-        .run_conformance(b"return \"NO\", \"OK\"\n")
+        .run_conformance(
+            b"return \"NO\", \"OK\"\n",
+            "record.lua",
+            ConformanceCase::Value,
+        )
         .expect("the reversed chunk runs");
     assert_eq!(run.result, b"OK", "the last value must win");
     worker.stop().unwrap();
@@ -339,7 +429,11 @@ fn an_overlong_result_is_refused_before_the_copy() {
     let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let mut worker = ScriptThread::start().unwrap();
     let error = worker
-        .run_conformance(b"return string.rep(\"x\", 5000)\n")
+        .run_conformance(
+            b"return string.rep(\"x\", 5000)\n",
+            "overlong.lua",
+            ConformanceCase::Value,
+        )
         .expect_err("the 5,000-byte result is past the 4,096-byte cap");
     let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let text = error.to_string();
@@ -352,6 +446,32 @@ fn an_overlong_result_is_refused_before_the_copy() {
         before + 1,
         "this call's own refusal left exactly one readout on {SCRIPT_CONFORMANCE_RESULT}: \
          {before} -> {after}"
+    );
+    worker.stop().unwrap();
+}
+
+/// The name cap is enforced before the call: an overlong name is refused on
+/// `script.conformance-name`, and the source is not read (P4.28a4).
+#[test]
+fn an_overlong_name_is_refused_before_the_call() {
+    let mut worker = ScriptThread::start().unwrap();
+    let long_name = "n".repeat(257);
+    let error = worker
+        .run_conformance(b"return \"OK\"\n", &long_name, ConformanceCase::Value)
+        .expect_err("the 257-byte name is past the 256-byte cap");
+    let text = error.to_string();
+    assert!(
+        text.contains("name is too long"),
+        "the refusal names the cap: {text}"
+    );
+    // A NUL inside the name is refused too, by the shim, without reading the
+    // source; an empty name is refused the same way.
+    let error = worker
+        .run_conformance(b"return \"OK\"\n", "nul\0byte.lua", ConformanceCase::Value)
+        .expect_err("the NUL-bearing name is invalid");
+    assert!(
+        error.to_string().contains("name is invalid"),
+        "the refusal names the problem: {error}"
     );
     worker.stop().unwrap();
 }
@@ -375,7 +495,7 @@ fn the_integer_helper_refuses_unrepresentable_values() {
     for (expr, want) in probes {
         let source = format!("return tostring(pcall(function() return {expr} end))\n");
         let run = worker
-            .run_conformance(source.as_bytes())
+            .run_conformance(source.as_bytes(), "probe.lua", ConformanceCase::Value)
             .unwrap_or_else(|error| panic!("probe {expr} did not run: {error}"));
         let want_bytes: &[u8] = if *want { b"true" } else { b"false" };
         assert_eq!(run.result, want_bytes, "probe {expr}");
@@ -400,7 +520,7 @@ fn the_integer_helper_refuses_unrepresentable_values() {
     for (expr, want) in value_checks {
         let source = format!("return {expr}\n");
         let run = worker
-            .run_conformance(source.as_bytes())
+            .run_conformance(source.as_bytes(), "probe.lua", ConformanceCase::Value)
             .unwrap_or_else(|error| panic!("the value check {expr} did not run: {error}"));
         assert_eq!(run.result, want.as_bytes(), "the value check {expr}");
     }

@@ -119,7 +119,7 @@ use crate::executor::{
     admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
 #[cfg(feature = "conformance")]
-use crate::executor::{ConformanceRun, run_conformance};
+use crate::executor::{ConformanceCase, ConformanceRun, run_conformance};
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -294,6 +294,8 @@ enum Command {
     #[cfg(feature = "conformance")]
     Conformance {
         source: Receiver<Vec<u8>>,
+        name: String,
+        case: ConformanceCase,
         reply: Sender<Result<ConformanceRun, ExecError>>,
     },
     Stop,
@@ -1097,13 +1099,23 @@ impl ScriptThread {
 
     /// Run one conformance script on this thread (P4.28a1). The shim runs it
     /// on the Executor host and records the script's last returned value, as
-    /// the pinned suite checks the last value on the stack. This is the
-    /// test-only part of the shim: it exists only under the crate's
-    /// `conformance` feature, and the default library does not carry it.
+    /// the pinned suite checks the last value on the stack. `name` is the
+    /// case's script file name, which the shim loads the chunk under
+    /// (P4.28a4); `case` carries the pinned case whose registrations the run
+    /// adds (P4.28a4). This is the test-only part of the shim: it exists only
+    /// under the crate's `conformance` feature, and the default library does
+    /// not carry it.
     #[cfg(feature = "conformance")]
-    pub fn run_conformance(&self, source: &[u8]) -> Result<ConformanceRun, ExecError> {
+    pub fn run_conformance(
+        &self,
+        source: &[u8],
+        name: &str,
+        case: ConformanceCase,
+    ) -> Result<ConformanceRun, ExecError> {
         self.submit_source(source, |source, reply| Command::Conformance {
             source,
+            name: name.to_owned(),
+            case,
             reply,
         })
     }
@@ -1868,9 +1880,14 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 let _ = reply.send(value);
             }
             #[cfg(feature = "conformance")]
-            Command::Conformance { source, reply } => {
+            Command::Conformance {
+                source,
+                name,
+                case,
+                reply,
+            } => {
                 let value = match source.recv() {
-                    Ok(source) => run_conformance(&source),
+                    Ok(source) => run_conformance(&source, &name, case),
                     Err(_) => Err(ExecError::Open),
                 };
                 note(&ran);
