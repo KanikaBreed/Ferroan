@@ -148,17 +148,29 @@ pub enum RegionScriptOutcome {
     /// The item ran its region start on the script thread: `state_entry`
     /// and, when the state has `changed()`, `changed(0x400)`. `says` are
     /// the `llSay` calls the start made, in order, stopped after
-    /// `ferroan_scripting::START_SAYS` says with `says_truncated`.
+    /// `ferroan_scripting::START_SAYS` says with `says_truncated`. The
+    /// instance stays held on the script thread by the item id, as the pin
+    /// keeps the interpreter in `m_AllScripts`. `sleep` is the seconds the
+    /// engine holds the script for when a sleep parked it, and `finished`
+    /// says the start sequence ran to its end; a start that is neither
+    /// asleep nor finished left its continuations to the scheduler.
     Started {
         ran_state_entry: bool,
         ran_changed: bool,
         says: Vec<HostSay>,
         says_truncated: bool,
+        /// The seconds the engine holds the script for: a sleep the start
+        /// left parks it until the scheduler serves the wake. `0.0` is not
+        /// parked.
+        sleep: f32,
+        /// The start sequence ran to its end.
+        finished: bool,
     },
     /// The parcel does not allow the script here. The script is paused,
     /// never stopped or reset, with those events queued: `queued_state_entry`
-    /// and, when the state has `changed()`, `queued_changed`. Delivery of
-    /// the queued events on a later start is a later row.
+    /// and, when the state has `changed()`, `queued_changed`. The instance
+    /// stays held with its queued events, so a later start has the session
+    /// to resume; delivery of the queued events is a later row.
     Paused {
         queued_state_entry: bool,
         queued_changed: bool,
@@ -171,6 +183,12 @@ pub enum RegionScriptOutcome {
     /// the item with `StoreScriptError("asset ID ... could not be found")`
     /// in `SceneObjectPartInventory.CreateScriptInstance`.
     MissingAsset,
+    /// The asset service failed: a transport failure, an oversized reply
+    /// or a malformed document. Kept apart from [`Self::MissingAsset`],
+    /// which is the service answering that the asset is absent, so an
+    /// operator can tell why the scripts did not start. The item does not
+    /// start either way.
+    FetchFailed,
     /// The frame or the script thread refused the start: no script thread,
     /// an oversize source, or an engine refusal. The text is the reason.
     Refused(String),
@@ -186,6 +204,8 @@ impl RegionScriptOutcome {
                 ran_changed: start.ran_changed,
                 says: start.says,
                 says_truncated: start.says_truncated,
+                sleep: start.sleep,
+                finished: start.finished,
             }
         } else {
             RegionScriptOutcome::Paused {
@@ -199,13 +219,22 @@ impl RegionScriptOutcome {
 /// Run one item's fresh region start on the region's script thread. The
 /// change is `CHANGED_REGION_START`, and `parcel_allows` is the parcel's
 /// answer: false runs nothing and keeps the events queued, as
-/// `PauseForParcel` does at the pin.
+/// `PauseForParcel` does at the pin. `now` is the frame's clock value a
+/// sleep the start leaves parks against.
 pub(crate) fn decide(
     thread: &ScriptThread,
+    item: RegionScriptItem,
     source: &[u8],
     parcel_allows: bool,
+    now: u64,
 ) -> RegionScriptOutcome {
-    match thread.region_start(source, CHANGED_REGION_START, parcel_allows) {
+    match thread.region_start(
+        item.item_id,
+        source,
+        CHANGED_REGION_START,
+        parcel_allows,
+        now,
+    ) {
         Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
         Err(error) => RegionScriptOutcome::Refused(error.to_string()),
     }
@@ -260,6 +289,8 @@ mod tests {
             ran_changed: false,
             says: Vec::new(),
             says_truncated: false,
+            sleep: 0.0,
+            finished: false,
         };
         assert_eq!(
             RegionScriptOutcome::from_start(start, false),

@@ -552,6 +552,7 @@ dependencies = [
  "ferroan-log",
  "ferroan-protocol",
  "ferroan-scene",
+ "ferroan-scripting",
  "ferroan-services",
  "ferroan-types",
  "flate2",
@@ -625,6 +626,7 @@ dependencies = [
  "md-5",
  "serde_json",
  "sha2",
+ "uuid",
 ]
 
 [[package]]

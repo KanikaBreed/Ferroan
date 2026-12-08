@@ -58,6 +58,17 @@
 //! command queue, and each source is copied only after that queue accepts it.
 //! `run_quanta` still runs one source to completion on this thread.
 //!
+//! The thread also keeps fresh region-start sessions for loaded prim items
+//! ([`ScriptThread::region_start`]): the instance stays held by item id, as
+//! the pin registers its interpreter by item id
+//! (`PhloxExecutionScheduler.cs:372` `m_AllScripts`). A sleep the start
+//! leaves parks the session on the sleep heap and [`ScriptThread::tick`]
+//! drives the due ones; [`ScriptThread::region_state`] reads the kept
+//! record and [`ScriptThread::region_continue`] drives one session on
+//! demand. The thread holds at most [`REGION_HELD`] sessions and refuses
+//! the next with the `script.region-held` readout. A finished script stays
+//! held, as the pin's interpreter stays registered while its script waits.
+//!
 //! The script stats account lives on this thread too (P4.17). Every default
 //! script run is one dispatched event, `AddScriptEvents(1)` after YEngine's
 //! `FINISHED` (`XMREngine.cs` 1839), and its elapsed time is measured here
@@ -81,14 +92,15 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::Instant;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
-    SCRIPT_SLEEP_HEAP, SCRIPT_THREAD_MAILBOX, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_THREAD_MAILBOX, refuse,
 };
+use uuid::Uuid;
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, RegionStart, admit_source_len, memory_fault, memory_grow,
-    memory_host, memory_pair, run_script,
+    MemoryPair, QuantaRun, QuantaSlice, RegionSession, RegionStart, admit_source_len, memory_fault,
+    memory_grow, memory_host, memory_pair, run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -109,6 +121,15 @@ pub const RUN_QUEUE: usize = 64;
 ///
 /// Pin9 has no cap. Ferroan refuses the 65th, the same count as [`RUN_QUEUE`].
 pub const REZZED: usize = 64;
+
+/// Loaded prim scripts the thread keeps as fresh region-start sessions.
+///
+/// Pin9 registers every interpreter by item id with no cap
+/// (`m_AllScripts`). Each held session is one native instance, so Ferroan
+/// refuses the 65th before the engine opens it, the same count as
+/// [`REZZED`]. A held script that finishes stays held, as the pin's
+/// interpreter stays registered; a faulted one leaves.
+pub const REGION_HELD: usize = 64;
 
 /// `Stopwatch.Frequency` for the elapsed time measured on this thread. The
 /// worker reads nanoseconds, and the script-stats fixture uses this frequency.
@@ -198,13 +219,27 @@ enum Command {
         /// Runs on this worker after the native say, before the reply.
         deliver: Box<dyn FnOnce(&HostSay) + Send>,
     },
-    /// One fresh region start of a loaded prim's LSL item. `run` false is the
-    /// parcel-paused start: compiled and queued, not run.
+    /// One fresh region start of a loaded prim's LSL item, kept by `item`.
+    /// `run` false is the parcel-paused start: compiled and queued, not run.
+    /// `now` is the caller's clock value a sleep parks against.
     RegionStart {
+        item: Uuid,
         source: Receiver<Vec<u8>>,
         change: i32,
         run: bool,
-        reply: Sender<Result<RegionStart, ExecError>>,
+        now: u64,
+        reply: Sender<Result<RegionStart, ScheduleError>>,
+    },
+    /// The record of the region-start session `item` keeps, if it is held.
+    RegionState {
+        item: Uuid,
+        reply: Sender<Option<RegionStart>>,
+    },
+    /// One more drive of the region-start session `item` keeps.
+    RegionContinue {
+        item: Uuid,
+        now: u64,
+        reply: Sender<Result<RegionStart, ScheduleError>>,
     },
     Grow {
         source: Receiver<Vec<u8>>,
@@ -303,6 +338,8 @@ pub enum ScheduleError {
     Heap,
     /// The run queue is at [`RUN_QUEUE`].
     Run,
+    /// The thread already holds [`REGION_HELD`] loaded prim scripts.
+    Held,
     /// The command channel already holds [`COMMAND_QUEUE`] requests.
     Backlog,
     /// The script is still on the sleep heap, or it is waiting after a timer,
@@ -325,6 +362,10 @@ impl fmt::Display for ScheduleError {
             Self::Closed => f.write_str("script thread has stopped"),
             Self::Heap => write!(f, "script sleep heap is at {SLEEP_HEAP}"),
             Self::Run => write!(f, "script run queue is at {RUN_QUEUE}"),
+            Self::Held => write!(
+                f,
+                "script thread already holds {REGION_HELD} loaded scripts"
+            ),
             Self::Backlog => write!(f, "script command queue is at {COMMAND_QUEUE}"),
             Self::Parked => f.write_str("script is not due"),
             Self::Chunk => f.write_str("script chunk is too long"),
@@ -528,6 +569,81 @@ impl Host {
         Schedule {
             running: self.running.clone(),
             sleeping,
+        }
+    }
+}
+
+/// One loaded prim script the thread keeps from a fresh region start.
+/// `held_id` is the scheduler-lists key; `parked` is the clock value the
+/// sleep heap wakes it at, when it is asleep; `state` is the record the
+/// last drive reported.
+struct RegionHeld {
+    session: RegionSession,
+    held_id: u64,
+    parked: Option<u64>,
+    state: RegionStart,
+}
+
+/// The clock ticks one engine sleep of seconds makes, whole milliseconds up.
+fn sleep_ms(sleep: f32) -> u64 {
+    let millis = f64::from(sleep) * 1000.0;
+    if !millis.is_finite() || millis <= 0.0 {
+        return 0;
+    }
+    // The float-to-int cast saturates, so an absurdly large sleep saturates
+    // at `i128::MAX` and `try_from` falls back to `u64::MAX`.
+    u64::try_from(millis.ceil() as i128).unwrap_or(u64::MAX)
+}
+
+/// Drive one region-start session and re-register what the drive left:
+/// parked again against `now` plus its sleep, finished, runnable, or gone.
+/// A finished script leaves the scheduler lists and stays held, as the
+/// pin's interpreter stays registered while its script waits. A faulted or
+/// refused script closes with its map entry.
+fn drive_region_held(
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    account: &mut ScriptAccount,
+    item: Uuid,
+    now: u64,
+) -> Result<RegionStart, ScheduleError> {
+    let Some(held) = started.get_mut(&item) else {
+        return Err(ScheduleError::Engine(
+            "the item is not held on the script thread".to_owned(),
+        ));
+    };
+    let held_id = held.held_id;
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
+    let driven = executor::region_continue(&mut held.session, clock);
+    match driven {
+        Ok(state) => {
+            let mut parked = None;
+            if state.sleep > 0.0 {
+                let ready = now.saturating_add(sleep_ms(state.sleep));
+                match host.sleep(held_id, ready, Wake::None) {
+                    Ok(()) => parked = Some(ready),
+                    // The heap is full and the refusal is reported; the
+                    // script stays runnable for the next drive.
+                    Err(_) => {
+                        let _ = host.enqueue(held_id);
+                    }
+                }
+            } else if state.finished {
+                host.forget(held_id);
+            } else {
+                let _ = host.enqueue(held_id);
+            }
+            held.parked = parked;
+            held.state = state.clone();
+            Ok(state)
+        }
+        Err(error) => {
+            started.remove(&item);
+            host.forget(held_id);
+            Err(from_exec(error))
         }
     }
 }
@@ -1036,16 +1152,23 @@ impl ScriptThread {
     ///
     /// `change` is the `changed()` argument (`CHANGED_REGION_START` for a
     /// region start). `run` false is the parcel-paused start: the source is
-    /// compiled, the queued events are reported, and nothing runs. The
-    /// started script is not kept: no session holds it and `ActiveScripts`
-    /// does not count it. The length is checked before the source is copied
-    /// onto that thread, and the copy waits until the command queue accepts
-    /// the request.
+    /// compiled, the queued events are reported, and nothing runs. `now` is
+    /// the caller's clock value; a sleep the start leaves parks the session
+    /// against it, and [`Self::tick`] at or past that value drives it again.
+    /// The started instance is kept by `item` until the thread stops or the
+    /// script faults, as the pin keeps the interpreter in `m_AllScripts`;
+    /// `ActiveScripts` does not count it. The length is checked before the
+    /// source is copied onto that thread, and the copy waits until the
+    /// command queue accepts the request. The thread already holding `item`,
+    /// or holding [`REGION_HELD`] sessions, is refused before the engine
+    /// opens the source.
     pub fn region_start(
         &self,
+        item: Uuid,
         source: &[u8],
         change: i32,
         run: bool,
+        now: u64,
     ) -> Result<RegionStart, ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
@@ -1061,17 +1184,38 @@ impl ScriptThread {
         let (reply, rx) = mpsc::channel();
         let (body_tx, body_rx) = mpsc::channel();
         self.submit(Command::RegionStart {
+            item,
             source: body_rx,
             change,
             run,
+            now,
             reply,
         })?;
         body_tx
             .send(owned_source(source))
             .map_err(|_| ScheduleError::Closed)?;
-        rx.recv()
-            .map_err(|_| ScheduleError::Closed)?
-            .map_err(from_exec)
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// The record of the region-start session `item` keeps, or `None` when
+    /// the item is not held. The lifetime readout: a started script stays
+    /// held after its start finishes, as the pin's interpreter stays
+    /// registered by item id.
+    pub fn region_state(&self, item: Uuid) -> Result<Option<RegionStart>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionState { item, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
+    /// One more drive of the region-start session `item` keeps, at the
+    /// caller's clock value `now`. A session parked against a later `now`
+    /// is not due: [`Self::tick`] moves it first. The drive serves any sleep
+    /// that was due, resumes the handler in flight and runs the pending
+    /// events; a script that sleeps again parks against `now` plus its sleep.
+    pub fn region_continue(&self, item: Uuid, now: u64) -> Result<RegionStart, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionContinue { item, now, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
     }
 
     /// Stop counting `id`. False when it was not counted.
@@ -1338,6 +1482,8 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
     };
     let mut sessions = HashMap::new();
     let mut rezzed: HashSet<u64> = HashSet::new();
+    let mut started: HashMap<Uuid, RegionHeld> = HashMap::new();
+    let mut next_held = 1u64;
     let mut account = ScriptAccount::new();
     while let Ok(command) = rx.recv() {
         if !matches!(command, Command::Stop) {
@@ -1373,22 +1519,83 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 let _ = reply.send(result);
             }
             Command::RegionStart {
+                item,
                 source,
                 change,
                 run,
+                now,
                 reply,
             } => {
                 let result = match source.recv() {
                     Ok(source) => {
-                        let clock = RegionClock {
-                            sim_fps: account.region_fps(),
-                            time_dilation: account.region_time_dilation(),
-                        };
-                        executor::region_start(&source, change, run, clock)
+                        if started.contains_key(&item) {
+                            Err(ScheduleError::Engine(
+                                "the item is already held on the script thread".to_owned(),
+                            ))
+                        } else if started.len() >= REGION_HELD {
+                            refuse(
+                                SCRIPT_REGION_HELD,
+                                Kind::Hard,
+                                count(REGION_HELD),
+                                count(started.len()).saturating_add(1),
+                                "script region",
+                            );
+                            Err(ScheduleError::Held)
+                        } else {
+                            let clock = RegionClock {
+                                sim_fps: account.region_fps(),
+                                time_dilation: account.region_time_dilation(),
+                            };
+                            match executor::region_open(&source, change, run, clock) {
+                                Ok((session, state)) => {
+                                    let held_id = next_held;
+                                    next_held = next_held.wrapping_add(1);
+                                    let mut parked = None;
+                                    if run && state.sleep > 0.0 {
+                                        let ready = now.saturating_add(sleep_ms(state.sleep));
+                                        match host.sleep(held_id, ready, Wake::None) {
+                                            Ok(()) => parked = Some(ready),
+                                            // The heap is full and the
+                                            // refusal is reported; the
+                                            // script stays runnable.
+                                            Err(_) => {
+                                                let _ = host.enqueue(held_id);
+                                            }
+                                        }
+                                    }
+                                    started.insert(
+                                        item,
+                                        RegionHeld {
+                                            session,
+                                            held_id,
+                                            parked,
+                                            state: state.clone(),
+                                        },
+                                    );
+                                    Ok(state)
+                                }
+                                Err(error) => Err(from_exec(error)),
+                            }
+                        }
                     }
-                    Err(_) => Err(ExecError::Open),
+                    Err(_) => Err(ScheduleError::Closed),
                 };
                 note(&ran);
+                let _ = reply.send(result);
+            }
+            Command::RegionState { item, reply } => {
+                let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::RegionContinue { item, now, reply } => {
+                note(&ran);
+                let not_due = started
+                    .get(&item)
+                    .is_some_and(|held| held.parked.is_some_and(|ready| ready > now));
+                let result = if not_due {
+                    Err(ScheduleError::Parked)
+                } else {
+                    drive_region_held(&mut started, &mut host, &mut account, item, now)
+                };
                 let _ = reply.send(result);
             }
             Command::Rez {
@@ -1508,7 +1715,21 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
                 let _ = reply.send(host.sleep(id, ready_on, wake));
             }
             Command::Tick { now, reply } => {
-                let _ = reply.send(host.tick(now));
+                let result = host.tick(now);
+                if result.is_ok() {
+                    // Drive the region-start sessions whose wake this tick
+                    // made due. A drive that faults closes its session; the
+                    // tick's own answer is the schedule.
+                    let due: Vec<Uuid> = started
+                        .iter()
+                        .filter(|(_, held)| held.parked.is_some_and(|ready| ready <= now))
+                        .map(|(item, _)| *item)
+                        .collect();
+                    for item in due {
+                        let _ = drive_region_held(&mut started, &mut host, &mut account, item, now);
+                    }
+                }
+                let _ = reply.send(result);
             }
             Command::Quanta {
                 source,
@@ -1668,17 +1889,31 @@ mod tests {
         changed(integer change) { llSay(1, (string)change); }\
     }";
 
+    /// One region-start test item id. The pin registers the interpreter by
+    /// item id, so every test that holds a session uses its own id.
+    fn item(id: u128) -> Uuid {
+        Uuid::from_u128(id)
+    }
+
     #[test]
     fn a_region_start_runs_state_entry_then_changed() {
         let mut thread = ScriptThread::start().unwrap();
         let start = thread
-            .region_start(REGION_START_BOTH, executor::CHANGED_REGION_START, true)
+            .region_start(
+                item(1),
+                REGION_START_BOTH,
+                executor::CHANGED_REGION_START,
+                true,
+                0,
+            )
             .unwrap();
         assert!(start.queued_state_entry);
         assert!(start.queued_changed);
         assert!(start.ran_state_entry);
         assert!(start.ran_changed);
         assert!(!start.says_truncated);
+        assert!(start.finished);
+        assert_eq!(start.sleep, 0.0);
         assert_eq!(
             start.says,
             vec![
@@ -1700,9 +1935,11 @@ mod tests {
         let mut thread = ScriptThread::start().unwrap();
         let start = thread
             .region_start(
+                item(2),
                 REGION_START_ENTRY_ONLY,
                 executor::CHANGED_REGION_START,
                 true,
+                0,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -1719,7 +1956,13 @@ mod tests {
     fn a_region_start_never_runs_on_rez() {
         let mut thread = ScriptThread::start().unwrap();
         let start = thread
-            .region_start(REGION_START_WITH_REZ, executor::CHANGED_REGION_START, true)
+            .region_start(
+                item(3),
+                REGION_START_WITH_REZ,
+                executor::CHANGED_REGION_START,
+                true,
+                0,
+            )
             .unwrap();
         assert!(start.ran_state_entry);
         assert!(start.ran_changed);
@@ -1732,13 +1975,22 @@ mod tests {
     fn a_paused_region_start_runs_nothing_and_keeps_its_events() {
         let mut thread = ScriptThread::start().unwrap();
         let start = thread
-            .region_start(REGION_START_BOTH, executor::CHANGED_REGION_START, false)
+            .region_start(
+                item(4),
+                REGION_START_BOTH,
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+            )
             .unwrap();
         assert!(start.queued_state_entry);
         assert!(start.queued_changed);
         assert!(!start.ran_state_entry);
         assert!(!start.ran_changed);
         assert!(start.says.is_empty());
+        // The paused instance stays held with its queued events, so a
+        // later start has the session to resume.
+        assert!(thread.region_state(item(4)).unwrap().is_some());
         thread.stop().unwrap();
     }
 
@@ -1746,13 +1998,29 @@ mod tests {
     fn a_region_start_refuses_a_source_the_engine_refuses() {
         let mut thread = ScriptThread::start().unwrap();
         let error = thread
-            .region_start(b"this is not LSL", executor::CHANGED_REGION_START, true)
+            .region_start(
+                item(5),
+                b"this is not LSL",
+                executor::CHANGED_REGION_START,
+                true,
+                0,
+            )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
+        // The refused start left nothing held: the session closed with the
+        // refusal.
+        assert!(thread.region_state(item(5)).unwrap().is_none());
         let paused = thread
-            .region_start(b"this is not LSL", executor::CHANGED_REGION_START, false)
+            .region_start(
+                item(6),
+                b"this is not LSL",
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+            )
             .unwrap_err();
         assert!(matches!(paused, ScheduleError::Engine(_)), "{paused}");
+        assert!(thread.region_state(item(6)).unwrap().is_none());
         thread.stop().unwrap();
     }
 
@@ -1761,9 +2029,205 @@ mod tests {
         let mut thread = ScriptThread::start().unwrap();
         let source = vec![b'a'; (CHUNK_BYTES as usize) + 1];
         let error = thread
-            .region_start(&source, executor::CHANGED_REGION_START, true)
+            .region_start(item(7), &source, executor::CHANGED_REGION_START, true, 0)
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
+        thread.stop().unwrap();
+    }
+
+    /// The started instance stays held by item id after its start
+    /// finishes, as the pin keeps the interpreter in `m_AllScripts`
+    /// (PhloxExecutionScheduler.cs:372). A second fresh start of the same
+    /// item is refused: the pin registers one interpreter per item id.
+    #[test]
+    fn a_region_start_keeps_the_instance_by_item_id() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .region_start(
+                item(8),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                0,
+            )
+            .unwrap();
+        let kept = thread.region_state(item(8)).unwrap();
+        assert!(kept.is_some(), "the started script stays held");
+        assert!(kept.unwrap().finished);
+        let again = thread.region_start(
+            item(8),
+            REGION_START_ENTRY_ONLY,
+            executor::CHANGED_REGION_START,
+            true,
+            0,
+        );
+        assert!(matches!(again, Err(ScheduleError::Engine(_))), "{again:?}");
+        // The held session survived the refused second start.
+        assert!(thread.region_state(item(8)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
+    /// A state change in `state_entry` drops the posted `changed` and runs
+    /// the new state's `state_entry`, as the pin's `OnStateChange` does
+    /// (PhloxExecutionScheduler.cs:3082-3113: drop the pending events,
+    /// post the new state's entry). The engine's `nextState()` resets the
+    /// pending events to the new state's `state_entry` alone
+    /// (slua Script.cpp nextState).
+    #[test]
+    fn a_state_change_drops_the_posted_changed_and_runs_the_new_state() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"first\"); state second; }\
+            changed(integer change) { llSay(1, (string)change); }\
+        }\
+        state second {\
+            state_entry() { llSay(0, \"second-entry\"); }\
+            changed(integer change) { llSay(1, (string)change); }\
+        }";
+        let start = thread
+            .region_start(item(9), source, executor::CHANGED_REGION_START, true, 0)
+            .unwrap();
+        assert!(start.ran_state_entry);
+        assert!(
+            !start.ran_changed,
+            "the state change dropped the posted changed"
+        );
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"first".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"second-entry".to_vec(),
+                },
+            ],
+            "the new state's entry ran and the changed never did"
+        );
+        assert!(start.finished);
+        thread.stop().unwrap();
+    }
+
+    /// A sleep the start leaves parks the session on the sleep heap instead
+    /// of resuming it, as the pin schedules sleeping scripts
+    /// (PhloxExecutionScheduler.cs:1564 CheckSleepingScripts). A later
+    /// tick drives the parked session to its end.
+    #[test]
+    fn a_sleep_parks_the_start_and_a_later_tick_drives_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"a\"); llSleep(0.01); llSay(0, \"b\"); }\
+        }";
+        let start = thread
+            .region_start(
+                item(10),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                1_000,
+            )
+            .unwrap();
+        assert_eq!(
+            start.says,
+            vec![HostSay {
+                channel: 0,
+                message: b"a".to_vec(),
+            }]
+        );
+        assert!(!start.finished, "the sleep parks the start");
+        assert!(
+            start.sleep > 0.009 && start.sleep <= 0.011,
+            "{}",
+            start.sleep
+        );
+        let kept = thread.region_state(item(10)).unwrap();
+        assert!(kept.is_some());
+        assert!(!kept.unwrap().finished);
+        // A tick past the sleep drives the session to its end.
+        thread.tick(1_020).unwrap();
+        let driven = thread.region_state(item(10)).unwrap().unwrap();
+        assert!(driven.finished);
+        assert_eq!(driven.sleep, 0.0);
+        assert_eq!(
+            driven.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"a".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"b".to_vec(),
+                },
+            ]
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A start that faults at runtime leaves nothing held: the session
+    /// closes with the fault, as the pin's engine drops a faulted script.
+    #[test]
+    fn a_faulting_start_leaves_nothing_held() {
+        let mut thread = ScriptThread::start().unwrap();
+        // Unbounded recursion overflows the engine's stack and faults.
+        let source = b"default { state_entry() { loop(); } loop() { loop(); } }";
+        let error = thread
+            .region_start(item(11), source, executor::CHANGED_REGION_START, true, 0)
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
+        assert!(thread.region_state(item(11)).unwrap().is_none());
+        thread.stop().unwrap();
+    }
+
+    /// The held cap refuses the 65th session before the engine opens it,
+    /// with the `script.region-held` readout. A finished script stays
+    /// held, so the cap counts the pin's registered interpreters.
+    #[test]
+    fn the_region_held_cap_refuses_the_sixty_fifth_script() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default { state_entry() { } }";
+        for id in 0..REGION_HELD as u128 {
+            thread
+                .region_start(
+                    item(1_000 + id),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    false,
+                    0,
+                )
+                .unwrap_or_else(|error| panic!("start {id} refused: {error}"));
+        }
+        let error = thread
+            .region_start(
+                item(2_000),
+                source,
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+            )
+            .unwrap_err();
+        assert!(matches!(error, ScheduleError::Held), "{error}");
+        thread.stop().unwrap();
+    }
+
+    /// The start's say record stops at the 8-say cap: the ninth say is
+    /// dropped from the record, `says_truncated` tells the caller the
+    /// record is not the whole set, and the run itself is not refused.
+    #[test]
+    fn the_start_record_stops_at_the_say_cap() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { integer i; for (i = 0; i < 9; i++) { llSay(0, \"x\"); } }\
+        }";
+        let start = thread
+            .region_start(item(12), source, executor::CHANGED_REGION_START, true, 0)
+            .unwrap();
+        assert!(start.says_truncated);
+        assert_eq!(start.says.len(), 8);
+        assert!(start.ran_state_entry);
+        assert!(start.finished);
         thread.stop().unwrap();
     }
 

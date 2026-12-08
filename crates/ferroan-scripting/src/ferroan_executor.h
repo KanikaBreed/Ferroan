@@ -3,11 +3,13 @@
  *
  * C interface over Linden's Executor (D123). One environment, one chunk,
  * an integer result, then free. A separate entry runs one default script.
- * Another entry runs one fresh region start of a loaded prim's LSL item.
- * Separate entries read the memory account. Another entry runs one quanta
- * slice on the calling thread. A pair of entries keeps that script and
- * resumes it one window at a time. The Resident policy checks the injected
- * clock at the engine's safepoint.
+ * A trio of entries opens one fresh region start of a loaded prim's LSL
+ * item, keeps that instance on the calling thread and drives its
+ * continuations one bounded drive at a time. Separate entries read the
+ * memory account. Another entry runs one quanta slice on the calling
+ * thread. A pair of entries keeps that script and resumes it one window at
+ * a time. The Resident policy checks the injected clock at the engine's
+ * safepoint.
  */
 #ifndef FERROAN_EXECUTOR_H
 #define FERROAN_EXECUTOR_H
@@ -58,27 +60,57 @@ int ferroan_executor_run_script(const uint8_t *source, size_t len, int is_lsl,
                                 float sim_fps, float time_dilation, int32_t *channel, uint8_t *message, size_t message_cap,
                                 size_t *message_len, char *err, size_t err_cap);
 
+typedef struct FerroanRegion FerroanRegion;
+
 /*
- * Fresh region start of one LSL script. Compiles the source, builds the
- * image and instantiates the script; the queued events are the state_entry
- * every fresh start posts plus changed when the default state handles it.
- * run != 0 also runs the sequence: the staged main, then state_entry when
- * it is pending and handled, then changed(change) when the state handles
- * it. run == 0 leaves the script unrun, a parcel-paused start. Records the
- * llSay messages packed as [int32 channel][uint32 length][bytes], at most
+ * One fresh region start of one LSL script. Compiles the source, builds the
+ * image and instantiates the script, and keeps them in the returned handle:
+ * the queued events are the state_entry every fresh start posts plus changed
+ * when the default state handles it. run != 0 also drives the start sequence
+ * as far as it goes: the staged main, then the pending state bits (a state
+ * change runs the departing state's state_exit when the engine pended it and
+ * commits with the engine's nextState()), then the posted changed while no
+ * state change dropped it. A script the engine holds asleep is parked:
+ * *sleep reports the seconds and *finished is 0; the host serves the sleep
+ * and calls ferroan_executor_region_continue. run == 0 leaves the script
+ * unrun, a parcel-paused start with its events queued. Records the llSay
+ * messages packed as [int32 channel][uint32 length][bytes], at most
  * FERROAN_EXECUTOR_START_SAYS of them and FERROAN_EXECUTOR_START_SAY_BYTES
  * between them; *truncated is 1 when a say did not fit and recording
- * stopped. sim_fps and time_dilation are what GetRegionFPS and
- * GetRegionTimeDilation return inside the run. Returns 0 on success,
- * 1 on a compile error or a fault (text in err), 2 when the record does
- * not fit says_cap. The source is not read when len is above
- * FERROAN_EXECUTOR_CHUNK_BYTES.
+ * stopped, *trunc_says or *trunc_bytes is 1 on the drive where the record
+ * first stopped and names the cap, and *trunc_observed is the observed
+ * quantity in that cap's unit. sim_fps and time_dilation are what
+ * GetRegionFPS and GetRegionTimeDilation return inside the run. Null on a
+ * compile error or a fault (text in err). The source is not read when len
+ * is above FERROAN_EXECUTOR_CHUNK_BYTES.
  */
-int ferroan_executor_region_start(const uint8_t *source, size_t len, int32_t change, int run,
-                                  float sim_fps, float time_dilation, uint8_t *says, size_t says_cap,
-                                  size_t *says_len, int *truncated, int *queued_state_entry,
-                                  int *queued_changed, int *ran_state_entry, int *ran_changed,
-                                  char *err, size_t err_cap);
+FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
+                                            int run, float sim_fps, float time_dilation,
+                                            uint8_t *says, size_t says_cap, size_t *says_len,
+                                            int *truncated, int *trunc_says, int *trunc_bytes,
+                                            size_t *trunc_observed, int *queued_state_entry,
+                                            int *queued_changed, int *ran_state_entry,
+                                            int *ran_changed, float *sleep, int *finished,
+                                            char *err, size_t err_cap);
+
+/*
+ * One more drive of a kept region start: clears the sleep the scheduler
+ * served, resumes any handler in flight, commits a pending state change and
+ * runs the pending state bits and the posted changed. The outputs have the
+ * shape of ferroan_executor_region_open's. Returns 0 when the drive ran,
+ * 1 on a fault or an engine refusal (text in err), 2 when the record does
+ * not fit says_cap.
+ */
+int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float time_dilation,
+                                     uint8_t *says, size_t says_cap, size_t *says_len,
+                                     int *truncated, int *trunc_says, int *trunc_bytes,
+                                     size_t *trunc_observed, int *queued_state_entry,
+                                     int *queued_changed, int *ran_state_entry,
+                                     int *ran_changed, float *sleep, int *finished,
+                                     char *err, size_t err_cap);
+
+/* Frees the kept region start. A null pointer does nothing. */
+void ferroan_executor_region_close(FerroanRegion *region);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.

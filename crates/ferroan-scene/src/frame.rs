@@ -2902,7 +2902,13 @@ fn answer(
                     match item_state(&scene.objects.groups, item.part_id, item.item_id) {
                         None | Some(false) => RegionScriptOutcome::Stopped,
                         Some(true) if source.is_empty() => RegionScriptOutcome::MissingAsset,
-                        Some(true) => decide(thread, &source, parcel_allows),
+                        Some(true) => decide(
+                            thread,
+                            item,
+                            &source,
+                            parcel_allows,
+                            clock_ms(Instant::now()),
+                        ),
                     }
                 }
                 None => RegionScriptOutcome::Refused(
@@ -6706,9 +6712,10 @@ mod tests {
     /// One loaded prim's LSL item at a fresh region start. The running item
     /// is started: `state_entry` runs, then `changed(CHANGED_REGION_START)`,
     /// and there is no `on_rez`. The stopped item is not started. A denied
-    /// parcel pauses the item with its events queued. An empty source is the
-    /// pin's missing asset, and an oversize source is refused before the
-    /// frame, uncopied.
+    /// parcel pauses the item with its events queued. A second fresh start
+    /// of a held item is refused: the pin registers one interpreter per
+    /// item id. An empty source is the pin's missing asset, and an oversize
+    /// source is refused before the frame, uncopied.
     #[test]
     fn a_fresh_region_start_starts_the_running_item_only() {
         let source = b"default { state_entry() { llSay(0, \"entered\"); } changed(integer change) { llSay(1, (string)change); } }";
@@ -6720,11 +6727,16 @@ mod tests {
         running.item_id = Uuid::from_u128(33);
         running.inv_type = INV_TYPE_LSL;
         running.running = true;
+        let mut paused = crate::xml::blank_item(1);
+        paused.item_id = Uuid::from_u128(35);
+        paused.inv_type = INV_TYPE_LSL;
+        paused.running = true;
         let mut stopped = crate::xml::blank_item(1);
         stopped.item_id = Uuid::from_u128(34);
         stopped.inv_type = INV_TYPE_LSL;
         stopped.running = false;
         part.items.push(running);
+        part.items.push(paused);
         part.items.push(stopped);
         let frame = TerrainFrame::with_objects(
             None,
@@ -6763,6 +6775,8 @@ mod tests {
                     },
                 ],
                 says_truncated: false,
+                sleep: 0.0,
+                finished: true,
             }
         );
 
@@ -6773,8 +6787,18 @@ mod tests {
             .unwrap();
         assert_eq!(stopped_outcome, RegionScriptOutcome::Stopped);
 
+        // The item is already held on the script thread from the start
+        // above: the pin registers one interpreter per item id, so a second
+        // fresh start of the same item is refused.
+        let again = frame
+            .start_region_script(item(33), source, true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(matches!(again, RegionScriptOutcome::Refused(_)));
+
         let paused = frame
-            .start_region_script(item(33), source, false)
+            .start_region_script(item(35), source, false)
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6849,6 +6873,8 @@ mod tests {
                     message: b"entered".to_vec(),
                 }],
                 says_truncated: false,
+                sleep: 0.0,
+                finished: true,
             }
         );
 
