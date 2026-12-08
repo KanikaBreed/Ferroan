@@ -587,6 +587,8 @@ mod tests {
         // the coverage check at the end.
         let mut engine = String::new();
         let mut mode = String::new();
+        let mut threads = String::new();
+        let mut timeout = String::new();
         let mut scripts: Vec<(String, String)> = Vec::new();
         let mut sections: Vec<String> = Vec::new();
         let mut recorded: Vec<String> = Vec::new();
@@ -602,12 +604,24 @@ mod tests {
                 engine = rest.to_owned();
             } else if let Some(rest) = line.strip_prefix("mode ") {
                 mode = rest.to_owned();
+            } else if let Some(rest) = line.strip_prefix("threads ") {
+                threads = rest.to_owned();
+            } else if let Some(rest) = line.strip_prefix("timeout ") {
+                timeout = rest.to_owned();
             } else if !section.is_empty() {
                 recorded.push(format!("{section}|{line}"));
             }
         }
         assert_eq!(engine, "InWorldz.Phlox");
         assert_eq!(mode, "auto", "the row's mode is the code default auto");
+        // The lane's code defaults as the engine reported them at Pin10: PhloxExecutionScheduler's
+        // ServiceCallThreads 4 and ServiceCallTimeoutMs 35000. A pin that moved either default
+        // regenerates the recording with a different line, and this fails.
+        assert_eq!(threads, "4", "the recording's ServiceCallThreads default");
+        assert_eq!(
+            timeout, "35000",
+            "the recording's ServiceCallTimeoutMs default"
+        );
         assert_eq!(
             sections.iter().map(String::as_str).collect::<Vec<_>>(),
             ["parked", "worker-first", "deadline-first", "async-cap"]
