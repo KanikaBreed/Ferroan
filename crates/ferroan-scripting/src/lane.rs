@@ -677,6 +677,19 @@ impl LaneCore {
     /// shutdown gives up after 5000 ms and saves anyway
     /// (`PhloxMasterScheduler.cs` 79, 97; `PhloxEngine.cs` 764-768).
     ///
+    /// The deadline is the only bound available here, not a choice to wait less
+    /// than the work deserves. A body is an arbitrary [`LaneBody`] closure, so
+    /// nothing outside it can interrupt it: a cancellation flag the body would
+    /// have to poll does not reach a body blocked inside a service call's own
+    /// I/O, and a thread cannot be stopped from outside. The pin's service
+    /// threads are `IsBackground = true` and outlive `RemoveRegion` the same
+    /// way (`PhloxExecutionScheduler.cs` 1139-1144), so an abandoned worker is
+    /// what the reference does, with a bound the reference does not have. What
+    /// a body must not do is outlive its region by touching region
+    /// state: the lane hands it owned [`LaneArg`] text and takes owned answers
+    /// back, so a body that captures the region instead is a fault the service
+    /// wiring must not write.
+    ///
     /// Abandoning is safe because nothing is freed under the thread: it keeps
     /// [`LaneCore`] alive behind its own `Arc`, and its handle is dropped, which
     /// detaches it. The body runs to completion, the return goes onto a queue
