@@ -809,26 +809,34 @@ fn the_reachable_snapshot_guards_refuse_with_their_own_messages() {
     assert_eq!(String::from_utf8_lossy(&say.message), "loaded");
 }
 
-/// The shim's element budget, on both charge sites: a list whose 900,000 null
-/// items charge 900,000 x sizeof(ParsedValue), and a blob of 600,000 entries
-/// charging 600,000 x sizeof(ParsedGlobal), each past the 64 MiB budget while
-/// the blob itself stays small. Each refusal is reported on
-/// script.snapshot-parse-bytes with the charge the parse would have taken.
+/// The shim's element budget, on both charge sites: a list whose 8,000,000
+/// null items charge 8,000,000 x sizeof(ParsedValue), and a blob of
+/// 1,400,000 entries charging 1,400,000 x sizeof(ParsedGlobal). The counts
+/// cross the 64 MiB budget for any plausible size of those structs — any
+/// sizeof(ParsedValue) of nine bytes or more, any sizeof(ParsedGlobal) of
+/// 48 or more, well under what the three real standard libraries produce
+/// (libc++ 72/96, libstdc++ 80/112, MSVC 72/104) — rather than being tuned
+/// to the sizes this platform's library happens to give. Both blobs stay
+/// under the byte cap, so the byte-cap check cannot refuse first. Each
+/// refusal is reported on script.snapshot-parse-bytes with the charge the
+/// parse would have taken.
 #[test]
 fn the_shim_refuses_element_counts_that_would_cross_the_parse_budget() {
     let source = b"default {\n    state_entry() {\n        llSay(0, \"loaded\");\n    }\n}\n";
     let thread = ScriptThread::start().unwrap();
+    let cap = usize::try_from(SNAPSHOT_BYTES).expect("cap");
 
-    // A list: 900,000 null items are one byte each in the blob but a whole
-    // ParsedValue each in memory.
+    // A list: 8,000,000 null items are one byte each in the blob but a whole
+    // ParsedValue each in memory, and the charge crosses the budget for any
+    // plausible sizeof(ParsedValue).
     let mut blob = Vec::new();
     blob.extend_from_slice(&1u32.to_le_bytes());
     blob.extend_from_slice(&3u16.to_le_bytes());
     blob.extend_from_slice(b"_gd");
     blob.push(6); // kind list
-    blob.extend_from_slice(&900_000u32.to_le_bytes());
-    blob.extend_from_slice(&vec![0u8; 900_000]); // 900,000 null items
-    assert!(blob.len() < 1024 * 1024, "the blob stays small");
+    blob.extend_from_slice(&8_000_000u32.to_le_bytes());
+    blob.extend_from_slice(&vec![0u8; 8_000_000]); // 8,000,000 null items
+    assert!(blob.len() < cap, "the blob stays under the byte cap");
     let before = refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_PARSE_BYTES);
     let error = thread.run_snapshot_script(source, &blob).unwrap_err();
     assert!(
@@ -841,16 +849,17 @@ fn the_shim_refuses_element_counts_that_would_cross_the_parse_budget() {
         "the refusal should be reported as script.snapshot-parse-bytes"
     );
 
-    // An entry count: 600,000 null entries of four bytes each stay well under
-    // the byte cap, but the entries alone charge past the budget.
+    // An entry count: 1,400,000 null entries of four bytes each stay under
+    // the byte cap, but the entries alone charge past the budget for any
+    // plausible sizeof(ParsedGlobal).
     let mut blob = Vec::new();
-    blob.extend_from_slice(&600_000u32.to_le_bytes());
-    for _ in 0..600_000 {
+    blob.extend_from_slice(&1_400_000u32.to_le_bytes());
+    for _ in 0..1_400_000 {
         blob.extend_from_slice(&1u16.to_le_bytes());
         blob.push(b'a');
         blob.push(0); // kind null
     }
-    assert!(blob.len() < 4 * 1024 * 1024, "the blob stays small");
+    assert!(blob.len() < cap, "the blob stays under the byte cap");
     let before = refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_PARSE_BYTES);
     let error = thread.run_snapshot_script(source, &blob).unwrap_err();
     assert!(
