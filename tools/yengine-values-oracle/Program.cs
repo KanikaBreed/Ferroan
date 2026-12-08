@@ -75,6 +75,7 @@ var rows = new List<CaseRow>
     CaptureBytes("lslkey-int", true, 0, names, fields, LslKeyInt()),
     CaptureBytes("unknown-code", true, 0, names, fields, UnknownCode()),
     Capture("equal-strings", false, 0, names, fields, EqualStrings),
+    Capture("shared-array", false, 0, names, fields, SharedArray),
 };
 
 var digest = new StringBuilder();
@@ -162,6 +163,16 @@ static void EqualStrings(XMRInstArrays arrays)
     // Dictionary<object, int> and System.String compares by value, so the
     // pinned sender emits the string once and a back-reference for the copy.
     Set(arrays, "iarStrings", new[] { new string('x', 1), string.Concat("x", "") });
+}
+
+static void SharedArray(XMRInstArrays arrays)
+{
+    // The same string[] in the strings slot and inside iarObjects. The
+    // pinned sender emits a back-reference for the strings slot, and
+    // RecvArrays accepts it: iarStrings is iarObjects[0].
+    string[] shared = { "x" };
+    Set(arrays, "iarStrings", shared);
+    Set(arrays, "iarObjects", new object[] { shared });
 }
 
 static byte[] WrongSlot()

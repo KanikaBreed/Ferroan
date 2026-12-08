@@ -288,27 +288,30 @@ impl MigrateWriter {
     /// `SendArrays`: the eleven slot arrays, in [`GlobalArray::ALL`] order.
     ///
     /// `None` is a null slot: `SendObjValue` writes a null tag and the reader
-    /// substitutes an empty array of the slot type. `Some(items)` writes the
-    /// slot's element code and the items; the slot array itself takes a
-    /// reference number, the way the field's array object does.
+    /// substitutes an empty array of the slot type. `Some(data)` writes the
+    /// field's array object: its element code must be the slot's, and the
+    /// array takes a reference number the way the field's array object does.
+    /// The array is keyed by its `Rc` on the same table an `Encode::Array`
+    /// uses, so a slot that is the same object as an array written earlier —
+    /// an element or another slot — is a `DUPREF`, the way `SendArrays` sends
+    /// each field's own array through `SendObjValue` (`XMRInstAbstract.cs`
+    /// 163).
     ///
     /// # Errors
     ///
-    /// As [`MigrateWriter::send`].
-    pub fn send_arrays(&mut self, slots: [Option<&[Encode]>; 11]) -> Result<(), Failure> {
-        for (array, items) in GlobalArray::ALL.iter().zip(slots) {
+    /// As [`MigrateWriter::send`], and [`Failure::Object`] when a slot's
+    /// element code is not the slot's.
+    pub fn send_arrays(&mut self, slots: [Option<&Rc<ArrayData>>; 11]) -> Result<(), Failure> {
+        for (array, slot) in GlobalArray::ALL.iter().zip(slots) {
             // The slot's tag is a value of its own, the way `read_one` counts
             // it, so a blob at the item cap reads back.
             self.bump_items()?;
-            let Some(items) = items else {
+            let Some(data) = slot else {
                 self.push_tag(TAG_NULL)?;
                 continue;
             };
-            let synthetic = self.synthetic;
-            self.synthetic = self.synthetic.saturating_add(1);
-            self.register(ObjKey::Synthetic(synthetic))?;
             self.enter()?;
-            let result = self.send_slot_array(*array, items);
+            let result = self.send_slot(*array, data);
             self.leave();
             result?;
         }
@@ -371,6 +374,28 @@ impl MigrateWriter {
         if !known_type(data.code) {
             return Err(Failure::Object(format!("type code {}", data.code)));
         }
+        self.send_registered_array(data)
+    }
+
+    /// One slot: the field's array object. Its element code is the slot's;
+    /// the body is written the way `SendObjValue` writes the field's own
+    /// array, so the same `Rc` seen earlier is a `DUPREF`.
+    fn send_slot(&mut self, array: GlobalArray, data: &Rc<ArrayData>) -> Result<(), Failure> {
+        if data.code != element_code(array) {
+            return Err(Failure::Object(format!(
+                "slot {} takes {}, not {}",
+                array.type_name(),
+                element_code(array),
+                data.code
+            )));
+        }
+        self.send_registered_array(data)
+    }
+
+    /// The array body, registered by its `Rc` so a second sight of the same
+    /// object — an `Encode::Array` element, another slot or this slot again —
+    /// is a `DUPREF`.
+    fn send_registered_array(&mut self, data: &Rc<ArrayData>) -> Result<(), Failure> {
         let key = ObjKey::Addr(Rc::as_ptr(data).cast::<()>());
         if let Some(ident) = self.objects.get(&key).copied() {
             self.push_tag(TAG_DUPREF)?;
@@ -382,17 +407,6 @@ impl MigrateWriter {
         self.push_dotnet_string(data.code.as_bytes())?;
         self.push_count(data.items.len())?;
         for item in &data.items {
-            self.send(item)?;
-        }
-        Ok(())
-    }
-
-    /// One slot array: its element code, then the items.
-    fn send_slot_array(&mut self, array: GlobalArray, items: &[Encode]) -> Result<(), Failure> {
-        self.push_tag(TAG_SYSARRAY)?;
-        self.push_dotnet_string(element_code(array).as_bytes())?;
-        self.push_count(items.len())?;
-        for item in items {
             self.send(item)?;
         }
         Ok(())
@@ -558,8 +572,8 @@ impl MigrateWriter {
 ///
 /// # Errors
 ///
-/// As [`MigrateWriter::send`].
-pub fn write_migrate_arrays(slots: [Option<&[Encode]>; 11]) -> Result<Vec<u8>, Failure> {
+/// As [`MigrateWriter::send_arrays`].
+pub fn write_migrate_arrays(slots: [Option<&Rc<ArrayData>>; 11]) -> Result<Vec<u8>, Failure> {
     let mut writer = MigrateWriter::new();
     writer.send_arrays(slots)?;
     Ok(writer.finish())
@@ -571,6 +585,24 @@ mod tests {
     use super::*;
     use crate::codec::Value;
     use crate::{MigrateReader, migrate_text, read_migrate_arrays};
+
+    /// One slot's array object: the element code the slot takes.
+    fn slot(array: GlobalArray, items: Vec<Encode>) -> Rc<ArrayData> {
+        let code = match array {
+            GlobalArray::Arrays => "xa",
+            GlobalArray::Chars => "ch",
+            GlobalArray::Floats => "do",
+            GlobalArray::Integers => "in",
+            GlobalArray::Lists => "li",
+            GlobalArray::Objects => "ob",
+            GlobalArray::Rotations => "ro",
+            GlobalArray::Strings => "st",
+            GlobalArray::Vectors => "ve",
+            GlobalArray::SdtObjects => "sc",
+            GlobalArray::SdtInterfaces => "de[]",
+        };
+        Rc::new(ArrayData { code, items })
+    }
 
     #[test]
     fn eleven_null_slots_are_the_eleven_null_tags() {
@@ -597,11 +629,10 @@ sdt-interfaces (arr 10 de[][])
 
     #[test]
     fn a_null_slot_and_an_empty_array_differ_on_the_wire() {
-        let mut nulls: [Option<&[Encode]>; 11] = [None; 11];
-        nulls[GlobalArray::Integers.index()] = None;
+        let nulls: [Option<&Rc<ArrayData>>; 11] = [None; 11];
         let null_slot = write_migrate_arrays(nulls).unwrap();
-        let empty: Vec<Encode> = vec![];
-        let mut arrays_in: [Option<&[Encode]>; 11] = [None; 11];
+        let empty = slot(GlobalArray::Integers, vec![]);
+        let mut arrays_in: [Option<&Rc<ArrayData>>; 11] = [None; 11];
         arrays_in[GlobalArray::Integers.index()] = Some(&empty);
         let empty_slot = write_migrate_arrays(arrays_in).unwrap();
         assert_ne!(null_slot, empty_slot);
@@ -619,12 +650,15 @@ sdt-interfaces (arr 10 de[][])
     fn a_string_object_leaves_as_a_key_tag() {
         // `SendObjValue` tests `LSL_Key` first and `LSL_Key` is `LSL_String`,
         // so the `LSLSTR` tag is never written.
-        let items = [
-            Encode::LslStr(Some(Rc::from("k"))),
-            Encode::Str(Rc::from("p")),
-        ];
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Strings.index()] = Some(&items);
+        let strings = slot(
+            GlobalArray::Strings,
+            vec![
+                Encode::LslStr(Some(Rc::from("k"))),
+                Encode::Str(Rc::from("p")),
+            ],
+        );
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Strings.index()] = Some(&strings);
         let bytes = write_migrate_arrays(slots).unwrap();
         let mut expected = vec![0; 7];
         expected.extend([9, 2, b's', b't', 2, 0, 0, 0]);
@@ -641,9 +675,12 @@ sdt-interfaces (arr 10 de[][])
         let shared = Rc::new(ListData {
             items: vec![Encode::LslInt(1)],
         });
-        let items = [Encode::List(shared.clone()), Encode::List(shared)];
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Lists.index()] = Some(&items);
+        let lists = slot(
+            GlobalArray::Lists,
+            vec![Encode::List(shared.clone()), Encode::List(shared)],
+        );
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Lists.index()] = Some(&lists);
         let bytes = write_migrate_arrays(slots).unwrap();
         let arrays = read_migrate_arrays(&bytes).unwrap();
         let first = arrays.get(GlobalArray::Lists, 0).unwrap();
@@ -659,13 +696,16 @@ sdt-interfaces (arr 10 de[][])
     #[test]
     fn a_shared_string_is_one_sysstr_and_duprefs() {
         let shared: Rc<str> = Rc::from("same");
-        let items = [
-            Encode::Str(shared.clone()),
-            Encode::Str(shared.clone()),
-            Encode::Str(Rc::from("same")),
-        ];
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Strings.index()] = Some(&items);
+        let strings = slot(
+            GlobalArray::Strings,
+            vec![
+                Encode::Str(shared.clone()),
+                Encode::Str(shared.clone()),
+                Encode::Str(Rc::from("same")),
+            ],
+        );
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Strings.index()] = Some(&strings);
         let bytes = write_migrate_arrays(slots).unwrap();
         let arrays = read_migrate_arrays(&bytes).unwrap();
         let Value::Str(first) = arrays.get(GlobalArray::Strings, 0).unwrap() else {
@@ -689,9 +729,9 @@ sdt-interfaces (arr 10 de[][])
             code: "zz",
             items: vec![],
         });
-        let items = [Encode::Array(data)];
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Objects.index()] = Some(&items);
+        let objects = slot(GlobalArray::Objects, vec![Encode::Array(data)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&objects);
         match write_migrate_arrays(slots) {
             Err(Failure::Object(message)) => assert!(message.contains("zz"), "{message}"),
             Ok(_) => panic!("expected an object failure"),
@@ -703,8 +743,9 @@ sdt-interfaces (arr 10 de[][])
     fn the_item_cap_still_refuses() {
         let count = usize::try_from(MIGRATE_ITEMS).unwrap() + 1;
         let items: Vec<Encode> = std::iter::repeat_n(Encode::Int(0), count).collect();
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Integers.index()] = Some(&items);
+        let integers = slot(GlobalArray::Integers, items);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Integers.index()] = Some(&integers);
         match write_migrate_arrays(slots) {
             Err(Failure::Limit { id }) => assert_eq!(id, ferroan_diag::YENGINE_MIGRATE_ITEMS),
             Ok(_) => panic!("expected a limit"),
@@ -723,9 +764,9 @@ sdt-interfaces (arr 10 de[][])
                 items: vec![value],
             }));
         }
-        let items = [value];
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Objects.index()] = Some(&items);
+        let objects = slot(GlobalArray::Objects, vec![value]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&objects);
         match write_migrate_arrays(slots) {
             Err(Failure::Limit { id }) => assert_eq!(id, ferroan_diag::YENGINE_MIGRATE_DEPTH),
             Ok(_) => panic!("expected a limit"),
@@ -736,9 +777,9 @@ sdt-interfaces (arr 10 de[][])
     #[test]
     fn a_string_past_two_mib_is_refused() {
         let long: Rc<str> = Rc::from("a".repeat(usize::try_from(MIGRATE_STRING).unwrap() + 1));
-        let items = [Encode::Str(long)];
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Strings.index()] = Some(&items);
+        let strings = slot(GlobalArray::Strings, vec![Encode::Str(long)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Strings.index()] = Some(&strings);
         match write_migrate_arrays(slots) {
             Err(Failure::Limit { id }) => assert_eq!(id, ferroan_diag::YENGINE_MIGRATE_STRING),
             Ok(_) => panic!("expected a limit"),
@@ -758,8 +799,9 @@ sdt-interfaces (arr 10 de[][])
                 Encode::Str(Rc::from(text))
             })
             .collect();
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
-        slots[GlobalArray::Strings.index()] = Some(&items);
+        let strings = slot(GlobalArray::Strings, items);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Strings.index()] = Some(&strings);
         match write_migrate_arrays(slots) {
             Err(Failure::Limit { id }) => assert_eq!(id, ferroan_diag::YENGINE_MIGRATE_BYTES),
             Ok(_) => panic!("expected a limit"),
@@ -782,9 +824,9 @@ sdt-interfaces (arr 10 de[][])
         let list = Rc::new(ListData {
             items: vec![Encode::LslInt(1), Encode::Str(shared)],
         });
-        let lists = [Encode::List(list.clone())];
-        let objects = [Encode::List(list)];
-        let mut slots: [Option<&[Encode]>; 11] = [None; 11];
+        let lists = slot(GlobalArray::Lists, vec![Encode::List(list.clone())]);
+        let objects = slot(GlobalArray::Objects, vec![Encode::List(list)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
         slots[GlobalArray::Lists.index()] = Some(&lists);
         slots[GlobalArray::Objects.index()] = Some(&objects);
         writer.send_arrays(slots).unwrap();
@@ -807,5 +849,46 @@ sdt-interfaces (arr 10 de[][])
         };
         assert_eq!(items.get(0), Some(Value::LslInt(1)));
         assert_eq!(items.get(1), Some(Value::Str("s")));
+    }
+
+    #[test]
+    fn a_slot_array_shared_with_an_element_is_one_dupref() {
+        // The oracle's shared-array case: the same Rc in the objects slot's
+        // element and in the strings slot is one array. The second sight is a
+        // DUPREF, and the reader returns one array for both slots.
+        let shared = slot(GlobalArray::Strings, vec![Encode::Str(Rc::from("x"))]);
+        let objects = slot(GlobalArray::Objects, vec![Encode::Array(shared.clone())]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&objects);
+        slots[GlobalArray::Strings.index()] = Some(&shared);
+        let bytes = write_migrate_arrays(slots).unwrap();
+        // Two SYSARRAY tags: the objects slot and the shared array. The
+        // strings slot is the DUPREF, not a third array.
+        let sysarray = bytes.iter().filter(|byte| **byte == 9).count();
+        assert_eq!(sysarray, 2, "{sysarray}");
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let strings = arrays.get(GlobalArray::Strings, 0).unwrap();
+        let Value::Array { items, .. } = arrays.get(GlobalArray::Objects, 0).unwrap() else {
+            panic!("objects[0] is not an array");
+        };
+        let element = items.get(0).unwrap();
+        assert_eq!(strings, element);
+    }
+
+    #[test]
+    fn a_slot_array_with_the_wrong_element_code_is_refused() {
+        // The pin's RecvArrays casts each slot to its own type; a slot whose
+        // array carries another element code is refused before it is written.
+        let wrong = Rc::new(ArrayData {
+            code: "in",
+            items: vec![Encode::Int(1)],
+        });
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Strings.index()] = Some(&wrong);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => assert!(message.contains("iarStrings"), "{message}"),
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
     }
 }

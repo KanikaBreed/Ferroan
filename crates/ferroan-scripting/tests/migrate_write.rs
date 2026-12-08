@@ -34,10 +34,16 @@ struct Case {
     /// The values `SendObjValue` wrote before `SendArrays`, on the same
     /// reference table (`ehArgs` in `MigrateOut`).
     lead: Vec<Encode>,
-    /// The eleven slot arrays, in `GlobalArray::ALL` order.
-    slots: [Option<Vec<Encode>>; 11],
+    /// The eleven slot arrays, in `GlobalArray::ALL` order: each slot is the
+    /// field's array object, its element code and its elements.
+    slots: [Option<Rc<ArrayData>>; 11],
     /// The pin's `RecvArrays` refuses these bytes; the reader must too.
     refusal: bool,
+}
+
+/// One slot's array object, the way the C# case builds the field's array.
+fn array(code: &'static str, items: Vec<Encode>) -> Rc<ArrayData> {
+    Rc::new(ArrayData { code, items })
 }
 
 fn all_cases() -> Vec<Case> {
@@ -49,6 +55,7 @@ fn all_cases() -> Vec<Case> {
         bool_in_objects(),
         null_in_list(),
         equal_strings(),
+        shared_array(),
     ]
 }
 
@@ -77,37 +84,49 @@ fn shared() -> Case {
         lead: vec![],
         slots: [
             None,
-            Some(vec![Encode::Char('A'), Encode::Char('é')]),
-            Some(vec![
-                Encode::Double(0.0),
-                Encode::Double(-0.0),
-                Encode::Double(1.5),
-                // .NET's `double.NaN` is 0xFFF8..., not Rust's `f64::NAN`
-                // (0x7FF8...); the capture holds the .NET bits.
-                Encode::Double(f64::from_bits(0xFFF8_0000_0000_0000)),
-                Encode::Double(f64::INFINITY),
-                Encode::Double(f64::NEG_INFINITY),
-            ]),
-            Some(vec![Encode::Int(i32::MIN), Encode::Int(0), Encode::Int(42)]),
-            Some(vec![
-                Encode::List(outer.clone()),
-                Encode::List(outer.clone()),
-            ]),
-            Some(vec![
-                Encode::Str(shared.clone()),
-                Encode::List(outer.clone()),
-                Encode::Float(1.5),
-                Encode::Int(42),
-                Encode::LslInt(7),
-                Encode::LslFloat(1.5),
-            ]),
-            Some(vec![Encode::Rotation(0.0, 0.0, 0.0, 1.0)]),
-            Some(vec![
-                Encode::Str(Rc::from("plain")),
-                Encode::Null,
-                Encode::Str(shared),
-            ]),
-            Some(vec![Encode::Vector(1.0, 2.0, 3.0)]),
+            Some(array("ch", vec![Encode::Char('A'), Encode::Char('é')])),
+            Some(array(
+                "do",
+                vec![
+                    Encode::Double(0.0),
+                    Encode::Double(-0.0),
+                    Encode::Double(1.5),
+                    // .NET's `double.NaN` is 0xFFF8..., not Rust's `f64::NAN`
+                    // (0x7FF8...); the capture holds the .NET bits.
+                    Encode::Double(f64::from_bits(0xFFF8_0000_0000_0000)),
+                    Encode::Double(f64::INFINITY),
+                    Encode::Double(f64::NEG_INFINITY),
+                ],
+            )),
+            Some(array(
+                "in",
+                vec![Encode::Int(i32::MIN), Encode::Int(0), Encode::Int(42)],
+            )),
+            Some(array(
+                "li",
+                vec![Encode::List(outer.clone()), Encode::List(outer.clone())],
+            )),
+            Some(array(
+                "ob",
+                vec![
+                    Encode::Str(shared.clone()),
+                    Encode::List(outer.clone()),
+                    Encode::Float(1.5),
+                    Encode::Int(42),
+                    Encode::LslInt(7),
+                    Encode::LslFloat(1.5),
+                ],
+            )),
+            Some(array("ro", vec![Encode::Rotation(0.0, 0.0, 0.0, 1.0)])),
+            Some(array(
+                "st",
+                vec![
+                    Encode::Str(Rc::from("plain")),
+                    Encode::Null,
+                    Encode::Str(shared),
+                ],
+            )),
+            Some(array("ve", vec![Encode::Vector(1.0, 2.0, 3.0)])),
             None,
             None,
         ],
@@ -125,11 +144,11 @@ fn empty_int_array() -> Case {
             None,
             None,
             None,
-            Some(vec![]),
+            Some(array("in", vec![])),
             None,
             None,
             None,
-            Some(vec![Encode::Str(Rc::from("x"))]),
+            Some(array("st", vec![Encode::Str(Rc::from("x"))])),
             None,
             None,
             None,
@@ -151,7 +170,7 @@ fn escapes() -> Case {
             None,
             None,
             None,
-            Some(vec![Encode::Str(Rc::from("a\"b\\c\n"))]),
+            Some(array("st", vec![Encode::Str(Rc::from("a\"b\\c\n"))])),
             None,
             None,
             None,
@@ -180,8 +199,8 @@ fn after_empty() -> Case {
             None,
             None,
             None,
-            Some(vec![Encode::List(list.clone())]),
-            Some(vec![Encode::List(list), Encode::Str(shared)]),
+            Some(array("li", vec![Encode::List(list.clone())])),
+            Some(array("ob", vec![Encode::List(list), Encode::Str(shared)])),
             None,
             None,
             None,
@@ -204,7 +223,7 @@ fn bool_in_objects() -> Case {
             None,
             None,
             None,
-            Some(vec![Encode::Bool(true)]),
+            Some(array("ob", vec![Encode::Bool(true)])),
             None,
             None,
             None,
@@ -231,7 +250,36 @@ fn equal_strings() -> Case {
             None,
             None,
             // Two distinct allocations of equal content.
-            Some(vec![Encode::Str(Rc::from("x")), Encode::Str(Rc::from("x"))]),
+            Some(array(
+                "st",
+                vec![Encode::Str(Rc::from("x")), Encode::Str(Rc::from("x"))],
+            )),
+            None,
+            None,
+            None,
+        ],
+    }
+}
+
+/// The oracle's `SharedArray`: the same string array in the string slot and
+/// inside the object array. The pin's sender emits a back-reference for the
+/// string slot, and `RecvArrays` accepts it: `iarStrings` is `iarObjects[0]`.
+fn shared_array() -> Case {
+    let shared = array("st", vec![Encode::Str(Rc::from("x"))]);
+    let objects = array("ob", vec![Encode::Array(shared.clone())]);
+    Case {
+        name: "shared-array",
+        refusal: false,
+        lead: vec![],
+        slots: [
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(objects),
+            None,
+            Some(shared),
             None,
             None,
             None,
@@ -251,9 +299,12 @@ fn null_in_list() -> Case {
             None,
             None,
             None,
-            Some(vec![Encode::List(Rc::new(ListData {
-                items: vec![Encode::Null],
-            }))]),
+            Some(array(
+                "li",
+                vec![Encode::List(Rc::new(ListData {
+                    items: vec![Encode::Null],
+                }))],
+            )),
             None,
             None,
             None,
@@ -269,7 +320,8 @@ fn write_case(case: &Case) -> Vec<u8> {
     for value in &case.lead {
         writer.send(value).unwrap();
     }
-    let slots: [Option<&[Encode]>; 11] = std::array::from_fn(|index| case.slots[index].as_deref());
+    let slots: [Option<&Rc<ArrayData>>; 11] =
+        std::array::from_fn(|index| case.slots[index].as_ref());
     writer.send_arrays(slots).unwrap();
     writer.finish()
 }
@@ -361,8 +413,8 @@ fn the_convenience_writer_matches_the_streaming_one() {
         if !case.lead.is_empty() {
             continue;
         }
-        let slots: [Option<&[Encode]>; 11] =
-            std::array::from_fn(|index| case.slots[index].as_deref());
+        let slots: [Option<&Rc<ArrayData>>; 11] =
+            std::array::from_fn(|index| case.slots[index].as_ref());
         let convenience = write_migrate_arrays(slots).unwrap();
         assert_eq!(convenience, write_case(&case), "{}", case.name);
     }
