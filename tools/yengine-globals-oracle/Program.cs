@@ -77,8 +77,14 @@ default {
 """;
 
 // The values the snapshot holds, keyed by the global name the compiler
-// records. The float, vector and rotation literals below are the same
-// literals the script compares against; the say projection uses them.
+// records. The float, vector and rotation literals below are the literals
+// the script compares against; the say projection uses them. The held
+// float, vector and rotation values differ from those literals at f64
+// precision while rounding to them at f32 precision, so the say the
+// fixture records only comes out equal when the load path narrows the
+// held values to f32 the way the compiled code's assignments do: the
+// encoder's narrowing is exercised on a value where it changes the bits,
+// and the held text shows the f64 the script never saw.
 const double ScaleLiteral = 1.5d;
 const double PosX = 1.5d;
 const double PosY = -2.0d;
@@ -91,11 +97,11 @@ const double SpinS = 0.5d;
 var values = new Dictionary<string, object>(StringComparer.Ordinal)
 {
     ["gCount"] = -5,
-    ["gScale"] = ScaleLiteral,
+    ["gScale"] = 1.5000000001d,
     ["gLabel"] = "loaded",
     ["gId"] = "00000000-ffff-ffff-ffff-000000000001",
-    ["gPos"] = Lsl.Vec(PosX, PosY, PosZ),
-    ["gSpin"] = Lsl.Rot(SpinX, SpinY, SpinZ, SpinS),
+    ["gPos"] = Lsl.Vec(1.5000000001d, PosY, PosZ),
+    ["gSpin"] = Lsl.Rot(SpinX, SpinY, 0.5000000001d, SpinS),
     ["gItems"] = Lsl.ListOf(Lsl.Integer(7), Lsl.String("text")),
 };
 
