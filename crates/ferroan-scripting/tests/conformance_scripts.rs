@@ -68,7 +68,10 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
+use ferroan_diag::{
+    SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RECURSION_DEPTH,
+    SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+};
 use ferroan_scripting::{ConformanceCase, ScriptThread};
 use sha2::{Digest, Sha256};
 
@@ -167,12 +170,14 @@ fn refuse_hits(id: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Serializes the conformance-result readout windows in this file. The
-/// counter is process-wide, so every test that triggers a
-/// `script.conformance-result` refusal holds this guard across its own
+/// Serializes the conformance readout windows in this file. The counters are
+/// process-wide, so every test that asserts a delta on a
+/// `ferroan_limit_hits_total` row holds this guard across its own
 /// `before`/`after` reads: no other test's increment can land between them,
-/// and the delta a test asserts belongs to its call alone. Poison is not
-/// carried forward, so one failed test does not blind the next window.
+/// and the delta a test asserts belongs to its call alone. One guard covers
+/// every id, so no window is crossed by a refusal of another id either.
+/// Poison is not carried forward, so one failed test does not blind the next
+/// window.
 fn refusal_series() -> &'static Mutex<()> {
     static SERIES: OnceLock<Mutex<()>> = OnceLock::new();
     SERIES.get_or_init(|| Mutex::new(()))
@@ -461,9 +466,19 @@ fn an_overlong_result_is_refused_before_the_copy() {
 /// `script.conformance-name`, and the source is not read (P4.28a4). Since the
 /// re-review round the refusal fires at the ownership boundary — before the
 /// queued command copies the name — so a refused caller keeps no copy of an
-/// overlong name.
+/// overlong name. The readout is part of the proof, not only the message
+/// (P4.28a4 fix-check self-review): across this test the id's refusal
+/// counter moves by exactly one — the overlong refusal's, read under the
+/// series guard. The NUL and empty names are refused by the shim's
+/// validation branch, which reports the problem as a fault text rather than
+/// a bound hit, and leave no readout — the LIMITS row puts the readout on
+/// the length case ("the observed value is the name's byte length").
 #[test]
 fn an_overlong_name_is_refused_before_the_call() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_NAME);
     let mut worker = ScriptThread::start().unwrap();
     let long_name = "n".repeat(257);
     let error = worker
@@ -493,6 +508,13 @@ fn an_overlong_name_is_refused_before_the_call() {
         error.to_string().contains("name is invalid"),
         "the refusal names the problem: {error}"
     );
+    let after = refuse_hits(SCRIPT_CONFORMANCE_NAME);
+    assert_eq!(
+        after,
+        before + 1,
+        "exactly one readout on {SCRIPT_CONFORMANCE_NAME} across the three \
+         refusals — the overlong name's own: {before} -> {after}"
+    );
     worker.stop().unwrap();
 }
 
@@ -504,9 +526,16 @@ fn an_overlong_name_is_refused_before_the_call() {
 /// windows — so this test takes that long; the loop back edge is the VM's
 /// own interrupt safepoint (`Bytecode.h`: JUMPBACK is "used as a safepoint
 /// to be able to interrupt while/repeat loops"). The follow-up run proves
-/// the script thread and a fresh VM survive the cutoff.
+/// the script thread and a fresh VM survive the cutoff. The readout is part
+/// of the proof, not only the message (P4.28a4 fix-check self-review): the
+/// id's refusal counter moves by exactly one across this test's own cutoff,
+/// read under the series guard.
 #[test]
 fn a_nonterminating_script_is_cut_off_on_its_bound() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RUN_MILLISECONDS);
     let mut worker = ScriptThread::start().unwrap();
     let started = std::time::Instant::now();
     let error = worker
@@ -516,6 +545,13 @@ fn a_nonterminating_script_is_cut_off_on_its_bound() {
     assert!(
         text.contains("time bound"),
         "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RUN_MILLISECONDS);
+    assert_eq!(
+        hits,
+        before + 1,
+        "this cutoff left exactly one readout on {SCRIPT_CONFORMANCE_RUN_MILLISECONDS}: \
+         {before} -> {hits}"
     );
     let elapsed = started.elapsed();
     assert!(
@@ -542,9 +578,16 @@ fn a_nonterminating_script_is_cut_off_on_its_bound() {
 /// leaves the readout: a limit hit always leaves one. The refusal comes from
 /// the allocation callback, not the wall-time bound, so it beats the bound's
 /// eight seconds; the follow-up run proves the script thread and a fresh VM
-/// survive the refusal.
+/// survive the refusal. The readout is part of the proof, not only the
+/// message (P4.28a4 fix-check self-review): the id's refusal counter moves by
+/// exactly one per refusal — the retention, the single huge allocation and
+/// the caught breach — read under the series guard.
 #[test]
 fn a_retaining_script_is_refused_on_its_memory_bound() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
     let mut worker = ScriptThread::start().unwrap();
     let started = std::time::Instant::now();
     let error = worker
@@ -558,6 +601,13 @@ fn a_retaining_script_is_refused_on_its_memory_bound() {
     assert!(
         text.contains("memory bound"),
         "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the retention refusal left exactly one readout on \
+         {SCRIPT_CONFORMANCE_MEMORY_BYTES}: {before} -> {hits}"
     );
     let elapsed = started.elapsed();
     assert!(
@@ -577,6 +627,12 @@ fn a_retaining_script_is_refused_on_its_memory_bound() {
         error.to_string().contains("memory bound"),
         "the refusal names the bound: {error}"
     );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 2,
+        "the single-allocation refusal left its own readout: {before} -> {hits}"
+    );
     // The caught breach still reports: the script completes with OK, and the
     // bound was still hit.
     let error = worker
@@ -589,6 +645,12 @@ fn a_retaining_script_is_refused_on_its_memory_bound() {
     assert!(
         error.to_string().contains("memory bound"),
         "the refusal names the bound: {error}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 3,
+        "the caught breach still left a readout: {before} -> {hits}"
     );
     let run = worker
         .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
@@ -605,9 +667,16 @@ fn a_retaining_script_is_refused_on_its_memory_bound() {
 /// anchors its accounting on the first allocation inside a scope (Script.cpp
 /// 1008-1035). The guard now measures the initial charge when it arms, and
 /// the run is refused on `script.conformance-memory-bytes` without resuming;
-/// the refusal beats the time bound, and the thread runs after.
+/// the refusal beats the time bound, and the thread runs after. The readout
+/// is part of the proof, not only the message (P4.28a4 fix-check
+/// self-review): the id's refusal counter moves by exactly one across this
+/// test's own initial-charge refusal, read under the series guard.
 #[test]
 fn a_script_above_the_memory_bound_before_resuming_is_refused() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
     let mut worker = ScriptThread::start().unwrap();
     // The review's probe: a live string literal in the chunk's constants.
     // The literal must be used — the compiler drops an unused local's
@@ -627,6 +696,13 @@ fn a_script_above_the_memory_bound_before_resuming_is_refused() {
     assert!(
         text.contains("memory bound"),
         "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_MEMORY_BYTES);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the initial-charge refusal left exactly one readout on \
+         {SCRIPT_CONFORMANCE_MEMORY_BYTES}: {before} -> {hits}"
     );
     let elapsed = started.elapsed();
     assert!(
@@ -710,9 +786,17 @@ fn the_yieldable_helpers_refuse_unrepresentable_arithmetic() {
 /// limit. The bound refuses a count past 1,024 before the first descent, on
 /// `script.conformance-recursion-depth`; the corpus's deepest recursion is
 /// 10, a hundredfold under the bound. The in-range path still returns the
-/// pinned sum, and the follow-up run proves the thread survives.
+/// pinned sum, and the follow-up run proves the thread survives. The
+/// readout is part of the proof, not only the message (P4.28a4 fix-check
+/// self-review): the id's refusal counter moves by exactly one per refusal —
+/// the past-bound count and the caught hit — read under the series guard,
+/// and stays put across the in-range run.
 #[test]
 fn the_recursive_yieldable_refuses_past_its_depth_bound() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
     let mut worker = ScriptThread::start().unwrap();
     let error = worker
         .run_conformance(
@@ -725,6 +809,13 @@ fn the_recursive_yieldable_refuses_past_its_depth_bound() {
     assert!(
         text.contains("depth bound"),
         "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the past-bound count left exactly one readout on \
+         {SCRIPT_CONFORMANCE_RECURSION_DEPTH}: {before} -> {hits}"
     );
     // A caught hit still reports: the script completes with OK, and the
     // bound was still hit.
@@ -739,6 +830,12 @@ fn the_recursive_yieldable_refuses_past_its_depth_bound() {
         error.to_string().contains("depth bound"),
         "the refusal names the bound: {error}"
     );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 2,
+        "the caught depth hit still left a readout: {before} -> {hits}"
+    );
     // The pinned path still passes: the corpus's own depth, 10.
     let run = worker
         .run_conformance(
@@ -748,6 +845,12 @@ fn the_recursive_yieldable_refuses_past_its_depth_bound() {
         )
         .expect("the in-range recursion runs");
     assert_eq!(run.result, b"55");
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 2,
+        "the in-range recursion left no readout: {before} -> {hits}"
+    );
     worker.stop().unwrap();
 }
 
@@ -763,9 +866,16 @@ fn the_recursive_yieldable_refuses_past_its_depth_bound() {
 /// the same code-5 branch and readout the per-chain refusal uses. The
 /// follow-up run proves the script thread and a fresh VM survive the caught
 /// trip; the mutation proof: dropping the counter's check lets the probe
-/// abort the test process, and restoring it turns this test green.
+/// abort the test process, and restoring it turns this test green. The
+/// readout is part of the proof, not only the message (P4.28a4 fix-check
+/// self-review): the id's refusal counter moves by exactly one across this
+/// test's own nesting trip, read under the series guard.
 #[test]
 fn nested_recursive_chains_are_refused_before_the_stack_faults() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
     let mut worker = ScriptThread::start().unwrap();
     let error = worker
         .run_conformance(
@@ -784,6 +894,13 @@ fn nested_recursive_chains_are_refused_before_the_stack_faults() {
     assert!(
         text.contains("depth bound"),
         "the refusal names the bound: {text}"
+    );
+    let hits = refuse_hits(SCRIPT_CONFORMANCE_RECURSION_DEPTH);
+    assert_eq!(
+        hits,
+        before + 1,
+        "the nesting trip left exactly one readout on \
+         {SCRIPT_CONFORMANCE_RECURSION_DEPTH}: {before} -> {hits}"
     );
     // The caught trip still leaves the thread running: a fresh run completes.
     let run = worker
