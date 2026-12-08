@@ -661,19 +661,34 @@ mod tests {
     /// reentrant, so that closure blocked forever before it reached
     /// `publish`; the input bytes never ran. `publish` completes on the
     /// finding's input through the normal seat API.
+    ///
+    /// The outbound assertion follows the viewer path: `field_str` stops at
+    /// the first NUL, so the finding's message field decodes to the empty
+    /// text, and the empty text publishes a zero-byte message field. Pin9
+    /// writes the same zero bytes from the other direction: its inbound
+    /// `BytesToString` (LLClientView.cs:9077) yields a string whose first
+    /// character is the NUL, and `StringToBytes1024` in `SendChatMessage`
+    /// (LLClientView.cs:1137) breaks at that first NUL character, so the
+    /// length is 0 and the field carries no message bytes (probe: the f002
+    /// chain, BytesToString -> StringToBytes1024, length 0). The lossy
+    /// decode of the saved bytes is not what the viewer path publishes.
     #[test]
     fn f002_chat_publish() {
         let input = [0x00u8, 0x00, 0xb7, 0xb7];
-        let message = String::from_utf8_lossy(&input);
-        assert_eq!(message, "\0\0\u{FFFD}\u{FFFD}");
+        // The viewer path decodes the packet's message field with field_str.
+        let text = field_str(&input);
+        assert!(
+            text.is_empty(),
+            "the leading NUL decodes to empty: {text:?}"
+        );
         let (hub, mut speaker, mut listener, from, to) = seat_pair();
         let here = places(&[(from, [0.0; 3]), (to, [0.0; 3])]);
-        hub.audience().publish(from, SAY, 0, &message, &here);
+        hub.audience().publish(from, SAY, 0, &text, &here);
         for rx in [&mut speaker.rx, &mut listener.rx] {
             let items = take(rx);
             let heard = chat_of(&items);
             assert_eq!(heard.len(), 1);
-            assert_eq!(heard[0].chat_data.message, str_field(&message));
+            assert!(heard[0].chat_data.message.is_empty());
         }
         // The seat map's lock is module-private and no caller holds it across
         // `audience()`. This shows why holding it there would block.
