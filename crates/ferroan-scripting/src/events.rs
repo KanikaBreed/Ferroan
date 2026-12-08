@@ -255,10 +255,11 @@ mod tests {
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let service = include_str!("../../../fixtures/script-oracle/service.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{reset}{permissions}").as_bytes()),
+            sha256(format!("{defaults}{text}{reset}{permissions}{service}").as_bytes()),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -382,10 +383,11 @@ mod tests {
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let service = include_str!("../../../fixtures/script-oracle/service.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{permissions}").as_bytes()),
+            sha256(format!("{defaults}{flood}{text}{permissions}{service}").as_bytes()),
             digest.trim()
         );
 
@@ -551,6 +553,169 @@ mod tests {
              or a pending line is no longer recorded"
         );
     }
+
+    /// P4.19n's service-call lane against the Phlox recording (`tools/script-oracle`,
+    /// P4.19n). The scripts the recording names are the ones in `service.lsl`,
+    /// byte for byte, and the recording's mode is the code default `auto`.
+    ///
+    /// The Rust scheduler does not have the service lane yet: the parked call, the single
+    /// delivery when the worker and the deadline both finish, the `FailureValue` when the
+    /// deadline wins and the dropped late answer, and the async lane's cap of 6 in flight
+    /// are P4.21/Q273, which this recording is its pass rule (TASKS.md P4.19n "The Rust
+    /// match against that file is the pass rule of P4.21"; docs/plans/PHASE4-SCRIPTING.md
+    /// P4.21). This row records the pin and classifies every observation; it claims no
+    /// match. Each recorded line is listed in `pending` below by its recorded line. The
+    /// coverage check fails when a recorded line is neither matched nor pending, or when
+    /// a pending line is no longer recorded, so nothing unclassified is left and a changed
+    /// recording cannot slip through unreviewed.
+    #[test]
+    fn the_service_call_lane_matches_the_phlox_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let text = include_str!("../../../fixtures/script-oracle/service.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let lsl = include_str!("../../../fixtures/script-oracle/service.lsl");
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{reset}{permissions}{text}").as_bytes()),
+            digest.trim()
+        );
+
+        // The recording: pin, engine, mode, threads, timeout lines, the script hashes, then
+        // the sections. Every line inside a section is kept, tagged with its section, for
+        // the coverage check at the end.
+        let mut engine = String::new();
+        let mut mode = String::new();
+        let mut scripts: Vec<(String, String)> = Vec::new();
+        let mut sections: Vec<String> = Vec::new();
+        let mut recorded: Vec<String> = Vec::new();
+        let mut section = String::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("script ") {
+                let (name, sha) = rest.split_once(' ').expect("script line has a hash");
+                scripts.push((name.to_owned(), sha.to_owned()));
+            } else if let Some(name) = line.strip_prefix("section ") {
+                sections.push(name.to_owned());
+                section = name.to_owned();
+            } else if let Some(rest) = line.strip_prefix("engine ") {
+                engine = rest.to_owned();
+            } else if let Some(rest) = line.strip_prefix("mode ") {
+                mode = rest.to_owned();
+            } else if !section.is_empty() {
+                recorded.push(format!("{section}|{line}"));
+            }
+        }
+        assert_eq!(engine, "InWorldz.Phlox");
+        assert_eq!(mode, "auto", "the row's mode is the code default auto");
+        assert_eq!(
+            sections.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["parked", "worker-first", "deadline-first", "async-cap"]
+        );
+
+        // The scripts behind the service.lsl markers are the ones the recording hashes.
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let mut name = String::new();
+        let mut body = String::new();
+        for line in lsl.lines() {
+            if let Some(rest) = line.strip_prefix("// == ") {
+                if !name.is_empty() {
+                    parts.push((std::mem::take(&mut name), std::mem::take(&mut body)));
+                }
+                name = rest
+                    .strip_suffix(" ==")
+                    .expect("a marker ends with the name")
+                    .to_owned();
+                continue;
+            }
+            if !name.is_empty() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        parts.push((name, body));
+        assert_eq!(parts.len(), scripts.len());
+        for ((lsl_name, lsl_body), (name, sha)) in parts.iter().zip(&scripts) {
+            assert_eq!(lsl_name, name);
+            assert_eq!(sha256(lsl_body.as_bytes()), *sha, "script {name}");
+        }
+
+        // What awaits P4.21/Q273, by its recorded line: the parked call and its lane state,
+        // the single delivery when the worker and the deadline both finish, the failure
+        // value and the dropped late answer when the deadline wins, and the async lane's
+        // cap of 6. The Rust scheduler has none of these yet; this row does not claim them.
+        let pending: &[&str] = SERVICE_CALL_LANE_PENDING;
+
+        // Coverage: every recorded observation is pending Q273, once each, and nothing
+        // else is claimed.
+        let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in pending {
+            *want.entry(*line).or_default() += 1;
+        }
+        let mut got: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for line in &recorded {
+            *got.entry(line.as_str()).or_default() += 1;
+        }
+        assert_eq!(
+            got, want,
+            "a recorded observation is neither matched by the Rust path nor pending Q273, \
+             or a pending line is no longer recorded"
+        );
+    }
+
+    /// Every recorded line of `service.txt`'s sections, as P4.21/Q273 pending, until the
+    /// Rust scheduler has the service lane and matches them.
+    const SERVICE_CALL_LANE_PENDING: &[&str] = &[
+        // parked: the call the lane holds, the script parked in it, and the lane's state.
+        "parked|call iwGetAgentData",
+        "parked|runstate Syscall",
+        "parked|outstanding 1",
+        "parked|deadline-delta 35000",
+        "parked|service-threads 1",
+        "parked|entered 1",
+        "parked|said ask",
+        // worker-first: the worker's single delivery, and the deadline pass after it that
+        // finds the call finished and delivers nothing again.
+        "worker-first|said ask",
+        "worker-first|said got [First User]",
+        "worker-first|said done",
+        "worker-first|deliveries 1",
+        "worker-first|runstate Waiting",
+        "worker-first|outstanding after deadline 0",
+        "worker-first|deliveries after deadline 1",
+        // deadline-first: the failure value when the deadline wins, the late answer dropped
+        // while the script waits on its second call, and the second call's own name.
+        "deadline-first|said T1 []",
+        "deadline-first|said T2 [Second User]",
+        "deadline-first|said done",
+        "deadline-first|late-handled yes",
+        "deadline-first|runstate when late Syscall",
+        "deadline-first|answers 2",
+        // async-cap: the lane's cap of 6 in flight with 2 queued and 8 scripts parked,
+        // every call answering with its own user's name, and the lane drained after.
+        "async-cap|workers 6",
+        "async-cap|queued 2",
+        "async-cap|parked 8",
+        "async-cap|entered 6",
+        "async-cap|ask 0 key",
+        "async-cap|ask 1 key",
+        "async-cap|ask 2 key",
+        "async-cap|ask 3 key",
+        "async-cap|ask 4 key",
+        "async-cap|ask 5 key",
+        "async-cap|ask 6 key",
+        "async-cap|ask 7 key",
+        "async-cap|ds 0 Lane User0",
+        "async-cap|ds 1 Lane User1",
+        "async-cap|ds 2 Lane User2",
+        "async-cap|ds 3 Lane User3",
+        "async-cap|ds 4 Lane User4",
+        "async-cap|ds 5 Lane User5",
+        "async-cap|ds 6 Lane User6",
+        "async-cap|ds 7 Lane User7",
+        "async-cap|workers after 0",
+        "async-cap|queued after 0",
+    ];
 
     struct Fixture {
         depth: usize,

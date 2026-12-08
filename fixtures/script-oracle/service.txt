@@ -1,0 +1,61 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+mode auto
+threads 4
+timeout 35000
+script parked 394162d9337adbc4f2a7b820be608951cb428f016a88d0549240b6f21995cf65
+script deadline-first 51ecf82ab723002bd99e1d3463151cf8b537dbc540271d35624da21137a425ef
+script async-0 923cb5d4e76bb980fa9a0e4c04dfc244f3204c2a9ec9c48f3293b8d8587e615f
+script async-1 d926a8c34117e6982be2a6f6bf61906f81b6f1801b9bd021b2ca185fab0adee0
+script async-2 77bf683fe327ead0a8f23880d67a27a311a080f3119a030b268505ccedc0874d
+script async-3 2b6905906322918c39e28843d3fd95e56211fb9862c0aff08e55a3da74c0f5ca
+script async-4 e2d7a82e5c76cca6ffe703e1f970885c9658719085216c6aca4d2d6ca7dd7b35
+script async-5 b4be883f5dac0bc6e2d5a123e65a2395f3cc93fa85f952aa9c5d56dd0c7e3c24
+script async-6 e50863a0298fd3b12db126857b8e46af9f58fc4a1208c3996290d833891d4029
+script async-7 05a0adce185862535f8926aab82550ffd9d968aa60bba11e26fcc180cf31b40d
+section parked
+call iwGetAgentData
+runstate Syscall
+outstanding 1
+deadline-delta 35000
+service-threads 1
+entered 1
+said ask
+section worker-first
+said ask
+said got [First User]
+said done
+deliveries 1
+runstate Waiting
+outstanding after deadline 0
+deliveries after deadline 1
+section deadline-first
+said T1 []
+said T2 [Second User]
+said done
+late-handled yes
+runstate when late Syscall
+answers 2
+section async-cap
+workers 6
+queued 2
+parked 8
+entered 6
+ask 0 key
+ask 1 key
+ask 2 key
+ask 3 key
+ask 4 key
+ask 5 key
+ask 6 key
+ask 7 key
+ds 0 Lane User0
+ds 1 Lane User1
+ds 2 Lane User2
+ds 3 Lane User3
+ds 4 Lane User4
+ds 5 Lane User5
+ds 6 Lane User6
+ds 7 Lane User7
+workers after 0
+queued after 0
