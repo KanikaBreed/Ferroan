@@ -1252,12 +1252,16 @@ extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
 }
 
 extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
-                                            size_t *out_len, char *err, size_t err_cap) {
+                                            size_t *out_len, size_t *big_len, char *err,
+                                            size_t err_cap) {
     if (out_len == nullptr) {
         write_cstr(err, err_cap, "missing save length");
         return 1;
     }
     *out_len = 0;
+    if (big_len != nullptr) {
+        *big_len = 0;
+    }
     if (handle == nullptr) {
         write_cstr(err, err_cap, "missing region start");
         return 1;
@@ -1285,14 +1289,18 @@ extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out,
         // The same byte cap the restore entries refuse their inputs with,
         // applied to the payload this entry produces: the engine's own
         // materialisation in `payload` is uncapped, so the C entry point
-        // refuses a payload past the cap before it writes the length or
-        // copies anything, rather than leaving the bound to the Rust
-        // caller. The refusal text is `SAVED_SAVE_CAP_REFUSAL` in
-        // src/executor.rs, which the caller recognises to report the
-        // `script.state-bytes` readout.
+        // refuses a payload past the cap before it writes the usable length
+        // or copies anything, rather than leaving the bound to the Rust
+        // caller. The refusal is code 3, not the message, so the caller
+        // never has to recognise prose to report the `script.state-bytes`
+        // readout, and `*big_len` carries the observed length the refusal
+        // does not hand over as `*out_len`.
         if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            if (big_len != nullptr) {
+                *big_len = payload.size();
+            }
             write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
-            return 1;
+            return 3;
         }
         *out_len = payload.size();
         if (out == nullptr || payload.size() > cap) {
@@ -2595,12 +2603,16 @@ extern "C" int ferroan_executor_saved_resume(FerroanSaved *handle, int *status,
 }
 
 extern "C" int ferroan_executor_saved_save(FerroanSaved *handle, uint8_t *out, size_t cap,
-                                           size_t *out_len, char *err, size_t err_cap) {
+                                           size_t *out_len, size_t *big_len, char *err,
+                                           size_t err_cap) {
     if (out_len == nullptr) {
         write_cstr(err, err_cap, "missing save length");
         return 1;
     }
     *out_len = 0;
+    if (big_len != nullptr) {
+        *big_len = 0;
+    }
     if (handle == nullptr) {
         write_cstr(err, err_cap, "missing saved script");
         return 1;
@@ -2615,18 +2627,19 @@ extern "C" int ferroan_executor_saved_save(FerroanSaved *handle, uint8_t *out, s
     // payload string throws, and the catch keeps it from crossing the C
     // boundary. The byte cap applies here as it does in the region save:
     // the engine's own materialisation is uncapped, so the C entry point
-    // refuses a payload past the cap before it writes the length or copies
-    // anything. The refusal text is `SAVED_SAVE_CAP_REFUSAL` in
-    // src/executor.rs, which the caller recognises to report the
-    // `script.state-bytes` readout.
+    // refuses a payload past the cap before it writes the usable length or
+    // copies anything, with code 3 and the observed length in `*big_len`.
     try {
         if (!session->script->serializeState(payload)) {
             write_cstr(err, err_cap, "the engine refused the save");
             return 1;
         }
         if (payload.size() > FERROAN_EXECUTOR_STATE_BYTES) {
+            if (big_len != nullptr) {
+                *big_len = payload.size();
+            }
             write_cstr(err, err_cap, "the saved payload exceeds the byte cap");
-            return 1;
+            return 3;
         }
         *out_len = payload.size();
         if (out == nullptr || payload.size() > cap) {

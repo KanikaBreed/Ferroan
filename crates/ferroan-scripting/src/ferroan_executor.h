@@ -146,15 +146,17 @@ void ferroan_executor_region_close(FerroanRegion *region);
  * thread only calls this between drives. Writes the payload packed as the
  * engine wrote it, at most cap bytes; *out_len is the full payload length
  * even when it does not fit. Returns 0 on success, 1 when the engine refuses
- * (text in err), the script has no instance, or the serialised payload is
- * past FERROAN_EXECUTOR_STATE_BYTES — that refusal comes before *out_len is
+ * (text in err) or the script has no instance, 2 when the payload does not
+ * fit cap, and 3 when the serialised payload is past
+ * FERROAN_EXECUTOR_STATE_BYTES — that refusal comes before *out_len is
  * written or anything is copied, since the engine's own materialisation is
- * uncapped — and 2 when the payload does not fit cap. The payload is the
- * executor state only: sleep, memory limit, fault, state registers and the
- * thread blob. Host state is not in it.
+ * uncapped, and *big_len (when not null) carries the observed length the
+ * refusal does not hand over as *out_len. The payload is the executor state
+ * only: sleep, memory limit, fault, state registers and the thread blob.
+ * Host state is not in it.
  */
 int ferroan_executor_region_save(FerroanRegion *region, uint8_t *out, size_t cap, size_t *out_len,
-                                 char *err, size_t err_cap);
+                                 size_t *big_len, char *err, size_t err_cap);
 
 /*
  * Restores one saved thread onto a fresh instance: the engine's restoreState
@@ -229,13 +231,14 @@ int ferroan_executor_saved_resume(FerroanSaved *saved, int *status,
 /*
  * Serializes the restored script's thread again, the engine's serializeState
  * into at most cap bytes; *out_len is the full length even when it does not
- * fit. Returns 0 on success, 1 when the engine refuses or the serialised
- * payload is past FERROAN_EXECUTOR_STATE_BYTES — that refusal comes before
- * *out_len is written or anything is copied — and 2 when the payload does
- * not fit cap.
+ * fit. Returns 0 on success, 1 when the engine refuses, 2 when the payload
+ * does not fit cap, and 3 when the serialised payload is past
+ * FERROAN_EXECUTOR_STATE_BYTES — that refusal comes before *out_len is
+ * written or anything is copied, and *big_len (when not null) carries the
+ * observed length the refusal does not hand over as *out_len.
  */
 int ferroan_executor_saved_save(FerroanSaved *saved, uint8_t *out, size_t cap, size_t *out_len,
-                                char *err, size_t err_cap);
+                                size_t *big_len, char *err, size_t err_cap);
 
 /* Frees the restored script. A null pointer does nothing. */
 void ferroan_executor_saved_close(FerroanSaved *saved);

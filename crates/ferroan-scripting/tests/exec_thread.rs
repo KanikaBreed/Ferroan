@@ -297,11 +297,12 @@ fn run_verify(scenario: &Scenario, saved: &mut SavedThread) -> String {
     printed_text(&dispatch_moving_start(saved))
 }
 
-/// Serializes the thread again, the golden test's two serialize points in
-/// one call: "Make sure we can serialize it again immediately after we load"
-/// and the final sanity check. The payload is not empty — the engine always
-/// writes a header — and the callers below re-open both re-saved payloads,
-/// so the re-serialization is checked by the same comparison that can fail.
+/// Serializes the thread again. The golden test serializes at two points —
+/// "Make sure we can serialize it again immediately after we load" and the
+/// final sanity check — and both calls below are this one; the payload is
+/// not empty, the engine always writes a header, and the callers re-open
+/// both re-saved payloads, so the re-serialization is checked by the same
+/// comparison that can fail.
 fn save_payload(saved: &mut SavedThread, when: &str) -> Vec<u8> {
     let mut buf = Vec::new();
     saved.save(&mut buf).expect("the save ran");
@@ -384,8 +385,7 @@ fn restore_verify_and_resave(scenario: &Scenario) {
         .dispatch(EVENT_MOVING_START)
         .expect("the dispatch ran");
     assert_eq!(
-        run.status,
-        RUN_OK,
+        run.status, RUN_OK,
         "{}: the re-opened payload dispatches cleanly",
         scenario.name
     );
@@ -546,4 +546,36 @@ fn a_flavor_mismatch_is_refused() {
         .expect_err("the flavor mismatch is refused")
         .to_string();
     assert!(!error.is_empty(), "the refusal carries the engine's text");
+}
+
+/// An event index the registry does not know is refused by the shim before
+/// the engine sees it. The engine asserts the name resolves
+/// (`LUAU_ASSERT_ALWAYS` at `callEventHandler`, `Script.cpp`), which aborts
+/// the process in every build, so the guard in
+/// `ferroan_executor_saved_dispatch` is the only thing between a bad index
+/// and the abort; without it these dispatches would take the process down
+/// instead of answering. The registry at the pin names 43 events
+/// (`LSLBuiltins.h` `LUAU_LSL_EVENTS`, `FinalDamage` the last), so `KnownCount`
+/// is 44: index 0 and the negative one are below the registry, 44 and the two
+/// large ones are at or past its end.
+#[test]
+fn an_unknown_event_index_is_refused() {
+    let (mut saved, _registers) = {
+        let asset = fixture("between-handlers-lsl/exec3.0-ares7.0.sluac");
+        let state = fixture("between-handlers-lsl/exec3.0-ares7.0.state");
+        match SavedThread::open(asset, state) {
+            Ok((saved, registers)) => (saved, registers),
+            Err(error) => panic!("the fixture did not restore: {error}"),
+        }
+    };
+    for event in [0, -1, 44, 1000, i32::MAX] {
+        let error = saved
+            .dispatch(event)
+            .expect_err("the unknown event index is refused")
+            .to_string();
+        assert!(
+            error.contains("unknown event"),
+            "the refusal names the index {event}: {error}"
+        );
+    }
 }

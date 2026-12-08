@@ -70,30 +70,6 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
 /// number.
 pub const STATE_BYTES: u64 = 8_388_608;
 
-/// The refusal text the shim's two save entries write when the payload they
-/// serialised is past [`STATE_BYTES`]: `ferroan_executor_region_save` and
-/// `ferroan_executor_saved_save` in `executor.cpp` write this exact text and
-/// return 1 before they write the length or copy, since the engine's own
-/// materialisation is uncapped. The shim cannot report the readout itself,
-/// so the caller recognises the exact text and reports it on
-/// `script.state-bytes`; the length the refusal does not carry is reported
-/// as the cap and one byte past it, the value that crossed, the way
-/// `region.cap-body-bytes` reports a body the reader stopped at the cap.
-const SAVED_SAVE_CAP_REFUSAL: &str = "the saved payload exceeds the byte cap";
-
-/// Reports the save-direction cap hit the shim refused, on the bound's
-/// readout. The shim writes the refusal text but not the length, so the
-/// observed value is the cap and one byte past it.
-fn refuse_saved_save_cap() {
-    refuse(
-        SCRIPT_STATE_BYTES,
-        Kind::Hard,
-        STATE_BYTES,
-        STATE_BYTES.saturating_add(1),
-        "script.saved-state",
-    );
-}
-
 /// Bytes one restored asset (compiled bytecode) may carry.
 ///
 /// The asset the restore path builds the image from is bounded here before
@@ -690,6 +666,7 @@ pub(crate) fn region_continue(
 pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<(), ExecError> {
     let mut err = [0u8; 512];
     let mut len = 0usize;
+    let mut big_len = 0usize;
     loop {
         let out = if buf.is_empty() {
             ptr::null_mut()
@@ -698,10 +675,10 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
         };
         // SAFETY:
         // Ownership: `session.raw` is the handle the session owns; the call
-        // neither frees it nor keeps it. `buf` is ours and lives past the
-        // call; `err` is ours for the call.
+        // neither frees it nor keeps it. `buf`, `len`, `big_len` and `err`
+        // are ours and live past the call.
         // Lifetime: the shim copies the payload into `buf` and writes the
-        // length and `err` for the call only.
+        // lengths and `err` for the call only.
         // Threading: the script thread owns the session and is the caller;
         // `RegionSession` is not `Send`.
         // Bounds: `buf.len()` is the capacity the shim may write, and the
@@ -713,6 +690,7 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
                 out,
                 buf.len(),
                 &mut len,
+                &mut big_len,
                 err.as_mut_ptr().cast::<c_char>(),
                 err.len(),
             )
@@ -724,9 +702,9 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
                 // header, so an empty payload cannot come back; the guard
                 // keeps a zero length from looping on the empty buffer. A
                 // payload past the cap never reaches this arm: the shim
-                // refuses it first, with code 1 and the text below. The
-                // check stays as the caller's own application of the bound,
-                // so this side does not depend on the shim's discipline.
+                // refuses it first, with code 3. The check stays as the
+                // caller's own application of the bound, so this side does
+                // not depend on the shim's discipline.
                 if len == 0 {
                     return Ok(());
                 }
@@ -743,17 +721,21 @@ pub(crate) fn region_save(session: &RegionSession, buf: &mut Vec<u8>) -> Result<
                 }
                 buf.resize(len, 0);
             }
-            _ => {
-                let message = message_from(&err);
-                if message == SAVED_SAVE_CAP_REFUSAL {
-                    // The shim refused the payload it serialised at the C
-                    // entry point, before it wrote the length; the bound's
-                    // readout is reported here.
-                    refuse_saved_save_cap();
-                    return Err(ExecError::Saved);
-                }
-                return Err(ExecError::Engine(message));
+            3 => {
+                // The shim refused the payload it serialised at the C entry
+                // point, before it wrote the usable length or copied; the
+                // observed length it hands back is the readout's value.
+                let observed = u64::try_from(big_len).unwrap_or(u64::MAX);
+                refuse(
+                    SCRIPT_STATE_BYTES,
+                    Kind::Hard,
+                    STATE_BYTES,
+                    observed,
+                    "script.saved-state",
+                );
+                return Err(ExecError::Saved);
             }
+            _ => return Err(ExecError::Engine(message_from(&err))),
         }
     }
 }
@@ -1076,6 +1058,7 @@ impl SavedThread {
     pub fn save(&mut self, buf: &mut Vec<u8>) -> Result<(), ExecError> {
         let mut err = [0u8; 512];
         let mut len = 0usize;
+        let mut big_len = 0usize;
         loop {
             let out = if buf.is_empty() {
                 ptr::null_mut()
@@ -1084,10 +1067,10 @@ impl SavedThread {
             };
             // SAFETY:
             // Ownership: `self.raw` is the handle this value owns; the call
-            // neither frees it nor keeps it. `buf` is ours and lives past
-            // the call.
+            // neither frees it nor keeps it. `buf`, `len`, `big_len` and
+            // `err` are ours and live past the call.
             // Lifetime: the shim copies the payload into `buf` and writes
-            // the length and `err` for the call only.
+            // the lengths and `err` for the call only.
             // Threading: the opening thread owns this value; it is not
             // `Send`.
             // Bounds: `buf.len()` is the capacity the shim may write, and
@@ -1099,6 +1082,7 @@ impl SavedThread {
                     out,
                     buf.len(),
                     &mut len,
+                    &mut big_len,
                     err.as_mut_ptr().cast::<c_char>(),
                     err.len(),
                 )
@@ -1125,14 +1109,20 @@ impl SavedThread {
                     }
                     buf.resize(len, 0);
                 }
-                _ => {
-                    let message = message_from(&err);
-                    if message == SAVED_SAVE_CAP_REFUSAL {
-                        refuse_saved_save_cap();
-                        return Err(ExecError::Saved);
-                    }
-                    return Err(ExecError::Engine(message));
+                3 => {
+                    // As in the region save: the shim's cap refusal carries
+                    // the observed length, and the readout reports it.
+                    let observed = u64::try_from(big_len).unwrap_or(u64::MAX);
+                    refuse(
+                        SCRIPT_STATE_BYTES,
+                        Kind::Hard,
+                        STATE_BYTES,
+                        observed,
+                        "script.saved-state",
+                    );
+                    return Err(ExecError::Saved);
                 }
+                _ => return Err(ExecError::Engine(message_from(&err))),
             }
         }
     }
@@ -1785,6 +1775,7 @@ unsafe extern "C" {
         out: *mut u8,
         cap: usize,
         out_len: *mut usize,
+        big_len: *mut usize,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -1842,6 +1833,7 @@ unsafe extern "C" {
         out: *mut u8,
         cap: usize,
         out_len: *mut usize,
+        big_len: *mut usize,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
