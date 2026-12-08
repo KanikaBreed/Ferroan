@@ -39,6 +39,16 @@ extern "C" {
  * and drops an incoming ordinary event when full. */
 #define FERROAN_EXECUTOR_LANE_EVENTS 64
 
+/* Bytes one piece of a lane answer may hold: the answer's value, an event's
+ * query key and an event's answer text. Keep this equal to
+ * LANE_ANSWER_BYTES in src/executor.rs. The pin caps no piece of a deferred
+ * answer and carries it by reference, so this is Ferroan's own bound on what
+ * the session record keeps; the number is the pin's budget for one script,
+ * 131072 bytes (MemoryInfo.MAX_MEMORY 0x20000, the value llGetMemoryLimit
+ * returns), because an answer the script cannot hold is refused rather than
+ * copied. A piece above it is not read. */
+#define FERROAN_EXECUTOR_LANE_ANSWER_BYTES 131072
+
 typedef struct FerroanExecutor FerroanExecutor;
 
 /* One environment. Null if the engine did not start. */
@@ -152,9 +162,13 @@ int ferroan_executor_lane_take_request(FerroanRegion *region, uint8_t *buf, size
  * event its script posts. The queue holds FERROAN_EXECUTOR_LANE_EVENTS; an
  * event arriving past the cap is dropped and events_dropped is set to 1 (the
  * scheduler reports it on script.lane-events). An answer without an event
- * leaves the pending events in place. The answer's bytes are the service's
- * own answer, not outside input. Returns 0, or 1 with the reason in err when
- * the session is not parked or a piece does not fit the contract.
+ * leaves the pending events in place. No piece is copied while it is above
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES: the answer's value, the event key and
+ * the event data are each checked first, and one above the cap is refused
+ * before any copy. Returns 0, 1 with the reason in err when the session is
+ * not parked or a piece does not fit the contract, or 2 when a piece is above
+ * FERROAN_EXECUTOR_LANE_ANSWER_BYTES and nothing was stored (the scheduler
+ * reports that on script.lane-answer-bytes and faults the session).
  */
 int ferroan_executor_lane_answer(FerroanRegion *region, uint8_t value_kind,
                                  const uint8_t *value, size_t value_len, int has_event,

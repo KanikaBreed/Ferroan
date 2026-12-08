@@ -99,8 +99,11 @@
 //! reported through that limit rather than a new one. The request wire is the
 //! script's own strings and keys, bounded by the engine's memory account before
 //! [`crate::executor`] copies it, and [`parse_request`] checks every length
-//! before it copies. The answer's bytes are the service's own answer, not
-//! outside input; its bound arrives with the service wiring.
+//! before it copies. The answer's bytes are the other direction's copy: the
+//! pin carries a deferred result by reference and caps no piece of it, so
+//! [`crate::executor::LANE_ANSWER_BYTES`] bounds each piece — the answer's
+//! value, an event's key and an event's data — before the shim copies it, and
+//! reports a refusal on `script.lane-answer-bytes`.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

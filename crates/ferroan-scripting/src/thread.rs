@@ -2660,6 +2660,219 @@ mod tests {
         );
     }
 
+    /// Drives one lane call whose body answers with `value` and posts an event
+    /// whose key and data are `event`, and returns the fault the answer closes
+    /// the session with. The body answers at once, so the test waits on the
+    /// scheduler's apply rather than on a gate.
+    fn lane_answer_fault(value: Vec<u8>, event: Option<(Vec<u8>, Vec<u8>)>, item: Uuid) -> String {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome, LaneRegistration};
+        let mut thread = ScriptThread::start().unwrap();
+        let body_value = value;
+        let body_event = event;
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_| {
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(body_value.clone()),
+                            delay_ms: 0,
+                            event: body_event.as_ref().map(|(key, data)| LaneEvent {
+                                key: key.clone(),
+                                data: data.clone(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(item, source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        // A refused answer faults the session instead of resuming the handler,
+        // so the `llSay` after the call never runs and the script is not left
+        // parked on an answer that will not land.
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            assert!(
+                Instant::now() < until,
+                "a refused lane answer must fault the session"
+            );
+            match notes.recv_timeout(Duration::from_millis(20)) {
+                Ok(RegionNote::Fault(message)) => {
+                    thread.stop().unwrap();
+                    return message;
+                }
+                Ok(RegionNote::Says(says)) => {
+                    panic!("a refused lane answer must not resume the handler: {says:?}");
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the session closed without a fault note");
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    /// A lane answer whose value is above [`executor::LANE_ANSWER_BYTES`] is
+    /// refused before the shim copies it, reported on `script.lane-answer-bytes`
+    /// and turned into a session fault (P4.21). The pin caps no piece of a
+    /// deferred answer and carries the result by reference, so there is no pin
+    /// bound to inherit; Ferroan copies the pieces into the session record and
+    /// the queued events, and this is the bound on that copy. One byte over is
+    /// the mutation this catches: without the check the answer is stored, the
+    /// handler resumes and says "never".
+    #[test]
+    fn an_oversized_lane_answer_is_refused_before_it_is_copied() {
+        let before = limit_hits("script.lane-answer-bytes", "refuse");
+        let over = executor::LANE_ANSWER_BYTES as usize + 1;
+        let message = lane_answer_fault(vec![b'x'; over], None, item(105));
+        assert!(
+            message.contains("the lane answer value exceeds the byte cap"),
+            "the fault must name the refused piece, got {message:?}"
+        );
+        assert!(
+            limit_hits("script.lane-answer-bytes", "refuse") > before,
+            "the refused answer must report on script.lane-answer-bytes"
+        );
+    }
+
+    /// The same bound on the query key of the dataserver event an answer
+    /// carries: one byte over is refused before the event is queued.
+    #[test]
+    fn an_oversized_lane_event_key_is_refused_before_it_is_copied() {
+        let before = limit_hits("script.lane-answer-bytes", "refuse");
+        let over = executor::LANE_ANSWER_BYTES as usize + 1;
+        let message = lane_answer_fault(
+            b"answer".to_vec(),
+            Some((vec![b'k'; over], b"data".to_vec())),
+            item(106),
+        );
+        assert!(
+            message.contains("the lane event key exceeds the byte cap"),
+            "the fault must name the refused piece, got {message:?}"
+        );
+        assert!(
+            limit_hits("script.lane-answer-bytes", "refuse") > before,
+            "the refused event must report on script.lane-answer-bytes"
+        );
+    }
+
+    /// The same bound on the answer text of the dataserver event, with the
+    /// value and the key both inside the cap so the event piece is the one the
+    /// shim refuses.
+    #[test]
+    fn an_oversized_lane_event_data_is_refused_before_it_is_copied() {
+        let before = limit_hits("script.lane-answer-bytes", "refuse");
+        let over = executor::LANE_ANSWER_BYTES as usize + 1;
+        let message = lane_answer_fault(
+            b"answer".to_vec(),
+            Some((b"key".to_vec(), vec![b'd'; over])),
+            item(107),
+        );
+        assert!(
+            message.contains("the lane event data exceeds the byte cap"),
+            "the fault must name the refused piece, got {message:?}"
+        );
+        assert!(
+            limit_hits("script.lane-answer-bytes", "refuse") > before,
+            "the refused event must report on script.lane-answer-bytes"
+        );
+    }
+
+    /// The bound's other side: a piece at exactly [`executor::LANE_ANSWER_BYTES`]
+    /// is not refused, so the cap is `>` and not `>=`, and
+    /// `script.lane-answer-bytes` does not move. The answer then reaches the
+    /// engine, which is where it stops: 131072 bytes is the script's whole
+    /// memory budget, so the engine refuses the value with its own "not enough
+    /// memory". That refusal is the engine's bound and not this one — what it
+    /// proves here is that the shim stored the answer instead of refusing it,
+    /// which is the difference `>` and `>=` make.
+    #[test]
+    fn a_lane_answer_at_the_byte_cap_is_not_refused() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        let before = limit_hits("script.lane-answer-bytes", "refuse");
+        let mut thread = ScriptThread::start().unwrap();
+        let value = vec![b'x'; executor::LANE_ANSWER_BYTES as usize];
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_| {
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(value.clone()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(108),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        let until = Instant::now() + NOTE_WAIT;
+        let mut answered = false;
+        while Instant::now() < until {
+            match notes.recv_timeout(Duration::from_millis(20)) {
+                Ok(RegionNote::Fault(message)) => {
+                    assert!(
+                        !message.contains("exceeds the byte cap"),
+                        "a piece at the cap must not be refused by the bound, got {message:?}"
+                    );
+                    assert!(
+                        message.contains("not enough memory"),
+                        "the shim must have stored the answer for the engine to \
+                         refuse it, got {message:?}"
+                    );
+                    answered = true;
+                    break;
+                }
+                Ok(RegionNote::Says(says)) => {
+                    panic!("the engine must refuse a value at its whole memory budget: {says:?}");
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the session closed without a note");
+                }
+            }
+        }
+        assert!(
+            answered,
+            "the session must answer within the wait, got {answered}"
+        );
+        assert_eq!(
+            limit_hits("script.lane-answer-bytes", "refuse"),
+            before,
+            "a piece at the cap must not report on script.lane-answer-bytes"
+        );
+        thread.stop().unwrap();
+    }
+
     /// A lane call's answer resumes the parked handler: the continuation
     /// pushes the value, the handler runs on, and the says after the call
     /// reach the sink (P4.21). This is the resume half of the lane without

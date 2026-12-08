@@ -1512,9 +1512,19 @@ extern "C" int ferroan_executor_lane_take_request(FerroanRegion *handle, uint8_t
 // 3048-3050) and before it puts the session back on the run queue or the
 // sleep heap; the next drive resumes the host function, which pushes the
 // value (or nothing for LANE_VALUE_NONE, the pin's null result pushing
-// nothing). The answer's bytes are the service's own answer, not outside
-// input: its bound arrives with the service wiring, as the pin carries the
-// result object with no copy.
+// nothing).
+//
+// The pin carries a deferred call's result by reference and caps no piece of
+// it anywhere on the path (`SyscallContext.Result` is a plain `object`,
+// `PostSyscallReturn` 1112-1116 enqueues it, `ProcessSyscallReturns`
+// 3065-3066 pushes it), so there is no pin bound to inherit. Ferroan copies
+// the pieces into the session record and into the queued events, which makes
+// that copy Ferroan's own retained state: each piece is checked against
+// FERROAN_EXECUTOR_LANE_ANSWER_BYTES before it is copied, and one above the
+// cap is refused with nothing stored. The cap is the pin's budget for one
+// script, 131072 bytes (`MemoryInfo.MAX_MEMORY` 0x20000, the 131072
+// `llGetMemoryLimit` returns), because an answer the script's own memory
+// budget could not hold is not one to keep.
 //
 // `value_kind` is LANE_VALUE_NONE / LANE_VALUE_STRING / LANE_VALUE_KEY;
 // `has_event` with `event_key`/`event_data` is the dataserver event the
@@ -1523,9 +1533,9 @@ extern "C" int ferroan_executor_lane_take_request(FerroanRegion *handle, uint8_t
 // up to FERROAN_EXECUTOR_LANE_EVENTS; an event arriving past the cap is
 // dropped and `events_dropped` is set to 1 for the scheduler's report. An
 // answer without an event leaves the pending events in place: the handler
-// may park on another lane call before the queue dispatches. Returns 0, or 1
-// with the reason in err when the session is not parked or a piece does not
-// fit the contract.
+// may park on another lane call before the queue dispatches. Returns 0, 1 with
+// the reason in err when the session is not parked or a piece does not fit the
+// contract, or 2 when a piece is above the byte cap and nothing was stored.
 extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value_kind,
                                             const uint8_t *value, size_t value_len, int has_event,
                                             const uint8_t *event_key, size_t event_key_len,
@@ -1560,6 +1570,24 @@ extern "C" int ferroan_executor_lane_answer(FerroanRegion *handle, uint8_t value
     if (has_event != 0 && (event_key == nullptr || event_data == nullptr)) {
         write_cstr(err, err_cap, "missing lane event pieces");
         return 1;
+    }
+    // Bound every piece before it is copied, so nothing is stored and nothing
+    // is allocated while one is above the cap. The return is 2 rather than 1
+    // so the scheduler can tell a bound from a malformed answer and report it
+    // on script.lane-answer-bytes; the text below names the piece.
+    if (value_len > FERROAN_EXECUTOR_LANE_ANSWER_BYTES) {
+        write_cstr(err, err_cap, "the lane answer value exceeds the byte cap");
+        return 2;
+    }
+    if (has_event != 0) {
+        if (event_key_len > FERROAN_EXECUTOR_LANE_ANSWER_BYTES) {
+            write_cstr(err, err_cap, "the lane event key exceeds the byte cap");
+            return 2;
+        }
+        if (event_data_len > FERROAN_EXECUTOR_LANE_ANSWER_BYTES) {
+            write_cstr(err, err_cap, "the lane event data exceeds the byte cap");
+            return 2;
+        }
     }
     record.lane_value_kind = value_kind;
     if (value_len > 0 && value != nullptr) {

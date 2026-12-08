@@ -28,8 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS,
-    drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_LANE_ANSWER_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_QUANTA_RESUMES,
+    SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -86,6 +86,40 @@ pub const REGION_START_SLICES: u32 = 8;
 /// `script.lane-events`. The same count is `FERROAN_EXECUTOR_LANE_EVENTS`
 /// in `ferroan_executor.h`.
 pub const LANE_EVENTS: usize = 64;
+
+/// Bytes one piece of a lane answer may hold: the answer's value, a
+/// dataserver event's query key and its answer text.
+///
+/// The pin caps no piece of a deferred call's answer and carries it by
+/// reference: `SyscallContext.Result` is a plain `object`
+/// (`SyscallContext.cs` 53), `PostSyscallReturn` enqueues that reference
+/// (`PhloxExecutionScheduler.cs` 1112-1116) and `ProcessSyscallReturns`
+/// pushes it onto the operand stack (`:3065-3066`), and
+/// `PostDataserverEvent` → `PostDataserverToPrim` → `PostScriptEvent`
+/// (`LSLSystemAPI.cs` 19538-19546, `PhloxEngine.cs` 2159-2161) passes the
+/// query key and the answer text through unchanged. So there is no pin cap to
+/// inherit. Ferroan copies each piece into the session record and into the
+/// queued events, which makes that copy Ferroan's own retained state and gives
+/// it Ferroan's own bound: the shim refuses a piece above this number before it
+/// copies it, and [`lane_answer`] reports the refusal and faults the session.
+///
+/// The number is the pin's budget for one script, so an answer the script's
+/// own memory could not hold is not one to keep: `MemoryInfo.MAX_MEMORY`
+/// 0x20000 (`Source/InWorldz.Phlox/VM/MemoryInfo.cs` 26), the 131072
+/// `llGetMemoryLimit` returns (`LSLSystemAPI.cs` 3142). The longest text the
+/// pin's own service calls choose to answer with sits under it —
+/// `iwMakeNotecard`'s `MAX_LENGTH` 65536 (`LSLSystemAPI.cs` 5706) and
+/// `llKeysKeyValue`'s `MAX_KEYS_REPLY_CHARS` 4096 (`:20651`).
+///
+/// `FERROAN_EXECUTOR_LANE_ANSWER_BYTES` in `ferroan_executor.h` is the same
+/// number, and [`lane_answer`] reports a refusal there on
+/// `script.lane-answer-bytes`.
+pub const LANE_ANSWER_BYTES: u64 = 131_072;
+
+/// The refusal [`ferroan_executor_lane_answer`] returns when a piece is above
+/// [`LANE_ANSWER_BYTES`], distinct from the 1 the contract failures use so the
+/// caller can tell a bound from a malformed answer and report the bound.
+const LANE_ANSWER_OVER_CAP: c_int = 2;
 
 /// The `changed()` bit a fresh region start posts. Phlox `ArrivalChange`
 /// returns `CHANGED_REGION_START` (`0x400`) for `StateSource.RegionStart`,
@@ -699,9 +733,15 @@ pub(crate) fn lane_take_request(session: &mut RegionSession) -> Result<Vec<u8>, 
 /// order and dispatches when the handler goes inactive, up to [`LANE_EVENTS`];
 /// an event arriving past the cap is dropped and reported on
 /// `script.lane-events`. An answer without an event leaves the pending events
-/// in place. The answer's bytes are the service's own answer, not outside
-/// input; its bound arrives with the service wiring, as the pin carries the
-/// result object with no copy.
+/// in place.
+///
+/// The shim checks every piece against [`LANE_ANSWER_BYTES`] before it copies
+/// one and refuses the answer with [`LANE_ANSWER_OVER_CAP`]; this reports the
+/// refusal on `script.lane-answer-bytes` and returns the error, which the
+/// caller turns into a session fault, so a refused answer never leaves a
+/// script parked. The pin caps no piece of an answer and carries it by
+/// reference, so the bound is Ferroan's own on the copy it makes where the pin
+/// makes none.
 ///
 /// Returns an error when the session is not parked or a piece does not fit
 /// the contract.
@@ -726,9 +766,11 @@ pub(crate) fn lane_answer(
     // Lifetime: the shim keeps every argument for the call only.
     // Threading: the script thread is the caller and owns this value; the
     // shim flags an answer from another thread.
-    // Bounds: `value`, `event_key` and `event_data` are the lane's own answer
-    // bytes (not outside input), and the shim copies each at its own length;
-    // the queued events the counter reports are capped by `LANE_EVENTS`.
+    // Bounds: the shim checks `value_len`, `event_key_len` and
+    // `event_data_len` against `LANE_ANSWER_BYTES` before it copies any of
+    // them and refuses the answer when one is above, so a declared length it
+    // never validated cannot reach the record; the queued events it keeps are
+    // capped by `LANE_EVENTS` as well, and the counter reports a drop there.
     let code = unsafe {
         ferroan_executor_lane_answer(
             session.raw,
@@ -745,6 +787,24 @@ pub(crate) fn lane_answer(
             &mut events_dropped,
         )
     };
+    if code == LANE_ANSWER_OVER_CAP {
+        // The shim refused a piece above the cap before it copied any, and
+        // its text names which piece. The readout carries the cap and the
+        // largest piece this answer brought, which is over the cap.
+        let mut observed = value.len();
+        if let Some((key, data)) = event {
+            observed = observed.max(key.len()).max(data.len());
+        }
+        let observed = u64::try_from(observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_LANE_ANSWER_BYTES,
+            Kind::Hard,
+            LANE_ANSWER_BYTES,
+            observed,
+            "lane answer",
+        );
+        return Err(ExecError::Engine(message_from(&err)));
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
