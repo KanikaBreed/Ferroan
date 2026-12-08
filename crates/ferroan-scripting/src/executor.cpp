@@ -2334,9 +2334,16 @@ constexpr size_t kUuidBytes = 16;
 // UUID.TryParse): the agent gate's shapes - 32 hex digits or the canonical
 // 36 with dashes at 8, 13, 18 and 23 - reduced to the 16 bytes the parse
 // produces. Each digit takes either case: the pin compares UUID values, and
-// case is not part of the value. A dash anywhere else, a digit count other
-// than 32 or any other character yields nothing. The scan stays inside the
-// caller's measured bound, so a long value is never read whole.
+// case is not part of the value. A dash anywhere else, any other character,
+// or a digit count other than 32 yields nothing - and the count is refused
+// as the digits come, before the index, because a dash-free 36-hex text
+// (an uncompressed key the engine's strict parse would not compress) runs
+// the count to 36 and the index would run past the array. The host's
+// granter text reaches the same parse unwrapped through granter_is_agent.
+// The scan stays inside the caller's measured bound, so a long value is
+// never read whole. With the count refused early, the acceptance is exactly
+// the gate's: a 36-length text passes only with its four dashes at the
+// canonical positions and 32 digits between them.
 bool uuid_parses(const char *text, size_t len, uint8_t out[kUuidBytes]) {
     if (len != 32 && len != 36) {
         return false;
@@ -2359,6 +2366,9 @@ bool uuid_parses(const char *text, size_t len, uint8_t out[kUuidBytes]) {
         } else if (c >= 'A' && c <= 'F') {
             nibble = static_cast<uint8_t>(10 + static_cast<uint8_t>(c - 'A'));
         } else {
+            return false;
+        }
+        if (digit >= 32) {
             return false;
         }
         if (digit & 1) {

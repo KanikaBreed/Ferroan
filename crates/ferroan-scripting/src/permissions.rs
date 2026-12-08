@@ -808,6 +808,64 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// A 36-character text is not a UUID value unless it is the canonical
+    /// shape, and this pins the refusal on the one path where such a text
+    /// reaches the parse unwrapped: the host's granter text, which
+    /// `granter_is_agent` hands to the same parser with no engine
+    /// compression in front of it. A script's 36-hex literal is the other
+    /// story: the engine's strict parse skips four positions without
+    /// checking they are dashes (llsl.cpp `parse_uuid_str`), so a dash-free
+    /// all-hex 36-character literal arrives as a compressed key holding the
+    /// UUID the engine itself parsed, and the gate takes those bytes - the
+    /// engine's own behaviour, which this row documents rather than changes.
+    ///
+    /// The granter here is the owner's 32 digits followed by four more hex
+    /// characters: 36 long, no dashes, not the canonical shape, so not a
+    /// UUID value - the next request from the owner finds a different
+    /// granter, and the revoke drops the mask, the Control record and the
+    /// granter. A parser that truncated the digit count instead of refusing
+    /// it would pack the owner's bytes from the first 32 digits and read
+    /// this granter as the asking agent, and the test is red under that.
+    /// The count refusal must also come before the byte index: the count
+    /// runs to 36 on this text, and an index taken from it writes two bytes
+    /// past the 16-byte value - the self-review's first pass at `19ca042d`
+    /// found that overflow, and the early refusal is the fix.
+    #[test]
+    fn an_overlong_granter_text_is_not_the_asking_agent() {
+        // The owner's 32 hex digits plus four more: 36 long, no dashes.
+        const PACKED: &str = "00000000000000000000000000002222aaaa";
+        let reasking = br#"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) {
+        llSay(0, (string)mask);
+        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);
+        llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);
+    }
+}"#;
+        let mut thread = ScriptThread::start().unwrap();
+        let run = thread
+            .open_permissions(21, reasking, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(run.question, Some((TEST_TASK.to_owned(), 4)));
+
+        // The grant applies and the script takes the controls; then the
+        // script asks again from the owner, and the host's granter text -
+        // not a UUID value - is a different granter, so the revoke drops
+        // the mask, the Control record and the granter with it.
+        let run = thread.answer_permissions(21, PACKED, 4).unwrap();
+        assert_eq!(run.says.len(), 1);
+        assert_eq!(run.says[0].message, "4".as_bytes());
+        assert_eq!(
+            run.mask, 0,
+            "the overlong granter was taken for the asking agent"
+        );
+        assert_eq!(run.controls, None, "the Control record survived");
+        assert_eq!(run.granter, None, "the overlong granter was kept");
+        assert_eq!(run.question, Some((TEST_TASK.to_owned(), 4)));
+        thread.close_permissions(21).unwrap();
+        thread.stop().unwrap();
+    }
+
     /// A zero-mask request asks nothing in the session. The pin's zero-agent
     /// and zero-mask lifecycle branch (LSLSystemAPI.cs 3345-3352: ends every
     /// permission and posts `run_time_permissions` 0) belongs to the region
