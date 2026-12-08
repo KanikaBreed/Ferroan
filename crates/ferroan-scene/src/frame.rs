@@ -695,6 +695,21 @@ enum Request {
     SamplePhysics {
         reply: oneshot::Sender<Result<Pose, Refusal>>,
     },
+    /// The water plane the worker's scene stores. Tests only: the region
+    /// entry reads back what `SetWaterLevel` pushes (`JoltScene.cs` 3691-3695).
+    #[cfg(test)]
+    SceneWaterHeight {
+        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
+    },
+    /// The height the worker's retained field reads at region XY. Tests only:
+    /// the startup map and the terrain tick are checked through the
+    /// scene-owned field, as `TerrainHeightAt` reads it (`JoltScene.cs` 195-210).
+    #[cfg(test)]
+    SceneTerrainHeight {
+        x: f32,
+        y: f32,
+        reply: oneshot::Sender<Result<f32, ferroan_physics::NativeError>>,
+    },
     /// The serve ended. `owner` removes only that generation's presence.
     /// `None` removes whatever is seated.
     Remove {
@@ -1065,6 +1080,10 @@ struct Scene {
     interest: CullSettings,
     /// `RegionInfo.RegionSettings.WaterHeight`. Twenty until a stored row is installed.
     water_height: f32,
+    /// A water height a `WaterHeight` request stored that the worker has not
+    /// taken yet. The hand-off pushes it, as `SetWaterLevel`
+    /// (`JoltScene.cs` 3691-3695) pushes the backend.
+    water_pending: Option<f32>,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -1355,6 +1374,7 @@ impl TerrainFrame {
             fly_slow: false,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            water_pending: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -2260,6 +2280,32 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The water plane the worker's scene stores. Tests only: the region
+    /// entry reads back what a `set_water_height` pushed to the worker, as
+    /// the recording reads the backend's `_waterHeight`.
+    #[cfg(test)]
+    pub(crate) fn scene_water_height(
+        &self,
+    ) -> Result<Pending<Result<f32, ferroan_physics::NativeError>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SceneWaterHeight { reply })?;
+        Ok(answer)
+    }
+
+    /// The bilinear height the worker's retained field reads at region XY.
+    /// Tests only: the startup map and the terrain tick read back this way,
+    /// as `TerrainHeightAt` reads the scene's `_terrainField`.
+    #[cfg(test)]
+    pub(crate) fn scene_terrain_height(
+        &self,
+        x: f32,
+        y: f32,
+    ) -> Result<Pending<Result<f32, ferroan_physics::NativeError>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SceneTerrainHeight { x, y, reply })?;
+        Ok(answer)
+    }
+
     fn request(&self, request: Request) -> Result<(), TerrainError> {
         self.tx.send(request).map_err(|_| TerrainError::Stopped)
     }
@@ -2477,6 +2523,12 @@ fn answer(
             // The frame loop answers this with the worker. A direct call has
             // no worker to ask.
             let _ = reply.send(Err(Refusal::Stopped));
+        }
+        #[cfg(test)]
+        Request::SceneWaterHeight { reply } | Request::SceneTerrainHeight { reply, .. } => {
+            // The frame loop answers these with the worker. A direct call has
+            // no worker to ask.
+            let _ = reply.send(Err(ferroan_physics::NativeError::Refused(Refusal::Stopped)));
         }
         Request::Remove {
             agent,
@@ -2800,6 +2852,12 @@ fn answer(
         }
         Request::WaterHeight { height, reply } => {
             scene.water_height = height;
+            // `JoltScene.SetWaterLevel` (`JoltScene.cs` 3691-3695) stores the
+            // scene copy and pushes the backend. The push to the worker goes
+            // out with the next hand-off; the answer does not wait on it, as
+            // the C# scene-level store is unconditional and a backend refusal
+            // is counted there, not answered here.
+            scene.water_pending = Some(height);
             let _ = reply.send(());
         }
         Request::ParcelProperties {
@@ -3699,6 +3757,19 @@ fn material_only(was: &[ferroan_physics::ScenePrim], now: &[ferroan_physics::Sce
 fn hand_to_physics(physics: &Physics, scene: &mut Scene) {
     sync_prim_bodies(physics, scene, false);
     submit_camera_rays(physics, scene);
+    submit_scene_water(physics, scene);
+}
+
+/// Push the water height a `WaterHeight` request stored to the worker, as
+/// `JoltScene.SetWaterLevel` pushes the backend (`JoltScene.cs` 3691-3695).
+/// The worker refuses a non-finite height and keeps its own; the frame's copy
+/// keeps the value, as the scene copy does, and the refusal is logged.
+fn submit_scene_water(physics: &Physics, scene: &mut Scene) {
+    if let Some(height) = scene.water_pending.take()
+        && let Err(error) = physics.set_scene_water(height)
+    {
+        log::error!("ferroan-scene: the water height did not reach the worker: {error}");
+    }
 }
 
 /// Run the callback for every camera ray the worker has answered. A ray the
@@ -3796,6 +3867,19 @@ fn run(
         return;
     };
     scene.camera_supported = physics.supports_camera_ray();
+    // `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122): the region's
+    // field and water are on the physics scene before the first request, so
+    // the scene never steps without them. A map the worker refuses — not the
+    // 256 m cell count, or a non-finite cell — leaves the region without a
+    // field and is logged, as the C# module logs the refused terrain body.
+    if let Some(map) = map.as_ref()
+        && let Err(error) = physics.set_scene_terrain(map.cells())
+    {
+        log::error!("ferroan-scene: the startup terrain did not reach the worker: {error}");
+    }
+    if let Err(error) = physics.set_scene_water(scene.water_height) {
+        log::error!("ferroan-scene: the startup water did not reach the worker: {error}");
+    }
     // `ApplyPhysics` for each restored group as it joins the scene, before
     // the first viewer can attach.
     sync_prim_bodies(&physics, &mut scene, true);
@@ -3881,6 +3965,14 @@ fn run(
         let request = match request {
             Request::SamplePhysics { reply } => {
                 let _ = reply.send(physics.sample());
+                continue;
+            }
+            Request::SceneWaterHeight { reply } => {
+                let _ = reply.send(physics.scene_water_height());
+                continue;
+            }
+            Request::SceneTerrainHeight { x, y, reply } => {
+                let _ = reply.send(physics.scene_terrain_height_at(x, y));
                 continue;
             }
             other => other,
@@ -5852,6 +5944,7 @@ mod tests {
             fly_slow: false,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            water_pending: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -7851,6 +7944,7 @@ mod tests {
                 viewer_cache: true,
             },
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            water_pending: None,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -11267,6 +11361,50 @@ mod tests {
         let local_id = frame.objects.runtime_ids()[0];
         let position = frame.objects.view(local_id).unwrap().part.group_position;
         assert_eq!(position, [128.0, 130.0, 30.0]);
+    }
+
+    /// Q114: the region's terrain and water inputs reach the worker.
+    /// `PhysicsScene.Initialise` (`PhysicsScene.cs` 118-122) sets the region
+    /// field and the water on the physics scene at startup, and the frame's
+    /// startup does both: the worker's scene-owned field reads the map, and
+    /// the worker's water reads the 20 m default before any request — the
+    /// swap recording's `water_init` values. The region entry
+    /// `set_water_height` is `SetWaterLevel` (`JoltScene.cs` 3691-3695): the
+    /// stored copy and the push to the backend, read back from the worker's
+    /// scene.
+    #[test]
+    fn the_region_terrain_and_water_inputs_reach_the_worker() {
+        let map = Heightmap::from_cells(256, 256, vec![25.0; 256 * 256]);
+        let frame = TerrainFrame::start(map).unwrap();
+        // The startup field: the worker's scene-owned bilinear reads the map.
+        let height = frame
+            .scene_terrain_height(128.0, 128.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(height.to_bits(), 25.0f32.to_bits());
+        // The startup water: the 20 m default, stored before the first request.
+        let water = frame
+            .scene_water_height()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(water.to_bits(), crate::rez::DEFAULT_WATER_HEIGHT.to_bits());
+        // The region entry: the water request reaches the worker's scene.
+        frame
+            .set_water_height(30.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let water = frame
+            .scene_water_height()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .unwrap();
+        assert_eq!(water.to_bits(), 30.0f32.to_bits());
     }
 
     /// `CanRezObject` allows a group member on a CreateGroupObjects parcel.

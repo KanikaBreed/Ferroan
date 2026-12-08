@@ -1198,10 +1198,17 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(live.cells().iter().all(|cell| *cell == 21.0));
+        // The OAR load path has no physics worker: it passes `None` and only
+        // stores, as the C# load does not fire the terrain tick.
         assert!(
-            !crate::store::save_terrain_on_tick(&pool, region, job.maps.get_mut(&region).unwrap())
-                .await
-                .unwrap()
+            !crate::store::save_terrain_on_tick(
+                &pool,
+                region,
+                job.maps.get_mut(&region).unwrap(),
+                None
+            )
+            .await
+            .unwrap()
         );
         let still = crate::store::read_terrain(&pool, region, 256, 256)
             .await
@@ -1230,7 +1237,8 @@ mod tests {
             crate::store::save_terrain_on_tick(
                 &reopened,
                 region,
-                job.maps.get_mut(&region).unwrap()
+                job.maps.get_mut(&region).unwrap(),
+                None
             )
             .await
             .unwrap()
