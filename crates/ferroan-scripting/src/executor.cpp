@@ -1291,11 +1291,20 @@ int ll_start_say(lua_State *L) {
         record->trunc_observed = record->bytes + text_len;
         return 0;
     }
+    // The outbox carries strict UTF-8 the way the say and print records
+    // do: each three-byte lone-surrogate encoding becomes U+FFFD, the
+    // byte .NET's UTF-8 encoder writes and the pin's chat conversion
+    // carries — the strings recording's `i2c.surro` say pins it — so the
+    // scene chat gets the pin's bytes. Without the conversion the
+    // consumer's lossy read would expand each encoding into three
+    // U+FFFDs, one per byte of it. The conversion is length-preserving
+    // (three bytes to three), so the caps above are unchanged.
+    std::string message = strict_utf8_text(text, text_len);
     size_t at = record->packed.size();
     record->packed.resize(at + 8 + text_len);
     put_i32(record->packed.data() + at, channel);
     put_u32(record->packed.data() + at + 4, static_cast<uint32_t>(text_len));
-    memcpy(record->packed.data() + at + 8, text, text_len);
+    memcpy(record->packed.data() + at + 8, message.data(), text_len);
     record->count += 1;
     record->bytes += text_len;
     return 0;
