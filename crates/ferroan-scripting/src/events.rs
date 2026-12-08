@@ -255,10 +255,14 @@ mod tests {
         let text = include_str!("../../../fixtures/script-oracle/flood.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{reset}{permissions}").as_bytes()),
+            sha256(format!("{defaults}{text}{reset}{permissions}{json}{json_get}{json_list}").as_bytes()),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -382,10 +386,14 @@ mod tests {
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
         let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
+        let json = include_str!("../../../fixtures/script-oracle/json.txt");
+        let json_get = include_str!("../../../fixtures/script-oracle/json-lone-surrogate-get.txt");
+        let json_list =
+            include_str!("../../../fixtures/script-oracle/json-lone-surrogate-list.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{permissions}").as_bytes()),
+            sha256(format!("{defaults}{flood}{text}{permissions}{json}{json_get}{json_list}").as_bytes()),
             digest.trim()
         );
 

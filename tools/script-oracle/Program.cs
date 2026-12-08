@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records four runs:
+// pumped by hand. It records seven runs:
 //
 //   default.txt      Constants.DefaultScriptText rezzed in one prim: the events
 //                    the script ran, what it said, the chat each viewer got from
@@ -26,9 +26,19 @@
 //                    then the owner answers the pin's llRequestPermissions
 //                    question with the bit asked for and the call proceeds,
 //                    leaving the Control record the take writes.
+//   json.txt         P4.F2.6's JSON getter cases (Q360): one llSay line per case,
+//                    in the order the script says them. The Rust compare in
+//                    crates/ferroan-scripting/src/json.rs mirrors the same table.
+//   json-lone-surrogate-get.txt
+//                    P4.F2.6: llJsonGetValue of a string holding a lone \ud800
+//                    escape. The script dies; the shout, the stopped state and the
+//                    terminated reason are recorded.
+//   json-lone-surrogate-list.txt
+//                    P4.F2.6: the same string through llJson2List.
 //
-// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt and permissions.txt
-// joined in that order.
+// digest.txt is SHA-256 of default.txt, flood.txt, reset.txt, permissions.txt,
+// json.txt, json-lone-surrogate-get.txt and json-lone-surrogate-list.txt joined
+// in that order.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -197,6 +207,138 @@ internal static class Program
 
     private static readonly TimeSpan Cap = TimeSpan.FromSeconds(120);
 
+    // P4.F2.6 (Q360). Each case says one line on channel 0, in this order; the
+    // Rust compare in crates/ferroan-scripting/src/json.rs mirrors the table.
+    // Tags: g llJsonGetValue, t llJsonValueType, d the depth cases, j
+    // llJson2List. The constants are the pin's: U+FDD0 invalid, U+FDD1 object,
+    // U+FDD2 array, U+FDD3 number, U+FDD4 string, U+FDD5 null, U+FDD6 true,
+    // U+FDD7 false (LSLSystemAPI.cs 17875-17882).
+    private static readonly string JsonScript = """
+        // JSON getters (P4.F2.6, Q360). One llSay line per case, in order.
+        // The helpers are top-level functions and each loop variable is
+        // declared before its for: Phlox's grammar takes event definitions
+        // only in a state block, and a for-init is an expression, not a
+        // declaration (grammar/LSL.g: stateBlockContent, funcDef, forStmt).
+
+        // A document with d nested arrays around 1.
+        string deep(integer d)
+        {
+            string s = "1";
+            integer i;
+            for (i = 0; i < d; i++)
+            {
+                s = "[" + s + "]";
+            }
+            return s;
+        }
+
+        // A specifier list of n integer zeros.
+        list zeros(integer n)
+        {
+            list s = [];
+            integer i;
+            for (i = 0; i < n; i++)
+            {
+                s = s + [0];
+            }
+            return s;
+        }
+
+        // A list as text: n<length>, then " <type>:<value>" per element.
+        // The type is llGetListEntryType (1 integer, 2 float, 3 string);
+        // the value is llList2String, six digits for a float.
+        string show(list v)
+        {
+            integer n = llGetListLength(v);
+            string s = "n" + (string)n;
+            integer i;
+            for (i = 0; i < n; i++)
+            {
+                s = s + " " + (string)llGetListEntryType(v, i) + ":" + llList2String(v, i);
+            }
+            return s;
+        }
+
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "g01 " + llJsonGetValue("true", []));
+                llSay(0, "g02 " + llJsonGetValue("{\"greeting\": \"hello\"}", ["greeting"]));
+                llSay(0, "g03 " + llJsonGetValue("[10, 20, 30]", [1]));
+                llSay(0, "g04 " + llJsonGetValue("{ \"a\" : {\"b\" : 1} }", ["a"]));
+                llSay(0, "g05 " + llJsonGetValue("[10, 20.50, 1e2]", [1]));
+                llSay(0, "g06 " + llJsonGetValue("[10]", ["a"]));
+                llSay(0, "g07 " + llJsonGetValue("{\"a\": 1}", [0]));
+                llSay(0, "g08 " + llJsonGetValue(llChar(65279) + "{\"a\": [1, 2]}", ["a", 1]));
+                llSay(0, "g09 " + llJsonGetValue("{\"a\": 1}", ["b"]));
+                llSay(0, "g10 " + llJsonGetValue("[10]", [5]));
+                llSay(0, "g11 " + llJsonGetValue("[10]", [-1]));
+                llSay(0, "g12 " + llJsonGetValue("{\"a\": 1, \"a\": 2}", ["a"]));
+                llSay(0, "g13 " + llJsonGetValue("True", []));
+                llSay(0, "t01 " + llJsonValueType("{\"a\": 1}", []));
+                llSay(0, "t02 " + llJsonValueType("[1]", []));
+                llSay(0, "t03 " + llJsonValueType("5", []));
+                llSay(0, "t04 " + llJsonValueType("\"abc\"", []));
+                llSay(0, "t05 " + llJsonValueType("true", []));
+                llSay(0, "t06 " + llJsonValueType("false", []));
+                llSay(0, "t07 " + llJsonValueType("null", []));
+                llSay(0, "t08 " + llJsonValueType("{\"a\": 1}", ["b"]));
+                llSay(0, "t09 " + llJsonValueType("\"\\ud800\"", []));
+                llSay(0, "d01 " + llJsonGetValue(deep(64), zeros(64)));
+                llSay(0, "d02 " + llJsonGetValue(deep(65), zeros(65)));
+                llSay(0, "d03 " + llJsonValueType(deep(65), zeros(65)));
+                llSay(0, "d04 " + show(llJson2List(deep(65))));
+                llSay(0, "j01 " + show(llJson2List("")));
+                llSay(0, "j02 " + show(llJson2List("not json")));
+                llSay(0, "j03 " + show(llJson2List("[1, 1.0]")));
+                llSay(0, "j04 " + show(llJson2List("[3000000000]")));
+                llSay(0, "j05 " + show(llJson2List("[1e2]")));
+                llSay(0, "j06 " + show(llJson2List("[12345678901234567890]")));
+                llSay(0, "j07 " + show(llJson2List("{\"a\": 1, \"b\": \"two\"}")));
+                llSay(0, "j08 " + show(llJson2List("[1, [2, 3], {\"b\": 4}]")));
+                llSay(0, "j09 " + show(llJson2List("true")));
+            }
+        }
+        """;
+
+    // The lone-surrogate scripts (P4.F2.6): a JSON string holding a lone
+    // \ud800 escape. Phlox's GetString() is not caught (LSLSystemAPI.cs
+    // 17777, 18238), so the script stops. Each says one marker line first, so
+    // the recording shows the script ran and died in the JSON call.
+    private static readonly string SurrogateGetScript = """
+        // P4.F2.6 (Q360): llJsonGetValue of a lone \ud800 escape stops the script.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "before");
+                string v = llJsonGetValue("\"\\ud800\"", []);
+            }
+        }
+        """;
+
+    private static readonly string SurrogateListScript = """
+        // P4.F2.6 (Q360): llJson2List of a lone \ud800 escape stops the script.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "before");
+                list v = llJson2List("[\"\\ud800\"]");
+            }
+        }
+        """;
+
+    // The death runs rez with both ids pinned, so the shout's asset id is fixed.
+    private static readonly UUID SurrogateGetAsset = new("00000000-0000-0000-0000-000000005151");
+    private static readonly UUID SurrogateGetItem = new("00000000-0000-0000-0000-000000005152");
+    private static readonly UUID SurrogateListAsset = new("00000000-0000-0000-0000-000000005251");
+    private static readonly UUID SurrogateListItem = new("00000000-0000-0000-0000-000000005252");
+
+    // SlConst.cs 77: the error channel ShoutError speaks on.
+    private const int DebugChannel = 2147483647;
+
     private static int Main(string[] args)
     {
         bool yengine = args.Contains("--yengine");
@@ -218,12 +360,18 @@ internal static class Program
         string flood;
         string reset;
         string permissions;
+        string json;
+        string jsonGetDies;
+        string jsonListDies;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
             reset = RunReset(revision, yengine);
             permissions = RunPermissions(revision, yengine);
+            json = RunJson(revision, yengine);
+            jsonGetDies = RunJsonDies(revision, yengine, SurrogateGetScript, SurrogateGetAsset, SurrogateGetItem);
+            jsonListDies = RunJsonDies(revision, yengine, SurrogateListScript, SurrogateListAsset, SurrogateListItem);
         }
         catch (Exception e)
         {
@@ -236,7 +384,13 @@ internal static class Program
         byte[] floodBytes = utf8.GetBytes(flood);
         byte[] resetBytes = utf8.GetBytes(reset);
         byte[] permissionsBytes = utf8.GetBytes(permissions);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes).ToArray())) + "\n";
+        byte[] jsonBytes = utf8.GetBytes(json);
+        byte[] jsonGetBytes = utf8.GetBytes(jsonGetDies);
+        byte[] jsonListBytes = utf8.GetBytes(jsonListDies);
+        string digest = Hex(SHA256.HashData(
+            defaultBytes.Concat(floodBytes).Concat(resetBytes).Concat(permissionsBytes)
+                .Concat(jsonBytes).Concat(jsonGetBytes).Concat(jsonListBytes).ToArray()))
+            + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
@@ -246,6 +400,12 @@ internal static class Program
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
             ("permissions.txt", permissionsBytes),
             ("permissions.lsl", utf8.GetBytes(PermissionsScript)),
+            ("json.txt", jsonBytes),
+            ("json.lsl", utf8.GetBytes(JsonScript)),
+            ("json-lone-surrogate-get.txt", jsonGetBytes),
+            ("json-lone-surrogate-get.lsl", utf8.GetBytes(SurrogateGetScript)),
+            ("json-lone-surrogate-list.txt", jsonListBytes),
+            ("json-lone-surrogate-list.lsl", utf8.GetBytes(SurrogateListScript)),
             ("digest.txt", utf8.GetBytes(digest)),
         };
 
@@ -560,6 +720,39 @@ internal static class Program
         {
             Line(sb, "// == " + name + " ==");
             sb.Append(source);
+        }
+        return sb.ToString();
+    }
+
+    // ── The JSON getters (P4.F2.6, Q360) ─────────────────────────────────────
+
+    /// <summary>
+    /// P4.F2.6's cases on one script. Each case says its line on channel 0; the
+    /// run ends when state_entry is done and the script waits. An error shout on
+    /// the debug channel stops the run, so a case that dies hides nothing.
+    /// </summary>
+    private static string RunJson(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+        UUID item = h.RezScript(JsonScript);
+        if (!h.PumpUntil(() => Settled(h, item), Cap))
+            throw new InvalidOperationException(
+                "the JSON script did not settle: " + h.Diagnose(item) + DiagnoseLoader(h.Loader, item));
+        h.PumpFor(TimeSpan.FromMilliseconds(200));
+        string state = h.RunStateOf(item);
+        if (state != "Waiting")
+            throw new InvalidOperationException("the JSON script is " + state + ": " + h.Diagnose(item));
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(JsonScript))));
+        Line(sb, "state " + state);
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            if (channel == DebugChannel)
+                throw new InvalidOperationException("a JSON case raised an error: " + message);
+            Line(sb, "say " + Hex(Encoding.UTF8.GetBytes(message)));
         }
         return sb.ToString();
     }
@@ -920,6 +1113,76 @@ internal static class Program
     private static List<(UUID TaskID, UUID ItemID, int Question)> Questions(TestClient client)
     {
         lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
+    /// <summary>
+    /// One lone-surrogate script (P4.F2.6). It dies in the JSON call; the
+    /// recording holds the marker say, the stopped state, the terminated reason
+    /// and the shout TerminateWithError makes
+    /// (PhloxExecutionScheduler.cs 3452-3476, LSLSystemAPI.cs 658-662).
+    /// </summary>
+    private static string RunJsonDies(string revision, bool yengine, string script, UUID asset, UUID rezzedItem)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+        UUID itemId = h.RezScript(script, asset, rezzedItem);
+        if (!h.PumpUntil(() => h.RunStateOf(itemId) == "Killed", Cap))
+            throw new InvalidOperationException(
+                "the lone-surrogate script did not die: " + h.Diagnose(itemId) + DiagnoseLoader(h.Loader, itemId));
+        h.PumpFor(TimeSpan.FromMilliseconds(200));
+        if (h.RunStateOf(itemId) != "Killed")
+            throw new InvalidOperationException("the lone-surrogate script woke: " + h.RunStateOf(itemId));
+        string status = h.StatusOf(itemId);
+        int at = status.IndexOf("terminated=", StringComparison.Ordinal);
+        if (at < 0) throw new InvalidOperationException("the status has no terminated reason: " + status);
+        string reason = status.Substring(at + "terminated=".Length);
+        if (reason == "-") throw new InvalidOperationException("the script died without a reason");
+        var markers = h.SaidOn.Where(s => s.Channel != DebugChannel).ToArray();
+        var errors = h.SaidOn.Where(s => s.Channel == DebugChannel).ToArray();
+        if (errors.Length != 1)
+            throw new InvalidOperationException("expected one error shout, found " + errors.Length);
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+        Line(sb, "asset " + asset);
+        Line(sb, "item " + itemId);
+        foreach (var (_, message) in markers) Line(sb, "say " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "state Killed");
+        Line(sb, "terminated " + reason);
+        Line(sb, "error " + Hex(Encoding.UTF8.GetBytes(errors[0].Message)));
+        return sb.ToString();
+    }
+
+    /// <summary>Whether the script left its first event: waiting, or stopped for good.</summary>
+    private static bool Settled(SchedulerHarness h, UUID item)
+    {
+        string state = h.RunStateOf(item);
+        return state == "Waiting" || state == "Killed";
+    }
+
+    /// <summary>
+    /// The loader's own view of one item, past what the harness's Diagnose shows: whether a load
+    /// was posted for it, where its compile job sits, and the compile outcome the editor would get
+    /// (WaitForCompileErrors answers null when Phlox has no load of the item). Read-only reflection
+    /// over the pin's internals.
+    /// </summary>
+    private static string DiagnoseLoader(object loader, UUID item)
+    {
+        var type = loader.GetType();
+        const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
+        var sb = new StringBuilder(" loader:");
+        var latest = type.GetField("m_LatestSerial", flags)?.GetValue(loader) as System.Collections.IDictionary;
+        sb.Append($" posted={(latest is not null && latest.Contains(item))}");
+        sb.Append($" compilesOutstanding={type.GetField("m_CompilesOutstanding", flags)?.GetValue(loader)}");
+        sb.Append($" inFlight={(type.GetField("m_InFlight", flags)?.GetValue(loader) as System.Collections.ICollection)?.Count ?? -1}");
+        sb.Append($" deferredByPrim={(type.GetField("m_DeferredByPrim", flags)?.GetValue(loader) as System.Collections.ICollection)?.Count ?? -1}");
+        var wfce = type.GetMethod("WaitForCompileErrors", flags);
+        object? outcome = wfce?.Invoke(loader, new object[] { item, TimeSpan.FromSeconds(3) });
+        sb.Append(outcome is null
+            ? " outcome=null"
+            : outcome is System.Collections.Generic.List<string> errors
+                ? $" outcome=[{string.Join("; ", errors)}]"
+                : $" outcome={outcome}");
+        return sb.ToString();
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
