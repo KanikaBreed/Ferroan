@@ -495,7 +495,11 @@ mod tests {
     /// declaration in a for initializer.)
     #[test]
     fn a_run_time_permissions_that_does_not_finish_seals_the_session() {
-        let _budget = BUDGET_LOCK.lock().unwrap();
+        // A failure in one budget test must not poison the other's
+        // diagnostics: recover the lock and let each test report its own.
+        let _budget = BUDGET_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let script = b"default {
     state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
     run_time_permissions(integer mask) {
@@ -537,7 +541,11 @@ mod tests {
     /// the id is free again.
     #[test]
     fn a_state_entry_that_does_not_finish_fails_the_open_and_reports_the_budget() {
-        let _budget = BUDGET_LOCK.lock().unwrap();
+        // A failure in one budget test must not poison the other's
+        // diagnostics: recover the lock and let each test report its own.
+        let _budget = BUDGET_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let script = b"default {
     state_entry() { integer i = 0; while (1) { i = i + 1; } }
 }";
