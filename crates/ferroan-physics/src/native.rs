@@ -8569,7 +8569,8 @@ mod tests {
     }
 
     /// The set-then-read composition of the probe's first collision step: the
-    /// linear and angular velocity read back after each write, in order.
+    /// linear and angular velocity read back after each write, in order, the
+    /// angular velocity once more after the angular impulse.
     #[derive(Clone, Copy)]
     struct ApiComposition {
         lin_a: [f32; 3],
@@ -8577,6 +8578,7 @@ mod tests {
         lin_c: [f32; 3],
         ang_a: [f32; 3],
         ang_b: [f32; 3],
+        ang_c: [f32; 3],
     }
 
     /// What the provider API probe saw: the `StepInfo` of every collision step
@@ -8590,11 +8592,12 @@ mod tests {
     }
 
     /// A provider that exercises the whole `StepBody` API on its first call —
-    /// the four reads, the four velocity writes in a sequence whose read-back
-    /// is exact inside the step, the impulse and the gravity factor — and
-    /// records the `StepInfo` of every call. It stands in for the region
-    /// providers the wiring row adds; this row's recording only needs the two
-    /// the push-box providers use.
+    /// the four reads, the velocity writes in a sequence whose read-back is
+    /// exact inside the step, the angular impulse, whose change the read-back
+    /// computes, and the gravity factor, whose effect the test observes on a
+    /// fall against a control box — and records the `StepInfo` of every call.
+    /// It stands in for the region providers the wiring row adds; this row's
+    /// recording only needs the two the push-box providers use.
     struct ApiProbe {
         snap: Arc<Mutex<ApiSnapshot>>,
     }
@@ -8624,6 +8627,7 @@ mod tests {
             body.add_angular_velocity([0.0, 0.5, 0.0]);
             let ang_b = body.angular_velocity();
             body.add_angular_impulse([0.0, 1.0, 0.0]);
+            let ang_c = body.angular_velocity();
             body.set_gravity_factor(0.5);
             snap.composition = Some(ApiComposition {
                 lin_a,
@@ -8631,7 +8635,23 @@ mod tests {
                 lin_c,
                 ang_a,
                 ang_b,
+                ang_c,
             });
+        }
+    }
+
+    /// A provider that sets its body's gravity factor and nothing else. The
+    /// surface carries no read-back of the factor, so the test observes the
+    /// factor on the fall: this probe's box and an identical, provider-free
+    /// control box step together, and the factor's share of the gravity is
+    /// the ratio of their vertical velocities.
+    struct GravityProbe {
+        factor: f32,
+    }
+
+    impl StepForceProvider for GravityProbe {
+        fn on_step(&mut self, body: StepBody<'_>, _step: StepInfo) {
+            body.set_gravity_factor(self.factor);
         }
     }
 
@@ -8641,10 +8661,14 @@ mod tests {
     /// surface. The set-then-read composition is exact inside the collision
     /// step — the solver has not run between the write and the read — so the
     /// linear and angular writes are checked field for field, the impulse only
-    /// that it raises the velocity it points along, and the `StepInfo` that the
+    /// that it raises the velocity it points along, the angular impulse against
+    /// the change its inverse inertia computes, and the `StepInfo` that the
     /// dispatch fills from Jolt's context: the per-step length is the heartbeat
     /// over the step count, constant across the steps, with the first and last
-    /// flags where they belong.
+    /// flags where they belong. The gravity factor has no read-back on the
+    /// surface, so its effect is observed on the fall: a second box under a
+    /// provider that sets nothing but the factor falls at the factor's share
+    /// of an identical, provider-free control box's velocity over four beats.
     #[test]
     fn the_provider_api_and_the_listener_lifecycle() {
         let _hold = hold_jolt();
@@ -8673,8 +8697,34 @@ mod tests {
                 [0.0; 3],
                 false,
             )?;
+            // The gravity factor's observation: a second box under a provider
+            // that sets nothing but the factor, and a control box no provider
+            // touches. Both stand clear of the platform's footprint and of
+            // each other, so the comparison below is two free falls of equal
+            // boxes differing only in the factor.
+            let gravity_index = scene.add_scenario_box(
+                [0.5; 3],
+                [131.0, 128.0, 29.5],
+                [0.0, 0.0, 0.0, 1.0],
+                true,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
+            scene.add_scenario_box(
+                [0.5; 3],
+                [133.5, 128.0, 29.5],
+                [0.0, 0.0, 0.0, 1.0],
+                true,
+                1.0,
+                [0.0; 3],
+                [0.0; 3],
+                false,
+            )?;
             let mass = scene.more_mass(box_index).ok_or(NativeError::Body)?;
             let box_id = scene.more_body_id(box_index).ok_or(NativeError::Body)?;
+            let gravity_id = scene.more_body_id(gravity_index).ok_or(NativeError::Body)?;
             scene.activate_more();
             // The lifecycle: no listener before the first attach, one from the
             // first, still one while a provider remains, off with the last, and
@@ -8693,8 +8743,20 @@ mod tests {
             lifecycle.push(scene.has_step_listener());
             let probe = scene
                 .attach_step_force_provider(box_id, Box::new(ApiProbe { snap: snap.clone() }))?;
+            let gravity_probe = scene
+                .attach_step_force_provider(gravity_id, Box::new(GravityProbe { factor: 0.5 }))?;
             scene.update(heartbeat, collision_steps)?;
             scene.detach_step_force_provider(probe);
+            scene.detach_step_force_provider(gravity_probe);
+            // The factor is the body's, as the locks are: it stays on after
+            // the provider is off, so the remaining beats fall at half
+            // gravity with no provider running. Four beats keep both boxes
+            // clear of the platform — the control falls about 0.67 m of the
+            // 1 m gap under it — and long enough for the velocity ratio to
+            // read.
+            for _ in 1..4 {
+                scene.update(heartbeat, collision_steps)?;
+            }
             Ok((lifecycle, mass, scene.read_more()?))
         });
         assert_eq!(
@@ -8759,7 +8821,54 @@ mod tests {
         assert_eq!(comp.lin_c[2], 3.0, "add_impulse moved another axis");
         assert_eq!(comp.ang_a, [0.0, 1.0, 0.0], "set_angular_velocity");
         assert_eq!(comp.ang_b, [0.0, 1.5, 0.0], "add_angular_velocity");
+        // `add_angular_impulse` is Jolt's: the angular velocity gains the
+        // world-space inverse inertia tensor times the impulse (Body.inl
+        // 149-154 of the vendored Jolt 5.6.0, the member the C# StepBody
+        // calls). This box is the 1 m cube at the 10 kg the mass assert pins,
+        // so its tensor is the cube's — `m / 12 * (a^2 + a^2)` = 5/3 kg m^2
+        // per axis, and isotropic, so no principal-axis rotation can skew the
+        // product — and the 1 N s impulse about Y adds 1 / (5/3) = 0.6 rad/s
+        // to the 1.5 the two writes above left: 2.1 rad/s. The clamp is far
+        // above (0.25 pi 60, `max_angular_speed`). A no-op, a sign flip,
+        // another axis or the mass as the divisor all land outside 1e-3 of
+        // these.
+        for (axis, want) in [(0usize, 0.0f32), (1, 2.1), (2, 0.0)] {
+            assert!(
+                (comp.ang_c[axis] - want).abs() < 1e-3,
+                "add_angular_impulse axis {axis}: got {} want {want}",
+                comp.ang_c[axis]
+            );
+        }
         drop(snap);
+        // The gravity factor's effect, observed. Jolt applies a body's gravity
+        // factor when each collision step applies gravity, after the step
+        // listeners — the ApplyGravity job depends on the StepListeners job
+        // (PhysicsSystem.cpp) — so the factor set in the first collision step
+        // halves every step after it, and it stays on the body after the
+        // provider is off. The two boxes are identical and damp alike, so
+        // four beats of free fall leave the probe's vertical velocity at the
+        // factor's share of the control's: 0.5. A no-op `set_gravity_factor`
+        // leaves the ratio at 1, a doubled factor at 2, and a factor that
+        // never reached the body at 1.
+        assert_eq!(states.len(), 3, "the scene lost a box");
+        let (grav, _) = &states[1];
+        let (control, _) = &states[2];
+        assert!(
+            control.velocity[2] < -3.0,
+            "the control did not fall: {}",
+            control.velocity[2]
+        );
+        assert!(
+            grav.position[2] > 28.5 && control.position[2] > 28.5,
+            "a box reached the platform: grav z {} control z {}",
+            grav.position[2],
+            control.position[2]
+        );
+        let ratio = grav.velocity[2].abs() / control.velocity[2].abs();
+        assert!(
+            (ratio - 0.5).abs() < 0.05,
+            "the gravity factor did not halve the fall: ratio {ratio}"
+        );
         // The body survived the whole API: the impulse, the angular impulse and
         // the gravity factor left it finite.
         for (state, _) in states.iter() {
