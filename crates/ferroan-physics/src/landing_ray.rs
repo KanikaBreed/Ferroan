@@ -241,10 +241,16 @@ pub fn arrival_landing(
             crate::net_sort::float_compare_to(a.depth, b.depth)
         });
         let mut sel = 0usize;
+        // float curd = physresults[0].Depth;
+        // float nextd = curd + PhysMinSkipGap;
+        // float maxDepth = dist - pos.Z;
         let mut curd = hits[0].depth;
         let mut nextd = curd + PHYS_MIN_SKIP_GAP;
         let max_depth = dist - landing.position[2];
-        // `for(int i = 1; i < count; i++)` over the sorted list.
+        // for(int i = 1; i < count; i++) { curd = physresults[i].Depth;
+        //   if(curd >= nextd) { sel = i;
+        //     if(curd >= maxDepth || curd >= nextd + PhysSkipGapDelta) break; }
+        //   nextd = curd + PhysMinSkipGap; }
         for (i, hit) in hits.iter().enumerate().skip(1) {
             curd = hit.depth;
             if curd >= nextd {
@@ -255,6 +261,7 @@ pub fn arrival_landing(
             }
             nextd = curd + PHYS_MIN_SKIP_GAP;
         }
+        // dest = physresults[sel].Pos.Z;
         dest = hits[sel].position[2];
     }
     // dest += localAVHalfHeight;
@@ -471,9 +478,10 @@ mod tests {
     }
 
     /// Pin9's five-argument `RaycastWorld` on the record harness (Q154): the
-    /// landing filter, static, phantom, dynamic, stacked and eighteen boxes,
-    /// cast from above each arrival point. The worker answers the same hits,
-    /// bit for bit, through the P3.3 queue.
+    /// landing filter, static, phantom, dynamic, stacked, eighteen boxes and
+    /// the break-pinned column, cast from above each arrival point. The
+    /// worker answers the same hits, bit for bit, through the P3.3 queue, and
+    /// the recording's teleport bits are the pinned enum's.
     #[test]
     fn landing_rays_hit_the_boxes_as_recorded() {
         let text = include_str!("../../../fixtures/jolt-record/landing-ray.txt");
@@ -485,6 +493,35 @@ mod tests {
         assert_eq!(value("scenario "), "landing-ray");
         assert_eq!(value("baseline "), "det-886e0886-linux-x64");
         assert_eq!(value("filter_bits "), LANDING_FILTER_BITS.to_string());
+        // The recording's teleport bits, read from the pinned enum
+        // (`Constants.cs` 109-152) by the oracle: the Rust constants must be
+        // the same bits, or the gate cases test a different flag layout.
+        let mut fields = value("teleport_bits ").split(' ');
+        let field = |name: &str, fields: &mut std::str::Split<'_, char>| {
+            assert_eq!(fields.next(), Some(name));
+            u32::from_str_radix(fields.next().expect(name), 16).expect("bits")
+        };
+        assert_eq!(
+            field("via_location", &mut fields),
+            TELEPORT_VIA_LOCATION,
+            "pinned enum bit"
+        );
+        assert_eq!(
+            field("via_login", &mut fields),
+            TELEPORT_VIA_LOGIN,
+            "pinned enum bit"
+        );
+        assert_eq!(
+            field("via_region_id", &mut fields),
+            TELEPORT_VIA_REGION_ID,
+            "pinned enum bit"
+        );
+        assert_eq!(
+            field("via_hg_login", &mut fields),
+            TELEPORT_VIA_HG_LOGIN,
+            "pinned enum bit"
+        );
+        assert!(fields.next().is_none(), "no trailing field");
         let physics = recorded_scene(text);
         for case in cases(text) {
             let Some((origin, length, count)) = case.cast else {
@@ -519,16 +556,18 @@ mod tests {
     /// `ScenePresence.cs` 1543–1602 applied to those hits: the box lands on
     /// its top plus the 1 m half; the stacked column lands on the deeper box
     /// the skip-gap walk picks; the far box breaks the block; the bare column
-    /// keeps the lifted ground; eighteen hits stay on the top box; the gate
-    /// cases cast nothing. `MakeRootAgent` needs a full `Scene`, so the oracle
-    /// cannot run it; these constants are the hand derivation beside the
-    /// recorded bits, and a wrong policy moves at least one of them.
+    /// keeps the lifted ground; eighteen hits stay on the top box; the
+    /// break-pinned column lands on the middle box the walk's break stops on;
+    /// the gate cases cast nothing. `MakeRootAgent` needs a full `Scene`, so
+    /// the oracle cannot run it; these constants are the hand derivation
+    /// beside the recorded bits, and a wrong policy moves at least one of
+    /// them.
     #[test]
     fn the_landing_policy_lands_as_the_recorded_hits_leave_it() {
         let text = include_str!("../../../fixtures/jolt-record/landing-ray.txt");
         let physics = recorded_scene(text);
         // (case, expected pos.Z bits, cast, landed, hits).
-        let expected: [(&str, u32, bool, bool, usize); 12] = [
+        let expected: [(&str, u32, bool, bool, usize); 13] = [
             ("box", 0x4226_0000, true, true, 1),
             ("phantom", 0x4226_0000, true, true, 1),
             ("stack", 0x4226_0000, true, true, 2),
@@ -536,6 +575,7 @@ mod tests {
             ("bare", 0x41D0_147B, true, false, 0),
             ("dynamic", 0x4226_0000, true, true, 1),
             ("many", 0x4242_0000, true, true, 18),
+            ("walk-break", 0x424C_0004, true, true, 3),
             ("via-location", 0x4226_0000, true, true, 1),
             ("via-hg", 0x4226_0000, true, true, 1),
             ("gate-flags", 0x41F0_0000, false, false, 0),
@@ -585,8 +625,9 @@ mod tests {
     }
 
     /// A wrong policy must fail the recorded cases: first-hit landing picks
-    /// the top box of the stacked column, and no skip-gap break lands the far
-    /// box. The expectations above tell those apart; this pins the two
+    /// the top box of the stacked column, no skip-gap break lands the far
+    /// box, and a walk without its break lands nothing on the three-box
+    /// column. The expectations above tell those apart; this pins the three
     /// decisions directly on the recorded hits.
     #[test]
     fn the_skip_gap_walk_picks_the_deeper_box_and_the_break_lands_nothing() {
@@ -614,6 +655,28 @@ mod tests {
         // 80.5 - 26.01 = 54.49 is past 20 + 30: the block breaks.
         assert_eq!(bits(outcome.position[2]), bits(far.ask), "the asked height");
         assert!(!outcome.landed);
+        // The walk's own break, on a non-final index: the depths run 228, 250
+        // and 272, so i=1 selects (250 >= 248) and breaks (250 >= maxDepth
+        // 244.99) on the middle box. Without the break the walk carries to
+        // i=2 (272 >= 270), selects the lowest box and lands nothing: the
+        // break changes the choice, so removing it moves this assertion.
+        let brk = parsed
+            .iter()
+            .find(|c| c.name == "walk-break")
+            .expect("walk-break");
+        let outcome = arrival_landing(&arrival(brk), |_, _| brk.hits.clone());
+        assert_eq!(outcome.hits, 3, "all three hits are answered");
+        assert_eq!(
+            bits(outcome.position[2]),
+            bits(brk.hits[1].position[2] + 1.0),
+            "the break stops on the middle box"
+        );
+        assert_ne!(
+            bits(outcome.position[2]),
+            bits(brk.hits[2].position[2] + 1.0),
+            "not the box the break skips"
+        );
+        assert!(outcome.landed, "the middle box lifts the avatar");
     }
 
     /// The gate, branch by branch (`ScenePresence.cs` 1547–1552).

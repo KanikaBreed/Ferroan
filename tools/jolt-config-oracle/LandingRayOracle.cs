@@ -30,13 +30,16 @@ namespace Ferroan.JoltConfigOracle;
 
 static partial class RecordOracle
 {
-    // ScenePresence.cs 1418-1421 and Constants.cs 109-152.
+    // ScenePresence.cs 1418-1421 and Constants.cs 109-152. The teleport bits
+    // are read from the pinned enum, not retyped: the recording emits them
+    // (teleport_bits) and the Rust replay asserts the same values, so a
+    // mis-transcribed bit cannot pass both sides.
     const float LandingSearchHeight = 300f;
     const int LandingCollisions = 30;
-    const uint ViaLocation = 1u << 4;
-    const uint ViaLogin = 1u << 7;
-    const uint ViaRegionID = 1u << 12;
-    const uint ViaHGLogin = 1u << 30;
+    const uint ViaLocation = (uint)TeleportFlags.ViaLocation;
+    const uint ViaLogin = (uint)TeleportFlags.ViaLogin;
+    const uint ViaRegionID = (uint)TeleportFlags.ViaRegionID;
+    const uint ViaHGLogin = (uint)TeleportFlags.ViaHGLogin;
     const float LandingBudgetMs = 3_600_000f;
 
     // The height the cases arrive with: 2 m, so the policy's
@@ -78,7 +81,7 @@ static partial class RecordOracle
                 || (c.Flags & ViaLocation) != 0
                 || (c.Flags & ViaHGLogin) != 0);
 
-    // Eleven cast cases and three gate cases over flat 25 m terrain. The
+    // Twelve cast cases and three gate cases over flat 25 m terrain. The
     // columns are 32 m apart, so no case's ray passes another's box. The gate
     // cases carry a box of their own: an implementation that cast anyway
     // would hit it and the recording would differ.
@@ -151,6 +154,22 @@ static partial class RecordOracle
                 .Select(i => Box(7351u + (uint)i, new Vector3(2f, 2f, 0.5f), new Vector3(64.5f, 128.5f, 30.25f + i)))
                 .ToArray(),
         },
+        // Three static boxes in one column whose depths run 228, 250 and 272
+        // (tops 72, 50 and 28): the walk selects the middle hit at i=1
+        // (250 >= 248) and breaks there (250 >= maxDepth 244.99), landing on
+        // the middle box. Without the break the walk would carry to the third
+        // hit (272 >= 270) and select it: the break changes the choice.
+        new LandingCase
+        {
+            Name = "walk-break", Column = new Vector2(64.5f, 160.5f), Ask = 30f,
+            Flags = ViaLogin | ViaRegionID,
+            Shapes = new[]
+            {
+                Box(7395u, new Vector3(4f, 4f, 1f), new Vector3(64.5f, 160.5f, 71.5f)),
+                Box(7396u, new Vector3(4f, 4f, 1f), new Vector3(64.5f, 160.5f, 49.5f)),
+                Box(7397u, new Vector3(4f, 4f, 1f), new Vector3(64.5f, 160.5f, 27.5f)),
+            },
+        },
         // The ViaLocation flag branch alone casts.
         new LandingCase
         {
@@ -221,6 +240,7 @@ static partial class RecordOracle
         text.Append("filter_bits ").Append(Convert.ToUInt32(filter)).Append('\n');
         text.Append("terrain 41C80000\n");
         text.Append("avatar_height ").Append(F(LandingAvatarHeight)).Append('\n');
+        text.Append($"teleport_bits via_location {ViaLocation:X8} via_login {ViaLogin:X8} via_region_id {ViaRegionID:X8} via_hg_login {ViaHGLogin:X8}\n");
         foreach (LandingCase landing in LandingCases)
         {
             text.Append($"case {landing.Name} ground {F(LandingGround)} ask {F(landing.Ask)} flags {landing.Flags:X8} carried {(landing.Carried ? 1 : 0)} changed {(landing.Changed ? 1 : 0)}\n");
