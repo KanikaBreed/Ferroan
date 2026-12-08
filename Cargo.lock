@@ -420,6 +420,7 @@ dependencies = [
  "ferroan-types",
  "glam",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "uuid",
