@@ -6804,6 +6804,71 @@ mod tests {
         );
     }
 
+    /// P3.2e (Q114): the retained field's `TerrainHeightAt` port
+    /// (`JoltScene.cs` 195-210) reads the pinned C# bits over a non-flat
+    /// field, not a rebuild: the hill at the recording's off-grid point gives
+    /// the recorded bilinear `425B5799` and not the cooked ray `425B5780`
+    /// (`slope.txt`'s `offgrid` line — the same recorded read
+    /// `slope_and_hill_pad_as_recorded` compares for `GroundSpan`), the
+    /// far-corner query clamps to `m - 1.001` and reads the recorded far
+    /// sample `41C0A1BF` — the padded edge duplicates the last sample, so the
+    /// cell's four neighbours are that sample — the corner query clamps to
+    /// zero and reads the recorded `41BE5E7C`, and a non-finite coordinate
+    /// reads zero: Ferroan's guard where the C# clamp lets NaN through into
+    /// `(int)NaN` and an out-of-field index (the divergence noted in
+    /// docs/found/Q114.md). A wrong neighbour index, a swapped axis, a missing
+    /// clamp or a missing guard fails one of these.
+    #[test]
+    fn terrain_height_at_reads_the_recorded_hill_field() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/slope.txt");
+        let offgrid: Vec<u32> = fixture_word(recording, "offgrid")
+            .split_whitespace()
+            .take(4)
+            .map(|word| u32::from_str_radix(word, 16).expect("offgrid"))
+            .collect();
+        let hill_block = recording.split("\nhill\n").nth(1).expect("hill block");
+        let sample = |prefix: &str| -> u32 {
+            let row = hill_block
+                .lines()
+                .find(|row| row.starts_with(&format!("sample {prefix} ")))
+                .unwrap_or_else(|| panic!("missing sample {prefix}"));
+            u32::from_str_radix(row.split_whitespace().next_back().expect("bits"), 16)
+                .expect("bits")
+        };
+        let corner = sample("0 0");
+        let far = sample("255 255");
+        let (x, y) = (f32::from_bits(offgrid[0]), f32::from_bits(offgrid[1]));
+        let (height, clamped_high, clamped_low, nan, infinite) = run_scene(move |scene| {
+            scene.set_height_map(&crate::terrain::tests_maps::hill())?;
+            Ok((
+                scene.terrain_height_at(x, y),
+                scene.terrain_height_at(256.0, 256.0),
+                scene.terrain_height_at(-1.0, -1.0),
+                scene.terrain_height_at(f32::NAN, 128.0),
+                scene.terrain_height_at(128.0, f32::INFINITY),
+            ))
+        });
+        // The recorded off-grid read: the bilinear over the retained field,
+        // which is not the cooked ray.
+        assert_eq!(height.to_bits(), offgrid[2], "TerrainHeightAt on the hill");
+        assert_ne!(height.to_bits(), offgrid[3], "the kept height is the ray");
+        // The far corner clamps to `m - 1.001`: the cell's four samples are
+        // the recorded far sample, the padded edge duplicating the last one.
+        assert_eq!(clamped_high.to_bits(), far, "the far-corner query");
+        // The corner clamps to zero: the first sample, at fx = fy = 0.
+        assert_eq!(clamped_low.to_bits(), corner, "the corner query");
+        // A non-finite coordinate reads zero; the guard keeps it out of the
+        // field, where a clamp alone would not (an infinity clamps to the
+        // far corner and reads that sample).
+        assert_eq!(nan.to_bits(), 0.0f32.to_bits(), "a NaN coordinate");
+        assert_eq!(
+            infinite.to_bits(),
+            0.0f32.to_bits(),
+            "an infinite coordinate"
+        );
+    }
+
     /// Compares the three-box drop against `falling.txt`, the Pin9 record.
     fn check_falling(falling: &[Vec<(SceneBodyState, bool)>]) {
         let recording = include_str!("../../../fixtures/jolt-record/falling.txt");
