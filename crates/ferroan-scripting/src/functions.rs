@@ -84,11 +84,12 @@ pub(crate) fn string_length(src: &[u8]) -> i32 {
 }
 
 /// `llToUpper`: `src?.ToUpper() ?? string.Empty` (15569). The pin uses the
-/// current culture; the recording's harness runs it invariant
-/// ([Q341.md](../../../docs/found/Q341.md)), and [`case_mapped`] applies
-/// that culture's simple 1:1 mapping, probed against .NET 10 over every code
-/// point. The region's `en-US` culture differs on `U+0130` and `U+0131`
-/// only.
+/// current culture; the recording's harness runs it under the region's
+/// `en-US` (`Culture.cs` 84, which `tools/script-oracle` sets the same
+/// way), and [`case_mapped`] applies that culture's simple 1:1 mapping,
+/// probed against .NET 10 over every code point
+/// ([Q341.md](../../../docs/found/Q341.md)). The invariant culture differs
+/// on `U+0130` and `U+0131` only.
 pub(crate) fn to_upper(src: &[u8]) -> Vec<u8> {
     mapped(src, true)
 }
