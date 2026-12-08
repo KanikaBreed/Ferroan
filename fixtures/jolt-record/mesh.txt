@@ -1,0 +1,79 @@
+format 1
+channel harness
+scenario mesh
+baseline det-886e0886-linux-x64
+source_request JoltScene.cs 2107-2136
+source_received JoltScene.cs 2140-2174
+source_failed JoltScene.cs 2176-2189
+source_wants JoltScene.cs 2101-2103
+source_is_mesh JoltScene.cs 2089-2090
+source_is_sculpt JoltScene.cs 2097-2098
+source_retry JoltScene.cs 2075
+source_clock JoltScene.cs 2078
+source_counter JoltScene.cs 2081-2082
+source_arrival JoltPrim.cs 444-449
+source_cook_arrived JoltPrim.cs 452-480
+source_small JoltScene.cs 1556-1562
+source_nomesher JoltScene.cs 1563-1568
+source_remove JoltScene.cs 1134-1142
+source_shape_set JoltPrim.cs 1155-1164
+rate_hz 11
+physics_rate_hz 0
+reads 2
+retry_ms 600000
+mesher Meshmerizer
+mesher_off none
+asset_u1 00000000000000000000000000000001
+asset_u2 00000000000000000000000000000002
+asset_u3 00000000000000000000000000000003
+asset_u4 00000000000000000000000000000004
+asset_u5 00000000000000000000000000000005
+asset_u6 00000000000000000000000000000006
+asset_u7 00000000000000000000000000000007
+asset_u8 00000000000000000000000000000008
+asset_u9 00000000000000000000000000000009
+asset_u10 0000000000000000000000000000000a
+asset_u11 0000000000000000000000000000000b
+asset_u12 0000000000000000000000000000000c
+asset_u13 0000000000000000000000000000000d
+asset_valid 3c3f6c6c73642f62696e6172793f3e0a7b000000026b0000000d706879736963735f73686170657b000000026b000000066f666673657469000000006b0000000473697a6569000000877d6b0000000e706879736963735f636f6e7665787b000000026b000000066f666673657469000000876b0000000473697a65690000005d7d7d789cb3b1cfc9294ed14fcacc4b2caab4b7e38a66606060ac66606060ce666060e00bc82fce2cc9cccf73c9cf4dcccc03893381c4997d33f3402a998b18a00093110b519858015168ff01a2b20883115b0b52c901b32a8981814102a2f6ff7f741aa49227a42833312f3d27d527b3b804aa9a918109e470066606060626066606109f99a1361600789cb3b1cfc9294ed14fcacc4b2caab4b7e3aa66606060c966606060f6cdcc8b06d1450c5080c98885284cac8028b4ff00515984c1002be4f028cdc9f1c92c2e4962606060045bc219905f9c5992999f570c12938068ffff1f9dae0500
+asset_valid_sha e6dabe99874dec886104bd565521e56b4150745a1f8c9452d8ef886c93448e51
+asset_garbage deadbeef
+asset_garbage_sha 5f78c33274e43fa9de5659265c1d917e25c03722dcb0b8d27db8d5feaa813953
+case shared
+obs add_a requests 1 waiting_u1 1 kind_a bbox(fallback) failures 0
+obs add_b requests 1 waiting_u1 2 kind_b bbox(fallback) failures 0
+obs fire_valid_u1 requests 1 waiting_u1 none kind_a hulls(asset x1) kind_b mesh(mesher) failures 0 failed_u1 none
+case removed
+obs add_c requests 2 waiting_u2 1 kind_c bbox(fallback) failures 0
+obs add_d requests 2 waiting_u2 2 kind_d bbox(fallback) failures 0
+obs fire_valid_u2 requests 2 waiting_u2 none kind_d hulls(asset x1) failures 0 failed_u2 none
+obs add_e requests 3 waiting_u3 1 kind_e bbox(fallback) failures 0
+obs fire_valid_u3 requests 3 waiting_u3 none failures 0 failed_u3 none
+case changed
+obs add_f requests 4 waiting_u4 1 kind_f bbox(fallback) failures 0
+obs set_shape requests 5 waiting_u4 1 waiting_u5 1 kind_f bbox(fallback) failures 0
+obs fire_valid_u4 requests 5 waiting_u4 none kind_f bbox(fallback) failures 0 failed_u4 none
+obs fire_valid_u5 requests 5 waiting_u5 none kind_f hulls(asset x1) failures 0 failed_u5 none
+case missing
+obs add_g requests 6 waiting_u6 1 kind_g bbox(fallback) failures 0
+obs fire_null_u6 requests 6 waiting_u6 none kind_g bbox(fallback) failures 1 failed_u6 1000
+obs add_h requests 6 waiting_u6 none kind_h bbox(fallback) failures 1 failed_u6 1000
+obs add_i requests 7 waiting_u6 1 kind_i bbox(fallback) failures 1 failed_u6 none
+obs fire_null_u6 requests 7 waiting_u6 none kind_i bbox(fallback) failures 1 failed_u6 601000
+obs add_j requests 8 waiting_u6 1 kind_j bbox(fallback) failures 1 failed_u6 none
+obs fire_valid_u6 requests 8 waiting_u6 none kind_j hulls(asset x1) failures 1 failed_u6 none
+case unreadable
+obs add_k requests 9 waiting_u7 1 kind_k bbox(fallback) failures 1 failed_u6 none
+obs fire_garbage_u7 requests 9 waiting_u7 none kind_k bbox(fallback) failures 2 failed_u7 1201100
+obs add_l requests 10 waiting_u8 1 kind_l bbox(fallback) failures 2 failed_u7 1201100
+obs fire_empty_u8 requests 10 waiting_u8 none kind_l bbox(fallback) failures 3 failed_u8 1201200
+case tiny
+obs add_m requests 10 waiting_u9 none kind_m box(small mesh) failures 3
+obs add_n requests 11 waiting_u10 1 kind_n bbox(fallback) failures 3
+obs fire_valid_u10 requests 11 waiting_u10 none kind_n mesh(mesher) failures 3 failed_u10 none
+obs add_o requests 12 waiting_u11 1 kind_o bbox(fallback) failures 3
+obs fire_valid_u11 requests 12 waiting_u11 none kind_o hulls(asset x1) failures 3 failed_u11 none
+case no-mesher
+obs add_p requests 0 kind_p bbox(fallback) failures 0
+obs add_q requests 0 kind_q box(small mesh) failures 0

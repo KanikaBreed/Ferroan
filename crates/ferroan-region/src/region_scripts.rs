@@ -376,6 +376,15 @@ fn deliver_notes(
                     "ferroan-region: region start: item {item_id} faulted and stopped: {reason}"
                 );
             }
+            RegionNote::Killed { message } => {
+                // The pin's TerminateWithError logs the termination and
+                // takes the item's Running flag off (the scene wiring that
+                // follows is a later row); the shout itself arrived as the
+                // Says note above (Q336).
+                tracing::warn!(
+                    "ferroan-region: region start: item {item_id} was killed and stopped: {message}"
+                );
+            }
         }
     }
 }

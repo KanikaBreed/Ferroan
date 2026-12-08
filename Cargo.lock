@@ -483,6 +483,7 @@ dependencies = [
  "indexmap",
  "serde_json",
  "thiserror",
+ "unicode-general-category",
  "uuid",
 ]
 

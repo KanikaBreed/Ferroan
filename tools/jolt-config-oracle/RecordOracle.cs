@@ -150,6 +150,7 @@ static partial class RecordOracle
         manifest.Append("analytic-envelope").Append('\n');
         manifest.Append("falling").Append('\n');
         manifest.Append("terrain-refusal").Append('\n');
+        manifest.Append("mesh").Append('\n');
         manifest.Append("rest\nslope\n");
         manifest.Append("body-flags").Append('\n');
         manifest.Append("scene-rays").Append('\n');
@@ -184,6 +185,9 @@ static partial class RecordOracle
         string refusal = TerrainRefusalText();
         RejectMachinePaths(refusal, reference);
         File.WriteAllText(Path.Combine(directory, "terrain-refusal.txt"), refusal);
+        string mesh = MeshCacheText();
+        RejectMachinePaths(mesh, reference);
+        File.WriteAllText(Path.Combine(directory, "mesh.txt"), mesh);
         string flags = BodyFlagsText();
         RejectMachinePaths(flags, reference);
         File.WriteAllText(Path.Combine(directory, "body-flags.txt"), flags);

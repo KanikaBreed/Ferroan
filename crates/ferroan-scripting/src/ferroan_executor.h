@@ -87,8 +87,11 @@ typedef struct FerroanRegion FerroanRegion;
  * *trunc_bytes names the cap, and *trunc_observed is the observed quantity
  * in that cap's unit. sim_fps and time_dilation are what
  * GetRegionFPS and GetRegionTimeDilation return inside the run. Null on a
- * compile error or a fault (text in err). The source is not read when len
- * is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * compile error or a fault (text in err); *killed is 1 when the fault is
+ * the script being killed by an unhandled error, as the pin's
+ * TerminateWithError kills it, and err then carries the engine's message
+ * (Q336). The source is not read when len is above
+ * FERROAN_EXECUTOR_CHUNK_BYTES.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -97,7 +100,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             size_t *trunc_observed, int *queued_state_entry,
                                             int *queued_changed, int *ran_state_entry,
                                             int *ran_changed, float *sleep, int *finished,
-                                            char *err, size_t err_cap);
+                                            int *killed, char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
@@ -105,7 +108,8 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * runs the pending state bits and the posted changed. The outputs have the
  * shape of ferroan_executor_region_open's, and the says are this drive's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
- * not fit says_cap.
+ * not fit says_cap, and 3 when the script was killed by an unhandled error
+ * (Q336); err then carries the engine's message.
  */
 int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float time_dilation,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
