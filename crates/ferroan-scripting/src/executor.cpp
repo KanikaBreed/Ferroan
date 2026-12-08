@@ -35,6 +35,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -713,10 +714,28 @@ static int ferroan_lane_call(lua_State *L) {
             const bool is_key = type == static_cast<uint8_t>(LSLIType::LST_KEY);
             size_t len = 0;
             const char *text = nullptr;
+            // The engine's UUID_STR_LENGTH: 36 text characters plus the NUL.
+            char key_text[37];
             if (is_key) {
                 bool compressed = false;
                 text = luaSL_checkuuid(L, i, &compressed);
-                if (text != nullptr) {
+                if (text != nullptr && compressed) {
+                    // A compressed key is stored as 16 raw bytes, big endian,
+                    // with 0x00 bytes in it, so strlen cannot bound it. Render
+                    // the same 36-character lowercase text the engine's
+                    // uuid_bytes_to_str produces, so the wire carries the
+                    // representation the script sees (llsl.cpp's format).
+                    std::snprintf(key_text, sizeof(key_text),
+                        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                        (uint8_t)text[0], (uint8_t)text[1], (uint8_t)text[2],
+                        (uint8_t)text[3], (uint8_t)text[4], (uint8_t)text[5],
+                        (uint8_t)text[6], (uint8_t)text[7], (uint8_t)text[8],
+                        (uint8_t)text[9], (uint8_t)text[10], (uint8_t)text[11],
+                        (uint8_t)text[12], (uint8_t)text[13], (uint8_t)text[14],
+                        (uint8_t)text[15]);
+                    text = key_text;
+                    len = 36;
+                } else if (text != nullptr) {
                     len = std::strlen(text);
                 }
             } else {
