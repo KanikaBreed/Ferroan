@@ -2323,35 +2323,52 @@ int ll_say_perm(lua_State *L) {
     return 0;
 }
 
-// The agent gate of llRequestPermissions (LSLSystemAPI.cs 3325): the pin's
-// UUID.TryParse. The agent must be a UUID the parse takes - 32 hex digits or
-// the canonical 36 with hex digits and dashes at 8, 13, 18 and 23 - and is
-// only scanned within the key bound, so a long value is never read whole. Any
-// other shape asks nothing.
-bool looks_like_uuid(const char *text, size_t len) {
-    auto hex = [](char c) {
-        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-    };
-    if (len == 32) {
-        for (size_t i = 0; i < len; i += 1) {
-            if (!hex(text[i])) {
-                return false;
-            }
-        }
-        return true;
-    }
-    if (len != 36) {
+// A UUID is 16 bytes in every form the engine or the pin holds one: the
+// compressed key's own bytes and the parsed text's value alike.
+constexpr size_t kUuidBytes = 16;
+
+// The pin's UUID value of an agent text (LSLSystemAPI.cs 3326, the
+// UUID.TryParse): the agent gate's shapes - 32 hex digits or the canonical
+// 36 with dashes at 8, 13, 18 and 23 - reduced to the 16 bytes the parse
+// produces. Each digit takes either case: the pin compares UUID values, and
+// case is not part of the value. A dash anywhere else, a digit count other
+// than 32 or any other character yields nothing. The scan stays inside the
+// caller's measured bound, so a long value is never read whole.
+bool uuid_parses(const char *text, size_t len, uint8_t out[kUuidBytes]) {
+    if (len != 32 && len != 36) {
         return false;
     }
+    uint8_t bytes[kUuidBytes] = {0};
+    size_t digit = 0;
     for (size_t i = 0; i < len; i += 1) {
-        if (i == 8 || i == 13 || i == 18 || i == 23) {
-            if (text[i] != '-') {
+        const char c = text[i];
+        if (c == '-') {
+            if (len != 36 || (i != 8 && i != 13 && i != 18 && i != 23)) {
                 return false;
             }
-        } else if (!hex(text[i])) {
+            continue;
+        }
+        uint8_t nibble;
+        if (c >= '0' && c <= '9') {
+            nibble = static_cast<uint8_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            nibble = static_cast<uint8_t>(10 + static_cast<uint8_t>(c - 'a'));
+        } else if (c >= 'A' && c <= 'F') {
+            nibble = static_cast<uint8_t>(10 + static_cast<uint8_t>(c - 'A'));
+        } else {
             return false;
         }
+        if (digit & 1) {
+            bytes[digit >> 1] |= nibble;
+        } else {
+            bytes[digit >> 1] = static_cast<uint8_t>(nibble << 4);
+        }
+        digit += 1;
     }
+    if (digit != 32) {
+        return false;
+    }
+    memcpy(out, bytes, kUuidBytes);
     return true;
 }
 
@@ -2360,22 +2377,28 @@ bool looks_like_uuid(const char *text, size_t len) {
 // note says the value "may actually be a valid UUID, we're just not sure"
 // and that it is "up to the consumer to check" (llsl.cpp luaSL_checkuuid).
 // A compressed key holds the engine's own parsed UUID - the engine only
-// builds one from a UUID string it parsed (luaSL_pushuuidlstring) - so the
-// pin's parse takes it without a re-scan. Every other form is checked: the
-// VM converts a string argument to the declared key parameter at the call, so
-// a literal or a variable agent that is not a UUID arrives as a key holding
-// the script's own bytes, and the pin gates those through UUID.TryParse on
-// the string form (LSLSystemAPI.cs 3325). The bytes are measured before
-// they are scanned. The accessor hands back NUL-terminated text and a key
-// carries no public length (lua_LSLUUID is a flag and the text), so the
-// measure is a read-only walk over bytes the script has already
-// materialized: the engine's memory account rejects any allocation past the
-// script's limit, so the walk cannot run away. The UUID scan and every
-// stored copy stay inside the key bound, and a value over the bound or of
-// neither shape asks nothing. A string value would carry its own length
-// through lua_tolstring, but the VM converts a string argument to the
-// declared key parameter, so this call site never sees one.
-bool agent_parses(lua_State *L) {
+// builds one from a UUID string it parsed (luaSL_pushuuidlstring) - and
+// holds exactly its 16 bytes: the engine's own key tests read those same
+// bytes back (llsl.cpp's lsl_is_key_truthy memcmp's them against the null
+// UUID, and lsl_tostring_uuid asserts the length). The key lives on the
+// stack for the call, so the 16-byte read stays inside what the engine
+// itself reads, and those bytes are the pin's UUID value without a re-scan.
+// Every other form is checked: the VM converts a string argument to the
+// declared key parameter at the call, so a literal or a variable agent that
+// is not a UUID arrives as a key holding the script's own bytes, and the
+// pin gates those through UUID.TryParse on the string form
+// (LSLSystemAPI.cs 3325). The bytes are measured before they are scanned.
+// The accessor hands back NUL-terminated text and a key carries no public
+// length (lua_LSLUUID is a flag and the text), so the measure is a
+// read-only walk over bytes the script has already materialized: the
+// engine's memory account rejects any allocation past the script's limit,
+// so the walk cannot run away. The UUID scan and every stored copy stay
+// inside the key bound, and a value over the bound or of neither shape asks
+// nothing. A string value would carry its own length through lua_tolstring,
+// but the VM converts a string argument to the declared key parameter, so
+// this call site never sees one. `out` receives the pin's 16 UUID bytes,
+// and only when the parse takes the agent.
+bool agent_parses(lua_State *L, uint8_t out[kUuidBytes]) {
     uint8_t type = luaSL_lsl_type(L, 1);
     if (type != static_cast<uint8_t>(LSLIType::LST_KEY) &&
         type != static_cast<uint8_t>(LSLIType::LST_STRING)) {
@@ -2387,23 +2410,38 @@ bool agent_parses(lua_State *L) {
         return false;
     }
     if (type == static_cast<uint8_t>(LSLIType::LST_KEY) && compressed) {
+        memcpy(out, text, kUuidBytes);
         return true;
     }
     size_t len = strlen(text);
     if (len == 0 || len > FERROAN_PERMS_KEY_BYTES) {
         return false;
     }
-    return looks_like_uuid(text, len);
+    return uuid_parses(text, len, out);
+}
+
+// The pin's zero agent (LSLSystemAPI.cs 3345: agentID == UUID.Zero). A zero
+// UUID is zero in every form the gate takes - all 16 bytes zero, all 32
+// digits '0' - and the engine's own null-UUID test compares the same 16
+// bytes against zero (llsl.cpp's lsl_is_key_truthy).
+bool is_zero_uuid(const uint8_t bytes[kUuidBytes]) {
+    for (size_t i = 0; i < kUuidBytes; i += 1) {
+        if (bytes[i] != 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // llRequestPermissions (LSLSystemAPI.cs 3324-3403): the engine's half is the
 // question. The pin validates the agent, hooks the agent's client and sends
 // the question with the prim's id and the mask asked; the answer path
-// (ferroan_executor_perms_answer) applies what comes back. A zero mask asks
-// nothing here: the pin ends every permission and posts run_time_permissions
-// 0 for a zero agent or a zero mask (3345-3352), and that lifecycle branch
-// belongs to the region wiring row that carries the dialog packet; the
-// recording does not exercise it.
+// (ferroan_executor_perms_answer) applies what comes back. A zero agent or a
+// zero mask asks nothing here: the pin's zero branch (agentID == UUID.Zero
+// || perm == 0, 3345-3352) ends every permission and posts
+// run_time_permissions 0 without asking, and that lifecycle branch belongs
+// to the region wiring row that carries the dialog packet; the recording
+// does not exercise it.
 int ll_request_permissions(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
@@ -2415,7 +2453,8 @@ int ll_request_permissions(lua_State *L) {
         record->bad = true;
         return 0;
     }
-    if (!agent_parses(L) || mask == 0) {
+    uint8_t agent[kUuidBytes];
+    if (!agent_parses(L, agent) || mask == 0 || is_zero_uuid(agent)) {
         return 0;
     }
     // A second request replaces the first, as the pin re-hooks the client

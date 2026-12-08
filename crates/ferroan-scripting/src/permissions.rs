@@ -38,7 +38,10 @@
 //! What the session does not carry is the region's half of the pin's flow:
 //! the granter's presence and child-agent check, the controls registration,
 //! the parcel check, implicit grants for sitters and attachments, the absent
-//! and muted granter, the zero-agent and zero-mask lifecycle, and the
+//! and muted granter, the lifecycle branch a zero-agent or zero-mask request
+//! takes (the pin ends every permission and posts `run_time_permissions` 0,
+//! 3345-3352 — the request itself asks nothing in the session for either,
+//! which is the boundary the zero-mask and zero-agent tests pin), and the
 //! instance lifecycle — those belong to the region wiring that carries the
 //! dialog packet, the follow-on the P4.12 row names. Saving the granter and
 //! the mask is P4.13d. The recording the run is matched against stays Q264's
@@ -742,18 +745,21 @@ mod tests {
 
     /// The pin's agent gate (`llRequestPermissions`, LSLSystemAPI.cs 3325,
     /// the `UUID.TryParse`): the agent must be a UUID - 32 hex digits or the
-    /// canonical 36 - in either form, and anything else asks nothing. The VM
-    /// converts a string argument to the declared key parameter at the call,
-    /// so these literals reach the gate as keys holding the script's own
-    /// bytes, which is what the gate checks; the recording's script asks with
-    /// `llGetOwner`'s key.
+    /// canonical 36 - in either form, and anything else asks nothing; a UUID
+    /// that is zero takes the zero branch (3345) and asks nothing too, which
+    /// `a_zero_agent_request_asks_nothing` pins. The VM converts a string
+    /// argument to the declared key parameter at the call, so these literals
+    /// reach the gate as keys holding the script's own bytes, which is what
+    /// the gate checks; the recording's script asks with `llGetOwner`'s key.
     #[test]
     fn the_agent_gate_asks_only_for_a_key_or_a_uuid_string() {
         let refuse = br#"default {
     state_entry() { llRequestPermissions("not-a-uuid", PERMISSION_TAKE_CONTROLS); }
 }"#;
+        // The 32-hex sample is a non-zero UUID: the all-zeros form is the
+        // pin's zero branch, not the gate's parse proof.
         let hex32 = br#"default {
-    state_entry() { llRequestPermissions("00000000000000000000000000000000", PERMISSION_TAKE_CONTROLS); }
+    state_entry() { llRequestPermissions("00000000000000000000000000001111", PERMISSION_TAKE_CONTROLS); }
     run_time_permissions(integer mask) { llSay(0, (string)mask); }
 }"#;
         let canonical = br#"default {
@@ -774,7 +780,8 @@ mod tests {
             .to_string();
         assert!(err.contains("no question is pending"), "{err}");
 
-        // The 32-hex shape parses: the question is asked and the answer runs.
+        // The non-zero 32-hex shape parses: the question is asked and the
+        // answer runs.
         let asked = thread
             .open_permissions(11, hex32, TEST_TASK, TEST_OWNER)
             .unwrap();
@@ -824,6 +831,49 @@ mod tests {
             .to_string();
         assert!(err.contains("no question is pending"), "{err}");
         thread.close_permissions(13).unwrap();
+        thread.stop().unwrap();
+    }
+
+    /// A zero-agent request asks nothing, the same boundary a zero mask takes.
+    /// The pin's parse succeeds on the zero UUID - `UUID.TryParse` takes every
+    /// gated shape - and the zero branch then ends every permission and posts
+    /// `run_time_permissions` 0 without asking (`llRequestPermissions`,
+    /// LSLSystemAPI.cs 3345-3352: `agentID == UUID.Zero || perm == 0`). The
+    /// lifecycle half of that branch belongs to the region wiring, as the
+    /// module doc records; the session's half is the ask-nothing boundary, in
+    /// both forms the zero agent arrives as: the 32-hex text the gate scans,
+    /// and the canonical 36 the engine compresses into its own parsed zero.
+    #[test]
+    fn a_zero_agent_request_asks_nothing() {
+        let hex32_zero = br#"default {
+    state_entry() { llRequestPermissions("00000000000000000000000000000000", PERMISSION_TAKE_CONTROLS); }
+}"#;
+        let canonical_zero = br#"default {
+    state_entry() { llRequestPermissions("00000000-0000-0000-0000-000000000000", PERMISSION_TAKE_CONTROLS); }
+}"#;
+        let mut thread = ScriptThread::start().unwrap();
+        for (id, script) in [
+            (17u64, hex32_zero.as_slice()),
+            (18, canonical_zero.as_slice()),
+        ] {
+            let run = thread
+                .open_permissions(id, script, TEST_TASK, TEST_OWNER)
+                .unwrap();
+            assert_eq!(
+                run.question, None,
+                "a zero-agent request asked a question (session {id})"
+            );
+            assert_eq!(run.says.len(), 0);
+            assert_eq!(run.mask, 0);
+            assert_eq!(run.granter, None);
+            assert_eq!(run.events, vec![("STATE_ENTRY".to_owned(), true)]);
+            let err = thread
+                .answer_permissions(id, TEST_OWNER, 4)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("no question is pending"), "{err}");
+            thread.close_permissions(id).unwrap();
+        }
         thread.stop().unwrap();
     }
 
