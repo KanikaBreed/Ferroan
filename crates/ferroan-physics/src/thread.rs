@@ -772,6 +772,14 @@ impl Physics {
         })
     }
 
+    /// The backend contact reports the region scene pushed during the
+    /// heartbeats since the last drain, in push order (`PushContact`,
+    /// `JoltPhysicsBackend.cs` 1607–1680, Pin9). A drain empties the ring;
+    /// a report past its cap is counted as `physics.contacts` and not held.
+    pub fn scene_contacts(&self) -> Result<Vec<crate::SceneContactReport>, NativeError> {
+        self.with_scene(|scene| Ok(scene.drain_contacts()))
+    }
+
     /// Create a static analytic prim with the local identifier used in query replies.
     pub fn add_scene_static(
         &self,
