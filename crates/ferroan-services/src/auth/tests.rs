@@ -163,100 +163,100 @@ async fn set_data_item_writes_one_known_column() {
 async fn http_plain_methods_and_authorization_match_the_captured_documents() {
     let (dir, store, closer) = sqlite_store().await;
     let outcome = ferroan_testkit::caught(async move {
-    let app = http(password_service(store));
-    let set = format!("METHOD=setpassword&PRINCIPAL={PRINCIPAL}&PASSWORD=harness-secret");
-    let (status, body) = call(app.clone(), "/auth/plain", &set).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("<Result>Success</Result>"));
-    assert!(!body.contains("harness-secret"));
-    let stored = hash::stored_hash("harness-secret", SALT);
-    let info = format!(
-        "METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}&AccountType=UserAccount&PasswordHash={stored}&PasswordSalt={SALT}&WebLoginKey={WEB_KEY}"
-    );
-    let (_, body) = call(app.clone(), "/auth/plain", &info).await;
-    assert!(body.contains("<Result>Success</Result>"));
-    let (_, got) = call(
-        app.clone(),
-        "/auth/plain",
-        &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
-    )
-    .await;
-    assert!(got.contains(&format!("<PrincipalID>{PRINCIPAL}</PrincipalID>")));
-    assert!(got.contains(&format!("<PasswordHash>{stored}</PasswordHash>")));
-    assert!(got.contains(&format!("<PasswordSalt>{SALT}</PasswordSalt>")));
-    assert!(got.contains(&format!("<WebLoginKey>{WEB_KEY}</WebLoginKey>")));
-    assert!(got.find("<PrincipalID>").unwrap() < got.find("<AccountType>").unwrap());
-    assert!(got.find("<AccountType>").unwrap() < got.find("<PasswordHash>").unwrap());
-    let presented = hash::md5_text("harness-secret");
-    let (_, authed) = call(
-        app.clone(),
-        "/auth/plain",
-        &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}"),
-    )
-    .await;
-    assert!(authed.contains("<Token>"));
-    let (status, _) = call(
-        app.clone(),
-        "/auth/plain",
-        &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}&LIFETIME=nope"),
-    )
-    .await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let (status, body) = call(app.clone(), "/auth/crypt", "ignored").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_empty());
-    let (status, body) = call(app.clone(), "/auth", "").await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.is_empty());
-    let response = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/auth/plain")
-                .header("X-SecondLife-Shard", "OpenSim")
-                .body(Body::from(format!(
-                    "METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD=00000000000000000000000000000000"
-                )))
-                .unwrap(),
+        let app = http(password_service(store));
+        let set = format!("METHOD=setpassword&PRINCIPAL={PRINCIPAL}&PASSWORD=harness-secret");
+        let (status, body) = call(app.clone(), "/auth/plain", &set).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("<Result>Success</Result>"));
+        assert!(!body.contains("harness-secret"));
+        let stored = hash::stored_hash("harness-secret", SALT);
+        let info = format!(
+            "METHOD=setauthinfo&PRINCIPAL={PRINCIPAL}&AccountType=UserAccount&PasswordHash={stored}&PasswordSalt={SALT}&WebLoginKey={WEB_KEY}"
+        );
+        let (_, body) = call(app.clone(), "/auth/plain", &info).await;
+        assert!(body.contains("<Result>Success</Result>"));
+        let (_, got) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=getauthinfo&PRINCIPAL={PRINCIPAL}"),
         )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        response
-            .headers()
-            .get(axum::http::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok()),
-        Some("text/plain")
-    );
-    let bytes = axum::body::to_bytes(response.into_body(), MAX_QUERY_BYTES)
-        .await
-        .unwrap();
-    assert!(bytes.is_empty());
+        .await;
+        assert!(got.contains(&format!("<PrincipalID>{PRINCIPAL}</PrincipalID>")));
+        assert!(got.contains(&format!("<PasswordHash>{stored}</PasswordHash>")));
+        assert!(got.contains(&format!("<PasswordSalt>{SALT}</PasswordSalt>")));
+        assert!(got.contains(&format!("<WebLoginKey>{WEB_KEY}</WebLoginKey>")));
+        assert!(got.find("<PrincipalID>").unwrap() < got.find("<AccountType>").unwrap());
+        assert!(got.find("<AccountType>").unwrap() < got.find("<PasswordHash>").unwrap());
+        let presented = hash::md5_text("harness-secret");
+        let (_, authed) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}"),
+        )
+        .await;
+        assert!(authed.contains("<Token>"));
+        let (status, _) = call(
+            app.clone(),
+            "/auth/plain",
+            &format!("METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD={presented}&LIFETIME=nope"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let (status, body) = call(app.clone(), "/auth/crypt", "ignored").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_empty());
+        let (status, body) = call(app.clone(), "/auth", "").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.is_empty());
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/auth/plain")
+                    .header("X-SecondLife-Shard", "OpenSim")
+                    .body(Body::from(format!(
+                        "METHOD=authenticate&PRINCIPAL={PRINCIPAL}&PASSWORD=00000000000000000000000000000000"
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("text/plain")
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), MAX_QUERY_BYTES)
+            .await
+            .unwrap();
+        assert!(bytes.is_empty());
 
-    let authz = authorization_router();
-    let request = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<AuthorizationRequest xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n  <ID>11111111-1111-1111-1111-111111111111</ID>\n  <FirstName>Test</FirstName>\n  <SurName>User</SurName>\n  <Email>a@b.invalid</Email>\n  <RegionName>Region</RegionName>\n  <RegionID>22222222-2222-2222-2222-222222222222</RegionID>\n</AuthorizationRequest>";
-    let (status, body) = call(authz.clone(), "/authorization", request).await;
-    assert_eq!(status, StatusCode::OK);
-    let shard = authz
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/authorization")
-                .header("X-SecondLife-Shard", "OpenSim")
-                .body(Body::from(request.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(shard.status(), StatusCode::OK);
-    assert!(body.starts_with('\u{feff}'));
-    assert!(
-        body.contains(
-            "<Message>11111111-1111-1111-1111-111111111111 has been authorized</Message>"
-        )
-    );
+        let authz = authorization_router();
+        let request = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<AuthorizationRequest xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n  <ID>11111111-1111-1111-1111-111111111111</ID>\n  <FirstName>Test</FirstName>\n  <SurName>User</SurName>\n  <Email>a@b.invalid</Email>\n  <RegionName>Region</RegionName>\n  <RegionID>22222222-2222-2222-2222-222222222222</RegionID>\n</AuthorizationRequest>";
+        let (status, body) = call(authz.clone(), "/authorization", request).await;
+        assert_eq!(status, StatusCode::OK);
+        let shard = authz
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/authorization")
+                    .header("X-SecondLife-Shard", "OpenSim")
+                    .body(Body::from(request.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(shard.status(), StatusCode::OK);
+        assert!(body.starts_with('\u{feff}'));
+        assert!(
+            body.contains(
+                "<Message>11111111-1111-1111-1111-111111111111 has been authorized</Message>"
+            )
+        );
     })
     .await;
     closer.close().await;

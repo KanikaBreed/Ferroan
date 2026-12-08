@@ -28,58 +28,58 @@ const FAILURE: &str =
 async fn god_account_and_create_round_trip() {
     let (dir, app, closer) = account_router(true, true).await;
     let outcome = ferroan_testkit::caught(async move {
-    let god = call(&app, "METHOD=getaccount&FirstName=GRID&LastName=SERVICES").await;
-    assert_eq!(god.status, StatusCode::OK);
-    assert_eq!(god.content_type, "application/xml");
-    assert_eq!(
-        god.body,
-        "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><FirstName>GRID</FirstName><LastName>SERVICES</LastName><Email></Email><PrincipalID>6571e388-6218-4574-87db-f9379718315e</PrincipalID><ScopeID>00000000-0000-0000-0000-000000000000</ScopeID><Created>1700000000</Created><UserLevel>240</UserLevel><UserFlags>0</UserFlags><UserTitle></UserTitle><UserCountry></UserCountry><LocalToGrid>True</LocalToGrid><DisplayName></DisplayName><NameChanged>0</NameChanged><ServiceURLs></ServiceURLs></result></ServerResponse>"
-    );
+        let god = call(&app, "METHOD=getaccount&FirstName=GRID&LastName=SERVICES").await;
+        assert_eq!(god.status, StatusCode::OK);
+        assert_eq!(god.content_type, "application/xml");
+        assert_eq!(
+            god.body,
+            "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><FirstName>GRID</FirstName><LastName>SERVICES</LastName><Email></Email><PrincipalID>6571e388-6218-4574-87db-f9379718315e</PrincipalID><ScopeID>00000000-0000-0000-0000-000000000000</ScopeID><Created>1700000000</Created><UserLevel>240</UserLevel><UserFlags>0</UserFlags><UserTitle></UserTitle><UserCountry></UserCountry><LocalToGrid>True</LocalToGrid><DisplayName></DisplayName><NameChanged>0</NameChanged><ServiceURLs></ServiceURLs></result></ServerResponse>"
+        );
 
-    let created = call(
-        &app,
-        &format!(
-            "METHOD=createuser&FirstName=Test&LastName=User&Password=harness-password&Email=test@example.com&PrincipalID={PRINCIPAL}"
-        ),
-    )
-    .await;
-    assert_eq!(created.status, StatusCode::OK);
-    assert!(!created.body.contains("harness-password"));
-    assert_eq!(
-        created.body,
-        format!(
-            "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><FirstName>Test</FirstName><LastName>User</LastName><Email>test@example.com</Email><PrincipalID>{PRINCIPAL}</PrincipalID><ScopeID>00000000-0000-0000-0000-000000000000</ScopeID><Created>1700000000</Created><UserLevel>0</UserLevel><UserFlags>0</UserFlags><LocalToGrid>True</LocalToGrid><NameChanged>0</NameChanged><ServiceURLs>HomeURI*;InventoryServerURI*;AssetServerURI*;</ServiceURLs></result></ServerResponse>"
+        let created = call(
+            &app,
+            &format!(
+                "METHOD=createuser&FirstName=Test&LastName=User&Password=harness-password&Email=test@example.com&PrincipalID={PRINCIPAL}"
+            ),
         )
-    );
+        .await;
+        assert_eq!(created.status, StatusCode::OK);
+        assert!(!created.body.contains("harness-password"));
+        assert_eq!(
+            created.body,
+            format!(
+                "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><FirstName>Test</FirstName><LastName>User</LastName><Email>test@example.com</Email><PrincipalID>{PRINCIPAL}</PrincipalID><ScopeID>00000000-0000-0000-0000-000000000000</ScopeID><Created>1700000000</Created><UserLevel>0</UserLevel><UserFlags>0</UserFlags><LocalToGrid>True</LocalToGrid><NameChanged>0</NameChanged><ServiceURLs>HomeURI*;InventoryServerURI*;AssetServerURI*;</ServiceURLs></result></ServerResponse>"
+            )
+        );
 
-    let loaded = call(&app, &format!("METHOD=getaccount&UserID={PRINCIPAL}")).await;
-    assert!(loaded.body.contains("<UserTitle></UserTitle>"));
-    assert!(loaded.body.contains("<DisplayName></DisplayName>"));
-    assert!(
-        loaded
-            .body
-            .contains("HomeURI*;InventoryServerURI*;AssetServerURI*;")
-    );
+        let loaded = call(&app, &format!("METHOD=getaccount&UserID={PRINCIPAL}")).await;
+        assert!(loaded.body.contains("<UserTitle></UserTitle>"));
+        assert!(loaded.body.contains("<DisplayName></DisplayName>"));
+        assert!(
+            loaded
+                .body
+                .contains("HomeURI*;InventoryServerURI*;AssetServerURI*;")
+        );
 
-    let duplicate = call(
-        &app,
-        "METHOD=createuser&FirstName=Test&LastName=User&Password=harness-password&Email=other@example.com",
-    )
-    .await;
-    assert_eq!(duplicate.body, FAILURE);
+        let duplicate = call(
+            &app,
+            "METHOD=createuser&FirstName=Test&LastName=User&Password=harness-password&Email=other@example.com",
+        )
+        .await;
+        assert_eq!(duplicate.body, FAILURE);
 
-    let missing = call(&app, "METHOD=getaccount&FirstName=Missing&LastName=Person").await;
-    assert_eq!(
-        missing.body,
-        "<?xml version=\"1.0\"?><ServerResponse><result>null</result></ServerResponse>"
-    );
-    let bad_scope = call(
-        &app,
-        "METHOD=getaccount&ScopeID=not-a-uuid&FirstName=Test&LastName=User",
-    )
-    .await;
-    assert_eq!(bad_scope.body, missing.body);
-    assert_eq!(call(&app, "METHOD=nope").await.body, FAILURE);
+        let missing = call(&app, "METHOD=getaccount&FirstName=Missing&LastName=Person").await;
+        assert_eq!(
+            missing.body,
+            "<?xml version=\"1.0\"?><ServerResponse><result>null</result></ServerResponse>"
+        );
+        let bad_scope = call(
+            &app,
+            "METHOD=getaccount&ScopeID=not-a-uuid&FirstName=Test&LastName=User",
+        )
+        .await;
+        assert_eq!(bad_scope.body, missing.body);
+        assert_eq!(call(&app, "METHOD=nope").await.body, FAILURE);
     })
     .await;
     closer.close().await;
@@ -93,59 +93,59 @@ async fn god_account_and_create_round_trip() {
 async fn flags_search_and_sqlite_multi_get() {
     let (dir, app, closer) = account_router(true, true).await;
     let outcome = ferroan_testkit::caught(async move {
-    assert_eq!(
-        call(&app, "METHOD=createuser&FirstName=Only").await.body,
-        FAILURE
-    );
-    call(
-        &app,
-        &format!(
-            "METHOD=createuser&FirstName=Ada&LastName=Lovelace&Password=harness-password&Email=ada@example.com&PrincipalID={PRINCIPAL}"
-        ),
-    )
-    .await;
-    let one = call(&app, "METHOD=getaccounts&query=ada").await;
-    assert!(one.body.contains("account0"));
-    assert!(one.body.contains("<FirstName>Ada</FirstName>"));
-    let either = call(&app, "METHOD=getaccounts&query=Ada%20Zzz").await;
-    assert!(either.body.contains("<LastName>Lovelace</LastName>"));
-    let skipped = call(&app, "METHOD=getaccounts&query=ab%20cd%20Lovelace").await;
-    assert!(skipped.body.contains("account0"));
-    let too_many = call(&app, "METHOD=getaccounts&query=Aaa%20Bbb%20Ccc").await;
-    assert!(too_many.body.contains("<result>null</result>"));
-    let exact = call(&app, "METHOD=getaccount&FirstName=ada&LastName=Lovelace").await;
-    assert!(exact.body.contains("<result>null</result>"));
-    let multi = call(&app, &format!("METHOD=getmultiaccounts&IDS[]={PRINCIPAL}")).await;
-    assert!(multi.body.contains("account0"));
-    assert!(multi.body.contains("<FirstName>Ada</FirstName>"));
-    assert!(!multi.body.contains("<result>null</result>"));
-    assert_eq!(
-        call(&app, &format!("METHOD=getmultiaccounts&IDS={PRINCIPAL}"))
-            .await
-            .body,
-        FAILURE
-    );
+        assert_eq!(
+            call(&app, "METHOD=createuser&FirstName=Only").await.body,
+            FAILURE
+        );
+        call(
+            &app,
+            &format!(
+                "METHOD=createuser&FirstName=Ada&LastName=Lovelace&Password=harness-password&Email=ada@example.com&PrincipalID={PRINCIPAL}"
+            ),
+        )
+        .await;
+        let one = call(&app, "METHOD=getaccounts&query=ada").await;
+        assert!(one.body.contains("account0"));
+        assert!(one.body.contains("<FirstName>Ada</FirstName>"));
+        let either = call(&app, "METHOD=getaccounts&query=Ada%20Zzz").await;
+        assert!(either.body.contains("<LastName>Lovelace</LastName>"));
+        let skipped = call(&app, "METHOD=getaccounts&query=ab%20cd%20Lovelace").await;
+        assert!(skipped.body.contains("account0"));
+        let too_many = call(&app, "METHOD=getaccounts&query=Aaa%20Bbb%20Ccc").await;
+        assert!(too_many.body.contains("<result>null</result>"));
+        let exact = call(&app, "METHOD=getaccount&FirstName=ada&LastName=Lovelace").await;
+        assert!(exact.body.contains("<result>null</result>"));
+        let multi = call(&app, &format!("METHOD=getmultiaccounts&IDS[]={PRINCIPAL}")).await;
+        assert!(multi.body.contains("account0"));
+        assert!(multi.body.contains("<FirstName>Ada</FirstName>"));
+        assert!(!multi.body.contains("<result>null</result>"));
+        assert_eq!(
+            call(&app, &format!("METHOD=getmultiaccounts&IDS={PRINCIPAL}"))
+                .await
+                .body,
+            FAILURE
+        );
 
-    let renamed = call(
-        &app,
-        &format!("METHOD=setdisplayname&PrincipalID={PRINCIPAL}&DisplayName=Shown"),
-    )
-    .await;
-    assert_eq!(
-        renamed.body,
-        "<?xml version=\"1.0\"?><ServerResponse><result>success</result></ServerResponse>"
-    );
-    let after = call(&app, &format!("METHOD=getaccount&PrincipalID={PRINCIPAL}")).await;
-    assert!(after.body.contains("<DisplayName>Shown</DisplayName>"));
-    assert!(after.body.contains("<NameChanged>1700000000</NameChanged>"));
+        let renamed = call(
+            &app,
+            &format!("METHOD=setdisplayname&PrincipalID={PRINCIPAL}&DisplayName=Shown"),
+        )
+        .await;
+        assert_eq!(
+            renamed.body,
+            "<?xml version=\"1.0\"?><ServerResponse><result>success</result></ServerResponse>"
+        );
+        let after = call(&app, &format!("METHOD=getaccount&PrincipalID={PRINCIPAL}")).await;
+        assert!(after.body.contains("<DisplayName>Shown</DisplayName>"));
+        assert!(after.body.contains("<NameChanged>1700000000</NameChanged>"));
 
-    let updated = call(
-        &app,
-        &format!("METHOD=setaccount&PrincipalID={PRINCIPAL}&Email=next@example.com&UserLevel=3"),
-    )
-    .await;
-    assert!(updated.body.contains("<Email>next@example.com</Email>"));
-    assert!(updated.body.contains("<UserLevel>3</UserLevel>"));
+        let updated = call(
+            &app,
+            &format!("METHOD=setaccount&PrincipalID={PRINCIPAL}&Email=next@example.com&UserLevel=3"),
+        )
+        .await;
+        assert!(updated.body.contains("<Email>next@example.com</Email>"));
+        assert!(updated.body.contains("<UserLevel>3</UserLevel>"));
     })
     .await;
     closer.close().await;
@@ -224,83 +224,83 @@ async fn commands_change_the_row_and_do_not_keep_a_password() {
     // for the removal check after the body.
     let scratch = dir.path().to_path_buf();
     let outcome = ferroan_testkit::caught(async move {
-    let created = service
-        .command(
-            &[
-                "create",
-                "user",
-                "Pat",
-                "Example",
-                "harness-password",
-                "pat@example.com",
-                PRINCIPAL,
-                "",
-            ],
-            &scratch,
-        )
-        .await;
-    assert!(created.error.is_none(), "{:?}", created.error);
-    let shown = service
-        .command(&["show", "account", "Pat", "Example"], &scratch)
-        .await;
-    assert!(shown.lines[0].contains("Pat Example"));
-    assert_eq!(shown.lines[4], "Created: 11/14/2023 22:13:20");
-    let reset = service
-        .command(
-            &[
-                "reset",
-                "user",
-                "password",
-                "Pat",
-                "Example",
-                "harness-password",
-            ],
-            &scratch,
-        )
-        .await;
-    assert_eq!(
-        reset.lines,
-        vec!["Unable to reset password for account Pat Example.".to_string()]
-    );
-    let level = service
-        .command(&["set", "user", "level", "Pat", "Example", "7"], &scratch)
-        .await;
-    assert_eq!(
-        level.lines,
-        vec!["User level set for user Pat Example to 7".to_string()]
-    );
+        let created = service
+            .command(
+                &[
+                    "create",
+                    "user",
+                    "Pat",
+                    "Example",
+                    "harness-password",
+                    "pat@example.com",
+                    PRINCIPAL,
+                    "",
+                ],
+                &scratch,
+            )
+            .await;
+        assert!(created.error.is_none(), "{:?}", created.error);
+        let shown = service
+            .command(&["show", "account", "Pat", "Example"], &scratch)
+            .await;
+        assert!(shown.lines[0].contains("Pat Example"));
+        assert_eq!(shown.lines[4], "Created: 11/14/2023 22:13:20");
+        let reset = service
+            .command(
+                &[
+                    "reset",
+                    "user",
+                    "password",
+                    "Pat",
+                    "Example",
+                    "harness-password",
+                ],
+                &scratch,
+            )
+            .await;
+        assert_eq!(
+            reset.lines,
+            vec!["Unable to reset password for account Pat Example.".to_string()]
+        );
+        let level = service
+            .command(&["set", "user", "level", "Pat", "Example", "7"], &scratch)
+            .await;
+        assert_eq!(
+            level.lines,
+            vec!["User level set for user Pat Example to 7".to_string()]
+        );
 
-    let root = scratch_dir();
-    std::fs::create_dir_all(root.path().join("Imports")).unwrap();
-    std::fs::write(
-        root.path().join("Imports/users.csv"),
-        format!(
-            "short\n{PRINCIPAL},Imp,User,harness-password,imp@example.com\n{PRINCIPAL},Imp,User,harness-password,imp@example.com,1600000000\n"
-        ),
-    )
-    .unwrap();
-    let imported = service.command(&["import", "users"], root.path()).await;
-    assert_eq!(
-        imported.error.as_deref(),
-        Some("import stopped: rezday is missing")
-    );
-    assert!(imported.lines[0].contains("System.String[]"));
-    std::fs::write(
-        root.path().join("Imports/users.csv"),
-        "22222222-2222-4222-8222-222222222222,Imp,User,harness-password,imp@example.com,1600000000\n",
-    )
-    .unwrap();
-    let imported = service
-        .command(&["import", "users", "ignored.csv"], root.path())
-        .await;
-    assert!(imported.error.is_none(), "{:?}", imported.error);
-    let account = service
-        .get_by_name(Uuid::nil(), "Imp", "User")
-        .await
-        .unwrap()
+        let root = scratch_dir();
+        std::fs::create_dir_all(root.path().join("Imports")).unwrap();
+        std::fs::write(
+            root.path().join("Imports/users.csv"),
+            format!(
+                "short\n{PRINCIPAL},Imp,User,harness-password,imp@example.com\n{PRINCIPAL},Imp,User,harness-password,imp@example.com,1600000000\n"
+            ),
+        )
         .unwrap();
-    assert_eq!(account.created, 1_600_000_000);
-    assert!(!format!("{account:?}").contains("harness-password"));
+        let imported = service.command(&["import", "users"], root.path()).await;
+        assert_eq!(
+            imported.error.as_deref(),
+            Some("import stopped: rezday is missing")
+        );
+        assert!(imported.lines[0].contains("System.String[]"));
+        std::fs::write(
+            root.path().join("Imports/users.csv"),
+            "22222222-2222-4222-8222-222222222222,Imp,User,harness-password,imp@example.com,1600000000\n",
+        )
+        .unwrap();
+        let imported = service
+            .command(&["import", "users", "ignored.csv"], root.path())
+            .await;
+        assert!(imported.error.is_none(), "{:?}", imported.error);
+        let account = service
+            .get_by_name(Uuid::nil(), "Imp", "User")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(account.created, 1_600_000_000);
+        assert!(!format!("{account:?}").contains("harness-password"));
     })
     .await;
     closer.close().await;
