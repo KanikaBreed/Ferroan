@@ -28,7 +28,9 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 #[cfg(feature = "conformance")]
-use ferroan_diag::{SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RESULT};
+use ferroan_diag::{
+    SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+};
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
@@ -1136,6 +1138,18 @@ const CONFORMANCE_RESULT_BYTES: usize = 4096;
 #[cfg(feature = "conformance")]
 const CONFORMANCE_NAME_BYTES: usize = 256;
 
+/// Wall milliseconds the conformance resume loop may take (P4.28a4 review
+/// fix). The bare VM's loop has no interrupt and no bound; the windowed host
+/// this entry replaced ran each slice under a one-second window and cut a
+/// script that never completed after eight windows. The direct resume runs
+/// outside the engine's handler scope, where its interrupt callback returns
+/// early, so the shim installs its own deadline interrupt callback around the
+/// loop and cuts the run at the next safepoint past this bound, on
+/// `script.conformance-run-milliseconds`. `kConformanceRunSeconds` (8.0) in
+/// the shim is the same bound.
+#[cfg(feature = "conformance")]
+const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
+
 /// One conformance script's run (P4.28a1).
 #[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
@@ -1226,9 +1240,11 @@ impl ConformanceCase {
 /// the last value there. A run that did not complete is an `ExecError::Engine`
 /// carrying the error text the bare VM's status check would report; the
 /// source is bounded by [`CHUNK_BYTES`], `name` by [`CONFORMANCE_NAME_BYTES`]
-/// on `script.conformance-name`, and a returned value longer than
+/// on `script.conformance-name`, a returned value longer than
 /// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
-/// before the shim copies it.
+/// before the shim copies it, and a run whose resume loop passes
+/// [`CONFORMANCE_RUN_MILLIS`] of wall time is cut at the next safepoint and
+/// refused on `script.conformance-run-milliseconds`.
 #[cfg(feature = "conformance")]
 pub(crate) fn run_conformance(
     source: &[u8],
@@ -1259,12 +1275,16 @@ pub(crate) fn run_conformance(
     // Lifetime: the shim does not keep `source`, `name`, `result` or `err`.
     // The conformance record it writes lives in its frame for this call.
     // Threading: the script thread is the caller and the resume runs on it.
-    // The shim's Resident policy installs the engine's interrupt callback,
-    // which returns early outside a handler scope, so the direct resume
-    // carries no quanta clock and starts no watchdog; the allocation
-    // callback still enforces the script's memory limit on this thread, and
-    // no other thread reaches this environment. The case's thread-local
-    // clock and ABI state live on this thread for the call.
+    // The shim installs a deadline interrupt callback around the resume loop
+    // and puts the VM's own callback back before returning; the callback
+    // table is per-VM, this call's VM belongs to it alone, and the deadline
+    // state is thread-local like the case's clock and ABI state, so no other
+    // thread reaches it and no watchdog thread starts. The engine's
+    // allocation callback enforces the script's memory limit only inside the
+    // engine's own execution scopes; the direct resume runs outside them, so
+    // during the conformance resume the limit does not refuse allocations
+    // and the run's wall-time bound is what caps a script that only
+    // allocates.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
     // `FERROAN_EXECUTOR_CHUNK_BYTES`. `name.len()` is at most
     // `CONFORMANCE_NAME_BYTES`; this function refuses a longer name on
@@ -1274,9 +1294,10 @@ pub(crate) fn run_conformance(
     // are the capacities the shim writes, including the trailing NUL in
     // `err`. The shim writes at most `result.len()` bytes into `result`; on
     // the cap refusal it writes nothing and reports the full length in
-    // `result_len`. `case` is one of the six values the shim accepts; it
-    // validates the range and refuses anything else without reading the
-    // source.
+    // `result_len`, and on the time-bound refusal it writes nothing into
+    // `result` and reports the elapsed milliseconds in `result_len`. `case`
+    // is one of the six values the shim accepts; it validates the range and
+    // refuses anything else without reading the source.
     let code = unsafe {
         ferroan_executor_conformance(
             source.as_ptr(),
@@ -1303,6 +1324,23 @@ pub(crate) fn run_conformance(
         );
         return Err(ExecError::Engine(
             "conformance result exceeds the record cap".to_owned(),
+        ));
+    }
+    if code == 3 {
+        // The shim's deadline hook cut the run: the elapsed milliseconds are
+        // the observed value that crossed the bound. This runs before the
+        // result_len sanity check below, which the elapsed time (8,000+) does
+        // not satisfy against the 4,096-byte result buffer.
+        let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
+            Kind::Hard,
+            CONFORMANCE_RUN_MILLIS,
+            observed,
+            "script.conformance",
+        );
+        return Err(ExecError::Engine(
+            "conformance script exceeded its time bound".to_owned(),
         ));
     }
     if result_len > result.len() {

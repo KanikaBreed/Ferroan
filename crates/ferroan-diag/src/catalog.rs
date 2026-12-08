@@ -233,6 +233,7 @@ pub const SCRIPT_REZ_REQUESTS: &str = "script.rez-requests";
 pub const SCRIPT_QUANTA_RESUMES: &str = "script.quanta-resumes";
 pub const SCRIPT_CONFORMANCE_RESULT: &str = "script.conformance-result";
 pub const SCRIPT_CONFORMANCE_NAME: &str = "script.conformance-name";
+pub const SCRIPT_CONFORMANCE_RUN_MILLISECONDS: &str = "script.conformance-run-milliseconds";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";

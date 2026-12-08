@@ -220,9 +220,12 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * (SLConformance.test.cpp 331-338): resume, loop while LUA_BREAK, then read
  * the last value off the completed thread's stack. No wrapper frame stands
  * between the resume and the chunk, so the chunk is the outermost frame and
- * the run carries no quanta window; the engine's interrupt callback returns
- * early outside a handler scope and the memory limit still applies through
- * the allocation callback. The Lyieldable and LLTimers cases restore ares
+ * the run carries no quanta window: the engine's interrupt callback returns
+ * early outside a handler scope, so the entry installs its own deadline
+ * interrupt callback around the resume loop and a script that never
+ * completes is cut at the next safepoint (return 3, the elapsed milliseconds
+ * in *result_len, refused on script.conformance-run-milliseconds). The
+ * Lyieldable and LLTimers cases restore ares
  * strict mode to the engine's default (false) before the image is built,
  * because both persist stacks that hold closures the serializer must write by
  * value, which strict mode refuses. The
@@ -247,7 +250,10 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the
  * full length, and the return is 2 when the value does not fit, in which
- * case nothing was written into result. Returns 0 when the script completed,
+ * case nothing was written into result. The return is 3 when the resume loop
+ * passed its time bound: the elapsed milliseconds are in *result_len,
+ * nothing was written into result, and the caller refuses the run on
+ * script.conformance-run-milliseconds. Returns 0 when the script completed,
  * and 1 when it faulted, did not finish, or the source or environment was
  * refused, with the text in err when err is non-null and err_cap is at least
  * 1. The source is not read when len is above FERROAN_EXECUTOR_CHUNK_BYTES.

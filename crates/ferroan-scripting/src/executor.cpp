@@ -33,6 +33,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/LSLBuiltins.h"
 #include "Luau/Script.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2703,6 +2704,105 @@ void populate_conformance_llparticle(IEnvironment &environment, lua_State *L) {
                              conformance_particle_def());
 }
 
+// The run bound for the direct resume (P4.28a4 review fix). The bare VM's
+// conformance loop has no interrupt and no bound (SLConformance.test.cpp
+// 331-338), and the windowed host this entry replaced ran each slice under a
+// one-second RunWindow and cut a script that never completed after eight
+// windows. The direct resume runs outside the engine's handler scope, where
+// Script::interruptHandler returns early (Script.cpp 907-915), so the eight
+// resumes alone do not stop a script that loops without breaking: a resume
+// does not return until the chunk completes, yields, breaks or errors. The
+// entry installs its own interrupt callback for the loop instead — a
+// wall-clock deadline on this thread's steady clock, which the case's fake
+// timer clock cannot move, checked at every safepoint the VM fires the
+// callback (lua.h 918: "loop back edges, call/ret, gc"). Past the deadline
+// the hook ends the run the way the engine's own timeout does
+// (Script::tryYield, Script.cpp 1049-1145): at a yieldable safepoint it
+// lua_breaks and the resume returns LUA_BREAK (Script.cpp 1079-1081's own
+// move); deeper than a yieldable point a break would raise "attempt to break
+// across metamethod/C-call boundary" (ldo.cpp 954-959), so it kills
+// uncatchably with the engine's lua_killerror (ldebug.cpp 418-425), which
+// lua_resume catches at its API boundary and returns as LUA_ERRKILL with the
+// message on the stack (ldo.cpp 886-896). The entry tells the cutoff apart
+// from a script's own breaker() by the flag, not the status: both come back
+// LUA_BREAK. Eight seconds is the windowed host's worst case — eight
+// one-second windows — and the pinned corpus finishes in milliseconds. The
+// state is thread-local like the section's other conformance statics: the
+// hook runs on the thread that resumes, which is the script thread calling
+// the entry, and two script threads can run a case at once.
+const double kConformanceRunSeconds = 8.0;
+const char kConformanceTimeBoundMessage[] = "conformance script exceeded its time bound";
+
+struct ConformanceDeadline {
+    bool armed = false;
+    bool cut = false;
+    std::chrono::steady_clock::time_point start;
+};
+thread_local ConformanceDeadline conformance_deadline;
+
+void conformance_deadline_interrupt(lua_State *L, int code) {
+    // The VM fires the callback from GC checks with a non-negative code and
+    // from safepoints with a negative one; Script::interruptHandler treats
+    // the GC firings as not its own (Script.cpp 915-917), and so does this.
+    if (code >= 0 || !conformance_deadline.armed) {
+        return;
+    }
+    auto elapsed = std::chrono::steady_clock::now() - conformance_deadline.start;
+    if (elapsed < std::chrono::duration<double>(kConformanceRunSeconds)) {
+        return;
+    }
+    conformance_deadline.cut = true;
+    if (luaSL_may_interrupt(L) == YieldableStatus::OK) {
+        // The engine's preemption: the resume returns LUA_BREAK, which the
+        // VM_INTERRUPT site turns into a loop exit (lvmexecute.cpp 107-121).
+        lua_break(L);
+    } else {
+        // Not at a yieldable point: kill uncatchably, as the engine's own
+        // timeout kill does. The hook runs under the VM's protection, which
+        // saves the pc for the backtrace and does not catch (lvmexecute.cpp
+        // 65-77), and lua_resume catches the kill at its API boundary.
+        lua_killerror(L, kConformanceTimeBoundMessage);
+    }
+}
+
+// Installs the deadline hook around the resume loop and puts the VM's own
+// callback back when the guard goes out of scope, including on the exception
+// paths the entry catches. The callback table is per-VM (Executor.h build()
+// installs it once per environment), the entry owns this VM exclusively on
+// this thread for the run, and the engine's handler is inert outside a
+// handler scope, so nothing is lost by the swap for the length of the loop
+// and the VM is left as the entry found it.
+class ConformanceDeadlineGuard {
+public:
+    explicit ConformanceDeadlineGuard(lua_State *handler) : m_callbacks(lua_callbacks(handler)) {
+        m_saved = Luau::opaque_load(&m_callbacks->interrupt);
+        m_callbacks->interrupt = conformance_deadline_interrupt;
+        conformance_deadline = ConformanceDeadline {};
+        conformance_deadline.armed = true;
+        conformance_deadline.start = std::chrono::steady_clock::now();
+    }
+    ~ConformanceDeadlineGuard() {
+        conformance_deadline.armed = false;
+        m_callbacks->interrupt = m_saved;
+    }
+    ConformanceDeadlineGuard(const ConformanceDeadlineGuard &) = delete;
+    ConformanceDeadlineGuard &operator=(const ConformanceDeadlineGuard &) = delete;
+
+    // True when the hook cut the run.
+    bool cut() const { return conformance_deadline.cut; }
+    // Milliseconds from the arm to now, for the limit readout's observed
+    // value.
+    uint64_t elapsed_millis() const {
+        auto elapsed = std::chrono::steady_clock::now() - conformance_deadline.start;
+        return static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+    }
+
+private:
+    lua_Callbacks *m_callbacks;
+    void (*m_saved)(lua_State *, int);
+};
+
 } // namespace
 
 // The pinned suite runs dangerouslyexecuterequiredmodule.lua under both
@@ -2912,18 +3012,45 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         //   the script completes, taking the returned values with it, while
         //   a direct resume leaves them on the handler's stack for the
         //   entry to read.
-        // The bound stops a script that keeps breaking from spinning this
-        // call; the breaker sections' breaks plus the completion stay well
-        // inside it. The engine's interrupt callback stays parked for the
-        // direct resume: Script::interruptHandler returns early outside a
-        // handler scope (Script.cpp 907-915), so the run has no quanta
-        // window, as the bare VM's has none.
+        // The slice bound stops a script that keeps breaking from spinning
+        // this call; the breaker sections' breaks plus the completion stay
+        // well inside it. It does not stop a script that loops without
+        // breaking: lua_resume does not return until the chunk completes,
+        // yields, breaks or errors, and the engine's interrupt callback is
+        // inert outside a handler scope (Script::interruptHandler returns
+        // early, Script.cpp 907-915), so the windowed host's quanta cutoff
+        // is not there to fire. The deadline guard bounds the loop's wall
+        // time instead: the hook ends a run that never completes at the next
+        // safepoint, and the entry reports the cutoff through its own limit
+        // id. The run carries no quanta window, as the bare VM's has none.
         int status = 0;
-        for (int slice = 0; slice < 8; slice += 1) {
-            status = lua_resume(handler, nullptr, 0);
-            if (status != LUA_BREAK) {
-                break;
+        bool cut = false;
+        uint64_t elapsed_millis = 0;
+        {
+            ConformanceDeadlineGuard guard(handler);
+            for (int slice = 0; slice < 8; slice += 1) {
+                status = lua_resume(handler, nullptr, 0);
+                if (guard.cut()) {
+                    // The hook cut this run: any LUA_BREAK it left belongs
+                    // to the deadline, not to the script's breaker, and
+                    // resuming again would only be cut again.
+                    break;
+                }
+                if (status != LUA_BREAK) {
+                    break;
+                }
             }
+            cut = guard.cut();
+            elapsed_millis = guard.elapsed_millis();
+        }
+        if (cut) {
+            // The cutoff reports through script.conformance-run-milliseconds:
+            // the elapsed time goes out in result_len, as the record cap puts
+            // the overlong length there, and the return code tells the caller
+            // to refuse the run on that id.
+            *result_len = static_cast<size_t>(elapsed_millis);
+            write_cstr(err, err_cap, kConformanceTimeBoundMessage);
+            return 3;
         }
         if (status == LUA_BREAK) {
             write_cstr(err, err_cap, "conformance script did not finish");

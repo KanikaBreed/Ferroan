@@ -381,14 +381,15 @@ fn the_host_keeps_the_executors_per_script_gcinfo() {
 // The fixes below are regression tests the seventeen cases above cannot show
 // on their own: each pinned script returns one `OK`, so none of them tells
 // the first value from the last, and none reaches the result cap, the name
-// cap or the integer helper's conversion. The scripts are test literals.
-// `the_record_is_the_last_returned_value` and
+// cap, the run bound or the integer helper's conversion. The scripts are
+// test literals. `the_record_is_the_last_returned_value` and
 // `the_integer_helper_refuses_unrepresentable_values` prove pinned rules —
 // `tests/SLConformance.test.cpp` at the same pin: the compare reads
 // `lua_tostring(L, -1)` (342-344), and `lua_test_integer` (138-145) is the
-// helper the fix hardens. The two cap tests prove Ferroan's own bounds
-// (`script.conformance-result` from P4.28a1, `script.conformance-name` from
-// P4.28a4), which the bare VM does not have.
+// helper the fix hardens. The three bound tests prove Ferroan's own bounds
+// (`script.conformance-result` from P4.28a1, `script.conformance-name` and
+// `script.conformance-run-milliseconds` from the P4.28a4 review fix), which
+// the bare VM does not have.
 
 /// The pinned check reads the last value on the resumed stack, so a chunk
 /// that returns two values must record the last one, not the first.
@@ -473,6 +474,43 @@ fn an_overlong_name_is_refused_before_the_call() {
         error.to_string().contains("name is invalid"),
         "the refusal names the problem: {error}"
     );
+    worker.stop().unwrap();
+}
+
+/// The run bound is enforced from inside the resume (P4.28a4 review fix): a
+/// script that neither completes, breaks nor yields is cut at the next
+/// safepoint past the deadline instead of spinning the caller, and the
+/// refusal names the bound (`script.conformance-run-milliseconds`). The
+/// bound is eight seconds — the windowed host's worst case, eight one-second
+/// windows — so this test takes that long; the loop back edge is the VM's
+/// own interrupt safepoint (`Bytecode.h`: JUMPBACK is "used as a safepoint
+/// to be able to interrupt while/repeat loops"). The follow-up run proves
+/// the script thread and a fresh VM survive the cutoff.
+#[test]
+fn a_nonterminating_script_is_cut_off_on_its_bound() {
+    let mut worker = ScriptThread::start().unwrap();
+    let started = std::time::Instant::now();
+    let error = worker
+        .run_conformance(b"while true do end\n", "spin.lua", ConformanceCase::Value)
+        .expect_err("the spinning script must not finish");
+    let text = error.to_string();
+    assert!(
+        text.contains("time bound"),
+        "the refusal names the bound: {text}"
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= std::time::Duration::from_secs(8),
+        "the cutoff honored the bound: {elapsed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(60),
+        "the cutoff fired: {elapsed:?}"
+    );
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Value)
+        .expect("the thread runs after the cutoff");
+    assert_eq!(run.result, b"OK");
     worker.stop().unwrap();
 }
 
