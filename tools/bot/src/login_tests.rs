@@ -353,3 +353,24 @@ async fn an_http_error_and_a_fault_are_errors() {
     ));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn the_login_goes_into_the_live_harness_trace_and_redacts() {
+    let (base, server) = serve(vec![http_ok(&fixture("reply-success.xml"))]).await;
+    let http = http_client().unwrap();
+    let trace = crate::trace::HttpTrace::new();
+    trace
+        .scope(async { login(&http, &request(&base)).await.unwrap() })
+        .await;
+    server.await.unwrap();
+    let records = trace.records();
+    assert_eq!(records.len(), 2);
+    assert!(records[0].bytes.starts_with(b"POST / HTTP/1.1\r\n"));
+    assert!(records[0].bytes.ends_with(&fixture("request.xml")));
+    assert!(records[1].bytes.starts_with(b"HTTP/1.1 200 "));
+    assert!(records[1].bytes.ends_with(&fixture("reply-success.xml")));
+    let hash = hash_password("fixture-password", false);
+    let redacted = ferroan_capture::redact_records(&records).unwrap();
+    let text = String::from_utf8_lossy(&redacted[0].bytes);
+    assert!(!text.contains(&hash), "{text}");
+}

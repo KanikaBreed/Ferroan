@@ -448,9 +448,11 @@ pub async fn login(
             .await
             .map_err(|error| LoginError::Http(error.without_url().to_string()))?;
         let status = response.status();
-        if !status.is_success() {
-            return Err(LoginError::Status(status.as_u16()));
-        }
+        let response_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         let bytes = read_limited(response, MAX_LOGIN_BODY)
             .await
             .map_err(|error| match error {
@@ -469,6 +471,20 @@ pub async fn login(
                     }
                 }
             })?;
+        // The live harness trace; `passwd` is redacted before a capture is kept.
+        crate::trace::note_exchange(crate::trace::Exchange {
+            method: "POST",
+            url: &uri,
+            request_type: Some("text/xml"),
+            accept: None,
+            request_body: body.as_bytes(),
+            status: status.as_u16(),
+            response_type: response_type.as_deref(),
+            response_body: &bytes,
+        });
+        if !status.is_success() {
+            return Err(LoginError::Status(status.as_u16()));
+        }
         let value = xmlrpc::parse_response(&bytes)?;
         if value.get("login").to_string_value() != "indeterminate" {
             return parse_success(value);
