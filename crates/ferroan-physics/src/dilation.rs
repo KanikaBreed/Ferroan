@@ -124,18 +124,41 @@ impl DilationWindow {
     }
 
     /// Simulated seconds stored in `slot`.
+    ///
+    /// `slot` comes from [`Self::next_slot`] or a `0..[`DILATION_WINDOW`]`
+    /// loop; the only caller outside tests is the jolt-file oracle, which
+    /// iterates `0..WINDOW`. An out-of-range `slot` traps in debug builds
+    /// (fuzz finding F116); there is no outside input that supplies one.
     pub fn step_seconds(&self, slot: usize) -> f64 {
+        debug_assert!(
+            slot < DILATION_WINDOW,
+            "slot {slot} outside 0..{DILATION_WINDOW} (F116)"
+        );
         self.steps[slot]
     }
 
     /// Real seconds stored in `slot`.
+    ///
+    /// Bounded like [`Self::step_seconds`] (fuzz finding F115).
     pub fn gap_seconds(&self, slot: usize) -> f64 {
+        debug_assert!(
+            slot < DILATION_WINDOW,
+            "slot {slot} outside 0..{DILATION_WINDOW} (F115)"
+        );
         self.gaps[slot]
     }
 }
 
 /// One `AddFrameStats` call. `frames` grows by 1. A successful simulate
 /// passes `physics` of 1.
+///
+/// `SimStatsReporter.AddFrameStats` (459–480) increments `m_fps`, a C#
+/// `int` field (line 101), in unchecked context, which wraps at 2^31 frames;
+/// a release build of this function wraps the same way, at `u32::MAX`. The
+/// production counter (`ferroan-scene` `sim_stats.rs`) resets to 0 at every
+/// report (`ResetFrameStats`, 484), so reaching the wrap would take billions
+/// of heartbeats without a single report (fuzz finding F117, unreachable).
+/// Debug builds trap on the overflow.
 pub fn accumulate_frame(
     frames: &mut u32,
     dilation_sum: &mut f32,
@@ -265,7 +288,8 @@ fn round_to_even(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        PHYSICS_STEP_MS, StatsInputs, accumulate_frame, report_stats, statistics_fps_factor,
+        DilationWindow, PHYSICS_STEP_MS, StatsInputs, accumulate_frame, report_stats,
+        statistics_fps_factor,
     };
 
     #[test]
@@ -424,6 +448,149 @@ mod tests {
             cases += 1;
         }
         assert_eq!(cases, 9);
+    }
+
+    /// F115: the recorded input begins with the ASCII bytes `form`
+    /// (`666f726d`). The generated harness reads a little-endian u32 from
+    /// those four bytes and passes it as the slot: 1 836 216 166 against a
+    /// window of [`DILATION_WINDOW`]. The only caller outside tests is the
+    /// jolt-file oracle, which loops `0..WINDOW`, so no outside input
+    /// supplies this slot; the debug assertion documents the bound. Release
+    /// builds keep panicking on the index, as they did before.
+    #[test]
+    fn f115_gap_seconds_rejects_out_of_range_slot() {
+        let window = DilationWindow::default();
+        let slot = u32::from_le_bytes(*b"form") as usize;
+        assert_eq!(slot, 1_836_216_166);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = window.gap_seconds(slot);
+        }));
+        let message = panic_message(caught.expect_err("F115: the fuzzed slot did not trap"));
+        if cfg!(debug_assertions) {
+            assert!(message.contains("(F115)"), "{message}");
+        } else {
+            assert!(message.contains("index out of bounds"), "{message}");
+        }
+    }
+
+    /// F116: same mechanism as [`f115_gap_seconds_rejects_out_of_range_slot`],
+    /// same recorded input prefix, other accessor. `step_seconds` panicked at
+    /// dilation.rs:128 in the pristine tree.
+    #[test]
+    fn f116_step_seconds_rejects_out_of_range_slot() {
+        let window = DilationWindow::default();
+        let slot = u32::from_le_bytes(*b"form") as usize;
+        assert_eq!(slot, 1_836_216_166);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = window.step_seconds(slot);
+        }));
+        let message = panic_message(caught.expect_err("F116: the fuzzed slot did not trap"));
+        if cfg!(debug_assertions) {
+            assert!(message.contains("(F116)"), "{message}");
+        } else {
+            assert!(message.contains("index out of bounds"), "{message}");
+        }
+    }
+
+    /// F117: the recorded input is nine bytes, `3a002a92236b5ddf3c`. The
+    /// generated harness decodes it through its edge helpers: `0x3a % 8 == 2`
+    /// gives `frames = u32::MAX`, `0x23 % 10 == 5` gives
+    /// `dilation_sum = f32::from_bits(1)`, `0x3c % 10 == 0` gives
+    /// `physics_sum = 0.0`, and offsets 12 and 14 are past the input and
+    /// decode to 0.0. `*frames += 1` then overflows. C# increments an `int`
+    /// field in unchecked context (`SimStatsReporter.cs` 101, 465) and wraps;
+    /// a release build of this function wraps the same way, at `u32::MAX`.
+    /// The production counter resets to 0 at every report, so the wrap is
+    /// unreachable; this test pins the debug-build trap.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn f117_accumulate_frame_traps_on_overflow() {
+        let input: [u8; 9] = [0x3A, 0x00, 0x2A, 0x92, 0x23, 0x6B, 0x5D, 0xDF, 0x3C];
+        let mut frames = edge_u32(&input, 0);
+        let mut dilation_sum = edge_f32(&input, 4);
+        let mut physics_sum = edge_f32(&input, 8);
+        let dilation = edge_f32(&input, 12);
+        let physics = edge_f32(&input, 14);
+        assert_eq!(frames, u32::MAX);
+        assert_eq!(dilation_sum.to_bits(), 1);
+        assert_eq!(physics_sum.to_bits(), 0);
+        assert_eq!(dilation.to_bits(), 0);
+        assert_eq!(physics.to_bits(), 0);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            accumulate_frame(
+                &mut frames,
+                &mut dilation_sum,
+                &mut physics_sum,
+                dilation,
+                physics,
+            );
+        }));
+        let message = panic_message(caught.expect_err("F117: the frame increment did not trap"));
+        assert!(
+            message.contains("attempt to add with overflow"),
+            "{message}"
+        );
+    }
+
+    /// The text of a captured panic.
+    fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(message) = payload.downcast_ref::<String>() {
+            return message.clone();
+        }
+        if let Some(message) = payload.downcast_ref::<&str>() {
+            return (*message).to_string();
+        }
+        String::new()
+    }
+
+    /// The finding's decode rules, verbatim (`F117.md`). Only the F117 test
+    /// uses them, and that test compiles only in debug builds.
+    #[cfg(debug_assertions)]
+    fn bits_f32(input: &[u8], off: usize) -> f32 {
+        let mut b = [0u8; 4];
+        for (i, slot) in b.iter_mut().enumerate() {
+            *slot = input.get(off + i).copied().unwrap_or(0);
+        }
+        f32::from_bits(u32::from_le_bytes(b))
+    }
+
+    #[cfg(debug_assertions)]
+    fn bits_u64(input: &[u8], off: usize) -> u64 {
+        let mut b = [0u8; 8];
+        for (i, slot) in b.iter_mut().enumerate() {
+            *slot = input.get(off + i).copied().unwrap_or(0);
+        }
+        u64::from_le_bytes(b)
+    }
+
+    #[cfg(debug_assertions)]
+    fn edge_f32(input: &[u8], off: usize) -> f32 {
+        match input.get(off).copied().unwrap_or(0) % 10 {
+            0 => f32::from_bits(0),
+            1 => f32::from_bits(0x8000_0000),
+            2 => f32::NAN,
+            3 => f32::INFINITY,
+            4 => f32::NEG_INFINITY,
+            5 => f32::from_bits(1),
+            6 => f32::MAX,
+            7 => f32::MIN,
+            8 => f32::from_bits(0x7f7f_ffff),
+            _ => bits_f32(input, off + 1),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn edge_u32(input: &[u8], off: usize) -> u32 {
+        match input.get(off).copied().unwrap_or(0) % 8 {
+            0 => 0,
+            1 => 1,
+            2 => u32::MAX,
+            3 => u32::MAX - 1,
+            4 => 1u32 << 31,
+            5 => u32::from(input.get(off + 1).copied().unwrap_or(0)),
+            6 => super::DILATION_WINDOW as u32,
+            _ => bits_u64(input, off) as u32,
+        }
     }
 
     fn elapsed_seconds(milliseconds: &str) -> f32 {

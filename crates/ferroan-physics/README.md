@@ -14,11 +14,11 @@ Ports the Jolt module's substep accumulator (P3.0b): a heartbeat adds its time a
 
 ## Configuration
 
-The running region passes its ini, so `[Jolt] PhysicsStepRate = 0` takes one step (`JoltScene.cs` 464–470) and a `[Startup] physics` value other than `Jolt` logs one warning naming the setting and the value, and the region runs Jolt ([D110](../../docs/DECISIONS.md)).
+The running region passes its ini, so `[Jolt] PhysicsStepRate = 0` takes one step (`JoltScene.cs` 464–470) and a `[Startup] physics` value other than `Jolt` logs one warning naming the setting and the value, and the region runs Jolt ([D110](../../docs/DECISIONS.md)). A configured collision-step count is clamped to 1..=64 with a warning and reaches the backend as the substep slice count; the debug build traps an out-of-range count before it can reach the backend, which faults on a huge slice count.
 
 ## Console commands
 
-P3.27 records the twelve `jolt` command names, capacity text and metrics text from fixed counts. Process RSS and the process thread count are masked. `charframe` keeps its deadline after the jump-trace flag clears. A duration token with leading and trailing spaces parses as that integer. Metrics text lists every region it is given, one row before the process sum, and stops at `physics.metrics-regions`. A body query is a later row. No command is added to the Ferroan console.
+P3.27 records the twelve `jolt` command names, capacity text and metrics text from fixed counts. Process RSS and the process thread count are masked. `charframe` keeps its deadline after the jump-trace flag clears. A duration token with leading and trailing spaces parses as that integer. The `charframe` deadline sums the step count and the ceiling of the seconds over the frame interval as unchecked 64-bit values, the same unchecked long addition `JoltScene.cs` 755–757 makes; no command is wired to the Ferroan console, so the production step count stays 0 and the sum cannot leave its range. Metrics text lists every region it is given, one row before the process sum, and stops at `physics.metrics-regions`. A body query is a later row. No command is added to the Ferroan console.
 
 ## Prim shapes
 
@@ -60,7 +60,7 @@ P3.58 records an interval with physics disabled. The constructor reads the store
 
 P3.59 turns physics back on through that same estate request and the same console key. The next simulate answers a queued script ray and inserts a queued body before the step, then advances the pose the off interval kept. A failed heartbeat leaves both queued.
 
-P3.74 writes that dilation into the object-update and terse-update region words with FloatZeroOneToushort. The value is the physics heartbeat's dilation window, which starts at 1. A disabled frame does not publish a new sample, so the viewer feed keeps the last word.
+P3.74 writes that dilation into the object-update and terse-update region words with FloatZeroOneToushort. The value is the physics heartbeat's dilation window, which starts at 1. A disabled frame does not publish a new sample, so the viewer feed keeps the last word. The window holds 11 slots; the per-slot step and gap readers are called only from the oracle test's `0..WINDOW` loop, and the debug build asserts the slot range. The stats frame counter starts at 0 and resets after every report, so it cannot accumulate past its range in production.
 
 ## Controllers
 

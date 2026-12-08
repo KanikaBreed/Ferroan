@@ -356,6 +356,113 @@ mod tests {
         assert_eq!(got, field(header, "digest "));
     }
 
+    /// F112: the recorded input is 20 bytes
+    /// (`00000080003c00006fe9f4b306ca3d80003c0000`). The generated harness
+    /// decodes it with its own reader and calls `leave_out_of_bounds`
+    /// 20 000 times. That function is loop-free and allocation-free, so the
+    /// recorded timeout is an artifact of the harness, not of this module.
+    /// This test decodes the input once with the finding's reader, checks
+    /// the documented contract on the result, and then runs 20 000 calls to
+    /// show the function completes far inside any budget.
+    #[test]
+    fn f112_leave_out_of_bounds_completes() {
+        /// The finding's reader, restricted to the methods the decode uses.
+        struct Cur<'a> {
+            b: &'a [u8],
+            i: usize,
+        }
+
+        impl<'a> Cur<'a> {
+            fn new(b: &'a [u8]) -> Self {
+                Cur { b, i: 0 }
+            }
+
+            fn take(&mut self, n: usize) -> &'a [u8] {
+                let start = self.i.min(self.b.len());
+                let end = (start + n).min(self.b.len());
+                self.i = end;
+                &self.b[start..end]
+            }
+
+            fn byte(&mut self) -> u8 {
+                match self.take(1).first() {
+                    Some(v) => *v,
+                    None => 0,
+                }
+            }
+
+            fn u32(&mut self) -> u32 {
+                let taken = self.take(4);
+                let mut buf = [0u8; 4];
+                for (k, slot) in buf.iter_mut().enumerate() {
+                    *slot = *taken.get(k).unwrap_or(&0);
+                }
+                u32::from_le_bytes(buf)
+            }
+
+            fn f32(&mut self) -> f32 {
+                f32::from_bits(self.u32())
+            }
+        }
+
+        fn away_of(b: u8) -> RegionAway {
+            match b % 3 {
+                0 => RegionAway::None,
+                1 => RegionAway::Crossing,
+                _ => RegionAway::OutOfBounds,
+            }
+        }
+
+        fn bounds_from(c: &mut Cur<'_>) -> (BoundsPrim, [f32; 4]) {
+            let prim = BoundsPrim {
+                position: [c.f32(), c.f32(), c.f32()],
+                orientation: [c.f32(), c.f32(), c.f32(), c.f32()],
+                linear: [c.f32(), c.f32(), c.f32()],
+                angular: [c.f32(), c.f32(), c.f32()],
+                away: away_of(c.byte()),
+                body: c.u32(),
+                parked: c.u32(),
+                removed: c.byte() & 1 == 1,
+            };
+            let orient = [c.f32(), c.f32(), c.f32(), c.f32()];
+            (prim, orient)
+        }
+
+        let input: [u8; 20] = [
+            0x00, 0x00, 0x00, 0x80, 0x00, 0x3C, 0x00, 0x00, 0x6F, 0xE9, 0xF4, 0xB3, 0x06, 0xCA,
+            0x3D, 0x80, 0x00, 0x3C, 0x00, 0x00,
+        ];
+        let mut cursor = Cur::new(&input);
+        let (prim, orient) = bounds_from(&mut cursor);
+        // The 20-byte input runs out after the orientation: both velocities
+        // are zero, the away byte reads as 0 (None), the body and parked ids
+        // are 0 and nothing is removed.
+        assert_eq!(prim.linear, [0.0; 3]);
+        assert_eq!(prim.angular, [0.0; 3]);
+        assert_eq!(prim.away, RegionAway::None);
+        assert_eq!(prim.body, 0);
+        assert_eq!(prim.parked, 0);
+        assert!(!prim.removed);
+
+        let left = leave_out_of_bounds(prim, orient);
+        assert!(left.position[2] >= MIN_BODY_Z && left.position[2] <= MAX_BODY_Z);
+        assert_eq!(left.orientation, orient);
+        assert_eq!(left.linear, [0.0; 3]);
+        assert_eq!(left.angular, [0.0; 3]);
+        assert_eq!(left.away, RegionAway::OutOfBounds);
+        assert_eq!(left.body, 0);
+        assert!(!left.removed);
+
+        let started = std::time::Instant::now();
+        let expected = format!("{left:?}");
+        for _ in 0..20_000 {
+            assert_eq!(format!("{:?}", leave_out_of_bounds(prim, orient)), expected);
+        }
+        let elapsed = started.elapsed();
+        println!("f112: 20 000 leave_out_of_bounds calls in {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    }
+
     fn hash_words(digest: &mut Sha256, words: &[f32]) {
         for word in words {
             digest.update(word.to_le_bytes());

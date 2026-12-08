@@ -89,6 +89,16 @@ impl JoltConsole {
         &self.region
     }
 
+    /// Sets the step the charframe deadline is measured from
+    /// (`JoltScene._stepCount`).
+    ///
+    /// [`Self::charframe`] adds the step and the deadline delta as two
+    /// `long` values in unchecked context (`JoltScene.cs` 756), so a step
+    /// near `i64::MAX` wraps the sum. The largest delta is about ±2.4e10
+    /// steps: 20 seconds is the fallback, and an `i32` token spans
+    /// ±2.1e9 seconds (fuzz finding F113). No production caller raises the
+    /// step — no command is added to the Ferroan console, and the field
+    /// stays at 0 — so the trap in debug builds is unreachable in service.
     pub fn set_step(&mut self, step: i64) {
         self.step = step;
     }
@@ -1312,6 +1322,38 @@ mod tests {
         );
         too_many.pop();
         assert!(metrics_report(&too_many).is_some());
+    }
+
+    /// F113: the recorded input (`70617273650a`, "parse\n") does not parse
+    /// as a number, so the handler falls back to 20 seconds
+    /// (`JoltScene.cs` 755–757) and the deadline addition at line 115
+    /// overflows: `i64::MAX + 221`. C# adds two `long` values in unchecked
+    /// context and wraps; a release build of this function wraps the same
+    /// way; a debug build traps. No production caller raises the step (no
+    /// command is added to the Ferroan console), so this pins the trap, not
+    /// a behavior change.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn f113_charframe_deadline_traps_on_overflow() {
+        let mut console = super::JoltConsole::new("North");
+        console.set_step(i64::MAX);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            console.charframe(str::from_utf8(b"parse\n").ok())
+        }));
+        let payload = caught.expect_err("F113: the deadline addition did not trap");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|text| (*text).to_string())
+            })
+            .unwrap_or_default();
+        assert!(
+            message.contains("attempt to add with overflow"),
+            "{message}"
+        );
     }
 
     fn metrics_before_view() -> MetricSnapshot {

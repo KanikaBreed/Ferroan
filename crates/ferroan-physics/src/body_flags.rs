@@ -397,8 +397,12 @@ pub struct StepOwner {
 
 impl StepOwner {
     /// Gravity is metres per second squared. `heartbeat` is one rate-0 simulate.
-    /// `collision_steps` slices that simulate inside the backend. `max_bodies`
-    /// is the configured table size.
+    /// `collision_steps` slices that simulate inside the backend: the loader
+    /// clamps the configured value to 1..=64 (jolt_config.rs `CollisionSteps`)
+    /// and production builds this owner only from such a value. Jolt's Update
+    /// segfaults on a huge sub-step count (fuzz finding F111), so
+    /// [`StepOwner::simulate`] traps an out-of-range value in debug builds.
+    /// `max_bodies` is the configured table size.
     #[must_use]
     pub fn new(
         gravity: [f32; 3],
@@ -595,6 +599,15 @@ impl StepOwner {
             return;
         }
         self.step_supports(step_seconds * steps as f32);
+        // The configured collision-step count is clamped to 1..=64 in
+        // jolt_config.rs, and Jolt's Update segfaults on a huge sub-step
+        // count (fuzz finding F111). Trap an out-of-range value here instead
+        // of handing the i32::MAX fallback below to the backend.
+        debug_assert!(
+            self.collision_steps <= 64,
+            "collision_steps {} outside the configured 1..=64 range (F111)",
+            self.collision_steps
+        );
         let slices = i32::try_from(self.collision_steps).unwrap_or(i32::MAX);
         let mut pairs = std::collections::BTreeSet::new();
         for _ in 0..steps {
@@ -2085,6 +2098,124 @@ mod tests {
             hex1(parts.next().expect("y")),
             hex1(parts.next().expect("z")),
         ]
+    }
+
+    /// F111: the fuzzer's 44-byte input builds an owner with
+    /// `collision_steps` 2,926,117,517 (`0xAE69028D`, above `i32::MAX`),
+    /// inserts the input's box twice — the table holds one body, so the
+    /// second insert is refused — and steps it. The `simulate` fallback then
+    /// fabricates `i32::MAX` sub-steps and Jolt's Update segfaults on that
+    /// count (SIGSEGV in `JPH::PhysicsSystem::Update`, reached from
+    /// `heartbeat`). Production builds the owner only from configuration
+    /// clamped to 1..=64, so the debug trap in `simulate` refuses the
+    /// sequence before it reaches Jolt. The guard is a `debug_assert`, so
+    /// this test only exists in debug builds; the same sequence in a release
+    /// build has no trap to hit.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn f111_extreme_step_simulate() {
+        let _guard = crate::thread::OwnerGuard::enter();
+        let mut owner = StepOwner::new(
+            [f32::INFINITY, f32::MAX, 1.0],
+            f32::from_bits(0xC493_1FB2),
+            f32::MAX,
+            2_926_117_517,
+            1,
+        );
+        owner.sensor_detection = true;
+        owner.phantom_contact = true;
+        owner.inworldz_sizes = true;
+        let placed = PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: true,
+                selected: false,
+                kinematic: false,
+            },
+            position: [f32::from_bits(0x00DC_0000), f32::INFINITY, 257.0],
+            half: [f32::MAX, f32::from_bits(0xC493_1FB2), 1.0],
+        };
+        // Jolt cooks the fuzzed box without crashing; the crash was the step.
+        // The finding inserts twice; the table holds one body, so the second
+        // insert is refused.
+        let _ = owner.insert(placed);
+        let _ = owner.insert(placed);
+        let stepped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // The finding's sequence: a refused simulate, then the heartbeat.
+            owner.simulate(0, f32::INFINITY);
+            owner.heartbeat();
+            owner.integrate_slice(f32::MAX);
+            let _ = owner.views();
+        }));
+        assert!(
+            stepped.is_err(),
+            "F111: the fuzzed sequence ran through to Jolt instead of trapping"
+        );
+    }
+
+    /// F114: the recorded input is 10 bytes
+    /// (`00000000010000000001`). The generated harness reads the five flag
+    /// bytes, which set `kinematic` only, and calls `create_body` 20 000
+    /// times. That function is a loop-free field mapping, so the recorded
+    /// timeout is an artifact of the harness, not of this module. This test
+    /// decodes the flags with the finding's reader, checks the mapping the
+    /// pinned fixture pins, and then runs 20 000 calls.
+    #[test]
+    fn f114_create_body_completes() {
+        fn get_u8(input: &[u8], at: usize) -> u8 {
+            input.get(at).copied().unwrap_or(0)
+        }
+
+        fn flags_from(input: &[u8]) -> FlagBody {
+            FlagBody {
+                physical: get_u8(input, 0) != 0,
+                phantom: get_u8(input, 1) != 0,
+                volume_detect: get_u8(input, 2) != 0,
+                selected: get_u8(input, 3) != 0,
+                kinematic: get_u8(input, 4) != 0,
+            }
+        }
+
+        let input: [u8; 10] = [0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01];
+        let flags = flags_from(&input);
+        assert!(flags.kinematic);
+        assert!(!flags.physical);
+        assert!(!flags.phantom);
+        assert!(!flags.volume_detect);
+        assert!(!flags.selected);
+
+        let created = create_body(flags);
+        assert_eq!(created.layer, BodyLayer::MovingStatic);
+        assert_eq!(created.motion, BodyMotion::Kinematic);
+        assert!(!created.sensor);
+        assert!(!created.start_active);
+        assert!(!created.activation_pending);
+
+        let expected = (
+            created.layer.name(),
+            created.motion.name(),
+            created.sensor,
+            created.start_active,
+            created.activation_pending,
+        );
+        let started = std::time::Instant::now();
+        for _ in 0..20_000 {
+            let replay = create_body(flags);
+            assert_eq!(
+                (
+                    replay.layer.name(),
+                    replay.motion.name(),
+                    replay.sensor,
+                    replay.start_active,
+                    replay.activation_pending
+                ),
+                expected
+            );
+        }
+        let elapsed = started.elapsed();
+        println!("f114: 20 000 create_body calls in {elapsed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
     }
 
     fn fixture() -> PathBuf {
