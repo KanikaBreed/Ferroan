@@ -222,4 +222,36 @@ mod tests {
         let map = InitialTerrain::PinheadIsland.generate(16, 16).unwrap();
         assert_eq!(map.cells().len(), 256);
     }
+
+    /// The finding bytes `51 00 00 00 df 01 00 00 8f 97 00 00`: the generator
+    /// read width 81, height 479 and len 38799, then called the private
+    /// `pinhead_island` directly with them. `generate` runs `check_edge` on
+    /// both sides first, and 81 and 479 are neither within 16..=4096 nor
+    /// multiples of 16, so the region refuses them before the island buffer.
+    /// The assertion firing on the private call is the caller invariant the
+    /// function states, not a bug.
+    #[test]
+    fn f109_pinhead_island() {
+        let bytes = [
+            0x51, 0x00, 0x00, 0x00, 0xdf, 0x01, 0x00, 0x00, 0x8f, 0x97, 0x00, 0x00,
+        ];
+        let width = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let height = i32::from_le_bytes(bytes[4..8].try_into().unwrap());
+        let len = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        assert_eq!((width, height, len), (81, 479, 38_799));
+        let _guard = crate::parcels::limits_lock();
+        let err = InitialTerrain::PinheadIsland
+            .generate(width, height)
+            .unwrap_err();
+        assert!(matches!(err, TerrainError::Edge));
+        // The private call with the finding's sizes still trips the stated
+        // invariant where debug assertions run.
+        #[cfg(debug_assertions)]
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _ = pinhead_island(81, 479, 38_799);
+            })
+            .is_err()
+        );
+    }
 }
