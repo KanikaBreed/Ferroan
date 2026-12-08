@@ -496,6 +496,18 @@ impl Executor {
     }
 
     /// Run the one chunk and return its integer.
+    ///
+    /// This path has no run window: the chunk runs to completion on the
+    /// calling thread, so a chunk that never yields never returns here. It
+    /// is the eval path behind [`crate::ScriptThread::eval`], and the only
+    /// caller outside the crate is `tools/script-link`, which links the
+    /// fixed chunk `return 40 + 2`. Region script text does not come
+    /// through here: it runs through [`crate::ScriptThread::run_script`],
+    /// which bounds each state entry to eight one-second slices and then
+    /// refuses with Ferroan's own message `state_entry did not finish` —
+    /// that cap is Ferroan's, not the pinned engine's; the resume loop in
+    /// `CLI/src/Harness.cpp` is open-ended — and through
+    /// [`crate::ScriptThread::run_quanta`], which bounds the resumes.
     pub fn eval(&mut self, chunk: &[u8]) -> Result<i32, ExecError> {
         let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
         if len > CHUNK_BYTES {
