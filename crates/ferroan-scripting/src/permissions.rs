@@ -48,7 +48,7 @@
 #![cfg(test)]
 
 mod tests {
-    use crate::{PERMS_EVENTS, PERMS_SESSIONS, PERMS_SAYS, ScheduleError, ScriptThread};
+    use crate::{PERMS_EVENTS, PERMS_SAYS, PERMS_SESSIONS, ScheduleError, ScriptThread};
 
     /// The keys the recording's prim and owner carry. The run test opens its
     /// session with the same keys, so the question's task is the recording's.
@@ -252,9 +252,7 @@ mod tests {
                 }
                 ["granter", who, "at", ..] => rec.granter = (*who).to_owned(),
                 ["event", name, "ran"] => rec.events.push(((*name).to_owned(), true)),
-                ["said", channel, hex] => rec
-                    .says
-                    .push((channel.parse().unwrap(), hex_bytes(hex))),
+                ["said", channel, hex] => rec.says.push((channel.parse().unwrap(), hex_bytes(hex))),
                 ["question", task, mask] => {
                     rec.question = ((*task).to_owned(), mask.parse().unwrap())
                 }
@@ -299,8 +297,14 @@ mod tests {
         );
         let rec = parse_recording(text);
         assert_eq!(rec.script_hash, sha256(script.as_bytes()));
-        assert_eq!(rec.source, TEST_TASK, "the recording's prim is not the test key");
-        assert_eq!(rec.owner, TEST_OWNER, "the recording's owner is not the test key");
+        assert_eq!(
+            rec.source, TEST_TASK,
+            "the recording's prim is not the test key"
+        );
+        assert_eq!(
+            rec.owner, TEST_OWNER,
+            "the recording's owner is not the test key"
+        );
 
         // The recorder's flow: the answer grants exactly the bit asked, and
         // the granter recorded is the owner the script asked.
@@ -326,7 +330,10 @@ mod tests {
             Some((rec.source.clone(), rec.question.1)),
             "the open did not ask the recording's question"
         );
-        assert_eq!(first.controls, None, "the refused call left a Control record");
+        assert_eq!(
+            first.controls, None,
+            "the refused call left a Control record"
+        );
         assert_eq!(first.granter, None, "the grant has not been answered yet");
         assert_eq!(first.mask, 0);
         assert_eq!(first.queue, 0);
@@ -338,23 +345,26 @@ mod tests {
         let second = thread
             .answer_permissions(1, &rec.granter, rec.answer)
             .unwrap();
-        assert_eq!(second.events, rec.events, "the events are not the recording's");
+        assert_eq!(
+            second.events, rec.events,
+            "the events are not the recording's"
+        );
         assert_eq!(second.says.len(), rec.says.len());
         for (run, recorded) in second.says.iter().zip(&rec.says) {
             assert_eq!(run.channel, recorded.0);
             assert_eq!(run.message, recorded.1);
         }
-        assert_eq!(
-            second.question,
-            Some((rec.source.clone(), rec.question.1))
-        );
+        assert_eq!(second.question, Some((rec.source.clone(), rec.question.1)));
         assert_eq!(
             second.controls,
             Some(rec.controls),
             "the proceeded call did not leave the recording's Control record"
         );
         assert_eq!(second.granter, Some(rec.granter.clone()));
-        assert_eq!(second.mask, rec.answer, "the session's mask is not the grant");
+        assert_eq!(
+            second.mask, rec.answer,
+            "the session's mask is not the grant"
+        );
         assert_eq!(second.queue, rec.queue);
         assert_eq!((second.dropped_says, second.dropped_events), (0, 0));
 
@@ -415,23 +425,13 @@ mod tests {
                 .open_permissions(id, script, TEST_TASK, TEST_OWNER)
                 .unwrap_or_else(|err| panic!("session {id} was refused: {err}"));
         }
-        match thread.open_permissions(
-            PERMS_SESSIONS as u64 + 1,
-            script,
-            TEST_TASK,
-            TEST_OWNER,
-        ) {
+        match thread.open_permissions(PERMS_SESSIONS as u64 + 1, script, TEST_TASK, TEST_OWNER) {
             Err(ScheduleError::Perms) => {}
             other => panic!("the sixty-fifth session was not refused: {other:?}"),
         }
         assert!(thread.close_permissions(1).unwrap());
         thread
-            .open_permissions(
-                PERMS_SESSIONS as u64 + 1,
-                script,
-                TEST_TASK,
-                TEST_OWNER,
-            )
+            .open_permissions(PERMS_SESSIONS as u64 + 1, script, TEST_TASK, TEST_OWNER)
             .unwrap();
         thread.stop().unwrap();
     }
@@ -463,9 +463,7 @@ mod tests {
         thread
             .open_permissions(4, asks_once, TEST_TASK, TEST_OWNER)
             .unwrap();
-        thread
-            .answer_permissions(4, TEST_OWNER, 4)
-            .unwrap();
+        thread.answer_permissions(4, TEST_OWNER, 4).unwrap();
         let err = thread
             .answer_permissions(4, TEST_OWNER, 4)
             .unwrap_err()
@@ -511,21 +509,39 @@ mod tests {
         thread.stop().unwrap();
     }
 
-    /// The say log cuts chat as the pin cuts it: a text past the pin's 1024
-    /// chat bytes is cut there, and a character the cut would split is dropped
-    /// whole.
+    /// The say log cuts chat as the pin cuts it. The expected bytes are the
+    /// pin's own, not a derivation in this file: `tools/object-say-oracle`
+    /// compiles Phlox `CapUtf8Bytes` at the pin and writes `over.bin` (1025
+    /// ASCII bytes cut to 1024) and `split.bin` (1023 `a` plus a two-byte
+    /// U+00E9 whose split character is dropped whole), and `digest.sha256`
+    /// ties those files to the pin. The script builds the same two inputs in
+    /// LSL and says them; the session log must hold the fixture bytes.
     #[test]
     fn the_permission_say_log_cuts_chat_as_the_pin_cuts_it() {
-        // 3000 plain bytes cut at 1024; 400 three-byte characters (1200 bytes)
-        // cut so the split character is dropped whole, leaving 341 of them.
+        let fields = include_str!("../../../fixtures/object-say/fields.txt");
+        let say = include_bytes!("../../../fixtures/object-say/say.bin");
+        let over = include_bytes!("../../../fixtures/object-say/over.bin");
+        let split = include_bytes!("../../../fixtures/object-say/split.bin");
+        let digest = include_str!("../../../fixtures/object-say/digest.sha256");
+        assert!(
+            fields.contains("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "the fixture's pin is not the project's Pin10"
+        );
+        let mut joined = fields.as_bytes().to_vec();
+        joined.extend_from_slice(say);
+        joined.extend_from_slice(over);
+        joined.extend_from_slice(split);
+        assert_eq!(sha256(&joined), digest.trim(), "the fixture set moved");
+
         let script = r#"default {
     state_entry() {
         string plain = "";
         integer i;
-        for (i = 0; i < 3000; i = i + 1) plain = plain + "x";
+        for (i = 0; i < 1025; i = i + 1) plain = plain + "a";
         llSay(0, plain);
         string wide = "";
-        for (i = 0; i < 400; i = i + 1) wide = wide + "€";
+        for (i = 0; i < 1023; i = i + 1) wide = wide + "a";
+        wide = wide + "é";
         llSay(1, wide);
     }
 }"#;
@@ -536,15 +552,36 @@ mod tests {
         assert_eq!(run.says.len(), 2);
         assert_eq!(run.dropped_says, 0);
         assert_eq!(run.says[0].channel, 0);
-        assert_eq!(run.says[0].message.len(), 1024);
-        assert!(run.says[0].message.iter().all(|byte| *byte == b'x'));
+        assert_eq!(run.says[0].message, over, "the cut text is not the pin's");
         assert_eq!(run.says[1].channel, 1);
-        assert_eq!(run.says[1].message.len(), 1023);
-        let mut kept = vec![0u8; 1023];
-        for chunk in kept.chunks_exact_mut(3) {
-            chunk.copy_from_slice("€".as_bytes());
-        }
-        assert_eq!(run.says[1].message, kept);
+        assert_eq!(
+            run.says[1].message, split,
+            "the split character was not dropped whole as the pin drops it"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A script with no `state_entry` handler: the engine posts StateEntry at
+    /// load and the scheduler drops the event no handler takes
+    /// (PhloxExecutionScheduler.cs 1813). The open still succeeds, and the log
+    /// carries the dropped line beside nothing else.
+    #[test]
+    fn a_script_without_state_entry_opens_with_the_event_dropped() {
+        let script = b"default {
+    run_time_permissions(integer mask) { llSay(0, (string)mask); }
+}";
+        let mut thread = ScriptThread::start().unwrap();
+        let run = thread
+            .open_permissions(7, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(run.events, vec![("STATE_ENTRY".to_owned(), false)]);
+        assert_eq!(run.says.len(), 0);
+        assert_eq!(run.question, None);
+        assert_eq!(run.controls, None);
+        assert_eq!(run.granter, None);
+        assert_eq!(run.mask, 0);
+        assert_eq!(run.queue, 0);
+        assert_eq!((run.dropped_says, run.dropped_events), (0, 0));
         thread.stop().unwrap();
     }
 }

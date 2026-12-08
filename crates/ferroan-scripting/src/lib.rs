@@ -101,8 +101,8 @@ mod write;
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
     CHANGED_REGION_START, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow,
-    MemoryHost, MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, QUANTA_RESUMES, PermsRun,
-    QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
+    MemoryHost, MemoryPair, PERMS_EVENTS, PERMS_KEY_BYTES, PERMS_SAYS, PermsRun,
+    QUANTA_RESUMES, QuantaRun, RegionStart, START_SAY_BYTES, START_SAYS,
     admit_source_len,
 };
 

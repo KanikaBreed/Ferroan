@@ -1772,10 +1772,15 @@ impl Drop for PermsSession {
 /// never a tolerated variation.
 fn parse_perms_readout(text: &str) -> Result<PermsRun, ExecError> {
     fn unknown(line: &str) -> ExecError {
-        ExecError::Engine(format!("the observation record holds an unknown line: {line}"))
+        ExecError::Engine(format!(
+            "the observation record holds an unknown line: {line}"
+        ))
     }
 
-    fn number<T: std::str::FromStr<Err = std::num::ParseIntError>>(text: &str, line: &str) -> Result<T, ExecError> {
+    fn number<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+        text: &str,
+        line: &str,
+    ) -> Result<T, ExecError> {
         text.parse().map_err(|_| unknown(line))
     }
 
@@ -1904,7 +1909,7 @@ fn parse_perms_readout(text: &str) -> Result<PermsRun, ExecError> {
 /// The lowercase hex field a said line carries: even length, every digit
 /// lower hex, and no other text folded through.
 fn unhex(hex: &str) -> Result<Vec<u8>, ExecError> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return Err(ExecError::Engine(
             "the observation record holds an odd hex field".to_owned(),
         ));

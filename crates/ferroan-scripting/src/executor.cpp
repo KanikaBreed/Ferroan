@@ -2505,6 +2505,11 @@ int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
     RunResult result;
     bool dispatched = false;
     bool logged = false;
+    // The loop can break before the first slice runs - the pending-and-handled
+    // guard fails when no state_entry handler answers - so the post-loop reads
+    // of `result` run only under `ran`. The struct's default value is never
+    // relied on.
+    bool ran = false;
     for (int slice = 0; slice < 8; slice += 1) {
         int event = Luau::LSLEvent::None;
         if (!script.isHandlerActive()) {
@@ -2525,6 +2530,7 @@ int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
         } else {
             result = script.resumeEventHandler();
         }
+        ran = true;
         if (result.status == HandlerRunStatus::Ok && dispatched && !logged) {
             log_perm_event(record, "STATE_ENTRY", true);
             logged = true;
@@ -2541,17 +2547,19 @@ int drive_state_entry(PermsSession &session, char *err, size_t err_cap) {
         script.setCurrentEvents(script.getCurrentEvents() & ~Luau::LSLEventBit::StateEntry);
         log_perm_event(record, "STATE_ENTRY", false);
     }
-    if (result.status == HandlerRunStatus::Fault) {
-        const char *fault = script.getFaultString().c_str();
-        if (fault == nullptr || fault[0] == '\0') {
-            fault = "script faulted";
+    if (ran) {
+        if (result.status == HandlerRunStatus::Fault) {
+            const char *fault = script.getFaultString().c_str();
+            if (fault == nullptr || fault[0] == '\0') {
+                fault = "script faulted";
+            }
+            write_cstr(err, err_cap, fault);
+            return 1;
         }
-        write_cstr(err, err_cap, fault);
-        return 1;
-    }
-    if (result.status != HandlerRunStatus::Ok) {
-        write_cstr(err, err_cap, "state_entry did not finish");
-        return 1;
+        if (result.status != HandlerRunStatus::Ok) {
+            write_cstr(err, err_cap, "state_entry did not finish");
+            return 1;
+        }
     }
     if (record.off_thread) {
         write_cstr(err, err_cap, "a permission call ran off the calling thread");
