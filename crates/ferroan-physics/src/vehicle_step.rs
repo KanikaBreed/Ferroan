@@ -3479,7 +3479,9 @@ impl VehicleController {
                 {
                     world[0] = 0.0;
                     world[1] = 0.0;
-                    change = [change[0], change[1], 0.0];
+                    // The dropped change loses its x and y as it chains on, and
+                    // keeps its z.
+                    change = [0.0, 0.0, change[2]];
                 }
             }
 
@@ -3652,11 +3654,13 @@ impl VehicleController {
             self.dynamics.angular_target_velocity = ZERO;
         }
 
-        // Apply the decay to each axis.
+        // Apply the decay to each axis. The blended velocity less the one the step
+        // started from: the change of angular velocity the motor makes, which is
+        // what the caller chains and totals.
         [
-            newvel[0] * decay[0] + last[0] * (1.0 - decay[0]),
-            newvel[1] * decay[1] + last[1] * (1.0 - decay[1]),
-            newvel[2] * decay[2] + last[2] * (1.0 - decay[2]),
+            newvel[0] * decay[0] + last[0] * (1.0 - decay[0]) - last[0],
+            newvel[1] * decay[1] + last[1] * (1.0 - decay[1]) - last[1],
+            newvel[2] * decay[2] + last[2] * (1.0 - decay[2]) - last[2],
         ]
     }
 
