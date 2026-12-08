@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -26,10 +27,11 @@ use crate::expected::expected_version;
 use ferroan_diag::{self, DB_POOL};
 
 use crate::limits::{
-    ACQUIRE_TIMEOUT, MAX_POOL_CONNECTIONS, MAX_STORES_PER_OPEN, MIGRATIONS_STORE,
+    ACQUIRE_TIMEOUT, CLOSE_WAIT, MAX_POOL_CONNECTIONS, MAX_STORES_PER_OPEN, MIGRATIONS_STORE,
     MIGRATIONS_VERSION,
 };
 
+#[derive(Clone)]
 enum Inner {
     Sqlite(SqlitePool),
     Mysql(MySqlPool),
@@ -210,11 +212,19 @@ impl Pool {
     }
 
     /// Close every connection. SQLite tests do this before another process opens the file.
+    ///
+    /// The close drains the pool with [`close_sqlx_pool`], so no connection is
+    /// open when the future completes: a SQLite file closed here can be removed
+    /// on Windows straight away.
     pub async fn close(self) {
-        match self.inner {
-            Inner::Sqlite(pool) => pool.close().await,
-            Inner::Mysql(pool) => pool.close().await,
-            Inner::Postgres(pool) => pool.close().await,
+        self.closer().close().await;
+    }
+
+    /// A handle that closes this pool later, after the pool has moved into a
+    /// store or service that does not hand it back.
+    pub fn closer(&self) -> PoolCloser {
+        PoolCloser {
+            inner: self.inner.clone(),
         }
     }
 
@@ -304,6 +314,75 @@ impl Pool {
                 }),
             },
         }
+    }
+}
+
+/// Closes the pool it was taken from, with the same drain as [`Pool::close`].
+///
+/// Closing through this handle closes the pool for every holder: the store
+/// that owns the pool sees a closed pool afterwards.
+#[derive(Clone)]
+pub struct PoolCloser {
+    inner: Inner,
+}
+
+impl std::fmt::Debug for PoolCloser {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("PoolCloser").finish_non_exhaustive()
+    }
+}
+
+impl PoolCloser {
+    /// Close every connection of the pool and wait until none is open.
+    pub async fn close(self) {
+        match self.inner {
+            Inner::Sqlite(pool) => close_sqlx_pool(&pool).await,
+            Inner::Mysql(pool) => close_sqlx_pool(&pool).await,
+            Inner::Postgres(pool) => close_sqlx_pool(&pool).await,
+        }
+    }
+}
+
+/// Close a sqlx pool and wait until it holds no connection.
+///
+/// sqlx 0.8's `Pool::close` can return with a connection still open, in two
+/// ways:
+///
+/// - A connection whose return to the pool started before the close (its
+///   `is_closed` check passed and its release ping was still running) is
+///   pushed onto the idle queue while the close waits for the last permit,
+///   after the close's last pass over that queue. It stays open, idle, until
+///   the last handle to the pool drops.
+/// - The close closes idle connections through a guard that releases a
+///   semaphore permit an idle connection never held. The extra permits let
+///   the close's final wait succeed while a returned connection is still in
+///   the task that closes it, and that task runs only when the caller's task
+///   yields.
+///
+/// Either way the pool still counts the connection. This closes again and
+/// yields to the runtime until the count is zero, so the return and close
+/// tasks can finish; on Windows an open SQLite file cannot be removed.
+/// Once a close has returned no connection can be checked out again, so the
+/// count only falls. [`CLOSE_WAIT`] bounds the wait for a connection a caller
+/// still holds, and the close warns when it runs out.
+pub async fn close_sqlx_pool<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) {
+    let deadline = Instant::now() + CLOSE_WAIT;
+    loop {
+        pool.close().await;
+        if pool.size() == 0 {
+            return;
+        }
+        if Instant::now() >= deadline {
+            tracing::warn!(
+                open = pool.size(),
+                "database pool still holds connections {}s after its close",
+                CLOSE_WAIT.as_secs()
+            );
+            return;
+        }
+        // `yield_now`, not a timer: the runtime that runs the return tasks may
+        // have no time driver.
+        tokio::task::yield_now().await;
     }
 }
 

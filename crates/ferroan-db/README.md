@@ -20,6 +20,10 @@ The parser accepts the forms in Tranquillity's shipped INI examples.
 
 `Maximum Pool Size` is rejected. Every pool is capped at 8 connections.
 
+## Closing a pool
+
+`Pool::close`, `PoolCloser::close` (from `Pool::closer`, for a pool that has moved into a store or service) and `close_sqlx_pool` (for a raw sqlx pool) all wait until the pool holds no connection. sqlx 0.8's own `Pool::close` can return with one still open, in two ways. A connection whose return to the pool started before the close lands on the idle queue after the close's last pass over it. And the close releases a permit for each idle connection it closes that the connection never held, so its final wait can end while a returned connection is still in the task that closes it. These helpers close again and yield to the runtime until the pool's count is zero, for at most `CLOSE_WAIT` (5 seconds), and warn if a connection is still open after that. On Windows an open SQLite file cannot be removed, so tests that delete their database use these helpers.
+
 ## What is not checked here
 
 MySQL and PostgreSQL tests run when `FERROAN_MYSQL_URL` or `FERROAN_POSTGRES_URL` is set to a sqlx URL for a database Tranquillity has migrated. The committed dumps are [fixtures/db/mysql](../../fixtures/db/mysql/README.md) and [fixtures/db/postgres](../../fixtures/db/postgres/README.md). The Linux `checks (ubuntu-latest)` job loads them into throwaway MySQL 8.4 and PostgreSQL 16 service containers and sets those variables. Windows and macOS leave the variables unset, and the tests skip with a printed reason.

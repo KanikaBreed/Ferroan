@@ -9,7 +9,7 @@ This file keeps one line per crate. Each crate's README holds its detail: what i
 | Crate | Purpose | Phase | Status |
 | --- | --- | --- | --- |
 | [`ferroan-types`](crates/ferroan-types/README.md) | Packet-order value types: UUIDs, vectors, quaternions, colours, texture entries, extra parameters, prim shapes, permission masks | 0 | Done |
-| [`ferroan-db`](crates/ferroan-db/README.md) | sqlx pools for SQLite, MySQL and PostgreSQL, and the migration-version check | 0 | Done |
+| [`ferroan-db`](crates/ferroan-db/README.md) | sqlx pools for SQLite, MySQL and PostgreSQL, the migration-version check, and a pool close that waits until every connection is closed | 0 | Done |
 | [`ferroan-config`](crates/ferroan-config/README.md) | Tranquillity INI loading | 0 | Done |
 | [`ferroan-diag`](crates/ferroan-diag/README.md) | Limit readouts, recent events and diagnostic dumps | 0 | In use by the region and Robust |
 | [`ferroan-log`](crates/ferroan-log/README.md) | Logging: stdout, `LOGDIR`, JSON, OTLP and the remote console | 0 | In use by the region and Robust |
