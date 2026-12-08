@@ -42,7 +42,9 @@
 //            halves it above 0.5 m/s or adds 0.02 m/s, so the two providers'
 //            order is observable in the bits.
 // The settings are the shipped [Jolt] values the Rust region scene carries,
-// the same ones the scene-contacts recording names. The inputs and every
+// the same ones the scene-contacts recording names; the oracle sets them
+// explicitly on every case and writes the header from the same values, so
+// every header line describes the run that produced it. The inputs and every
 // recorded field are float bits; two reads must match, and the native is the
 // deterministic linux-x64 anchor or the run skips.
 
@@ -72,6 +74,18 @@ static partial class RecordOracle
     const float HalveThreshold = 0.5f;
     const float HalveFactor = 0.5f;
     const float HalveAdd = 0.02f;
+    // The solver inputs the header names and every case runs under: set
+    // explicitly on the settings so the header describes the run and not the
+    // pin's defaults. MinVelocityForRestitution is not a setting but the
+    // backend's own constant (JoltPhysicsBackend.cs 723), which nothing reads
+    // back, so the header names it as a literal.
+    const float PushBoxGravityZ = -9.80665f;
+    const int PushBoxPositionIterations = 2;
+    const int PushBoxVelocityIterations = 20;
+    const int PushBoxCollisionSteps = 6;
+    const float PushBoxSpeculativeContactDistance = 0.02f;
+    const float PushBoxSleepVelocityThreshold = 0.03f;
+    const float BackendMinVelocityForRestitution = 1.0f;
 
     internal static string PushBoxText()
     {
@@ -105,13 +119,13 @@ static partial class RecordOracle
         text.Append("native_rid ").Append(native.Rid).Append('\n');
         text.Append("native_origin ").Append(native.Origin).Append('\n');
         text.Append("heartbeat ").Append(F(PushBoxHeartbeat)).Append('\n');
-        text.Append("collision_steps 6\n");
-        text.Append("gravity_z C11CE80A\n");
-        text.Append("velocity_iterations 20\n");
-        text.Append("position_iterations 2\n");
-        text.Append("speculative_contact ").Append(F(0.02f)).Append('\n');
-        text.Append("sleep_velocity ").Append(F(0.03f)).Append('\n');
-        text.Append("min_velocity_for_restitution ").Append(F(1.0f)).Append('\n');
+        text.Append("collision_steps ").Append(PushBoxCollisionSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("gravity_z ").Append(F(PushBoxGravityZ)).Append('\n');
+        text.Append("velocity_iterations ").Append(PushBoxVelocityIterations.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("position_iterations ").Append(PushBoxPositionIterations.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("speculative_contact ").Append(F(PushBoxSpeculativeContactDistance)).Append('\n');
+        text.Append("sleep_velocity ").Append(F(PushBoxSleepVelocityThreshold)).Append('\n');
+        text.Append("min_velocity_for_restitution ").Append(F(BackendMinVelocityForRestitution)).Append('\n');
         // The platform every case shares: the static wood box the contacts
         // recording rests on, 3 x 3 x 0.5 m with its top at 28 m.
         text.Append("platform_half ").Append(F(1.5f)).Append(' ').Append(F(1.5f)).Append(' ').Append(F(0.25f)).Append('\n');
@@ -134,6 +148,22 @@ static partial class RecordOracle
         return text.ToString().Replace("\r\n", "\n");
     }
 
+    /// The settings every push-box case runs under: the pin's defaults with
+    /// the header's own values set explicitly, so the header and the run
+    /// cannot drift apart and a change to the defaults cannot leave the header
+    /// naming a run the oracle did not run.
+    static PhysicsBackendSettings PushBoxSettings()
+    {
+        var settings = PhysicsBackendSettings.Default;
+        settings.Gravity = new Vector3(0f, 0f, PushBoxGravityZ);
+        settings.PositionIterations = PushBoxPositionIterations;
+        settings.VelocityIterations = PushBoxVelocityIterations;
+        settings.CollisionSteps = PushBoxCollisionSteps;
+        settings.SpeculativeContactDistance = PushBoxSpeculativeContactDistance;
+        settings.SleepVelocityThreshold = PushBoxSleepVelocityThreshold;
+        return settings;
+    }
+
     static void AppendPushCase(
         StringBuilder text,
         string name,
@@ -146,11 +176,7 @@ static partial class RecordOracle
         int detachBeat,
         int beats)
     {
-        var settings = PhysicsBackendSettings.Default;
-        settings.VelocityIterations = 20;
-        settings.CollisionSteps = 6;
-        settings.SpeculativeContactDistance = 0.02f;
-        settings.SleepVelocityThreshold = 0.03f;
+        var settings = PushBoxSettings();
         var backend = new JoltPhysicsBackend();
         IDisposable attachBoost = null;
         IDisposable attachHalve = null;
