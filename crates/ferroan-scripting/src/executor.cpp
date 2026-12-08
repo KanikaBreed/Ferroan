@@ -40,6 +40,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <thread>
 
@@ -320,13 +321,240 @@ void register_say(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// ── P4.F1.6 (Q340): random numbers and keys ───────────────────────────────
+// The bodies follow Phlox's LSLSystemAPI.cs at the OpenSim-Tranquillity pin
+// in REFERENCES.md (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llFrand at
+// 1373, llGenerateKey at 16024, and iwIntRand, iwIntRandRange and
+// iwFrandRange at 18485-18491. The C# sources are not copied. The row's
+// compare is the range, the type and the equal-bound result; it does not
+// compare bits, so the stream below is Ferroan's own and not Phlox's
+// ThreadRandom, and several runs may differ in value and not in a verdict.
+//
+// The integer results push through luaSL_pushinteger, the engine's integer
+// push (llsl.h 113), not luaSL_pushnativeinteger: the native one pushes a
+// double on an SLua VM (lua_pushinteger, lapi.cpp 748-753), and then the
+// engine's own GetListEntryType reads the result as a float. Phlox returns
+// an LSL integer there, so the row's type compare needs the integer
+// subtype. On an LSL VM the two pushes are the same call.
+
+// One splitmix64 stream per thread, seeded from std::random_device. The
+// script thread is the caller (D6 keeps the engine on it), and a second
+// script thread draws its own numbers. No call starts a thread, keeps a
+// handle, or reads anything outside this thread.
+uint64_t random_u64() {
+    static thread_local uint64_t state = [] {
+        std::random_device device;
+        return (static_cast<uint64_t>(device()) << 32) | static_cast<uint64_t>(device());
+    }();
+    state += 0x9E3779B97F4A7C15ULL;
+    uint64_t z = state;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+// [0, 1), the shape of Random.NextDouble and of Phlox's llFrand factor.
+double random_unit() {
+    return static_cast<double>(random_u64() >> 11) * (1.0 / 9007199254740992.0);
+}
+
+// Uniform in 0 .. bound - 1 by rejection, so there is no modulo bias. Every
+// path that calls it passes a bound of at least 1.
+uint32_t random_below(uint32_t bound) {
+    const uint64_t threshold = (0ULL - bound) % bound;
+    uint64_t draw;
+    do {
+        draw = random_u64();
+    } while (draw < threshold);
+    return static_cast<uint32_t>(draw % bound);
+}
+
+// One argument as the number the call site passes: a number the LSL compiler
+// has already coerced to the builtins' declared type, or the value an SLua
+// script passed. The engine's lua_tonumberx also reads a numeric string, the
+// way Phlox's ConvToInt and ConvToFloat parse one (SyscallShim.cs); anything
+// else stops the script with a fault, the way a bad argument stops one there.
+// luaL_error does not return.
+double check_number(lua_State *L, int index, const char *name) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, index, &is_number);
+    if (is_number == 0) {
+        luaL_error(L, "%s: expected a number", name);
+    }
+    return value;
+}
+
+// One integer argument. The LSL call site has coerced it into the 32-bit
+// space; an SLua script may pass a wider finite number, which truncates and
+// then wraps modulo 2^32 the way the engine's own pushes do (llsl.h 113).
+int32_t check_int(lua_State *L, int index, const char *name) {
+    double value = check_number(L, index, name);
+    if (!std::isfinite(value)) {
+        luaL_error(L, "%s: expected a finite number", name);
+    }
+    double truncated = std::trunc(value);
+    if (truncated >= -2147483648.0 && truncated <= 2147483647.0) {
+        return static_cast<int32_t>(truncated);
+    }
+    double wrapped = std::fmod(truncated, 4294967296.0);
+    if (wrapped < 0.0) {
+        wrapped += 4294967296.0;
+    }
+    uint32_t bits = static_cast<uint32_t>(wrapped);
+    return bits <= 0x7FFFFFFFu
+               ? static_cast<int32_t>(bits)
+               : static_cast<int32_t>(static_cast<int64_t>(bits) - 0x100000000LL);
+}
+
+// Phlox 1373: (float)(ThreadRandom.NextDouble() * mag). The push narrows to
+// float, as the cast does.
+int ll_frand(lua_State *L) {
+    float mag = static_cast<float>(check_number(L, 1, "llFrand"));
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(mag));
+    return 1;
+}
+
+// Phlox 16024: UUID.Random().ToString(). Sixteen random bytes in the "d"
+// form, pushed the way the engine pushes every key, the same call SLua's own
+// GenerateKey makes. The string a script sees through tostring or a cast is
+// the lowercase 8-4-4-4-12 hex with dashes, as OpenMetaverse's UUID formats.
+int ll_generate_key(lua_State *L) {
+    uint8_t bytes[16];
+    for (int i = 0; i < 16; i += 4) {
+        uint32_t word = static_cast<uint32_t>(random_u64());
+        std::memcpy(&bytes[i], &word, 4);
+    }
+    luaSL_pushuuidbytes(L, bytes);
+    return 1;
+}
+
+// Phlox 18485-18488: ThreadRandom.Next over 0 .. max inclusive, or the
+// negation of that over max .. 0 when max is negative. The bound is clamped
+// so the Next argument stays inside int.
+int iw_int_rand(lua_State *L) {
+    int32_t max = check_int(L, 1, "iwIntRand");
+    int64_t bound = max < 0 ? static_cast<int64_t>(-(static_cast<int64_t>(max))) + 1
+                            : static_cast<int64_t>(max) + 1;
+    if (bound > INT32_MAX) {
+        bound = INT32_MAX;
+    }
+    int32_t value = static_cast<int32_t>(random_below(static_cast<uint32_t>(bound)));
+    if (max < 0) {
+        value = -value;
+    }
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18490: equal bounds return that bound; reversed bounds swap; the
+// form is new Random().Next(min, max + 1), inclusive of max. At max
+// 2147483647 the + 1 wraps to int.MinValue and Random.Next throws
+// ArgumentOutOfRangeException unless min is that same value, in which case
+// it returns it. The throw stops the script; the row records Phlox's shout
+// and the stopped script, and the host raises the script error that stops a
+// Ferroan script the same way, with Ferroan's own wording.
+int iw_int_rand_range(lua_State *L) {
+    int32_t min = check_int(L, 1, "iwIntRandRange");
+    int32_t max = check_int(L, 2, "iwIntRandRange");
+    if (min == max) {
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    if (max < min) {
+        int32_t swap = min;
+        min = max;
+        max = swap;
+    }
+    // The int wrap of max + 1, defined: the unsigned sum, then the
+    // two's-complement reading.
+    uint32_t raised = static_cast<uint32_t>(max) + 1u;
+    int32_t limit =
+        raised <= 0x7FFFFFFFu
+            ? static_cast<int32_t>(raised)
+            : static_cast<int32_t>(static_cast<int64_t>(raised) - 0x100000000LL);
+    if (static_cast<int64_t>(min) > static_cast<int64_t>(limit)) {
+        // Random.Next's ArgumentOutOfRangeException, whose text the pin's
+        // runtime supplies: 'minValue' cannot be greater than maxValue.
+        luaL_error(L, "iwIntRandRange: 'minValue' cannot be greater than maxValue");
+    }
+    if (min == limit) {
+        // Next(int.MinValue, int.MinValue) returns that bound. The only
+        // pair that reaches this arm is (int.MinValue, int.MaxValue).
+        luaSL_pushinteger(L, min);
+        return 1;
+    }
+    uint32_t span = static_cast<uint32_t>(max) - static_cast<uint32_t>(min) + 1u;
+    int32_t value = static_cast<int32_t>(static_cast<int64_t>(min) +
+                                         static_cast<int64_t>(random_below(span)));
+    luaSL_pushinteger(L, value);
+    return 1;
+}
+
+// Phlox 18491: equal bounds return that bound; reversed bounds swap; the
+// form is NextDouble() * (max - min) + min, narrowed to float by the push.
+// The arguments are the floats the LSL call site passes, and the span is
+// the float subtraction Phlox makes before the double product.
+int iw_frand_range(lua_State *L) {
+    float min = static_cast<float>(check_number(L, 1, "iwFrandRange"));
+    float max = static_cast<float>(check_number(L, 2, "iwFrandRange"));
+    if (min == max) {
+        luaSL_pushfloat(L, min);
+        return 1;
+    }
+    if (max < min) {
+        float swap = min;
+        min = max;
+        max = swap;
+    }
+    float span = max - min;
+    luaSL_pushfloat(L, random_unit() * static_cast<double>(span) + static_cast<double>(min));
+    return 1;
+}
+
+void register_random(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_frand, "Frand");
+        lua_rawsetfield(L, -2, "Frand");
+        lua_pushcfunction(L, ll_generate_key, "GenerateKey");
+        lua_rawsetfield(L, -2, "GenerateKey");
+    }
+    lua_pop(L, 1);
+}
+
+// The `iw` table (D10, D124): the grid-specific functions live there, not
+// on Luau's stdlib. The engine does not create it, so this creates it when
+// it is missing, the way a script's environment gets every other table.
+void register_iw(lua_State *L) {
+    lua_getglobal(L, "iw");
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_setglobal(L, "iw");
+        lua_getglobal(L, "iw");
+    }
+    lua_pushcfunction(L, iw_int_rand, "IntRand");
+    lua_rawsetfield(L, -2, "IntRand");
+    lua_pushcfunction(L, iw_int_rand_range, "IntRandRange");
+    lua_rawsetfield(L, -2, "IntRandRange");
+    lua_pushcfunction(L, iw_frand_range, "FrandRange");
+    lua_rawsetfield(L, -2, "FrandRange");
+    lua_pop(L, 1);
+}
+
 // A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
 // and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
-// `GetRegionTimeDilation`.
+// `GetRegionTimeDilation`. The random numbers and keys (P4.F1.6) join them,
+// and the `iw` table exists for the SLua scripts that call it. An LSL script
+// cannot call an `iw*` name: the engine's builtins table declares only the
+// `ll` family, and an undeclared name is a parse error.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
+    register_random(L, "ll");
+    register_random(L, "llcompat");
+    register_iw(L);
 }
 
 // Both builtin tables are process-global and their loaders are not

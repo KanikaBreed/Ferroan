@@ -1,0 +1,74 @@
+local function typeName(t)
+    if t == 1 then return "int" end
+    if t == 2 then return "float" end
+    if t == 4 then return "key" end
+    return "type" .. tostring(t)
+end
+
+local function entryType(v)
+    return llcompat.GetListEntryType({ v }, 0)
+end
+
+local lines = {}
+
+local f0 = ll.Frand(0)
+lines[#lines + 1] = "frand0 " .. typeName(entryType(f0)) .. " " .. (f0 == 0 and "zero" or "nonzero")
+
+local f1 = ll.Frand(5)
+lines[#lines + 1] = "frandpos " .. typeName(entryType(f1)) .. " " .. (f1 >= 0 and f1 <= 5 and "in" or "out")
+
+local f2 = ll.Frand(-5)
+lines[#lines + 1] = "frandneg " .. typeName(entryType(f2)) .. " " .. (f2 <= 0 and f2 >= -5 and "in" or "out")
+
+local k = ll.GenerateKey()
+local s = tostring(k)
+local hex = "0123456789abcdef-"
+local shape = #s == 36
+for i = 1, 36 do
+    local c = string.sub(s, i, i)
+    if i == 9 or i == 14 or i == 19 or i == 24 then
+        if c ~= "-" then shape = false end
+    elseif string.find(hex, c, 1, true) == nil then
+        shape = false
+    end
+end
+lines[#lines + 1] = "key " .. typeName(entryType(k)) .. " " .. (shape and "ok" or "bad")
+
+local i0 = iw.IntRand(0)
+local t0 = tonumber(i0)
+lines[#lines + 1] = "intrand0 " .. typeName(entryType(i0)) .. " " .. (t0 == 0 and "zero" or "nonzero")
+
+local i1 = iw.IntRand(100)
+local t1 = tonumber(i1)
+lines[#lines + 1] = "intrandpos " .. typeName(entryType(i1)) .. " " .. (t1 >= 0 and t1 <= 100 and "in" or "out")
+
+local i2 = iw.IntRand(-100)
+local t2 = tonumber(i2)
+lines[#lines + 1] = "intrandneg " .. typeName(entryType(i2)) .. " " .. (t2 <= 0 and t2 >= -100 and "in" or "out")
+
+local e1 = iw.IntRandRange(7, 7)
+local te1 = tonumber(e1)
+lines[#lines + 1] = "intrandequal " .. typeName(entryType(e1)) .. " " .. (te1 == 7 and "eq" or "ne")
+
+local r1 = iw.IntRandRange(9, 3)
+local tr1 = tonumber(r1)
+lines[#lines + 1] = "intrandrev " .. typeName(entryType(r1)) .. " " .. (tr1 >= 3 and tr1 <= 9 and "in" or "out")
+
+local n1 = iw.IntRandRange(-5, 5)
+local tn1 = tonumber(n1)
+lines[#lines + 1] = "intrandnorm " .. typeName(entryType(n1)) .. " " .. (tn1 >= -5 and tn1 <= 5 and "in" or "out")
+
+local w = iw.IntRandRange(-2147483648, 2147483647)
+local tw = tonumber(w)
+lines[#lines + 1] = "intrandwrap " .. typeName(entryType(w)) .. " " .. (tw == -2147483648 and "eq" or "ne")
+
+local e2 = iw.FrandRange(2.5, 2.5)
+lines[#lines + 1] = "frangequal " .. typeName(entryType(e2)) .. " " .. (e2 == 2.5 and "eq" or "ne")
+
+local r2 = iw.FrandRange(4.5, 1.5)
+lines[#lines + 1] = "frangerev " .. typeName(entryType(r2)) .. " " .. (r2 >= 1.5 and r2 <= 4.5 and "in" or "out")
+
+local n2 = iw.FrandRange(-1.5, 2.5)
+lines[#lines + 1] = "franorm " .. typeName(entryType(n2)) .. " " .. (n2 >= -1.5 and n2 <= 2.5 and "in" or "out")
+
+ll.Say(0, table.concat(lines, "\n"))

@@ -1,0 +1,23 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script 98c032296f3343c3b4924a585bbc95df1657de0540eb826c2a8e96c351384e4e
+slua 2734be1344a558de8bafd3ef791c2b2d13d62650f3d9cba4651c1ccc757e6b91
+verdict frand0 float zero
+verdict frandpos float in
+verdict frandneg float in
+verdict key key ok
+verdict intrand0 int zero
+verdict intrandpos int in
+verdict intrandneg int in
+verdict intrandequal int eq
+verdict intrandrev int in
+verdict intrandnorm int in
+verdict intrandwrap int eq
+verdict frangequal float eq
+verdict frangerev float in
+verdict franorm float in
+throw script d822bd66bf6aeba82a35c6a94439855603c5c1fe2b63a5aa7e7cfb2081d53294
+throw asset 00000000-0000-0000-0000-000000005555
+throw said 0 6265666f7265
+throw state Killed
+throw shout 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303030303535353520656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a20276d696e56616c7565272063616e6e6f742062652067726561746572207468616e206d617856616c75652e2028506172616d6574657220276d696e56616c75652729

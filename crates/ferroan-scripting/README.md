@@ -20,6 +20,10 @@ The script thread opens that environment and runs the chunk. A full `script.thre
 
 The script thread runs the memory account. Ordinary evaluation and `run_script` install those functions, and `ll.GetMemoryLimit` is 131072, an LSL integer in an LSL script. The mailbox holds one command and the source is copied only after that slot is free. An uncaught allocation stops the script. Separate calls read the account on that thread: the default limit is 128 KiB, only that `ll.SetMemoryLimit` succeeds, and two scripts from one image account memory apart.
 
+### Random numbers and keys
+
+P4.F1.6 (Q340): `ll.Frand` and `ll.GenerateKey` are installed on the `ll` and `llcompat` tables, and a global `iw` table (D10, D124) with `IntRand`, `IntRandRange` and `FrandRange` is created for the SLua scripts that call it. An LSL script cannot call an `iw*` name: the engine's builtins table declares only the `ll` family, and an undeclared name is a parse error. The bodies follow `LSLSystemAPI.cs` at the pin (1373, 16024, 18485–18491); the random stream is Ferroan's own, because the row compares the range, the type and the equal-bound result, not bits. Integer results push as the engine's integer subtype, so `GetListEntryType` and `typeof` read them as int; the VM keeps integer and double values apart and refuses to compare or mix them, so an SLua script reads an integer result through `tonumber` before a range check. `iwIntRandRange` with a lower bound above `int.MinValue` and an upper bound of `int.MaxValue` stops the script, as `Random.Next` does on the pin. The recording is `fixtures/script-oracle/random.txt` and the consumer is `tests/random_oracle.rs`.
+
 ### Events, park and quanta
 
 One event queue holds 64. The next ordinary event is dropped. `on_rez`, `state_entry`, `state_exit` and `timer` stay queued, another script's answer is dropped at 32, `pop` takes the oldest event, and every post stops at 256.
