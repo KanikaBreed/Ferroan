@@ -219,9 +219,10 @@ int ferroan_executor_saved_dispatch(FerroanSaved *saved, int event, int *status,
 /*
  * Resumes the handler in flight (or the staged main) in one bounded window,
  * the engine's resumeEventHandler. Writes the run's HandlerRunStatus, the
- * handler and sleep state after the run, and every print since the open.
- * Returns 0 when the run answered, 1 on a refusal or a fault, 2 when the
- * prints do not fit printed_cap.
+ * handler and sleep state after the run, and every print since the open. A
+ * faulting resume reports HandlerRunStatus::Fault through *status and still
+ * returns 0, as the dispatch entry does. Returns 0 when the run answered, 1
+ * on a refusal (text in err), 2 when the prints do not fit printed_cap.
  */
 int ferroan_executor_saved_resume(FerroanSaved *saved, int *status,
                                   int *handler_active, float *sleep,
