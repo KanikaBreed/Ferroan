@@ -67,6 +67,12 @@
       "lead": 0,
       "bytes": "09027a7a0000000000000000000000000000",
       "text": "refused Exception\n"
+    },
+    {
+      "name": "equal-strings",
+      "lead": 0,
+      "bytes": "0000000000000009027374020000000d01780f01000000000000",
+      "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[])\nrotations (arr 6 ro[])\nstrings (arr 7 st[] (str 8 \u0022x\u0022) (ref 8))\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
     }
   ]
 }

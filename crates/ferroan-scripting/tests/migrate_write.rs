@@ -48,6 +48,7 @@ fn all_cases() -> Vec<Case> {
         after_empty(),
         bool_in_objects(),
         null_in_list(),
+        equal_strings(),
     ]
 }
 
@@ -206,6 +207,31 @@ fn bool_in_objects() -> Case {
             Some(vec![Encode::Bool(true)]),
             None,
             None,
+            None,
+            None,
+            None,
+        ],
+    }
+}
+
+/// The oracle's `EqualStrings`: two separately allocated copies of `"x"` in
+/// the string array. `migrateOutObjects` compares strings by value, so the
+/// pin writes the string once and a `DUPREF` for the copy.
+fn equal_strings() -> Case {
+    Case {
+        name: "equal-strings",
+        refusal: false,
+        lead: vec![],
+        slots: [
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            // Two distinct allocations of equal content.
+            Some(vec![Encode::Str(Rc::from("x")), Encode::Str(Rc::from("x"))]),
             None,
             None,
             None,

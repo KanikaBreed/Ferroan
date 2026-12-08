@@ -35,12 +35,13 @@
 //!
 //! [`MigrateWriter`] is the pair of [`crate::MigrateReader`]. It writes the
 //! bytes `MigrateOut` writes for the values, on one reference table:
-//! `migrateOutObjects` keys every object by its identity and
-//! `migrateOutLists` keys each list's data by the same identity, so a second
-//! sight of a list, an array or a string is a `DUPREF`. `MigrateOut` sends
-//! `ehArgs` before the arrays on that same table; [`MigrateWriter::send`]
-//! writes one such value and [`MigrateWriter::send_arrays`] writes the eleven
-//! slots in [`GlobalArray::ALL`] order.
+//! `migrateOutObjects` keys arrays and lists by their identity and strings by
+//! their content, and `migrateOutLists` keys each list's data by the same
+//! identity, so a second sight of a list, an array or an equal string is a
+//! `DUPREF`. `MigrateOut` sends `ehArgs` before the arrays on that same
+//! table; [`MigrateWriter::send`] writes one such value and
+//! [`MigrateWriter::send_arrays`] writes the eleven slots in
+//! [`GlobalArray::ALL`] order.
 //!
 //! The writer does not write the scalars `MigrateOut` writes around the arrays
 //! (`doGblInit`, `stateCode`, `eventCode`), the `newStateCode` marker, stack
@@ -52,11 +53,14 @@
 //! `LSLKEY` and the `LSLSTR` tag is never written. [`Encode::LslStr`] follows
 //! that.
 //!
-//! Object identity is the `Rc` the caller holds: two slots holding the same
-//! `Rc` are one object and the second is a `DUPREF`; equal content in two
-//! `Rc`s is two objects, the way two .NET references to distinct instances
-//! are. The writer keeps every registered object alive, so no other object
-//! takes its address while the table holds it.
+//! Arrays and lists are keyed by the `Rc` the caller holds: two slots
+//! holding the same `Rc` are one object and the second is a `DUPREF`.
+//! Strings are keyed by content: `migrateOutObjects` is a
+//! `Dictionary<object, int>` and `System.String` compares by value, so two
+//! separately allocated strings of equal content are one string and the
+//! second is a `DUPREF` (`XMRInstAbstract.cs` 1489 and 1640). The writer
+//! keeps every registered array, list and string alive, so no other object
+//! takes a registered address while the table holds it.
 //!
 //! The four bounds are the reader's: [`MIGRATE_BYTES`], [`MIGRATE_ITEMS`],
 //! [`MIGRATE_DEPTH`] and [`MIGRATE_STRING`], reported through the same limit
@@ -119,9 +123,9 @@ pub enum Encode {
     List(Rc<ListData>),
     /// A `System.Array` object. The `Rc` is its identity.
     Array(Rc<ArrayData>),
-    /// A `System.String` object. The `Rc` is its identity: the same `Rc` in
-    /// two slots is one string and the second is a `DUPREF`, and equal
-    /// content in two `Rc`s is two strings.
+    /// A `System.String` object. Strings are keyed by content, the way
+    /// `migrateOutObjects` compares them: a string of equal content already
+    /// in the table is a `DUPREF`, even from a different `Rc`.
     Str(Rc<str>),
 }
 
@@ -160,29 +164,35 @@ pub struct MigrateWriter {
     objects: HashMap<ObjKey, i32>,
     /// `migrateOutLists`: each list's data address and the list's ident.
     lists: HashMap<*const (), i32>,
-    /// Every registered object, kept alive so no other object takes an
-    /// address while the tables hold it. Each vector is pushed once per
+    /// Every registered array and list, kept alive so no other object takes
+    /// an address while the tables hold it. Each vector is pushed once per
     /// registration and holds its clones until the writer drops; nothing
-    /// reads an entry back, the pin is the use.
-    pinned_strings: Vec<Rc<str>>,
+    /// reads an entry back, the pin is the use. Strings need no pin: their
+    /// table key owns the content.
     pinned_lists: Vec<Rc<ListData>>,
     pinned_arrays: Vec<Rc<ArrayData>>,
-    /// Keys for the objects the address tables cannot key: the `ObjLslList`
-    /// wrappers and the slot arrays. Only the ident count depends on them.
+    /// Key for the `ObjLslList` wrappers the address tables cannot key.
+    /// Only the ident count depends on it.
     synthetic: u32,
     items: u64,
     depth: u64,
 }
 
-/// A table key: an object's address, or a synthetic object's slot.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+/// A table key: an object's address, a string's content, or a synthetic
+/// object's slot.
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum ObjKey {
-    /// The address of a string, a list's data or an array. The writer's pin
-    /// vectors keep each one alive while the table holds its address.
+    /// The address of a list's data or an array. The writer's pin vectors
+    /// keep each one alive while the table holds its address.
     Addr(*const ()),
-    /// An `ObjLslList` wrapper or a slot array. The C# table keys these under
-    /// their own addresses; nothing else can reach them, so a counter stands
-    /// in and only the ident count matters.
+    /// A string's content. `migrateOutObjects` is a `Dictionary<object,
+    /// int>` and `System.String` compares by value (`XMRInstAbstract.cs`
+    /// 1489 and 1640), so two separately allocated strings of equal content
+    /// are one entry. The key owns the content and keeps it alive.
+    Text(Rc<str>),
+    /// An `ObjLslList` wrapper. The C# table keys these under their own
+    /// addresses; nothing else can reach them, so a counter stands in and
+    /// only the ident count matters.
     Synthetic(u32),
 }
 
@@ -388,16 +398,16 @@ impl MigrateWriter {
         Ok(())
     }
 
-    /// A `System.String` object: a `DUPREF` when the table holds it, else a
-    /// `SYSSTR` and a new ident.
+    /// A `System.String` object: a `DUPREF` when the table holds a string of
+    /// equal content, else a `SYSSTR` and a new ident. The pin's dictionary
+    /// compares strings by value, so content is the key, not the address.
     fn write_string(&mut self, text: &Rc<str>) -> Result<(), Failure> {
-        let key = ObjKey::Addr(Rc::as_ptr(text).cast::<()>());
+        let key = ObjKey::Text(text.clone());
         if let Some(ident) = self.objects.get(&key).copied() {
             self.push_tag(TAG_DUPREF)?;
             return self.push_i32(ident);
         }
         self.register(key)?;
-        self.pinned_strings.push(text.clone());
         self.push_tag(TAG_SYSSTR)?;
         self.push_dotnet_string(text.as_bytes())
     }
@@ -666,10 +676,11 @@ sdt-interfaces (arr 10 de[][])
         };
         assert_eq!(first, "same");
         assert_eq!(second, "same");
-        // One SYSSTR for the two shared references, and a second for the
-        // distinct instance with the same content.
+        // One SYSSTR for all three references: the pin's dictionary compares
+        // strings by value, so the distinct instance with equal content is a
+        // DUPREF, not a second string.
         let sysstr = bytes.iter().filter(|byte| **byte == 13).count();
-        assert_eq!(sysstr, 2, "{sysstr}");
+        assert_eq!(sysstr, 1, "{sysstr}");
     }
 
     #[test]
@@ -737,13 +748,14 @@ sdt-interfaces (arr 10 de[][])
 
     #[test]
     fn a_blob_past_eight_mib_is_refused() {
-        // Five distinct strings of two MiB each: every string is legal, the
-        // blob is not.
+        // Five strings of two MiB each, each with a different first byte:
+        // every string is legal on its own, and the table holds all five
+        // because strings are keyed by content, so the blob is past the cap.
         let items: Vec<Encode> = (0..5)
-            .map(|_| {
-                Encode::Str(Rc::from(
-                    "a".repeat(usize::try_from(MIGRATE_STRING).unwrap()),
-                ))
+            .map(|i| {
+                let mut text = "a".repeat(usize::try_from(MIGRATE_STRING).unwrap());
+                text.replace_range(0..1, &char::from(b'a' + i).to_string());
+                Encode::Str(Rc::from(text))
             })
             .collect();
         let mut slots: [Option<&[Encode]>; 11] = [None; 11];

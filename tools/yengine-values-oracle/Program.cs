@@ -74,6 +74,7 @@ var rows = new List<CaseRow>
     CaptureBytes("wrong-slot", true, 0, names, fields, WrongSlot()),
     CaptureBytes("lslkey-int", true, 0, names, fields, LslKeyInt()),
     CaptureBytes("unknown-code", true, 0, names, fields, UnknownCode()),
+    Capture("equal-strings", false, 0, names, fields, EqualStrings),
 };
 
 var digest = new StringBuilder();
@@ -153,6 +154,14 @@ static void NullInList(XMRInstArrays arrays)
 static void BoolInObjects(XMRInstArrays arrays)
 {
     Set(arrays, "iarObjects", new object[] { true });
+}
+
+static void EqualStrings(XMRInstArrays arrays)
+{
+    // Two separately allocated copies of "x". migrateOutObjects is a
+    // Dictionary<object, int> and System.String compares by value, so the
+    // pinned sender emits the string once and a back-reference for the copy.
+    Set(arrays, "iarStrings", new[] { new string('x', 1), string.Concat("x", "") });
 }
 
 static byte[] WrongSlot()
