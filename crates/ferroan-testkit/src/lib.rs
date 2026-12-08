@@ -237,9 +237,10 @@ mod tests {
         dir.assert_removed();
     }
 
-    /// Poll a future to its first `Ready` without an executor: the bodies
-    /// used below never yield `Pending`, and the loop re-polls anyway so a
-    /// future that does stays correct.
+    /// Poll a future to its first `Ready` without an executor. The loop
+    /// re-polls with `yield_now` between polls, so a body that yields
+    /// `Pending` — `caught_catches_a_panic_raised_after_an_await_point`
+    /// does — stays correct even though the waker is a no-op.
     fn drive_to_ready<T>(body: impl Future<Output = T>) -> T {
         let mut pinned = std::pin::pin!(body);
         let waker = std::task::Waker::noop();
@@ -275,13 +276,44 @@ mod tests {
         assert_eq!(message, Some("intentional"));
     }
 
+    /// A future that answers `Pending` on its first poll and `Ready` on the
+    /// next, so a body awaiting it is polled across the poll boundary.
+    struct ResumeOnce {
+        done: bool,
+    }
+
+    impl std::future::Future for ResumeOnce {
+        type Output = ();
+
+        fn poll(self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            // `ResumeOnce` holds only a `bool`, so it is `Unpin` and the pin
+            // gives plain field access.
+            let this = self.get_mut();
+            if this.done {
+                Poll::Ready(())
+            } else {
+                this.done = true;
+                Poll::Pending
+            }
+        }
+    }
+
     #[test]
     fn caught_catches_a_panic_raised_after_an_await_point() {
+        // The body awaits a future that yields `Pending` once: the first
+        // poll parks it, `drive_to_ready` re-polls, and the panic lands on
+        // the poll that resumes. A wrapper that only caught the first poll's
+        // panics would let this one unwind and fail the test.
         let outcome = drive_to_ready(caught(async {
-            std::future::ready(1).await;
+            ResumeOnce { done: false }.await;
             panic!("intentional");
         }));
-        assert!(outcome.is_err());
+        let payload = outcome.unwrap_err();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+        assert_eq!(message, Some("intentional"));
     }
 
     #[test]
