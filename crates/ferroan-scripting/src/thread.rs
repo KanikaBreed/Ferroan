@@ -2397,6 +2397,19 @@ mod tests {
         }
     }
 
+    /// The count `ferroan-diag` carries for one limit id and action, 0 when it
+    /// has not been hit. The tests read the counter and not a log line because
+    /// they share one process and run in parallel, so a count proves more than
+    /// a line's presence does.
+    fn limit_hits(id: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix.as_str()))
+            .and_then(|count| count.trim().parse::<u64>().ok())
+            .unwrap_or(0)
+    }
+
     /// The held record once the scheduler loop has finished the start.
     fn wait_finished(thread: &ScriptThread, id: Uuid) -> RegionStart {
         let until = Instant::now() + NOTE_WAIT;
@@ -2557,6 +2570,94 @@ mod tests {
         assert!(thread.region_state(item(100)).unwrap().is_some());
         released.store(true, Ordering::SeqCst);
         thread.stop().unwrap();
+    }
+
+    /// A service call whose body never returns must not hold region shutdown
+    /// (P4.21). The stop join waits [`LANE_JOIN_WAIT`] for the workers
+    /// together, reports the ones still inside a body on `script.lane-join` and
+    /// abandons them, which detaches the thread instead of leaking it. The pin
+    /// waits for nothing at all — `PhloxExecutionScheduler.Stop()` is an empty
+    /// body whose comment says the lanes "need no stop"
+    /// (`PhloxExecutionScheduler.cs` 1382-1384) — and gives its own thread join
+    /// one 5000 ms (`PhloxMasterScheduler.cs` 97). This drives the real
+    /// shutdown path: `ScriptThread::stop`, whose join is the script thread's
+    /// last act.
+    #[test]
+    fn a_lane_worker_stuck_in_a_body_does_not_hold_the_stop() {
+        use crate::lane::{LANE_JOIN_WAIT, LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The body holds the call until the test releases it, so a worker is
+        // still inside it when the stop begins. The guard releases it on an
+        // unwind too, declared after `thread` so it drops first.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(Vec::new()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+            }\
+        }";
+        thread
+            .region_start(
+                item(104),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        // Wait until a worker is inside the body, so the stop below waits for
+        // a live thread rather than finding an idle lane.
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let before = limit_hits("script.lane-join", "drop");
+        let started = Instant::now();
+        thread.stop().unwrap();
+        let elapsed = started.elapsed();
+        released.store(true, Ordering::SeqCst);
+        assert!(
+            elapsed < LANE_JOIN_WAIT + Duration::from_secs(5),
+            "the stop waited {elapsed:?} for a worker stuck in a body; the bound is {LANE_JOIN_WAIT:?}"
+        );
+        assert!(
+            limit_hits("script.lane-join", "drop") > before,
+            "the abandoned worker must report on script.lane-join"
+        );
     }
 
     /// A lane call's answer resumes the parked handler: the continuation

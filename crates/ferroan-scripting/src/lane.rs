@@ -104,10 +104,12 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use ferroan_diag::{Kind, SCRIPT_LANE_JOIN, drop_bound};
 use uuid::Uuid;
 
 /// Locks one of the lane's mutexes. The lane's state is always consistent —
@@ -138,6 +140,26 @@ pub const SERVICE_THREAD_IDLE_MS: u64 = 30_000;
 /// Async lane workers in flight, the pin's `MAX_ASYNC_WORKERS`
 /// (`PhloxExecutionScheduler.cs` 209). The recording's `workers` line is this.
 pub const ASYNC_WORKERS: usize = 6;
+
+/// How long [`LaneCore::stop_and_join`] waits for every lane worker together
+/// before it abandons the ones still running, and reports them on
+/// `script.lane-join`.
+///
+/// The pin never waits for its service-lane threads at all:
+/// `PhloxExecutionScheduler.Stop()` is an empty body whose comment reads "The
+/// service-lane threads need no stop - they are background threads that give
+/// themselves back after ServiceThreadIdleMs with nothing to do"
+/// (`PhloxExecutionScheduler.cs` 1382-1384). The one bounded join in the pin's
+/// shutdown is the master scheduler's own thread, and it gives that join one
+/// 5000 ms budget: `StopThread` returns `m_Thread.Join(5000)`
+/// (`PhloxMasterScheduler.cs` 97) and `Stop` documents "False if the thread
+/// was still running when the 5 s join gave up" (`:79`), its caller taking the
+/// timeout as "give up and save anyway" (`PhloxEngine.cs` 764-768). This wait
+/// takes the same 5000 ms, as one budget for the whole join rather than a
+/// fresh wait per thread, so it is already stricter than a pin that waits for
+/// nothing — and bounded, which is what keeps one service call stuck on I/O
+/// from holding region shutdown for as long as it stays stuck.
+pub(crate) const LANE_JOIN_WAIT: Duration = Duration::from_millis(5_000);
 
 /// The deferral mode, the pin's `ServiceCallDeferralMode` (`PhloxEngine.cs` 63,
 /// read from the `ServiceCallDeferral` config at 328-335). The code default is
@@ -450,10 +472,12 @@ pub(crate) struct LaneCore {
     late_answer_dropped: AtomicU64,
     /// Returns the apply's guard dropped.
     stale_returns_dropped: AtomicU64,
-    /// Set on stop: every worker exits.
+    /// Set on stop: every worker that is not inside a body exits, and every
+    /// worker waiting on the service signal is roused. A worker already inside
+    /// a body does not re-check it, which is why the stop join is bounded.
     stopping: AtomicBool,
-    /// The worker handles, joined on stop.
-    workers: Mutex<Vec<JoinHandle<()>>>,
+    /// The recorded workers, waited for on stop within [`LANE_JOIN_WAIT`].
+    workers: Mutex<Vec<Worker>>,
     /// Rouses the script loop when a return is posted, the pin's
     /// `m_WorkArrived` (`PostSyscallReturn` 1116). A best-effort wake: the
     /// loop runs the lane step at the top of every pass, so a wake that the
@@ -625,16 +649,73 @@ impl LaneCore {
         self.note_sweep_post();
     }
 
-    /// Stops every worker and joins them. The script thread calls this on its
-    /// way out; a worker blocked in a body (a test gate the run never opened)
-    /// is the run's to release, not this method's.
+    /// Stops every worker and waits for them to exit, at most
+    /// [`LANE_JOIN_WAIT`] for all of them together. The script thread calls
+    /// this on its way out, so an unbounded wait here is an unbounded region
+    /// shutdown.
+    ///
+    /// A worker that is idle or between bodies sees `stopping` and exits at
+    /// once, and the rouse below wakes the ones waiting on the service signal.
+    /// A worker already inside a body does not re-check anything: the pin's own
+    /// loop has no stop flag to re-check there (`RunServiceCall` 1176-1196
+    /// guards only against the deadline, and `ServiceLoop` 1149-1174 exits only
+    /// on its idle timeout), so a body stuck on I/O holds its thread until the
+    /// body returns. The service deadline answers the script at 35 s and
+    /// releases nothing: the worker and its slot of the [`SERVICE_CALL_THREADS`]
+    /// cap stay held for as long as the body stays stuck.
+    ///
+    /// # Release path
+    ///
+    /// At the deadline every worker still running is reported on
+    /// `script.lane-join` and abandoned deliberately. That is the pin's own
+    /// treatment of these threads, taken one bound later: the pin never waits
+    /// for them at all (`PhloxExecutionScheduler.Stop()` is an empty body,
+    /// `PhloxExecutionScheduler.cs` 1382-1384), and the one bounded join in its
+    /// shutdown gives up after 5000 ms and saves anyway
+    /// (`PhloxMasterScheduler.cs` 79, 97; `PhloxEngine.cs` 764-768).
+    ///
+    /// Abandoning is safe because nothing is freed under the thread: it keeps
+    /// [`LaneCore`] alive behind its own `Arc`, and its handle is dropped, which
+    /// detaches it. The body runs to completion, the return goes onto a queue
+    /// nobody drains any more, and the wake finds a channel whose receiver is
+    /// gone — both harmless. The number abandoned is bounded by the live worker
+    /// cap, [`SERVICE_CALL_THREADS`] service threads plus [`ASYNC_WORKERS`]
+    /// async workers, and each one exits by itself once its body returns.
     pub fn stop_and_join(&self) {
         self.stopping.store(true, Ordering::Release);
         // Rouse the idle service workers so they see the stop and exit.
         self.service_signal.notify_all();
         let workers = std::mem::take(&mut *lane_lock(&self.workers));
-        for worker in workers {
-            let _ = worker.join();
+        // One budget for the whole join, as the pin gives its own thread join
+        // one 5000 ms rather than a fresh wait per thread.
+        let until = Instant::now() + LANE_JOIN_WAIT;
+        let mut abandoned = 0usize;
+        for worker in &workers {
+            match worker.exited.try_recv() {
+                // Exited, or panicked on the way out: either way the thread is
+                // gone and its handle needs no join.
+                Ok(()) | Err(TryRecvError::Disconnected) => continue,
+                Err(TryRecvError::Empty) => {}
+            }
+            // Once the budget is spent the workers behind the first overrun
+            // cost no wait each: they are abandoned at once.
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || worker.exited.recv_timeout(remaining).is_err() {
+                abandoned += 1;
+            }
+        }
+        // The `workers` vector leaves scope when this returns and every handle
+        // in it is dropped there, including the ones whose worker never
+        // signalled: dropping a `JoinHandle` detaches its thread rather than
+        // leaking it, and that thread exits by itself once its body returns.
+        if abandoned > 0 {
+            drop_bound(
+                SCRIPT_LANE_JOIN,
+                Kind::Hard,
+                u64::try_from(LANE_JOIN_WAIT.as_millis()).unwrap_or(u64::MAX),
+                abandoned as u64,
+                "lane stop",
+            );
         }
     }
 
@@ -680,17 +761,76 @@ pub(crate) struct CoreCounters {
     stale_returns_dropped: u64,
 }
 
-/// Records a started worker's handle for the stop join, pruning the handles
-/// whose threads already exited: service threads exit on the idle timeout and
+/// One recorded lane worker: its thread's handle and the signal that thread
+/// sends on the way out.
+///
+/// The stop join waits on the signal rather than on the handle because the
+/// join is bounded ([`LANE_JOIN_WAIT`]) and a `JoinHandle` has no timed join.
+/// A worker that never signals — a body stuck on I/O, which no stop flag
+/// reaches — is abandoned deliberately: dropping the handle detaches the
+/// thread, which then runs its body to completion and exits by itself, holding
+/// [`LaneCore`] alive behind its own `Arc`.
+struct Worker {
+    /// The thread's handle. Dropped, not joined, when the wait runs out.
+    handle: JoinHandle<()>,
+    /// One message when the worker's thread returns, and disconnected when the
+    /// thread panicked on the way — either way a thread that is gone.
+    exited: Receiver<()>,
+}
+
+impl Worker {
+    /// Whether the thread has finished. This never goes back to false, so once
+    /// true the prune is certain to drop the entry.
+    fn is_finished(&self) -> bool {
+        self.handle.is_finished()
+    }
+}
+
+/// Starts one lane worker and records it for the stop join. `run` is the
+/// worker's loop; the thread signals its exit when `run` returns. `Err` means
+/// the thread could not start, and the caller gives its worker count back.
+fn spawn_worker(
+    core: &Arc<LaneCore>,
+    name: &'static str,
+    run: fn(Arc<LaneCore>),
+) -> Result<(), ()> {
+    let (exited_tx, exited_rx) = mpsc::channel();
+    let spawned = Arc::clone(core);
+    let handle = std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            run(spawned);
+            // Sent whatever the loop returned: the stop join waits on this and
+            // not on the handle, so a worker that never reaches it is the one
+            // that gets abandoned and reported.
+            let _ = exited_tx.send(());
+        });
+    match handle {
+        Ok(handle) => {
+            record_worker(
+                core,
+                Worker {
+                    handle,
+                    exited: exited_rx,
+                },
+            );
+            Ok(())
+        }
+        Err(_) => Err(()),
+    }
+}
+
+/// Records a started worker for the stop join, pruning the entries whose
+/// threads already exited: service threads exit on the idle timeout and
 /// drained async workers exit when the queue empties, so without pruning the
 /// vector would grow with every spawn. A finished thread needs no join. The
 /// live workers are capped by the counters ([`SERVICE_CALL_THREADS`],
-/// [`ASYNC_WORKERS`]), so the vector holds at most the cap plus the handle
+/// [`ASYNC_WORKERS`]), so the vector holds at most the cap plus the entry
 /// being recorded — a bound, not a limit: no call is ever refused for it.
-fn record_worker(core: &LaneCore, handle: JoinHandle<()>) {
+fn record_worker(core: &LaneCore, worker: Worker) {
     let mut workers = lane_lock(&core.workers);
     workers.retain(|worker| !worker.is_finished());
-    workers.push(handle);
+    workers.push(worker);
 }
 
 /// Starts a service worker unless one is idle or the cap is reached
@@ -712,17 +852,10 @@ fn ensure_service_thread(core: &Arc<LaneCore>) {
             .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            let spawned = Arc::clone(core);
-            let handle = std::thread::Builder::new()
-                .name("ferroan-service".to_owned())
-                .spawn(move || service_worker(spawned));
-            match handle {
-                Ok(handle) => record_worker(core, handle),
-                Err(_) => {
-                    // The thread did not start: give the count back so the
-                    // next defer can try again.
-                    core.service_workers.fetch_sub(1, Ordering::AcqRel);
-                }
+            if spawn_worker(core, "ferroan-service", service_worker).is_err() {
+                // The thread did not start: give the count back so the next
+                // defer can try again.
+                core.service_workers.fetch_sub(1, Ordering::AcqRel);
             }
             // The pin starts one thread per call and returns; the CAS loop
             // re-checks only on a lost race.
@@ -745,16 +878,9 @@ fn ensure_async_worker(core: &Arc<LaneCore>) {
             .compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            let spawned = Arc::clone(core);
-            let handle = std::thread::Builder::new()
-                .name("ferroan-async".to_owned())
-                .spawn(move || async_worker(spawned));
-            match handle {
-                Ok(handle) => record_worker(core, handle),
-                Err(_) => {
-                    core.async_workers.fetch_sub(1, Ordering::AcqRel);
-                    return;
-                }
+            if spawn_worker(core, "ferroan-async", async_worker).is_err() {
+                core.async_workers.fetch_sub(1, Ordering::AcqRel);
+                return;
             }
             return;
         }
@@ -1133,7 +1259,7 @@ mod tests {
     fn record_worker_prunes_finished_handles() {
         let core = LaneCore::new(Arc::new(|| {}));
         for _ in 0..3 {
-            record_worker(&core, std::thread::spawn(|| {}));
+            spawn_worker(&core, "ferroan-test", |_| {}).unwrap();
         }
         // Wait for the three to exit; `is_finished` never goes back to false,
         // so once true the prune is certain to drop them.
@@ -1145,7 +1271,7 @@ mod tests {
         {
             std::thread::sleep(Duration::from_millis(1));
         }
-        record_worker(&core, std::thread::spawn(|| {}));
+        spawn_worker(&core, "ferroan-test", |_| {}).unwrap();
         let workers = lane_lock(&core.workers);
         let live = workers
             .iter()
