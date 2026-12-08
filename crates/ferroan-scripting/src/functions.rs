@@ -328,8 +328,8 @@ pub(crate) fn ordinal_at(src: &[u8], index: i32) -> i32 {
 /// `iwSubStringIndex` (15629-15633): either argument null is -1, which an LSL
 /// script cannot produce. The offset clamps up with `Math.Max(0, offset)`, and
 /// an offset past the end throws — [`PastEnd`]. A non-zero
-/// `isCaseSensitive` is ordinal; zero is ordinal-ignore-case, which here folds
-/// ASCII only (docs/found/Q341.md).
+/// `isCaseSensitive` is ordinal; zero is ordinal-ignore-case, which
+/// [`same_unit`] folds the way .NET 10 does.
 pub(crate) fn sub_string_index_iw(
     source: &[u8],
     pattern: &[u8],
@@ -425,20 +425,41 @@ fn find_from(units: &[u16], pattern: &[u16], from: usize, fold: bool) -> Option<
 }
 
 /// One UTF-16 unit compare. `fold` is `StringComparison.OrdinalIgnoreCase`,
-/// which the pin uses for a zero `isCaseSensitive`; here it folds ASCII only.
+/// which the pin uses for a zero `isCaseSensitive` (15632).
 fn same_unit(a: u16, b: u16, fold: bool) -> bool {
     if a == b {
         return true;
     }
-    fold && ascii_fold(a) == ascii_fold(b)
+    // .NET 10's `OrdinalIgnoreCase` folds with the invariant casing and
+    // excludes U+017F (long s) from it: the invariant upper of U+017F is
+    // `S`, yet the comparison matches it with nothing but itself. Probed
+    // over every pair of BMP units on .NET 10 (docs/found/Q341.md).
+    fold
+        && a != 0x017F
+        && b != 0x017F
+        && fold_mapped(a) == fold_mapped(b)
 }
 
-fn ascii_fold(unit: u16) -> u16 {
-    if (0x41..=0x5A).contains(&unit) {
-        unit + 32
-    } else {
-        unit
+/// One unit through .NET's invariant casing — the casing
+/// `OrdinalIgnoreCase` folds with. The region's `en-US` casing
+/// ([`case_mapped`]) and the invariant differ on `U+0131` in this
+/// direction only: en-US maps the dotless i to `I`, the invariant leaves
+/// it, and so does the fold: U+0131 is equal to nothing but itself. A
+/// surrogate is not a character; it folds with nothing but itself.
+fn fold_mapped(unit: u16) -> Vec<u16> {
+    let c = match char::from_u32(u32::from(unit)) {
+        Some(c) => c,
+        None => return vec![unit],
+    };
+    if c == '\u{131}' {
+        return vec![unit];
     }
+    let mut out = Vec::new();
+    for m in case_mapped(c, true) {
+        let mut buf = [0u16; 2];
+        out.extend(m.encode_utf16(&mut buf).iter().copied());
+    }
+    out
 }
 
 fn is_high(unit: u16) -> bool {
@@ -1000,6 +1021,58 @@ mod tests {
             sub_string_index_iw(b"abc", b"a", 4, 1),
             Err(PastEnd)
         ));
+    }
+
+    /// The fold is .NET 10's `OrdinalIgnoreCase` — the pin's comparison for
+    /// a zero `isCaseSensitive` (15632) — probed over every pair of BMP
+    /// units: the invariant casing, and the long s excluded from it.
+    #[test]
+    fn iw_sub_string_index_folds_the_way_net_does() {
+        // The review's case: U+00C9 vs U+00E9 folds.
+        assert_eq!(
+            sub_string_index_iw("\u{C9}tage".as_bytes(), "\u{E9}".as_bytes(), 0, 0).unwrap(),
+            0
+        );
+        assert_eq!(
+            sub_string_index_iw("aBc".as_bytes(), "b".as_bytes(), 0, 0).unwrap(),
+            1
+        );
+        // The sharp s does not fold to SS: the simple casing leaves it.
+        assert_eq!(
+            sub_string_index_iw("stra\u{DF}e".as_bytes(), "STRASSE".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        // The dotless i and the dotted capital I are equal to nothing but
+        // themselves under the fold, though the en-US casing maps them.
+        assert_eq!(
+            sub_string_index_iw("\u{131}".as_bytes(), "I".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        assert_eq!(
+            sub_string_index_iw("\u{131}".as_bytes(), "i".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        assert_eq!(
+            sub_string_index_iw("\u{130}".as_bytes(), "i".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        // The long s matches nothing but itself, though its invariant
+        // upper is S.
+        let long_s = "\u{17F}".as_bytes();
+        assert_eq!(sub_string_index_iw(long_s, long_s, 0, 0).unwrap(), 0);
+        assert_eq!(
+            sub_string_index_iw("a\u{17F}b".as_bytes(), "aSb".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        assert_eq!(
+            sub_string_index_iw("aSb".as_bytes(), "a\u{17F}b".as_bytes(), 0, 0).unwrap(),
+            -1
+        );
+        // The case-sensitive form never folds.
+        assert_eq!(
+            sub_string_index_iw("\u{C9}tage".as_bytes(), "\u{E9}".as_bytes(), 0, 1).unwrap(),
+            -1
+        );
     }
 
     #[test]
