@@ -1036,8 +1036,10 @@ mod tests {
             .unwrap_or(0)
     }
 
+    // The shape cooks refuse `physics.mesh-points` as well (Q391), so this
+    // count is shared beyond this module's tests: take the crate-wide
+    // limit-test lock instead of a module-local one.
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+        crate::terrain::test_refusal_lock()
     }
 }

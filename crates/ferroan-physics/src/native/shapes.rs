@@ -1552,10 +1552,13 @@ mod tests {
     /// through `ferroan_diag`. A list past its cap is refused before any
     /// cook; a list at the cap is not a bound refusal — a linkset or hull
     /// compound at the cap fails resolving its children, as C# does, and a
-    /// mesh at the cap cooks.
+    /// mesh at the cap cooks. The refusals count against ids other
+    /// modules' tests count too, so this test takes the crate-wide
+    /// limit-test lock.
     #[test]
     fn the_cook_methods_bound_their_inputs_before_allocating() {
         let _hold = hold_cooks();
+        let _limits = crate::terrain::test_refusal_lock();
         run_on_physics(|store| {
             let kid = |shape: ShapeId| CompoundChild {
                 shape,
