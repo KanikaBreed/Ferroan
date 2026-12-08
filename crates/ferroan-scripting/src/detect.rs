@@ -1,0 +1,251 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The P4.19a detect recording and the P4.5 match against it.
+//!
+//! `fixtures/script-oracle/detect.txt` is written by `tools/script-oracle`
+//! (P4.19): a real Phlox engine at the pin ran P4.5's detect script, a touch
+//! came through the scene's own grab path, and the script's own
+//! `llMessageLinked` posted a link message. The file carries both layers of
+//! that one run: the detect record each posted event holds, and what the
+//! script's `llDetected*` getters read of it.
+//!
+//! P4.5 (Q239) implements the detect parameters against this file, and its
+//! expected values are the recording. This test matches the file now: the
+//! digest covers it, the script hash ties it to `detect.lsl`, one touch
+//! carries one detect record and the link message an empty array, the
+//! script's touch reads are the record's keys and link numbers exactly, and
+//! the out-of-range reads of the empty array are face −1 and touch ST and UV
+//! (−1, −1, 0). Ferroan's own detect records come with P4.5; until then this
+//! is the recording side of the match.
+
+#![cfg(test)]
+
+mod tests {
+    use std::collections::BTreeMap;
+
+    fn sha256(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// A canonical UUID string: the shape a key has in the recording.
+    fn looks_like_key(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        bytes.len() == 36
+            && bytes.iter().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => *b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+    }
+
+    /// One detect record of the recording: the fields the row names.
+    struct Record {
+        key: String,
+        owner: String,
+        group: String,
+        linknum: i64,
+        face: i64,
+        st: [f32; 3],
+        uv: [f32; 3],
+    }
+
+    /// A comma-separated triple, from the dump (`0.25,0.75,0`) or from the
+    /// script's string cast (`<0.25000, 0.75000, 0.00000>`).
+    fn triple(text: &str) -> [f32; 3] {
+        let text = text.trim().trim_start_matches('<').trim_end_matches('>');
+        let mut parts = text.split(',');
+        let value = |part: Option<&str>| {
+            part.map(str::trim)
+                .and_then(|p| p.parse::<f32>().ok())
+                .unwrap_or_else(|| panic!("not a float: {text:?}"))
+        };
+        [
+            value(parts.next()),
+            value(parts.next()),
+            value(parts.next()),
+        ]
+    }
+
+    /// P4.19a's detect recording against the row: what Phlox posted, what the
+    /// script read of it, and the numbers the row names. The expected numbers
+    /// are the recording; the row itself gives the out-of-range face, ST and UV.
+    #[test]
+    fn the_detect_recording_matches_the_p4_19a_row() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let text = include_str!("../../../fixtures/script-oracle/detect.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/detect.lsl");
+
+        // The digest covers the whole recording set, and the run is of this script.
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            digest.trim()
+        );
+
+        let mut engine = None;
+        let mut script_hash = None;
+        let mut events: Vec<String> = Vec::new();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut records: BTreeMap<(&str, usize), Record> = BTreeMap::new();
+        let mut said: Vec<(i64, String)> = Vec::new();
+        let mut queue = None;
+        for line in text.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["pin", _] | ["prim" | "toucher", ..] => {}
+                ["engine", name] => engine = Some(*name),
+                ["script", hash] => script_hash = Some(*hash),
+                ["event", name, outcome] => events.push(format!("{name} {outcome}")),
+                ["detect", event, count] => {
+                    let previous = counts.insert(*event, count.parse().unwrap());
+                    assert_eq!(previous, None, "the recording counts {event} twice");
+                }
+                [
+                    "detect",
+                    event,
+                    index,
+                    "key",
+                    key,
+                    "owner",
+                    owner,
+                    "group",
+                    group,
+                    "linknum",
+                    linknum,
+                    "face",
+                    face,
+                    "st",
+                    st,
+                    "uv",
+                    uv,
+                ] => {
+                    let record = Record {
+                        key: (*key).to_owned(),
+                        owner: (*owner).to_owned(),
+                        group: (*group).to_owned(),
+                        linknum: linknum.parse().unwrap(),
+                        face: face.parse().unwrap(),
+                        st: triple(st),
+                        uv: triple(uv),
+                    };
+                    let index: usize = index.parse().unwrap();
+                    assert_eq!(
+                        counts.get(*event),
+                        Some(&(index + 1)),
+                        "the record count of {event} does not hold its records"
+                    );
+                    let placed = records.insert((*event, index), record);
+                    assert!(
+                        placed.is_none(),
+                        "the recording holds {event} {index} twice"
+                    );
+                }
+                ["said", channel, hex] => {
+                    let bytes: Vec<u8> = hex
+                        .as_bytes()
+                        .chunks(2)
+                        .map(|pair| {
+                            let digit = |c: u8| match c {
+                                b'0'..=b'9' => c - b'0',
+                                b'a'..=b'f' => c - b'a' + 10,
+                                _ => panic!("not hex: {}", String::from_utf8_lossy(pair)),
+                            };
+                            (digit(pair[0]) << 4) | digit(pair[1])
+                        })
+                        .collect();
+                    said.push((channel.parse().unwrap(), String::from_utf8(bytes).unwrap()));
+                }
+                ["queue", left] => queue = Some(*left),
+                _ => panic!("unknown line in detect.txt: {line}"),
+            }
+        }
+
+        // The run is the pin's Phlox on P4.5's script. The script has no
+        // state_entry handler, so Phlox dropped that event; the two events the
+        // row names ran.
+        assert_eq!(engine, Some("InWorldz.Phlox"));
+        assert_eq!(script_hash, Some(sha256(script.as_bytes()).as_str()));
+        assert_eq!(
+            events,
+            ["STATE_ENTRY dropped", "TOUCH_START ran", "LINK_MESSAGE ran"]
+        );
+        assert_eq!(queue, Some("0"), "the script's queue is not empty");
+
+        // One touch, an empty link-message array.
+        assert_eq!(
+            counts.get("TOUCH_START"),
+            Some(&1),
+            "the touch does not carry one record"
+        );
+        assert_eq!(
+            counts.get("LINK_MESSAGE"),
+            Some(&0),
+            "the link message is not empty"
+        );
+        assert_eq!(
+            counts.len(),
+            2,
+            "the recording holds more events than the row names"
+        );
+        let touch = records
+            .get(&("TOUCH_START", 0))
+            .expect("the touch record is missing");
+        assert!(!records.contains_key(&("LINK_MESSAGE", 0)));
+        assert!(looks_like_key(&touch.key));
+        assert!(looks_like_key(&touch.owner));
+        assert!(looks_like_key(&touch.group));
+
+        // The script's touch reads are the record's fields: keys and link
+        // numbers exactly, and the face, ST and UV it holds.
+        for (channel, _) in &said {
+            assert_eq!(*channel, 0, "a say left channel 0");
+        }
+        assert_eq!(
+            said.len(),
+            12,
+            "the script said more than the two handlers' reads"
+        );
+        let read = |prefix: &str| -> String {
+            let found = said
+                .iter()
+                .find(|(_, message)| message.starts_with(prefix))
+                .unwrap_or_else(|| panic!("the script never said {prefix:?}"));
+            found
+                .1
+                .strip_prefix(prefix)
+                .unwrap()
+                .trim_start()
+                .to_owned()
+        };
+        assert_eq!(read("touch key"), touch.key);
+        assert_eq!(read("touch owner"), touch.owner);
+        assert_eq!(read("touch linknum"), touch.linknum.to_string());
+        assert_eq!(read("touch face"), touch.face.to_string());
+        assert_eq!(triple(&read("touch st")), touch.st);
+        assert_eq!(triple(&read("touch uv")), touch.uv);
+
+        // The link message reads index 0 of an empty array: out of range, the
+        // touch face is −1 and the touch ST and UV are (−1, −1, 0), as the row
+        // names. Its keys and link number are the recording's own; the digest
+        // pins them.
+        assert_eq!(read("link face").parse::<i64>().unwrap(), -1);
+        assert_eq!(triple(&read("link st")), [-1.0, -1.0, 0.0]);
+        assert_eq!(triple(&read("link uv")), [-1.0, -1.0, 0.0]);
+        let link_key = read("link key");
+        let link_owner = read("link owner");
+        assert!(
+            looks_like_key(&link_key),
+            "the link key is not a key: {link_key}"
+        );
+        assert!(
+            looks_like_key(&link_owner),
+            "the link owner is not a key: {link_owner}"
+        );
+        assert!(read("link linknum").parse::<i64>().is_ok());
+    }
+}

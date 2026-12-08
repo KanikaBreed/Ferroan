@@ -70,6 +70,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod codec;
+mod detect;
 mod error;
 mod events;
 #[allow(unsafe_code)]
