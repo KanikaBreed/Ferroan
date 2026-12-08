@@ -287,7 +287,8 @@ fn a_save_while_the_thread_is_busy_restores_cleanly() {
 }
 
 /// A restored item takes the item's place in the held set: a second restore
-/// of a held item is refused.
+/// of a held item is refused as the held item, and the same payload restores
+/// onto an item the thread does not hold.
 #[test]
 fn restore_refuses_an_item_already_held() {
     let src = source("{ llSay(0, \"once\"); }");
@@ -300,9 +301,23 @@ fn restore_refuses_an_item_already_held() {
     let saved = thread.save_scripts().unwrap();
 
     let (sink2, _notes2) = channel_sink();
-    thread
+    let error = thread
         .restore_script(item, &src, &saved[0].state, sink2)
-        .unwrap_err();
+        .expect_err("the held item's restore is refused");
+    assert_eq!(
+        error,
+        ScheduleError::Engine("the item is already held on the script thread".to_owned()),
+        "the refusal is the held-item one, not an unrelated failure"
+    );
+
+    // The positive control: the same payload onto an item the thread does not
+    // hold restores, so the refusal above is about the held item and not the
+    // payload.
+    let other = Uuid::from_u128(0x2860a);
+    let (sink3, _notes3) = channel_sink();
+    thread
+        .restore_script(other, &src, &saved[0].state, sink3)
+        .expect("an item the thread does not hold restores");
 
     thread.stop().unwrap();
 }
