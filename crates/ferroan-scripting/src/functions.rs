@@ -2035,7 +2035,10 @@ mod tests {
         // replaces the replacements with "?", so the xor takes the question
         // marks — U+0100 ^ U+003F is U+013F — and the ending encodes that:
         // "xL8=", the recorded shape of a bad payload on the second side.
-        assert_eq!(xor_base64_strings_correct(b"xIA=", b"7aSA").unwrap(), b"xL8=");
+        assert_eq!(
+            xor_base64_strings_correct(b"xIA=", b"7aSA").unwrap(),
+            b"xL8="
+        );
         // The payloads decode to U+8000 and U+5900; their xor leaves the
         // unpaired U+D900 in the result string, and the Correct form's
         // llStringToBase64 ending (15919) encodes it through the lossy

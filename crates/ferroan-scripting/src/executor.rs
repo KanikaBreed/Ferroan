@@ -2417,7 +2417,6 @@ seen = 1
         );
     }
 
-
     fn unhex(hex: &str) -> Vec<u8> {
         assert!(hex.len().is_multiple_of(2), "odd hex: {hex}");
         (0..hex.len() / 2)
