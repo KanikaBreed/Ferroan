@@ -751,6 +751,73 @@ fn the_recursive_yieldable_refuses_past_its_depth_bound() {
     worker.stop().unwrap();
 }
 
+/// The depth bound covers nested chains (P4.28a4 fix-check review): the
+/// per-chain count check alone does not bound the stack, because a callback
+/// at a chain's bottom can start another full chain, and the engine's own
+/// C-call-depth check (nCcalls against LUAI_MAXCCALLS, 200) allows far more
+/// nesting than the script thread's stack holds — the review's probe, eight
+/// nested 1,024-count chains under one pcall, overflowed the stack and
+/// aborted the process, where four completed. The run-wide live-frame
+/// counter refuses the level that would push the run past one full in-limit
+/// chain (1,025 frames), on `script.conformance-recursion-depth`, through
+/// the same code-5 branch and readout the per-chain refusal uses. The
+/// follow-up run proves the script thread and a fresh VM survive the caught
+/// trip; the mutation proof: dropping the counter's check lets the probe
+/// abort the test process, and restoring it turns this test green.
+#[test]
+fn nested_recursive_chains_are_refused_before_the_stack_faults() {
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(
+            b"local depth = 0\n\
+              local function cb(i)\n\
+              if i == 1 and depth < 8 then depth += 1; yieldable_recursive(cb, 1024) end\n\
+              return 0\n\
+              end\n\
+              local ok, e = pcall(yieldable_recursive, cb, 1024)\n\
+              return tostring(ok) .. ' ' .. tostring(e) .. ' ' .. depth\n",
+            "nested.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect_err("the nested chains are past the live-frame budget");
+    let text = error.to_string();
+    assert!(
+        text.contains("depth bound"),
+        "the refusal names the bound: {text}"
+    );
+    // The caught trip still leaves the thread running: a fresh run completes.
+    let run = worker
+        .run_conformance(b"return \"OK\"\n", "after.lua", ConformanceCase::Lyieldable)
+        .expect("the thread runs after the nested refusal");
+    assert_eq!(run.result, b"OK");
+    worker.stop().unwrap();
+}
+
+/// Nesting inside the budget still completes: the counter bounds the run's
+/// live frames, it does not forbid nesting. The review's probe shape with
+/// small chains — a callback nests a 4-count chain at the bottom of each
+/// chain, twice — stays far inside the budget. The sums are the pinned
+/// helper's own: each chain returns 4+3+2+1, the nested results discarded by
+/// the callback, and the depth counter stops at 2.
+#[test]
+fn recursion_nested_inside_the_budget_completes() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(
+            b"local depth = 0\n\
+              local function cb(i)\n\
+              if i == 1 and depth < 2 then depth += 1; yieldable_recursive(cb, 4) end\n\
+              return i\n\
+              end\n\
+              return tostring(yieldable_recursive(cb, 4)) .. ' ' .. depth\n",
+            "nested.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the nested chains inside the budget complete");
+    assert_eq!(run.result, b"10 2");
+    worker.stop().unwrap();
+}
+
 /// The resume loop resumes after every break, as the pinned loop does
 /// (`tests/SLConformance.test.cpp` 331-338): the third re-review's scenario —
 /// voluntary `breaker()` calls past the eight-resume cap this entry used to

@@ -27,13 +27,13 @@ use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
 
+use ferroan_diag::{
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+};
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
     SCRIPT_CONFORMANCE_MEMORY_BYTES, SCRIPT_CONFORMANCE_NAME, SCRIPT_CONFORMANCE_RECURSION_DEPTH,
     SCRIPT_CONFORMANCE_RESULT, SCRIPT_CONFORMANCE_RUN_MILLISECONDS,
-};
-use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -1192,13 +1192,18 @@ const CONFORMANCE_RUN_MILLIS: u64 = 8_000;
 #[cfg(feature = "conformance")]
 const CONFORMANCE_MEMORY_BYTES: usize = 512 * 1024;
 
-/// Recursion frames the copied recursive yieldable helper may descend
-/// (P4.28a4 third re-review self-review). The helper recurses once per unit
-/// of its count argument — a direct C++ call the deadline hook cannot cut in
-/// its frame chain — and a script passing a large count would drive the
-/// script thread's stack to a fault, a process abort rather than a reported
-/// limit. The shim refuses a count past this bound before the first descent,
-/// on `script.conformance-recursion-depth`, with the refused count as the
+/// The recursive yieldable helper's depth bound (P4.28a4 third re-review
+/// self-review; the nested-chain budget is the fix-check review's). The
+/// helper recurses once per unit of its count argument — a direct C++ call
+/// the deadline hook cannot cut in its frame chain — and a script passing a
+/// large count, or one nesting full chains through a callback at a chain's
+/// bottom, would drive the script thread's stack to a fault, a process abort
+/// rather than a reported limit. The shim refuses a count past this bound
+/// before the first descent, and refuses the level that would push the run's
+/// live helper frames past one full in-limit chain (this bound plus the
+/// count's `n = 0` sentinel, 1,025 frames), on
+/// `script.conformance-recursion-depth`, with the refused count — or, on a
+/// nesting hit, the live-frame count that crossed the budget — as the
 /// observed value. `kConformanceRecursionDepthLimit` (1,024) in the shim is
 /// the same bound; the corpus's deepest recursion is 10.
 #[cfg(feature = "conformance")]
@@ -1301,10 +1306,11 @@ impl ConformanceCase {
 /// refused on `script.conformance-run-milliseconds`, a run past
 /// [`CONFORMANCE_MEMORY_BYTES`] of retained script heap — its initial charge
 /// before the first resume, or a growth during the run — is refused on
-/// `script.conformance-memory-bytes`, and a count past
-/// [`CONFORMANCE_RECURSION_DEPTH`] given to the recursive yieldable helper
-/// is refused before its first descent on
-/// `script.conformance-recursion-depth`.
+/// `script.conformance-memory-bytes`, and the recursive yieldable helper's
+/// descent is refused on `script.conformance-recursion-depth` when a chain's
+/// count passes [`CONFORMANCE_RECURSION_DEPTH`] before its first descent, or
+/// when nested chains would push the run's live helper frames past one full
+/// in-limit chain.
 #[cfg(feature = "conformance")]
 pub(crate) fn run_conformance(
     source: &[u8],
@@ -1326,13 +1332,15 @@ pub(crate) fn run_conformance(
     // The shim installs a deadline interrupt callback and an allocation
     // callback around the resume loop and puts the VM's own callbacks back
     // before returning; the callback table is per-VM, this call's VM belongs
-    // to it alone, and both bounds' state is thread-local like the case's
-    // clock and ABI state, so no other thread reaches it and no watchdog
-    // thread starts. The engine's own allocation callback enforces the
-    // script's memory limit only inside the engine's execution scopes, which
-    // the direct resume does not enter; the shim's callback re-implements
-    // that accounting against the public used-memory API and is what bounds
-    // the run's retained heap, beside the wall-time bound.
+    // to it alone, and the bounds' state — the deadline clock, the memory
+    // accounting, the recursion hit and the run's live-frame counter — is
+    // thread-local like the case's clock and ABI state, so no other thread
+    // reaches it and no watchdog thread starts. The engine's own allocation
+    // callback enforces the script's memory limit only inside the engine's
+    // execution scopes, which the direct resume does not enter; the shim's
+    // callback re-implements that accounting against the public used-memory
+    // API and is what bounds the run's retained heap, beside the wall-time
+    // bound.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
     // `FERROAN_EXECUTOR_CHUNK_BYTES`. `name.len()` is at most
     // `CONFORMANCE_NAME_BYTES`; this function refuses a longer name on
@@ -1412,10 +1420,12 @@ pub(crate) fn run_conformance(
         ));
     }
     if code == 5 {
-        // The shim's recursive yieldable helper refused a count past the
-        // depth bound: the refused count is the observed value. This runs
-        // before the result_len sanity check below, which the observed count
-        // need not satisfy against the 4,096-byte result buffer.
+        // The shim's recursive yieldable helper refused a descent past the
+        // depth bound: the refused count is the observed value, or on a
+        // nesting hit the live-frame count that crossed the run's budget.
+        // This runs before the result_len sanity check below, which the
+        // observed count need not satisfy against the 4,096-byte result
+        // buffer.
         let observed = u64::try_from(result_len).unwrap_or(u64::MAX);
         refuse(
             SCRIPT_CONFORMANCE_RECURSION_DEPTH,

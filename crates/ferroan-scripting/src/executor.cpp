@@ -2451,39 +2451,69 @@ DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
 }
 
 // The recursion depth bound for the copied recursive yieldable helper
-// (P4.28a4 third re-review self-review). test_yieldable_recursive_sum
-// recurses once per unit of n — a direct C++ call whose frame chain the
-// deadline hook cannot cut (the hook fires at VM safepoints, and the
-// frames between resumes are C++) — and a script passing a large count
-// drives the script thread's stack to a fault, a process abort rather
-// than a reported limit. The bound refuses a count past
+// (P4.28a4 third re-review self-review; the nested-chain budget is the
+// fix-check review's). test_yieldable_recursive_sum recurses once per
+// unit of n — a direct C++ call whose frame chain the deadline hook
+// cannot cut (the hook fires at VM safepoints, and the frames between
+// resumes are C++) — and a script passing a large count drives the
+// script thread's stack to a fault, a process abort rather than a
+// reported limit. The per-chain check refuses a count past
 // kConformanceRecursionDepthLimit at the read every level's isInit()
-// makes: each deeper level reads the level above's count minus one, so
-// a count inside the bound keeps the whole chain inside it. The flag
+// makes. That check alone does not bound the stack: a callback at a
+// chain's bottom can start another full chain, the engine's own
+// C-call-depth check (nCcalls against LUAI_MAXCCALLS, 200) allows far
+// more nesting than the stack holds, and the fix-check review's probe —
+// eight nested 1,024-count chains under one pcall — overflowed the
+// script thread's stack and aborted the process, where four completed.
+// The second check therefore counts the run's live helper frames: every
+// level's isInit() adds the level to the run-wide counter, and the level
+// that would push the run past kConformanceRecursionFrameBudget is
+// refused. The budget is one full in-limit chain's frames — a chain of n
+// descends n + 1 levels, its count down to 1 and the n = 0 sentinel — so
+// a single in-limit chain always fits, and the worst case never passes
+// the one the per-chain check already allows. The counter is never
+// released inside a run: longjmp and the yield paths return through the
+// copied macros and skip any release, so it over-counts live frames
+// rather than under-counting, and the entry resets it per run. The flag
 // records the hit for the entry, which reports it through
 // script.conformance-recursion-depth even when the script catches the
 // error, as the memory bound does. The state is thread-local like the
 // section's other conformance statics: the helper runs on the thread
 // resuming the VM, which is the script thread calling the entry, and two
 // script threads can run a case at once. The corpus's deepest recursion
-// is 10 (lyieldable.luau), a hundredfold under the bound; 1,024 frames
+// is 10 (lyieldable.luau), a hundredfold under the bound; 1,025 frames
 // at a few hundred bytes each stay far inside the script thread's stack
 // on every platform CI builds.
 const int32_t kConformanceRecursionDepthLimit = 1024;
+// One full in-limit chain: a count of kConformanceRecursionDepthLimit
+// descends that many levels plus the n = 0 sentinel (comment above).
+const int32_t kConformanceRecursionFrameBudget = kConformanceRecursionDepthLimit + 1;
 const char kConformanceRecursionBoundMessage[] = "yieldable recursion exceeds the depth bound";
 thread_local int32_t conformance_recursion_depth_hit = 0;
+thread_local int32_t conformance_live_recursion_frames = 0;
 
 void conformance_check_recursion(lua_State *L, int32_t n) {
     if (n > kConformanceRecursionDepthLimit) {
         conformance_recursion_depth_hit = n;
         luaL_error(L, kConformanceRecursionBoundMessage);
     }
+    // The run-wide live-frame budget (comment above): this level's frame
+    // would be the budget-plus-one. The counter is never released inside a
+    // run, so it over-counts live frames rather than under-counting, and
+    // passing this check with the counter at the budget keeps the stack at
+    // or under the worst case one full in-limit chain already reaches.
+    if (conformance_live_recursion_frames >= kConformanceRecursionFrameBudget) {
+        conformance_recursion_depth_hit = conformance_live_recursion_frames + 1;
+        luaL_error(L, kConformanceRecursionBoundMessage);
+    }
+    ++conformance_live_recursion_frames;
 }
 
 // Recursive helper: calls callback(n), accumulates result, then recurses
 // with n-1. Stack layout: [1: nil/buf] [2: callback] [3: n],
-// 1511-1553, copied as shipped except the depth bound the check above
-// adds at the read (P4.28a4 third re-review self-review).
+// 1511-1553, copied as shipped except the depth checks the function
+// above adds at the read (P4.28a4 third re-review self-review; the
+// nested-chain budget is the fix-check review's).
 static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
     YIELDABLE_RETURNS_VOID;
     enum class Phase : uint8_t {
@@ -2499,8 +2529,9 @@ static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots,
 
     if (slots.isInit()) {
         n = luaL_checkinteger(L, 3);
-        // The depth bound before the first descent (P4.28a4 third re-review
-        // self-review; the comment above gives the gap).
+        // The per-chain count and the run-wide live-frame budget before the
+        // first descent (P4.28a4 third re-review self-review; the comment
+        // above gives both gaps).
         conformance_check_recursion(L, n);
     }
 
@@ -3277,8 +3308,9 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         // deadline guard bounds the loop's wall time: the hook ends a run
         // that never completes at the next safepoint — a break at a
         // yieldable point or an uncatchable kill deeper than one — and the
-        // entry reports the cutoff through its own limit id. The memory guard bounds what the loop retains: its allocation
-        // callback enforces the script's memory limit with the engine's own
+        // entry reports the cutoff through its own limit id. The memory
+        // guard bounds what the loop retains: its allocation callback
+        // enforces the script's memory limit with the engine's own
         // accounting, and the entry reports a refused growth through its own
         // limit id. The run carries no quanta window, as the bare VM's has
         // none.
@@ -3287,9 +3319,12 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         uint64_t elapsed_millis = 0;
         bool memory_breached = false;
         size_t memory_observed = 0;
-        // The recursive helper's depth bound records its hit here; reset it
-        // for this run (P4.28a4 third re-review self-review).
+        // The recursive helper's depth bound records its hit here, and its
+        // run-wide live-frame counter starts from zero: neither is released
+        // inside a run, so both reset per run (P4.28a4 third re-review
+        // self-review; the counter is the fix-check review's).
         conformance_recursion_depth_hit = 0;
+        conformance_live_recursion_frames = 0;
         {
             ConformanceMemoryGuard memory_guard(handler, script.get(), *image);
             ConformanceDeadlineGuard guard(handler);
@@ -3348,14 +3383,16 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
             return 3;
         }
         if (conformance_recursion_depth_hit != 0) {
-            // The recursive yieldable helper refused a count past the depth
-            // bound (P4.28a4 third re-review self-review). The hit reports
-            // through script.conformance-recursion-depth: the refused count
-            // goes out in result_len, as the other bounds put their observed
-            // values there, and the return code tells the caller to refuse
-            // the run on that id. It reports even when the script caught the
-            // helper's error and completed: a limit hit always leaves a
-            // readout.
+            // The recursive yieldable helper refused a descent past the depth
+            // bound (P4.28a4 third re-review self-review; the nested-chain
+            // budget is the fix-check review's). The hit reports through
+            // script.conformance-recursion-depth: the refused count — or, on
+            // a nesting hit, the live-frame count that crossed the run's
+            // budget — goes out in result_len, as the other bounds put their
+            // observed values there, and the return code tells the caller to
+            // refuse the run on that id. It reports even when the script
+            // caught the helper's error and completed: a limit hit always
+            // leaves a readout.
             *result_len = static_cast<size_t>(conformance_recursion_depth_hit);
             write_cstr(err, err_cap, kConformanceRecursionBoundMessage);
             return 5;
