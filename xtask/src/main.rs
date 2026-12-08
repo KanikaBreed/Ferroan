@@ -86,8 +86,10 @@
 //!
 //! `yengine-values generate` rebuilds the MigrateOut value oracle at the pin
 //! and writes `fixtures/yengine-values`. `yengine-values verify` diffs that
-//! fixture. Neither starts the live harness, and neither is part of
-//! `cargo xtask check`.
+//! fixture. `yengine-values write-check` hands the bytes `ferroan-scripting`'
+//! writer produces to the pin's `RecvArrays` and compares the text the pin
+//! prints with the fixture. None of them starts the live harness, and none is
+//! part of `cargo xtask check`.
 //!
 //! `load-oar-options generate` and `verify` rebuild the console parser oracle
 //! and diff `fixtures/load-oar-options`. The scene is in-process. The command
@@ -262,7 +264,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask regionstore unreadable-root
        cargo xtask raw32 verify
        cargo xtask yengine-tokens verify   (token headers and the slot digest)
-       cargo xtask yengine-values generate|verify   (MigrateOut value fixture)
+       cargo xtask yengine-values generate|verify|write-check   (MigrateOut value fixture; write-check hands the Rust writer's bytes to the pin)
        cargo xtask load-oar-options generate|verify
        cargo xtask terrain-member generate|verify
        cargo xtask regionstore scales
@@ -501,6 +503,7 @@ fn main() -> ExitCode {
         ["yengine-tokens", "verify"] => yengine_tokens::verify(),
         ["yengine-values", "generate"] => yengine_values::generate(),
         ["yengine-values", "verify"] => yengine_values::verify(),
+        ["yengine-values", "write-check"] => yengine_values::write_check(),
         ["terrain-member", "generate"] => {
             access_oracle::run("terrain-member", "TerrainMemberOracle", true)
         }
