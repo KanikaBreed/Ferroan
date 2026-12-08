@@ -5,20 +5,27 @@
 // JoltPhysicsBackend.CreateConvexHullShape (1743-1756), CreateMeshShape
 // (1758-1790), CreateCompoundShape (1792-1834), CreateHullCompoundShape
 // (1836-1864) and GetShapeVolume (2693-2701), with the registry state of
-// the linkset compound. The cell cases are the box, the cut box and the
-// hollow box at the size and LOD the cells fixture uses (Meshmerizer
-// TryGetPrimProfileRings, Meshmerizer.cs 786-814), cooked the way
-// PrimHullCells.Cook (415-438) and CookCompound (445-473) cook their build
-// candidates: every cell on its own as one hull, then the cells as one
-// compound. The mesh is one unit cube. The linkset compound is two
-// tetrahedron hulls, the root at the origin with child user data 1001 and
-// the child two metres away with 1002, the shape a linkset's compound holds
-// (JoltPrim.cs 2127). It writes fixtures/jolt-record/hull-cells.txt.
+// the linkset compound and every compound's native sub-shape readback: the
+// child transforms and user data the cooked compound itself holds, read
+// through joltc's JPH_CompoundShape_GetNumSubShapes and
+// JPH_CompoundShape_GetSubShape, which the managed shape record does not
+// copy. The cell cases are the box, the cut box and the hollow box at the
+// size and LOD the cells fixture uses (Meshmerizer TryGetPrimProfileRings,
+// Meshmerizer.cs 786-814), cooked the way PrimHullCells.Cook (415-438) and
+// CookCompound (445-473) cook their build candidates: every cell on its own
+// as one hull, then the cells as one compound. The mesh is one unit cube.
+// The linkset compound is two tetrahedron hulls, the root at the origin
+// with child user data 1001 and the child two metres away with 1002, the
+// shape a linkset's compound holds (JoltPrim.cs 2127); a rotated variant
+// turns the child a quarter turn about Z, the non-identity orientation the
+// identity-orientation case cannot show the native compound stores. It
+// writes fixtures/jolt-record/hull-cells.txt.
 // The pinned checkout is not modified.
 
 using System.Collections;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using OpenSim.Framework;
 using OpenSim.Region.PhysicsModules.Jolt;
@@ -57,7 +64,7 @@ static partial class RecordOracle
             text.Append("source rings Meshmerizer.cs 786-814\n");
             text.Append("byte_order little-endian\n");
             text.Append("two_sided ").Append(twoSided ? "1" : "0").Append('\n');
-            text.Append("cases 5\n");
+            text.Append("cases 6\n");
             AppendHullCellCase(text, backend, "box", PrimitiveBaseShape.CreateBox());
             PrimitiveBaseShape cut = PrimitiveBaseShape.CreateBox();
             cut.ProfileBegin = 9375;
@@ -67,6 +74,7 @@ static partial class RecordOracle
             AppendHullCellCase(text, backend, "box-hollow", hollow);
             AppendMeshCase(text, backend);
             AppendLinksetCompoundCase(text, backend);
+            AppendLinksetCompoundRotatedCase(text, backend);
         }
         finally
         {
@@ -121,6 +129,10 @@ static partial class RecordOracle
         if (failed != 0 || !compound.IsValid)
             throw new InvalidOperationException(name + " compound cook failed: " + failed);
         Line(text, "compound_volume", F(backend.GetShapeVolume(compound)));
+        // CookCompound returns a lone hull for one cell and the hull compound
+        // otherwise; only the compound has native sub-shapes to read back.
+        if (cells.Count > 1)
+            AppendNativeSubShapes(text, backend, compound);
         Line(text, "failed", failed.ToString(CultureInfo.InvariantCulture));
         backend.ReleaseShape(compound);
     }
@@ -191,7 +203,9 @@ static partial class RecordOracle
     // root at the origin and the child at (2, 0, 0), both identity, with the
     // child user data a contact report names the prim by. The record carries
     // the compound's own index bits, its wrapper flag, its reference count
-    // and its ordered child user data, read back from the backend's table.
+    // and its ordered child user data, read back from the backend's table,
+    // and the native sub-shape readback of what the cooked compound itself
+    // holds.
     static void AppendLinksetCompoundCase(StringBuilder text, JoltPhysicsBackend backend)
     {
         System.Numerics.Vector3[] tetra =
@@ -225,11 +239,85 @@ static partial class RecordOracle
         (int IndexBits, uint[] UserData, bool IsWrapper, int RefCount) state =
             CompoundState(backend, compound);
         text.Append("case linkset-compound\n");
+        AppendLinksetChildInputs(text, tetra, kids);
+        Line(text, "index_bits", state.IndexBits.ToString(CultureInfo.InvariantCulture));
+        text.Append("wrapper ").Append(state.IsWrapper ? "true" : "false").Append('\n');
+        Line(text, "ref_count", state.RefCount.ToString(CultureInfo.InvariantCulture));
+        text.Append("child_user_data");
+        foreach (uint data in state.UserData)
+            text.Append(' ').Append(data.ToString(CultureInfo.InvariantCulture));
+        text.Append('\n');
+        AppendNativeSubShapes(text, backend, compound);
+        Line(text, "volume", F(backend.GetShapeVolume(compound)));
+        // The release order CookCompound and its callers use: the hulls into
+        // the compound, then the compound (445-473, 415-438).
+        backend.ReleaseShape(root);
+        backend.ReleaseShape(child);
+        backend.ReleaseShape(compound);
+    }
+
+    // The same linkset compound with the child turned a quarter turn about Z
+    // (JoltPhysicsBackend.cs 1792-1834 again). The base case's children are
+    // both identity, so a cook that handed AddShape2 the identity instead of
+    // the child's orientation would leave every recorded bit there
+    // unchanged; the non-identity child orientation here and the native
+    // readback below it make the stored orientation observable. A compound's
+    // volume is the sum of its children wherever they sit, so the volume
+    // stays the two tetrahedra's sum.
+    static void AppendLinksetCompoundRotatedCase(StringBuilder text, JoltPhysicsBackend backend)
+    {
+        System.Numerics.Vector3[] tetra =
+        {
+            new(0f, 0f, 0f), new(1f, 0f, 0f), new(0f, 1f, 0f), new(0f, 0f, 1f),
+        };
+        ShapeId root = backend.CreateConvexHullShape(tetra);
+        ShapeId child = backend.CreateConvexHullShape(tetra);
+        if (!root.IsValid || !child.IsValid)
+            throw new InvalidOperationException("a tetrahedron hull did not cook");
+        var kids = new[]
+        {
+            new CompoundChild
+            {
+                Shape = root,
+                Position = System.Numerics.Vector3.Zero,
+                Orientation = System.Numerics.Quaternion.Identity,
+                UserData = 1001,
+            },
+            new CompoundChild
+            {
+                Shape = child,
+                Position = new System.Numerics.Vector3(2f, 0f, 0f),
+                Orientation = System.Numerics.Quaternion.CreateFromAxisAngle(
+                    new System.Numerics.Vector3(0f, 0f, 1f), MathF.PI / 2f),
+                UserData = 1002,
+            },
+        };
+        ShapeId compound = backend.CreateCompoundShape(kids);
+        if (!compound.IsValid)
+            throw new InvalidOperationException("the rotated linkset compound did not cook");
+        text.Append("case linkset-compound-rotated\n");
+        AppendLinksetChildInputs(text, tetra, kids);
+        AppendNativeSubShapes(text, backend, compound);
+        Line(text, "volume", F(backend.GetShapeVolume(compound)));
+        // The release order the base case uses: the hulls, then the compound.
+        backend.ReleaseShape(root);
+        backend.ReleaseShape(child);
+        backend.ReleaseShape(compound);
+    }
+
+    // The child input lines one linkset case records: each child's hull
+    // points, then the position, orientation and user data the case hands
+    // CreateCompoundShape.
+    static void AppendLinksetChildInputs(
+        StringBuilder text,
+        System.Numerics.Vector3[] hullPoints,
+        CompoundChild[] kids)
+    {
         for (int i = 0; i < kids.Length; i++)
         {
             text.Append("child ").Append(i).Append(" points ")
-                .Append(tetra.Length.ToString(CultureInfo.InvariantCulture)).Append('\n');
-            foreach (System.Numerics.Vector3 point in tetra)
+                .Append(hullPoints.Length.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            foreach (System.Numerics.Vector3 point in hullPoints)
             {
                 text.Append("point ")
                     .Append(F(point.X)).Append(' ')
@@ -247,19 +335,6 @@ static partial class RecordOracle
                 .Append(F(kids[i].Orientation.W)).Append('\n');
             Line(text, "user_data", kids[i].UserData.ToString(CultureInfo.InvariantCulture));
         }
-        Line(text, "index_bits", state.IndexBits.ToString(CultureInfo.InvariantCulture));
-        text.Append("wrapper ").Append(state.IsWrapper ? "true" : "false").Append('\n');
-        Line(text, "ref_count", state.RefCount.ToString(CultureInfo.InvariantCulture));
-        text.Append("child_user_data");
-        foreach (uint data in state.UserData)
-            text.Append(' ').Append(data.ToString(CultureInfo.InvariantCulture));
-        text.Append('\n');
-        Line(text, "volume", F(backend.GetShapeVolume(compound)));
-        // The release order CookCompound and its callers use: the hulls into
-        // the compound, then the compound (445-473, 415-438).
-        backend.ReleaseShape(root);
-        backend.ReleaseShape(child);
-        backend.ReleaseShape(compound);
     }
 
     sealed class HullCellApi
@@ -429,6 +504,114 @@ static partial class RecordOracle
             userData,
             (bool)rec.GetType().GetField("IsWrapper", fields).GetValue(rec),
             (int)rec.GetType().GetField("RefCount", fields).GetValue(rec));
+    }
+
+    // The two joltc exports the native sub-shape readback needs. The binding
+    // JoltPhysicsSharp 2.22.0 wraps GetNumSubShapes but not GetSubShape, and
+    // the oracle must not add its own DllImport("joltc") without the
+    // backend's resolver, so both exports resolve against the one native the
+    // recording cooked on and are called through function pointers.
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate uint NumSubShapesFn(IntPtr shape);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void GetSubShapeFn(
+        IntPtr shape,
+        uint index,
+        out IntPtr subShape,
+        out NativeVec3 positionCOM,
+        out NativeQuat rotation,
+        out uint userData);
+
+    // joltc's JPH_Vec3 and JPH_Quat: three and four floats, sequential.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeVec3
+    {
+        public float X;
+        public float Y;
+        public float Z;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeQuat
+    {
+        public float X;
+        public float Y;
+        public float Z;
+        public float W;
+    }
+
+    private static NumSubShapesFn s_numSubShapes;
+    private static GetSubShapeFn s_getSubShape;
+
+    static (NumSubShapesFn Num, GetSubShapeFn Get) SubShapeFunctions()
+    {
+        if (s_numSubShapes == null || s_getSubShape == null)
+        {
+            // The backend's Initialize has loaded the recorded joltc already;
+            // loading the same path again returns the same handle, so the
+            // exports resolve against the one native the recording cooked on.
+            JoltNativeInfo info = JoltNative.EnsureLoaded(false);
+            IntPtr handle = NativeLibrary.Load(info.Path);
+            s_numSubShapes = Marshal.GetDelegateForFunctionPointer<NumSubShapesFn>(
+                NativeLibrary.GetExport(handle, "JPH_CompoundShape_GetNumSubShapes"));
+            s_getSubShape = Marshal.GetDelegateForFunctionPointer<GetSubShapeFn>(
+                NativeLibrary.GetExport(handle, "JPH_CompoundShape_GetSubShape"));
+        }
+        return (s_numSubShapes, s_getSubShape);
+    }
+
+    // The compound's native joltc shape, through the backend's own handle
+    // table (the same reflection the registry-state read uses): the record's
+    // NativeShape wrapper carries the joltc pointer in its Handle.
+    static IntPtr CompoundNative(JoltPhysicsBackend backend, ShapeId compound)
+    {
+        object table = Member(backend, "_shapes");
+        MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+            ?? throw new InvalidOperationException("TryGet was not found");
+        object[] args = { compound.Value, null };
+        if (!(bool)tryGet.Invoke(table, args))
+            throw new InvalidOperationException("shape " + compound.Value + " was not registered");
+        object rec = args[1];
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        object native = rec.GetType().GetField("NativeShape", flags)?.GetValue(rec)
+            ?? throw new InvalidOperationException("NativeShape");
+        PropertyInfo handle = native.GetType().GetProperty("Handle", flags)
+            ?? throw new InvalidOperationException("Handle");
+        return (IntPtr)handle.GetValue(native);
+    }
+
+    // Records one compound's native sub-shape state: the child count, then
+    // per child the stored transform and user data, in the order the
+    // compound was built. The transform is what Jolt holds, not what the
+    // caller passed: a StaticCompoundShape shifts every child so the
+    // mass-weighted center of mass sits at the compound's origin at
+    // construction (StaticCompoundShape.cpp), and GetSubShape answers that
+    // stored position. The user data is stored as passed. This is the only
+    // readback of what AddShape2 received: the managed record copies just
+    // the child user data (1807, 1818), and the volume bits cannot see the
+    // placement at all.
+    static void AppendNativeSubShapes(
+        StringBuilder text,
+        JoltPhysicsBackend backend,
+        ShapeId compound)
+    {
+        (NumSubShapesFn num, GetSubShapeFn get) = SubShapeFunctions();
+        IntPtr native = CompoundNative(backend, compound);
+        uint count = num(native);
+        Line(text, "native_children", count.ToString(CultureInfo.InvariantCulture));
+        for (uint i = 0; i < count; i++)
+        {
+            get(native, i, out _, out NativeVec3 position, out NativeQuat rotation, out uint userData);
+            string index = i.ToString(CultureInfo.InvariantCulture);
+            text.Append("native_child ").Append(index).Append(" position ")
+                .Append(F(position.X)).Append(' ').Append(F(position.Y)).Append(' ').Append(F(position.Z)).Append('\n');
+            text.Append("native_child ").Append(index).Append(" orientation ")
+                .Append(F(rotation.X)).Append(' ').Append(F(rotation.Y)).Append(' ')
+                .Append(F(rotation.Z)).Append(' ').Append(F(rotation.W)).Append('\n');
+            Line(text, "native_child " + index + " user_data",
+                userData.ToString(CultureInfo.InvariantCulture));
+        }
     }
 
     static object CellCall(MethodInfo method, params object[] args)

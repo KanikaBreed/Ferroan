@@ -26,8 +26,9 @@
 //! [`ShapeStore::get_shape_volume`], with `AddShapeRef` and
 //! `ReleaseShape`'s reference count (P3.3e, Q391). The region scene will
 //! wire them into prim placement in the cook rows (P3.71, Q134, Q142); this
-//! module ports them and proves the cooked volume bits against
-//! `fixtures/jolt-record/hull-cells.txt`.
+//! module ports them and proves the cooked shapes — volume bits, registry
+//! state and the native sub-shape readback of every compound's children —
+//! against `fixtures/jolt-record/hull-cells.txt`.
 //!
 //! Pin9 cooks without the step's lock and locks only its table
 //! (`JoltScene.cs` 1875-1878: the native hull builds take no lock the step
@@ -889,6 +890,7 @@ fn compound_index_bits(count: usize) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::NonNull;
     use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use ferroan_diag::{
@@ -1068,6 +1070,155 @@ mod tests {
         hasher.update(value.to_le_bytes());
     }
 
+    /// Three bit words of one recorded value line.
+    fn words3(row: &str) -> [f32; 3] {
+        let words: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(words.len(), 3, "a position is not three words");
+        [bits(words[0]), bits(words[1]), bits(words[2])]
+    }
+
+    /// Four bit words of one recorded value line.
+    fn words4(row: &str) -> [f32; 4] {
+        let words: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(words.len(), 4, "an orientation is not four words");
+        [
+            bits(words[0]),
+            bits(words[1]),
+            bits(words[2]),
+            bits(words[3]),
+        ]
+    }
+
+    /// The child hull points one linkset case records: eight lines of three
+    /// bit words, two children of four points.
+    fn recorded_child_points(text: &str) -> Vec<[f32; 3]> {
+        let rows = fields(text, "point");
+        assert_eq!(rows.len(), 8, "the recording has eight child points");
+        rows.iter()
+            .map(|row| {
+                let words: Vec<&str> = row.split_whitespace().collect();
+                assert_eq!(words.len(), 3, "a child point is not three words");
+                [bits(words[0]), bits(words[1]), bits(words[2])]
+            })
+            .collect()
+    }
+
+    /// The two children one linkset case hands `create_compound_shape`: the
+    /// recorded position, orientation and user data of each, in child order.
+    fn recorded_child_inputs(text: &str) -> [([f32; 3], [f32; 4], u32); 2] {
+        let position_rows = fields(text, "position");
+        let orientation_rows = fields(text, "orientation");
+        let user_data_rows = fields(text, "user_data");
+        assert_eq!(position_rows.len(), 2);
+        assert_eq!(orientation_rows.len(), 2);
+        assert_eq!(user_data_rows.len(), 2);
+        [
+            (
+                words3(&position_rows[0]),
+                words4(&orientation_rows[0]),
+                user_data_rows[0].parse().expect("user data"),
+            ),
+            (
+                words3(&position_rows[1]),
+                words4(&orientation_rows[1]),
+                user_data_rows[1].parse().expect("user data"),
+            ),
+        ]
+    }
+
+    /// The compound's recorded native sub-shape readback: the child count and
+    /// each child's stored position, orientation and user data, in the order
+    /// the compound was built. The oracle reads these through the loaded
+    /// joltc's `JPH_CompoundShape_GetSubShape` at the pin, so they are what
+    /// the native compound holds for the recorded inputs — not what the
+    /// store's record copies: `StaticCompoundShape` shifts every child by
+    /// the mass-weighted center of mass it computes at construction, so the
+    /// stored positions are the passed ones relative to that center, and the
+    /// user data is stored as passed.
+    fn recorded_sub_shapes(text: &str, children: usize) -> Vec<([f32; 3], [f32; 4], u32)> {
+        assert_eq!(
+            field(text, "native_children")
+                .parse::<usize>()
+                .expect("native child count"),
+            children,
+            "the recording's native child count differs"
+        );
+        (0..children)
+            .map(|index| {
+                (
+                    words3(&field(text, &format!("native_child {index} position"))),
+                    words4(&field(text, &format!("native_child {index} orientation"))),
+                    field(text, &format!("native_child {index} user_data"))
+                        .parse()
+                        .expect("native child user data"),
+                )
+            })
+            .collect()
+    }
+
+    /// The native compound's sub-shapes, read back through joltc: each child's
+    /// stored pointer, the transform the compound holds for it and its user
+    /// data. This is the only window onto what
+    /// `JPH_CompoundShapeSettings_AddShape2` received: the record's copies
+    /// are made from the same arguments the cook passes, so a cook that
+    /// handed the settings the origin, the identity or zero user data instead
+    /// of the child's own would leave every record-based assert green — and
+    /// the volume bits cannot see it either, because a compound's volume is
+    /// the sum of its children wherever they sit. The recording carries the
+    /// same readback the pin's native produced for the same inputs.
+    fn native_sub_shapes(
+        native: NonNull<oxijolt_sys::JPH_Shape>,
+        children: usize,
+    ) -> Vec<(usize, [f32; 3], [f32; 4], u32)> {
+        // SAFETY:
+        // Ownership: both reads take no reference; the out values are this
+        // block's own scalars and one pointer joltc fills from the compound.
+        // Lifetime: `native` is this store's live record's shape and nothing
+        // on this thread releases it inside the reads.
+        // Threading: the physics thread owns the store; no step runs against
+        // this shape.
+        // Bounds: the count is the compound's own and the assert ties it to
+        // `children`, the count the cook added; every index stays below it
+        // and GetSubShape writes four out values and reads no buffer.
+        unsafe {
+            let compound = native.as_ptr().cast::<oxijolt_sys::JPH_CompoundShape>();
+            let count = oxijolt_sys::JPH_CompoundShape_GetNumSubShapes(compound) as usize;
+            assert_eq!(count, children, "the compound's native child count differs");
+            let mut shapes = Vec::with_capacity(count);
+            for index in 0..count {
+                let mut sub: *const oxijolt_sys::JPH_Shape = std::ptr::null();
+                let mut position = oxijolt_sys::JPH_Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                let mut rotation = oxijolt_sys::JPH_Quat {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                    w: 0.0,
+                };
+                let mut user_data = 0u32;
+                oxijolt_sys::JPH_CompoundShape_GetSubShape(
+                    compound,
+                    index as u32,
+                    &mut sub,
+                    &mut position,
+                    &mut rotation,
+                    &mut user_data,
+                );
+                assert!(!sub.is_null(), "the compound's sub-shape {index} is null");
+                shapes.push((
+                    sub as usize,
+                    [position.x, position.y, position.z],
+                    [rotation.x, rotation.y, rotation.z, rotation.w],
+                    user_data,
+                ));
+            }
+            shapes
+        }
+    }
+
     /// The close test: the Q135 candidate cells of the box, the cut box and
     /// the hollow box, cooked the way `PrimHullCells` cooks them. The cells
     /// are regenerated from the recorded parameters and checked against the
@@ -1077,7 +1228,12 @@ mod tests {
     /// cell, the lone hull returned as is, otherwise a hull compound with
     /// the hulls released into it, then the compound measured and released.
     /// Every volume is compared bit for bit; the first differing call is the
-    /// first failing assert.
+    /// first failing assert. The cell compounds' native sub-shapes are read
+    /// back through joltc and compared against the readback the recording
+    /// carries: each hull's pointer in order, its stored transform — the
+    /// origin and identity 1852 hands every hull, relative to the compound's
+    /// computed center of mass — and its zero user data, so a cook that
+    /// placed a hull anywhere else fails where the volume bits cannot see it.
     #[test]
     fn hull_cell_cooks_match_the_recording() {
         let _hold = hold_cooks();
@@ -1101,15 +1257,24 @@ mod tests {
                 "0",
                 "{name} recorded a failed cell cook"
             );
+            // CookCompound returns a lone hull for one cell and the hull
+            // compound otherwise; the recording carries the compound's
+            // native sub-shape readback for the cases that build one.
+            let sub_shapes = if cells.len() > 1 {
+                Some(recorded_sub_shapes(&text, cells.len()))
+            } else {
+                None
+            };
             expected.push((
                 name,
                 cells,
                 hull_bits,
                 hex(&field(&text, "compound_volume")),
+                sub_shapes,
             ));
         }
         run_on_physics(move |store| {
-            for (name, cells, hull_bits, compound_want) in expected {
+            for (name, cells, hull_bits, compound_want, sub_shapes) in expected {
                 // The recorder's per-cell loop: cook one cell, measure, release.
                 for (index, cell) in cells.iter().enumerate() {
                     let hull = store
@@ -1168,6 +1333,50 @@ mod tests {
                             "{name} hull handle {index} is not the child's native"
                         );
                     }
+                    // The native compound itself (1852 hands every hull the
+                    // origin, the identity rotation and the zero user data):
+                    // the recording carries the readback the pin's native
+                    // produced for these cells — the center-of-mass shift
+                    // StaticCompoundShape applies at construction included —
+                    // so a cook that placed a hull anywhere else, or handed
+                    // it a rotation or user data, fails here, where the
+                    // volume bits and the record's own copies cannot see it.
+                    let recorded = sub_shapes
+                        .as_ref()
+                        .expect("a cell compound has a recorded native readback");
+                    let subs = native_sub_shapes(record.shape, hulls.len());
+                    for (
+                        index,
+                        (
+                            (want_position, want_orientation, want_user_data),
+                            (sub, position, orientation, user_data),
+                        ),
+                    ) in recorded.iter().zip(&subs).enumerate()
+                    {
+                        let native = store
+                            .try_get(hulls[index])
+                            .expect("a child hull is live")
+                            .shape;
+                        assert_eq!(
+                            *sub,
+                            native.as_ptr() as usize,
+                            "{name} native sub-shape {index} is not the child's hull"
+                        );
+                        assert_eq!(
+                            position.map(f32::to_bits),
+                            want_position.map(f32::to_bits),
+                            "{name} native sub-shape {index} position differs from the recording"
+                        );
+                        assert_eq!(
+                            orientation.map(f32::to_bits),
+                            want_orientation.map(f32::to_bits),
+                            "{name} native sub-shape {index} orientation differs from the recording"
+                        );
+                        assert_eq!(
+                            *user_data, *want_user_data,
+                            "{name} native sub-shape {index} user data differs from the recording"
+                        );
+                    }
                     for hull in hulls {
                         store.release_shape(hull);
                     }
@@ -1200,8 +1409,15 @@ mod tests {
     /// orientations and user data; the registry state the recorder read
     /// back through the C# handle table (index bits, wrapper flag,
     /// reference count, ordered child user data) is checked against the
-    /// record, then the recorded volume, then the release order
-    /// CookCompound's callers use.
+    /// record, then the native compound's own sub-shape readback — each
+    /// child's pointer in order, its stored transform relative to the
+    /// compound's computed center of mass and its user data — then the
+    /// recorded volume, then the release order CookCompound's callers use.
+    /// The rotated variant cooks the same hulls with the child a quarter
+    /// turn about Z; its recorded readback carries the non-identity
+    /// orientation, so a cook that handed `AddShape2` the identity instead
+    /// of the child's orientation fails here — the base case's identity
+    /// orientations cannot tell the two apart.
     #[test]
     fn mesh_and_linkset_compound_match_the_recording() {
         let _hold = hold_cooks();
@@ -1243,51 +1459,26 @@ mod tests {
         );
 
         let linkset = case_text("linkset-compound");
-        let point_rows = fields(&linkset, "point");
-        assert_eq!(point_rows.len(), 8, "the recording has eight child points");
-        let child_points: Vec<[f32; 3]> = point_rows
-            .iter()
-            .map(|row| {
-                let words: Vec<&str> = row.split_whitespace().collect();
-                assert_eq!(words.len(), 3, "a child point is not three words");
-                [bits(words[0]), bits(words[1]), bits(words[2])]
-            })
-            .collect();
-        let position_rows = fields(&linkset, "position");
-        let orientation_rows = fields(&linkset, "orientation");
-        let user_data_rows = fields(&linkset, "user_data");
-        assert_eq!(position_rows.len(), 2);
-        assert_eq!(orientation_rows.len(), 2);
-        assert_eq!(user_data_rows.len(), 2);
-        let words3 = |row: &str| -> [f32; 3] {
-            let words: Vec<&str> = row.split_whitespace().collect();
-            assert_eq!(words.len(), 3, "a position is not three words");
-            [bits(words[0]), bits(words[1]), bits(words[2])]
-        };
-        let words4 = |row: &str| -> [f32; 4] {
-            let words: Vec<&str> = row.split_whitespace().collect();
-            assert_eq!(words.len(), 4, "an orientation is not four words");
-            [
-                bits(words[0]),
-                bits(words[1]),
-                bits(words[2]),
-                bits(words[3]),
-            ]
-        };
+        let child_points = recorded_child_points(&linkset);
+        let [
+            (root_position, root_orientation, root_user_data),
+            (child_position, child_orientation, child_user_data),
+        ] = recorded_child_inputs(&linkset);
         let children = [
             CompoundChild {
                 shape: ShapeId::INVALID,
-                position: words3(&position_rows[0]),
-                orientation: words4(&orientation_rows[0]),
-                user_data: user_data_rows[0].parse().expect("user data"),
+                position: root_position,
+                orientation: root_orientation,
+                user_data: root_user_data,
             },
             CompoundChild {
                 shape: ShapeId::INVALID,
-                position: words3(&position_rows[1]),
-                orientation: words4(&orientation_rows[1]),
-                user_data: user_data_rows[1].parse().expect("user data"),
+                position: child_position,
+                orientation: child_orientation,
+                user_data: child_user_data,
             },
         ];
+        let recorded_subs = recorded_sub_shapes(&linkset, 2);
         let recorded_user_data: Vec<u32> = field(&linkset, "child_user_data")
             .split_whitespace()
             .map(|value| value.parse().expect("child user data"))
@@ -1302,6 +1493,31 @@ mod tests {
         let linkset_volume = hex(&field(&linkset, "volume"));
         assert_eq!(field(&linkset, "child 0 points").trim(), "4");
         assert_eq!(field(&linkset, "child 1 points").trim(), "4");
+
+        let rotated = case_text("linkset-compound-rotated");
+        let rotated_points = recorded_child_points(&rotated);
+        let [
+            (rotated_root_position, rotated_root_orientation, rotated_root_user_data),
+            (rotated_child_position, rotated_child_orientation, rotated_child_user_data),
+        ] = recorded_child_inputs(&rotated);
+        let rotated_children = [
+            CompoundChild {
+                shape: ShapeId::INVALID,
+                position: rotated_root_position,
+                orientation: rotated_root_orientation,
+                user_data: rotated_root_user_data,
+            },
+            CompoundChild {
+                shape: ShapeId::INVALID,
+                position: rotated_child_position,
+                orientation: rotated_child_orientation,
+                user_data: rotated_child_user_data,
+            },
+        ];
+        let rotated_recorded_subs = recorded_sub_shapes(&rotated, 2);
+        let rotated_volume = hex(&field(&rotated, "volume"));
+        assert_eq!(field(&rotated, "child 0 points").trim(), "4");
+        assert_eq!(field(&rotated, "child 1 points").trim(), "4");
 
         run_on_physics(move |store| {
             let mesh_shape = store
@@ -1415,6 +1631,39 @@ mod tests {
                 record.hull_handles.is_none(),
                 "a linkset compound carries no hull handles"
             );
+            // The native compound itself: the recording's readback is what
+            // the pin's native stored for these exact inputs — each child's
+            // pointer in order, its transform relative to the compound's
+            // computed center of mass, and its user data — so a cook that
+            // handed `AddShape2` the origin, the identity or zero instead of
+            // the child's own fails here, where the record's copies and the
+            // placement-blind volume bits cannot see it.
+            let subs = native_sub_shapes(record.shape, kids.len());
+            for index in 0..2 {
+                let native = store
+                    .try_get(kids[index].shape)
+                    .expect("a child hull is live")
+                    .shape;
+                assert_eq!(
+                    subs[index].0,
+                    native.as_ptr() as usize,
+                    "native sub-shape {index} is not the child's hull"
+                );
+                assert_eq!(
+                    subs[index].1.map(f32::to_bits),
+                    recorded_subs[index].0.map(f32::to_bits),
+                    "native sub-shape {index} position differs from the recording"
+                );
+                assert_eq!(
+                    subs[index].2.map(f32::to_bits),
+                    recorded_subs[index].1.map(f32::to_bits),
+                    "native sub-shape {index} orientation differs from the recording"
+                );
+                assert_eq!(
+                    subs[index].3, recorded_subs[index].2,
+                    "native sub-shape {index} user data differs from the recording"
+                );
+            }
             assert_eq!(
                 store.get_shape_volume(compound).to_bits(),
                 linkset_volume,
@@ -1436,6 +1685,74 @@ mod tests {
                 store.get_shape_volume(compound),
                 0.0,
                 "the compound survived its release"
+            );
+
+            // The rotated variant, end to end: the same two hulls from the
+            // recorded points, the child's recorded quarter-turn orientation,
+            // the native readback and the volume.
+            let mut rotated_kids = rotated_children;
+            rotated_kids[0].shape = store
+                .create_convex_hull_shape(&rotated_points[0..4])
+                .expect("the rotated root hull did not cook");
+            rotated_kids[1].shape = store
+                .create_convex_hull_shape(&rotated_points[4..8])
+                .expect("the rotated child hull did not cook");
+            let rotated_root = rotated_kids[0].shape;
+            let rotated_child = rotated_kids[1].shape;
+            let rotated_compound = store
+                .create_compound_shape(&rotated_kids)
+                .expect("the rotated linkset compound did not cook");
+            let rotated_record = store
+                .try_get(rotated_compound)
+                .expect("the rotated compound record");
+            let rotated_subs = native_sub_shapes(rotated_record.shape, rotated_kids.len());
+            for index in 0..2 {
+                let native = store
+                    .try_get(rotated_kids[index].shape)
+                    .expect("a rotated child hull is live")
+                    .shape;
+                assert_eq!(
+                    rotated_subs[index].0,
+                    native.as_ptr() as usize,
+                    "rotated native sub-shape {index} is not the child's hull"
+                );
+                assert_eq!(
+                    rotated_subs[index].1.map(f32::to_bits),
+                    rotated_recorded_subs[index].0.map(f32::to_bits),
+                    "rotated native sub-shape {index} position differs from the recording"
+                );
+                assert_eq!(
+                    rotated_subs[index].2.map(f32::to_bits),
+                    rotated_recorded_subs[index].1.map(f32::to_bits),
+                    "rotated native sub-shape {index} orientation differs from the recording"
+                );
+                assert_eq!(
+                    rotated_subs[index].3, rotated_recorded_subs[index].2,
+                    "rotated native sub-shape {index} user data differs from the recording"
+                );
+            }
+            assert_eq!(
+                store.get_shape_volume(rotated_compound).to_bits(),
+                rotated_volume,
+                "rotated linkset compound volume differs from the recording"
+            );
+            store.release_shape(rotated_root);
+            store.release_shape(rotated_child);
+            store.release_shape(rotated_compound);
+            assert_eq!(
+                store.get_shape_volume(rotated_root),
+                0.0,
+                "the rotated root hull survived"
+            );
+            assert_eq!(
+                store.get_shape_volume(rotated_child),
+                0.0,
+                "the rotated child hull survived"
+            );
+            assert_eq!(
+                store.get_shape_volume(rotated_compound),
+                0.0,
+                "the rotated compound survived its release"
             );
             Ok(())
         });

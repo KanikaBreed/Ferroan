@@ -214,7 +214,7 @@ fn drop_recording_keeps_the_pinned_structure() {
         assert!(!hull_cells.contains(banned), "{banned}");
     }
     assert_eq!(value(&hull_cells, "format "), "1");
-    assert_eq!(value(&hull_cells, "cases "), "5");
+    assert_eq!(value(&hull_cells, "cases "), "6");
     let toggle = std::fs::read_to_string(root.join("toggle.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!toggle.contains(banned), "{banned}");
