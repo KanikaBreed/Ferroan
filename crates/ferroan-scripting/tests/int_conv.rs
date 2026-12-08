@@ -494,6 +494,96 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
     worker.stop().unwrap();
 }
 
+/// The kill on a later drive: the same recorded mechanism, but the script
+/// survives the first one. The recorded kill script with a sleep before the
+/// fatal call parks the start — the say leaves, the start answers ok with
+/// the sleep recorded — and the drive the scheduler resumes it with meets
+/// the kill. That path is `region_continue`'s code and `drive_held`'s
+/// resume branch, not the first drive inside `region_open`, and the pin's
+/// tick catch does not care which drive met the error: the notes come in
+/// the same pin order — the parked drive's say, the shout on the pin's
+/// channel with the recorded bytes, and `RegionNote::Killed` with the pin's
+/// termination reason — and the item is no longer held.
+#[test]
+fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
+    let recording = kill_recording();
+    let asset = Uuid::parse_str(&recording.asset).expect("the recording's asset is a UUID");
+    // The recorded kill script with the sleep before the fatal call, so the
+    // kill lands on the resume drive. The run-time modulus stays: no
+    // compiler folding can answer the call.
+    let source = b"default\n{\n    state_entry()\n    {\n        llSay(0, \"before\");\n        llSleep(0.05);\n        integer m = (integer)(llGetTime() * 0.0);\n        llModPow(1, 0, m);\n        llSay(0, \"after\");\n    }\n}\n";
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x33605);
+    let (tx, rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let start = match worker.region_start(item, asset, source, CHANGED_REGION_START, true, sink) {
+        Ok(start) => start,
+        Err(other) => panic!("the start that parks on its sleep refused: {other}"),
+    };
+    assert!(!start.finished, "the sleep parks the start");
+    assert!(start.sleep > 0.0, "the parked start records the sleep");
+    assert!(
+        !start.ran_state_entry,
+        "the sleeping handler did not run to completion"
+    );
+    assert_eq!(
+        start.says,
+        vec![HostSay {
+            channel: recording.says[0].0,
+            message: recording.says[0].1.clone(),
+        }],
+        "the parked drive's say"
+    );
+    // The parked drive's say reaches the sink once, as the thread hands
+    // every drive's says over.
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Says(says)) => assert_eq!(
+            says,
+            vec![HostSay {
+                channel: recording.says[0].0,
+                message: recording.says[0].1.clone(),
+            }],
+            "the say before the sleep"
+        ),
+        Ok(other) => panic!("the first note is not the say before the sleep: {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    }
+    // The resume drive meets the kill: the shout, then the kill note.
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Says(says)) => {
+            assert_eq!(says.len(), 1, "the shout is one message");
+            assert_eq!(
+                says[0].channel, recording.says[1].0,
+                "the shout is not on the pin's channel"
+            );
+            assert_eq!(
+                says[0].message, recording.says[1].1,
+                "the shout is not the pin's recorded shout bytes"
+            );
+        }
+        Ok(other) => panic!("the shout note is not a say: {other:?}"),
+        Err(error) => panic!("no shout note arrived: {error}"),
+    }
+    match rx.recv_timeout(WAIT) {
+        Ok(RegionNote::Killed { message }) => assert_eq!(
+            message, recording.terminated,
+            "the kill note is not the pin's termination reason"
+        ),
+        Ok(other) => panic!("the third note is not the kill: {other:?}"),
+        Err(error) => panic!("no kill note arrived: {error}"),
+    }
+    if let Ok(note) = rx.recv_timeout(SETTLE) {
+        panic!("a note arrived after the kill: {note:?}");
+    }
+    assert!(
+        worker.region_state(item).unwrap().is_none(),
+        "the killed script is still held"
+    );
+    worker.stop().unwrap();
+}
+
 /// The kill on the worker entries: the same engine message the pin records
 /// as the termination reason comes back from the default-script run (the
 /// recorded kill script itself), from the scheduled quanta entry and from
