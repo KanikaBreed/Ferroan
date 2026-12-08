@@ -1659,6 +1659,7 @@ internal static class Program
         int beforeHandles = TimerHandles(exe);
         string beforeQueue = QueueText(tap);
         ulong? beforeWake = NextWakeOffset(exe, t0);
+        ulong beforeElapsed = ElapsedSince(t0);
 
         now += 10;   // the floor
         if (!tap.PumpUntil(() => CountSaid(h, "tick") == 1, Cap))
@@ -1671,14 +1672,15 @@ internal static class Program
         string floorQueue = QueueText(tap);
         ulong? floorWake = NextWakeOffset(exe, t0);
         RequireTimer(floorWake == 200, "the re-armed wake is " + WakeText(floorWake) + " ms out, not 200");
+        ulong floorElapsed = ElapsedSince(t0);
 
         var sb = new StringBuilder();
         Line(sb, "section floor");
         Line(sb, "floor " + F(floor));
         Line(sb, "armed interval " + armedInterval + " handles " + armedHandles + " wake " + WakeText(armedWake));
-        Line(sb, "step 90 ticks " + beforeTicks + " handles " + beforeHandles + " queue " + beforeQueue
+        Line(sb, "step " + beforeElapsed + " ticks " + beforeTicks + " handles " + beforeHandles + " queue " + beforeQueue
              + " wake " + WakeText(beforeWake));
-        Line(sb, "step 100 ticks " + floorTicks + " handles " + floorHandles + " queue " + floorQueue
+        Line(sb, "step " + floorElapsed + " ticks " + floorTicks + " handles " + floorHandles + " queue " + floorQueue
              + " wake " + WakeText(floorWake) + " armed-at " + armedAt);
         AppendTrace(sb, h, tap, item);
         return new Section(h.Engine.Name, sb.ToString());
@@ -1731,6 +1733,7 @@ internal static class Program
         int zeroStepHandles = TimerHandles(exe);
         string zeroStepQueue = QueueText(tap);
         ulong? zeroStepWake = NextWakeOffset(exe, t0);
+        ulong zeroStepElapsed = ElapsedSince(t0);
 
         Drive(h, "t:half");
         if (!tap.PumpUntil(() => CountSaid(h, "half") == 2, Cap))
@@ -1761,16 +1764,17 @@ internal static class Program
         int negStepHandles = TimerHandles(exe);
         string negStepQueue = QueueText(tap);
         ulong? negStepWake = NextWakeOffset(exe, t0);
+        ulong negStepElapsed = ElapsedSince(t0);
 
         var sb = new StringBuilder();
         Line(sb, "section stop");
         Line(sb, "armed interval " + firstInterval + " handles " + firstHandles + " wake " + WakeText(firstWake));
         Line(sb, "stopped interval " + zeroInterval + " handles " + zeroHandles + " wake " + WakeText(zeroWake));
-        Line(sb, "step 1000 ticks " + zeroStepTicks + " handles " + zeroStepHandles + " queue " + zeroStepQueue
+        Line(sb, "step " + zeroStepElapsed + " ticks " + zeroStepTicks + " handles " + zeroStepHandles + " queue " + zeroStepQueue
              + " wake " + WakeText(zeroStepWake));
         Line(sb, "armed interval " + secondInterval + " handles " + secondHandles + " wake " + WakeText(secondWake));
         Line(sb, "stopped interval " + negInterval + " handles " + negHandles + " wake " + WakeText(negWake));
-        Line(sb, "step 2000 ticks " + negStepTicks + " handles " + negStepHandles + " queue " + negStepQueue
+        Line(sb, "step " + negStepElapsed + " ticks " + negStepTicks + " handles " + negStepHandles + " queue " + negStepQueue
              + " wake " + WakeText(negStepWake));
         AppendTrace(sb, h, tap, item);
         return new Section(h.Engine.Name, sb.ToString());
@@ -1820,6 +1824,7 @@ internal static class Program
         int fireHandles = TimerHandles(exe);
         string fireQueue = QueueText(tap);
         ulong? fireWake = NextWakeOffset(exe, t0);
+        ulong fireElapsed = ElapsedSince(t0);
 
         now += 100;   // fire plus the interval: no second fire, the handle is gone
         tap.PumpFor(TimeSpan.FromMilliseconds(300));
@@ -1830,6 +1835,7 @@ internal static class Program
         int secondHandles = TimerHandles(exe);
         string secondQueue = QueueText(tap);
         ulong? secondWake = NextWakeOffset(exe, t0);
+        ulong secondElapsed = ElapsedSince(t0);
 
         now += 4800;   // the sleep's end
         if (!tap.PumpUntil(() => CountSaid(h, "tick") == 1, Cap))
@@ -1843,6 +1849,7 @@ internal static class Program
         string deliverQueue = QueueText(tap);
         ulong? deliverWake = NextWakeOffset(exe, t0);
         RequireTimer(deliverWake == 5100, "the re-armed wake is " + WakeText(deliverWake) + " ms out, not 5100");
+        ulong deliverElapsed = ElapsedSince(t0);
 
         now += 99;   // the re-armed wake minus one millisecond
         tap.PumpFor(TimeSpan.FromMilliseconds(300));
@@ -1851,6 +1858,7 @@ internal static class Program
         int beforeHandles = TimerHandles(exe);
         string beforeQueue = QueueText(tap);
         ulong? beforeWake = NextWakeOffset(exe, t0);
+        ulong beforeElapsed = ElapsedSince(t0);
 
         now += 1;   // the re-armed wake: delivery to delivery
         if (!tap.PumpUntil(() => CountSaid(h, "tick") == 2, Cap))
@@ -1862,19 +1870,20 @@ internal static class Program
         string afterQueue = QueueText(tap);
         ulong? afterWake = NextWakeOffset(exe, t0);
         RequireTimer(afterWake == 5200, "the third wake is " + WakeText(afterWake) + " ms out, not 5200");
+        ulong afterElapsed = ElapsedSince(t0);
 
         var sb = new StringBuilder();
         Line(sb, "section queued");
         Line(sb, "armed interval " + armedInterval + " handles " + armedHandles + " wake " + WakeText(armedWake));
-        Line(sb, "step 100 ticks " + fireTicks + " handles " + fireHandles + " queue " + fireQueue
+        Line(sb, "step " + fireElapsed + " ticks " + fireTicks + " handles " + fireHandles + " queue " + fireQueue
              + " wake " + WakeText(fireWake));
-        Line(sb, "step 200 ticks " + secondTicks + " handles " + secondHandles + " queue " + secondQueue
+        Line(sb, "step " + secondElapsed + " ticks " + secondTicks + " handles " + secondHandles + " queue " + secondQueue
              + " wake " + WakeText(secondWake));
-        Line(sb, "deliver 5000 ticks " + deliverTicks + " handles " + deliverHandles + " queue " + deliverQueue
+        Line(sb, "deliver " + deliverElapsed + " ticks " + deliverTicks + " handles " + deliverHandles + " queue " + deliverQueue
              + " wake " + WakeText(deliverWake) + " armed-at " + armedAt);
-        Line(sb, "step 5099 ticks " + beforeTicks + " handles " + beforeHandles + " queue " + beforeQueue
+        Line(sb, "step " + beforeElapsed + " ticks " + beforeTicks + " handles " + beforeHandles + " queue " + beforeQueue
              + " wake " + WakeText(beforeWake));
-        Line(sb, "step 5100 ticks " + afterTicks + " handles " + afterHandles + " queue " + afterQueue
+        Line(sb, "step " + afterElapsed + " ticks " + afterTicks + " handles " + afterHandles + " queue " + afterQueue
              + " wake " + WakeText(afterWake) + " armed-at " + rearmedAt);
         AppendTrace(sb, h, tap, item);
         return new Section(h.Engine.Name, sb.ToString());
@@ -1923,6 +1932,7 @@ internal static class Program
         int fireHandles = TimerHandles(exe);
         string fireQueue = QueueText(tap);
         ulong? fireWake = NextWakeOffset(exe, t0);
+        ulong fireElapsed = ElapsedSince(t0);
 
         now += 4900;   // the sleep's end: the handler resumes and re-arms itself
         if (!tap.PumpUntil(() => CountSaid(h, "rearmed") == 1, Cap))
@@ -1939,6 +1949,7 @@ internal static class Program
         RequireTimer(rearmHandles == 1, "the re-arm armed " + rearmHandles + " timers, not one");
         RequireTimer(armedAt == 5000, "the re-arm is " + armedAt + " ms out, not the call at 5000");
         RequireTimer(rearmWake == 5500, "the re-armed wake is " + WakeText(rearmWake) + " ms out, not 5500");
+        ulong rearmElapsed = ElapsedSince(t0);
 
         now += 499;   // the new wake minus one millisecond
         tap.PumpFor(TimeSpan.FromMilliseconds(300));
@@ -1947,6 +1958,7 @@ internal static class Program
         int beforeHandles = TimerHandles(exe);
         string beforeQueue = QueueText(tap);
         ulong? beforeWake = NextWakeOffset(exe, t0);
+        ulong beforeElapsed = ElapsedSince(t0);
 
         now += 1;   // the new wake
         if (!tap.PumpUntil(() => CountSaid(h, "tick") == 1, Cap))
@@ -1958,17 +1970,18 @@ internal static class Program
         string afterQueue = QueueText(tap);
         ulong? afterWake = NextWakeOffset(exe, t0);
         RequireTimer(afterWake == 6000, "the next wake is " + WakeText(afterWake) + " ms out, not 6000");
+        ulong afterElapsed = ElapsedSince(t0);
 
         var sb = new StringBuilder();
         Line(sb, "section replace");
         Line(sb, "armed interval " + armedInterval + " handles " + armedHandles + " wake " + WakeText(armedWake));
-        Line(sb, "step 100 ticks " + fireTicks + " handles " + fireHandles + " queue " + fireQueue
+        Line(sb, "step " + fireElapsed + " ticks " + fireTicks + " handles " + fireHandles + " queue " + fireQueue
              + " wake " + WakeText(fireWake));
-        Line(sb, "rearm 5000 ticks " + rearmTicks + " handles " + rearmHandles + " queue " + rearmQueue
+        Line(sb, "rearm " + rearmElapsed + " ticks " + rearmTicks + " handles " + rearmHandles + " queue " + rearmQueue
              + " wake " + WakeText(rearmWake) + " armed-at " + armedAt + " interval " + rearmInterval);
-        Line(sb, "step 5499 ticks " + beforeTicks + " handles " + beforeHandles + " queue " + beforeQueue
+        Line(sb, "step " + beforeElapsed + " ticks " + beforeTicks + " handles " + beforeHandles + " queue " + beforeQueue
              + " wake " + WakeText(beforeWake));
-        Line(sb, "step 5500 ticks " + afterTicks + " handles " + afterHandles + " queue " + afterQueue
+        Line(sb, "step " + afterElapsed + " ticks " + afterTicks + " handles " + afterHandles + " queue " + afterQueue
              + " wake " + WakeText(afterWake) + " armed-at " + rearmedAt);
         AppendTrace(sb, h, tap, item);
         return new Section(h.Engine.Name, sb.ToString());
@@ -2038,6 +2051,14 @@ internal static class Program
 
     private static string WakeText(ulong? offset)
         => offset.HasValue ? offset.Value.ToString(CultureInfo.InvariantCulture) : "none";
+
+    /// <summary>
+    /// The frozen clock's own reading, as an offset from the section's start.
+    /// The elapsed a step, deliver or rearm line records: the recorded number is
+    /// the clock's reading at the step, so it can never disagree with the clock
+    /// it labels the way a typed literal can.
+    /// </summary>
+    private static ulong ElapsedSince(ulong t0) => InWorldz.Phlox.Util.Clock.Now - t0;
 
     /// <summary>The script's queue as a recorded phrase: a count, and the event types when any wait.</summary>
     private static string QueueText(EventTap tap)
