@@ -3,7 +3,7 @@
 
 // The script oracle (P4.19). A real Phlox engine on a Tranquillity test scene,
 // through the pin's Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs, with DoWork
-// pumped by hand. It records two runs:
+// pumped by hand. It records four runs:
 //
 //   default.txt  Constants.DefaultScriptText rezzed in one prim: the events
 //                the script ran, what it said, the chat each viewer got from
@@ -12,6 +12,12 @@
 //   flood.txt    A script asleep in state_entry, then 70 posts (touch_start
 //                mixed with timer and on_rez): which posts were queued, which
 //                were dropped, and the queue the script is left with.
+//   link.txt     P4.19e's link message: a two-prim linkset whose sender, in
+//                the root prim, messages the child prim when touched. Which
+//                scripts of the targeted prim the engine posted the message
+//                to and what each made of it, the params and the empty detect
+//                array both posts carry, and that the untargeted prim's
+//                sender, handler and all, heard nothing.
 //   reset.txt    P4.19g's four runs on a hand-driven engine clock (Clock
 //                .SetSourceForTesting): a state change posts state_exit then
 //                state_entry and clears the queue and the listens, a timer is
@@ -22,7 +28,8 @@
 //                completed events in order; a timer handler is captured as it
 //                runs, inside the pass that woke it (EventTap's post hook).
 //
-// digest.txt is SHA-256 of default.txt, flood.txt and reset.txt joined.
+// digest.txt is SHA-256 of default.txt, flood.txt, link.txt and reset.txt
+// joined.
 // --yengine stands YEngine up first, as a region running both engines does; the
 // files must not change.
 
@@ -61,11 +68,50 @@ internal static class Program
     private static readonly Vector3 NearAt = new(12.5f, 50f, 23f);
     private static readonly Vector3 FarAt = new(100f, 200f, 23f);
 
+    // The link-message run's linkset (P4.19e): the root at link 1 and the child
+    // at link 2, the numbers the region's own link path gives them.
+    private static readonly UUID RootId = new("00000000-0000-0000-0000-000000006666");
+    private static readonly UUID ChildId = new("00000000-0000-0000-0000-000000007777");
+    private static readonly Vector3 RootAt = new(12.5f, 40f, 23f);
+    private static readonly Vector3 ChildAt = new(14.5f, 40f, 23f);
+
     private const string FloodScript =
         "default\n{\n    state_entry()\n    {\n        llSleep(600.0);\n    }\n"
         + "    touch_start(integer n)\n    {\n    }\n"
         + "    timer()\n    {\n    }\n"
         + "    on_rez(integer p)\n    {\n    }\n}\n";
+
+    // P4.19e's three scripts. The sender lives in the root prim of the two-prim
+    // linkset and messages the child prim (link 2) when touched; it carries a
+    // link_message handler of its own, so the recording's silence from it is a
+    // fact about targeting, not about handlers. The target and the plain script
+    // live in the child, the targeted prim: the target's handler says what the
+    // event carried, and the plain script has no handler, so the post the engine
+    // makes to it is dropped for want of one.
+    private const string SenderScript =
+        "// P4.19e's sender: in the root prim, it messages the child prim (link 2).\n"
+        + "default\n{\n"
+        + "    state_entry()\n    {\n        llSay(0, \"sender entry\");\n    }\n"
+        + "    touch_start(integer num_detected)\n    {\n"
+        + "        llMessageLinked(2, 42, \"hello\", \"42424242-4242-4242-4242-424242424242\");\n"
+        + "        llSay(0, \"sender sent\");\n    }\n"
+        + "    link_message(integer sender_num, integer num, string str, key id)\n    {\n"
+        + "        llSay(0, \"sender got \" + (string)sender_num + \" \" + (string)num + \" \" + str + \" \" + (string)id);\n    }\n"
+        + "}\n";
+
+    private const string TargetScript =
+        "// P4.19e's target: in the child prim, the prim the sender messages.\n"
+        + "default\n{\n"
+        + "    state_entry()\n    {\n        llSay(0, \"target entry\");\n    }\n"
+        + "    link_message(integer sender_num, integer num, string str, key id)\n    {\n"
+        + "        llSay(0, \"target got \" + (string)sender_num + \" \" + (string)num + \" \" + str + \" \" + (string)id);\n    }\n"
+        + "}\n";
+
+    private const string PlainScript =
+        "// P4.19e's plain script: in the same child prim, with no link_message handler.\n"
+        + "default\n{\n"
+        + "    state_entry()\n    {\n        llSay(0, \"plain entry\");\n    }\n"
+        + "}\n";
 
     // The flood: 70 posts while the script sleeps. 63 touch_start and one
     // timer fill the queue to 64. The next touch_start meets a queue of
@@ -194,11 +240,13 @@ internal static class Program
 
         string defaults;
         string flood;
+        string link;
         string reset;
         try
         {
             defaults = RunDefault(revision, yengine);
             flood = RunFlood(revision, yengine);
+            link = RunLink(revision, yengine);
             reset = RunReset(revision, yengine);
         }
         catch (Exception e)
@@ -210,13 +258,18 @@ internal static class Program
         var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
         byte[] defaultBytes = utf8.GetBytes(defaults);
         byte[] floodBytes = utf8.GetBytes(flood);
+        byte[] linkBytes = utf8.GetBytes(link);
         byte[] resetBytes = utf8.GetBytes(reset);
-        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(resetBytes).ToArray())) + "\n";
+        string digest = Hex(SHA256.HashData(defaultBytes.Concat(floodBytes).Concat(linkBytes).Concat(resetBytes).ToArray())) + "\n";
         var files = new (string Name, byte[] Bytes)[]
         {
             ("default.txt", defaultBytes),
             ("flood.txt", floodBytes),
             ("flood.lsl", utf8.GetBytes(FloodScript)),
+            ("link.txt", linkBytes),
+            ("link-sender.lsl", utf8.GetBytes(SenderScript)),
+            ("link-target.lsl", utf8.GetBytes(TargetScript)),
+            ("link-plain.lsl", utf8.GetBytes(PlainScript)),
             ("reset.txt", resetBytes),
             ("reset.lsl", utf8.GetBytes(ResetLsl())),
             ("digest.txt", utf8.GetBytes(digest)),
@@ -477,6 +530,137 @@ internal static class Program
             if (index < 0) throw new InvalidOperationException("the queue holds an event the flood did not post: " + evt.EventType);
             Line(sb, $"queue {index + 1} {evt.EventType}");
         }
+        return sb.ToString();
+    }
+
+    // ── The link message ─────────────────────────────────────────────────────
+
+    // P4.19e: a two-prim linkset on Phlox. The sender in the root prim (link 1)
+    // is touched through the scene's own grab path and messages the child prim
+    // (link 2) with llMessageLinked (LSLSystemAPI.cs 3076-3089): the engine
+    // posts the event to every script of the targeted prim on its pool lane
+    // (PostObjectEvent and DrainPrimLane, PhloxEngine.cs 1968-2057), with the
+    // sender's link number, num, str and id as its params and the empty detect
+    // array the call builds (new DetectParams[0]). The scheduler runs the
+    // target's handler and drops the plain script's post for want of a handler
+    // (PhloxExecutionScheduler.FindEventHandler, ProcessEventQueue). The root is
+    // not the target: its sender carries a handler of its own and hears nothing.
+    // The 50 ms back-pressure (LSLSystemAPI.cs 305-323) is P4.19o's recording:
+    // both receivers' queues are empty here, so the call does not sleep.
+    private static string RunLink(string revision, bool yengine)
+    {
+        using var h = new SchedulerHarness(withYEngine: yengine);
+        RequireEngines(h, yengine);
+
+        var root = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = "Root",
+            UUID = RootId,
+            Scale = Vector3.One,
+        };
+        var rootGroup = new SceneObjectGroup(root);
+        h.Scene.AddNewSceneObject(rootGroup, false);
+        rootGroup.AbsolutePosition = RootAt;
+
+        var child = new SceneObjectPart(Owner, PrimitiveBaseShape.Default, Vector3.Zero, Quaternion.Identity, Vector3.Zero)
+        {
+            Name = "Child",
+            UUID = ChildId,
+            Scale = Vector3.One,
+        };
+        var childGroup = new SceneObjectGroup(child);
+        h.Scene.AddNewSceneObject(childGroup, false);
+        childGroup.AbsolutePosition = ChildAt;
+
+        // The link, as the region makes it when the two prims are linked: the
+        // child's group leaves the scene and its part joins the root's, the root
+        // taking link 1 and the child link 2 (SceneObjectGroup.LinkPartsToGroup).
+        rootGroup.LinkToGroup(childGroup);
+        if (rootGroup.PrimCount != 2 || rootGroup.RootPart != root
+            || child.ParentGroup != rootGroup || root.LinkNum != 1 || child.LinkNum != 2)
+            throw new InvalidOperationException(
+                "the linkset is not two prims at links 1 and 2: " + rootGroup.PrimCount
+                + " prims, root link " + root.LinkNum + ", child link " + child.LinkNum);
+
+        // The three scripts, one at a time so their entries run in a fixed order:
+        // the sender in the root; the target and the plain script in the child.
+        var taps = new List<EventTap>();
+        UUID senderItem = h.RezScriptInto(root, SenderScript);
+        var senderTap = new EventTap(h, senderItem);
+        taps.Add(senderTap);
+        if (!senderTap.PumpGroupUntil(taps,
+                () => senderTap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.RunStateOf(senderItem) == "Waiting",
+                Cap))
+            throw new InvalidOperationException("the sender did not finish state_entry: " + h.RunStateOf(senderItem));
+        UUID targetItem = h.RezScriptInto(child, TargetScript);
+        var targetTap = new EventTap(h, targetItem);
+        taps.Add(targetTap);
+        if (!targetTap.PumpGroupUntil(taps,
+                () => targetTap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.RunStateOf(targetItem) == "Waiting",
+                Cap))
+            throw new InvalidOperationException("the target did not finish state_entry: " + h.RunStateOf(targetItem));
+        UUID plainItem = h.RezScriptInto(child, PlainScript);
+        var plainTap = new EventTap(h, plainItem);
+        taps.Add(plainTap);
+        if (!plainTap.PumpGroupUntil(taps,
+                () => plainTap.Finished(SupportedEventList.Events.STATE_ENTRY) && h.RunStateOf(plainItem) == "Waiting",
+                Cap))
+            throw new InvalidOperationException("the plain script did not finish state_entry: " + h.RunStateOf(plainItem));
+
+        // The touch, through the scene's own grab path: EventManager.TriggerObjectGrab
+        // into the engine's OnObjectGrab (PhloxEngine.cs 1115-1127). The touch and
+        // the message it raises both go on the pool lane; every group pass waits for
+        // the lane to empty before its execution pass, so each tap wraps an event
+        // before the scheduler runs it (EventTap.GroupPassOnce).
+        h.Scene.EventManager.TriggerObjectGrab(
+            root.LocalId, root.LocalId, Vector3.Zero, NullClient.Create(), new SurfaceTouchEventArgs());
+        if (!senderTap.PumpGroupUntil(taps,
+                () => senderTap.Finished(SupportedEventList.Events.TOUCH_START)
+                    && targetTap.Finished(SupportedEventList.Events.LINK_MESSAGE)
+                    && plainTap.Finished(SupportedEventList.Events.LINK_MESSAGE),
+                Cap))
+            throw new InvalidOperationException(
+                "the link message did not run its course: sender " + h.RunStateOf(senderItem)
+                + ", target " + h.RunStateOf(targetItem) + ", plain " + h.RunStateOf(plainItem));
+
+        // A fixed window after it, so an event that comes later is recorded too:
+        // the untargeted prim's silence is a silence held inside a window, not one
+        // taken before a late delivery could land.
+        senderTap.PumpGroupFor(taps, TimeSpan.FromMilliseconds(500));
+        if (h.RunStateOf(senderItem) != "Waiting" || h.RunStateOf(targetItem) != "Waiting"
+            || h.RunStateOf(plainItem) != "Waiting")
+            throw new InvalidOperationException(
+                "a script is not Waiting after the window: sender " + h.RunStateOf(senderItem)
+                + ", target " + h.RunStateOf(targetItem) + ", plain " + h.RunStateOf(plainItem));
+
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        Line(sb, "engine " + h.Engine.Name);
+        Line(sb, "script sender " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(SenderScript))));
+        Line(sb, "script target " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(TargetScript))));
+        Line(sb, "script plain " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(PlainScript))));
+        Line(sb, "prim root " + RootId + " owner " + Owner + " at " + V(RootAt) + " link " + root.LinkNum);
+        Line(sb, "prim child " + ChildId + " owner " + Owner + " at " + V(ChildAt) + " link " + child.LinkNum);
+        foreach (var (tag, tap) in new[] { ("sender", senderTap), ("target", targetTap), ("plain", plainTap) })
+            foreach (string e in tap.Log)
+                Line(sb, "event " + tag + " " + e);
+        foreach (var (tag, tap) in new[] { ("target", targetTap), ("plain", plainTap) })
+            foreach (PostedEvent evt in tap.Seen())
+            {
+                if (evt.EventType != SupportedEventList.Events.LINK_MESSAGE) continue;
+                DetectVariables[] vars = evt.DetectVars ?? Array.Empty<DetectVariables>();
+                Line(sb, "detect " + tag + " " + evt.EventType + " " + vars.Length);
+                object[] args = evt.Args ?? Array.Empty<object>();
+                if (args.Length != 4)
+                    throw new InvalidOperationException("the link_message event carries " + args.Length + " params");
+                Line(sb, "args " + tag + " " + evt.EventType + " " + (int)args[0] + " " + (int)args[1] + " "
+                     + Hex(Encoding.UTF8.GetBytes((string)args[2])) + " " + (string)args[3]);
+            }
+        foreach (var (channel, message) in h.SaidOn)
+            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+        Line(sb, "queue sender " + senderTap.Queue().Count);
+        Line(sb, "queue target " + targetTap.Queue().Count);
+        Line(sb, "queue plain " + plainTap.Queue().Count);
         return sb.ToString();
     }
 
@@ -882,7 +1066,11 @@ internal sealed class EventTap
     private readonly MethodInfo m_exeWork;
     private readonly FieldInfo m_pending;
     private readonly HashSet<PostedEvent> m_seen = new(ReferenceEqualityComparer.Instance);
+    private readonly List<PostedEvent> m_order = new();
     private readonly List<(SupportedEventList.Events Type, bool Ran)> m_done = new();
+
+    /// <summary>How long a group pass waits for the engine's object posts to reach the scheduler.</summary>
+    private static readonly TimeSpan SettleCap = TimeSpan.FromSeconds(30);
 
     public EventTap(SchedulerHarness h, UUID item)
     {
@@ -927,6 +1115,12 @@ internal sealed class EventTap
         lock (m_done) return m_done.Any(d => d.Type == type);
     }
 
+    /// <summary>The events the tap saw, in the order they arrived.</summary>
+    public IReadOnlyList<PostedEvent> Seen()
+    {
+        lock (m_order) return m_order.ToArray();
+    }
+
     public bool PumpUntil(Func<bool> done, TimeSpan cap)
     {
         var until = DateTime.UtcNow + cap;
@@ -945,11 +1139,65 @@ internal sealed class EventTap
             if (!PumpOnce()) Thread.Sleep(1);
     }
 
+    /// <summary><see cref="PumpUntil"/> over a group of taps on one engine; false on the cap.</summary>
+    public bool PumpGroupUntil(IReadOnlyList<EventTap> group, Func<bool> done, TimeSpan cap)
+    {
+        var until = DateTime.UtcNow + cap;
+        while (!done())
+        {
+            if (DateTime.UtcNow >= until) return false;
+            if (!GroupPassOnce(group)) Thread.Sleep(1);
+        }
+        return true;
+    }
+
+    /// <summary><see cref="PumpFor"/> over a group of taps on one engine.</summary>
+    public void PumpGroupFor(IReadOnlyList<EventTap> group, TimeSpan how)
+    {
+        var until = DateTime.UtcNow + how;
+        while (DateTime.UtcNow < until)
+            if (!GroupPassOnce(group)) Thread.Sleep(1);
+    }
+
     /// <summary>One DoWork of the execution scheduler alone.</summary>
     public void ExePass()
     {
         m_exeWork.Invoke(m_exe, null);
         CheckRunning();
+    }
+
+    /// <summary>
+    /// One pass of a group of taps on one engine: the loader's DoWork once, every tap in the
+    /// group wraps the pending events of its own item, the engine's object posts are waited
+    /// for and every tap wraps again, then the execution scheduler's DoWork once and every tap
+    /// checks its item's running event. A tap that pumped alone would let the other items'
+    /// events run unwrapped: the scheduler would run an event the tap never saw, and the tap
+    /// would miss it. The wait is what makes the second wrap enough: an object post reaches
+    /// the scheduler's queue from the thread pool (PhloxEngine.PostObjectEvent and
+    /// DrainPrimLane), and ObjectPostsInFlight counts the posts not yet delivered, so at zero
+    /// every posted event is on the queue and no post can land between the wrap and the pass
+    /// that runs it. Bounded: a post that never lands stops the run.
+    /// </summary>
+    private bool GroupPassOnce(IReadOnlyList<EventTap> group)
+    {
+        object l = m_loaderWork.Invoke(m_loader, null);
+        foreach (EventTap tap in group) tap.Tap();
+        SettleObjectPosts();
+        foreach (EventTap tap in group) tap.Tap();
+        object e = m_exeWork.Invoke(m_exe, null);
+        foreach (EventTap tap in group) tap.CheckRunning();
+        return Pending(l) || Pending(e);
+    }
+
+    private void SettleObjectPosts()
+    {
+        var until = DateTime.UtcNow + SettleCap;
+        while (m_h.Engine.ObjectPostsInFlight > 0)
+        {
+            if (DateTime.UtcNow >= until)
+                throw new InvalidOperationException("an object event never reached the scheduler");
+            Thread.Sleep(1);
+        }
     }
 
     private bool PumpOnce()
@@ -961,7 +1209,7 @@ internal sealed class EventTap
         return Pending(l) || Pending(e);
     }
 
-    private void Tap()
+    internal void Tap()
     {
         object queue = m_pending.GetValue(m_exe)!;
         lock (queue)
@@ -971,6 +1219,7 @@ internal sealed class EventTap
                 var item = (UUID)pe.GetType().GetField("ItemId")!.GetValue(pe)!;
                 var evt = (PostedEvent)pe.GetType().GetField("Evt")!.GetValue(pe)!;
                 if (item != m_item || !m_seen.Add(evt)) continue;
+                lock (m_order) m_order.Add(evt);
                 Action earlier = evt.Completed;
                 evt.Completed = () =>
                 {
@@ -982,7 +1231,7 @@ internal sealed class EventTap
         }
     }
 
-    private void CheckRunning()
+    internal void CheckRunning()
     {
         PostedEvent running = RunningEvent();
         if (running != null && !m_seen.Contains(running))
