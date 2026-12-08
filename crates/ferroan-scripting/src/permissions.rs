@@ -460,6 +460,79 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The pin's answer path masks the grant to what was asked and forgets
+    /// the Control record when the answer carries no take-controls bit
+    /// (`handleScriptAnswer`, LSLSystemAPI.cs 3313-3320: "extra bits in the
+    /// answer are not a grant"; `EndPermissions` with `forgetControls`). The
+    /// script asks PERMISSION_TAKE_CONTROLS (4); the first answer carries
+    /// PERMISSION_ATTACH (32) beside it, which is not a grant, and the second
+    /// answer carries neither.
+    #[test]
+    fn the_answer_is_masked_to_the_request_and_controls_are_forgotten_without_the_bit() {
+        let script = b"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) {
+        llSay(0, (string)mask);
+        if (mask != 0) {
+            llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);
+            llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS);
+        }
+    }
+}";
+        let mut thread = ScriptThread::start().unwrap();
+        let first = thread
+            .open_permissions(9, script, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(first.says.len(), 0);
+        assert_eq!(first.question, Some((TEST_TASK.to_owned(), 4)));
+
+        // The answer carries the asked bit and an unasked one: the grant is
+        // the asked subset only, the take-controls call proceeds, and the
+        // handler reads the masked grant.
+        let granted = thread.answer_permissions(9, TEST_OWNER, 4 | 32).unwrap();
+        assert_eq!(granted.mask, 4, "the grant is not the asked subset");
+        assert_eq!(granted.says.len(), 1);
+        assert_eq!(granted.says[0].channel, 0);
+        assert_eq!(granted.says[0].message, "4".as_bytes());
+        assert_eq!(granted.controls, Some((268435456, 1, 0)));
+        assert_eq!(granted.granter, Some(TEST_OWNER.to_owned()));
+        assert_eq!(
+            granted.events,
+            vec![
+                ("STATE_ENTRY".to_owned(), true),
+                ("RUN_TIME_PERMISSIONS".to_owned(), true),
+            ]
+        );
+        assert_eq!(granted.queue, 0);
+        assert_eq!((granted.dropped_says, granted.dropped_events), (0, 0));
+
+        // The second answer carries neither bit: the grant is zero, the
+        // Control record is forgotten, the noted granter is cleared, and the
+        // event still runs with the zero mask.
+        let second = thread.answer_permissions(9, TEST_OWNER, 0).unwrap();
+        assert_eq!(second.mask, 0);
+        assert_eq!(
+            second.controls, None,
+            "the Control record was not forgotten"
+        );
+        assert_eq!(second.granter, None, "the noted granter was not cleared");
+        assert_eq!(second.says.len(), 2);
+        assert_eq!(second.says[0].message, "4".as_bytes());
+        assert_eq!(second.says[1].message, "0".as_bytes());
+        assert_eq!(
+            second.events,
+            vec![
+                ("STATE_ENTRY".to_owned(), true),
+                ("RUN_TIME_PERMISSIONS".to_owned(), true),
+                ("RUN_TIME_PERMISSIONS".to_owned(), true),
+            ]
+        );
+        assert_eq!(second.question, Some((TEST_TASK.to_owned(), 4)));
+        assert_eq!((second.dropped_says, second.dropped_events), (0, 0));
+        thread.close_permissions(9).unwrap();
+        thread.stop().unwrap();
+    }
+
     /// The answer path follows the pin: an answer to a question no longer
     /// waiting is refused, both for a script that never asked and for a second
     /// answer after the first ran the event.
