@@ -1394,14 +1394,18 @@ impl RegionScene {
     }
 
     /// The backend's `_rejectedNonFinite`: the non-finite water heights this
-    /// scene refused and counted.
+    /// scene refused and counted. The swap replay reads it on the running
+    /// scene beside the retained water.
+    #[cfg(test)]
     pub(crate) fn rejected_non_finite(&self) -> u64 {
         self.rejected_non_finite
     }
 
     /// The retained padded field: the samples `SetTerrain` cooked into the
     /// collision surface, the scene's `_terrainField` (`JoltScene.cs` 193).
-    /// Empty until a field is stored.
+    /// Empty until a field is stored. The swap replay reads it back from the
+    /// scene instead of rebuilding it from the input.
+    #[cfg(test)]
     pub(crate) fn terrain_field(&self) -> &[f32] {
         &self.terrain_field
     }
@@ -1432,7 +1436,8 @@ impl RegionScene {
         let h10 = self.terrain_field[y0 * m + x0 + 1];
         let h01 = self.terrain_field[(y0 + 1) * m + x0];
         let h11 = self.terrain_field[(y0 + 1) * m + x0 + 1];
-        h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy)
+        h00 * (1.0 - fx) * (1.0 - fy)
+            + h10 * fx * (1.0 - fy)
             + h01 * (1.0 - fx) * fy
             + h11 * fx * fy
     }
@@ -6223,91 +6228,91 @@ mod tests {
             rejected_run_after,
             post,
         ) = run_scene(move |scene| {
-                scene.set_height_map(&level_map(old_ground))?;
+            scene.set_height_map(&level_map(old_ground))?;
+            scene.update(heartbeat, 6)?;
+            // The rest-ground box (`ContactScenarios.cs` 68-81 and 103-106):
+            // the 0.5 m wood box 1 m above the ground at (128, 128).
+            scene.add_wood_box(
+                [0.25, 0.25, 0.25],
+                [128.0, 128.0, old_ground + 1.25],
+                true,
+                1.0,
+            )?;
+            // The harness sleep watch: the first heartbeat at which the body
+            // is asleep after it has been awake.
+            let mut was_awake = false;
+            let mut sleep_sample = None;
+            let mut rest = None;
+            for index in 0..swap_beat {
+                scene.activate_more();
                 scene.update(heartbeat, 6)?;
-                // The rest-ground box (`ContactScenarios.cs` 68-81 and 103-106):
-                // the 0.5 m wood box 1 m above the ground at (128, 128).
-                scene.add_wood_box(
-                    [0.25, 0.25, 0.25],
-                    [128.0, 128.0, old_ground + 1.25],
-                    true,
-                    1.0,
-                )?;
-                // The harness sleep watch: the first heartbeat at which the body
-                // is asleep after it has been awake.
-                let mut was_awake = false;
-                let mut sleep_sample = None;
-                let mut rest = None;
-                for index in 0..swap_beat {
-                    scene.activate_more();
-                    scene.update(heartbeat, 6)?;
-                    let (state, active) = scene.read_more()?[0];
-                    if active {
-                        was_awake = true;
-                    }
-                    if !active && was_awake && sleep_sample.is_none() {
-                        sleep_sample = Some(index);
-                    }
-                    if index + 1 == swap_beat {
-                        rest = Some((state, active));
-                    }
+                let (state, active) = scene.read_more()?[0];
+                if active {
+                    was_awake = true;
                 }
-                let (rest, rest_active) = rest.expect("the box existed");
-                // The old surface at the old handle, before the swap, and the
-                // height the scene reads from the field it holds.
-                let ray_run_before = scene
-                    .ray_cast(
-                        [128.0, 128.0, 5000.0],
-                        [0.0, 0.0, -1.0],
-                        10000.0,
-                        QUERY_TERRAIN,
-                    )?
-                    .expect("the terrain ray hit");
-                let height_run_before = scene.terrain_height_at(128.0, 128.0);
-                // The swap: the new field under the resting box, and the water
-                // value as its own input.
-                scene.set_height_map(&level_map(new_ground))?;
-                scene.set_water_height(water)?;
-                // The scene-owned field the swap retained and the height read
-                // from it: neither is rebuilt from the input map, so a swap
-                // that kept a stale field fails here.
-                let field_run = scene.terrain_field().to_vec();
-                let height_run_after = scene.terrain_height_at(128.0, 128.0);
-                let ray_run_after = scene
-                    .ray_cast(
-                        [128.0, 128.0, 5000.0],
-                        [0.0, 0.0, -1.0],
-                        10000.0,
-                        QUERY_TERRAIN,
-                    )?
-                    .expect("the terrain ray hit");
-                // A non-finite water is refused and the stored level stays, and
-                // the running scene counts the refusal as the backend counts it.
-                let rejected_run_before = scene.rejected_non_finite();
-                assert!(scene.set_water_height(f32::NAN).is_err());
-                let rejected_run_after = scene.rejected_non_finite();
-                let water_stored = scene.water_height();
-                let mut post = Vec::with_capacity(beat_count);
-                for _ in 0..beat_count {
-                    scene.activate_more();
-                    scene.update(heartbeat, 6)?;
-                    post.push(scene.read_more()?[0]);
+                if !active && was_awake && sleep_sample.is_none() {
+                    sleep_sample = Some(index);
                 }
-                Ok((
-                    rest,
-                    rest_active,
-                    sleep_sample,
-                    ray_run_before,
-                    ray_run_after,
-                    height_run_before,
-                    height_run_after,
-                    field_run,
-                    water_stored,
-                    rejected_run_before,
-                    rejected_run_after,
-                    post,
-                ))
-            });
+                if index + 1 == swap_beat {
+                    rest = Some((state, active));
+                }
+            }
+            let (rest, rest_active) = rest.expect("the box existed");
+            // The old surface at the old handle, before the swap, and the
+            // height the scene reads from the field it holds.
+            let ray_run_before = scene
+                .ray_cast(
+                    [128.0, 128.0, 5000.0],
+                    [0.0, 0.0, -1.0],
+                    10000.0,
+                    QUERY_TERRAIN,
+                )?
+                .expect("the terrain ray hit");
+            let height_run_before = scene.terrain_height_at(128.0, 128.0);
+            // The swap: the new field under the resting box, and the water
+            // value as its own input.
+            scene.set_height_map(&level_map(new_ground))?;
+            scene.set_water_height(water)?;
+            // The scene-owned field the swap retained and the height read
+            // from it: neither is rebuilt from the input map, so a swap
+            // that kept a stale field fails here.
+            let field_run = scene.terrain_field().to_vec();
+            let height_run_after = scene.terrain_height_at(128.0, 128.0);
+            let ray_run_after = scene
+                .ray_cast(
+                    [128.0, 128.0, 5000.0],
+                    [0.0, 0.0, -1.0],
+                    10000.0,
+                    QUERY_TERRAIN,
+                )?
+                .expect("the terrain ray hit");
+            // A non-finite water is refused and the stored level stays, and
+            // the running scene counts the refusal as the backend counts it.
+            let rejected_run_before = scene.rejected_non_finite();
+            assert!(scene.set_water_height(f32::NAN).is_err());
+            let rejected_run_after = scene.rejected_non_finite();
+            let water_stored = scene.water_height();
+            let mut post = Vec::with_capacity(beat_count);
+            for _ in 0..beat_count {
+                scene.activate_more();
+                scene.update(heartbeat, 6)?;
+                post.push(scene.read_more()?[0]);
+            }
+            Ok((
+                rest,
+                rest_active,
+                sleep_sample,
+                ray_run_before,
+                ray_run_after,
+                height_run_before,
+                height_run_after,
+                field_run,
+                water_stored,
+                rejected_run_before,
+                rejected_run_after,
+                post,
+            ))
+        });
 
         // The sleep and the rest pose: the box slept before the swap heartbeat,
         // as the recording watched it. The exact sleep tick is matched-build

@@ -801,11 +801,19 @@ mod tests {
         assert_eq!(baked_rows[0].0, 23);
         assert_plain(&baked_rows[0].1, "oar-raw32/baked-row.bin");
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
-        assert!(!save_terrain_on_tick(&pool, REGION, &mut map, None).await.unwrap());
+        assert!(
+            !save_terrain_on_tick(&pool, REGION, &mut map, None)
+                .await
+                .unwrap()
+        );
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
 
         map.check_terrain_updates();
-        assert!(save_terrain_on_tick(&pool, REGION, &mut map, None).await.unwrap());
+        assert!(
+            save_terrain_on_tick(&pool, REGION, &mut map, None)
+                .await
+                .unwrap()
+        );
         let after = rows(&pool, "terrain", REGION).await;
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].0, 23);
@@ -834,7 +842,11 @@ mod tests {
             .await
             .unwrap();
         map.check_terrain_updates();
-        assert!(!save_terrain_on_tick(&pool, REGION, &mut map, None).await.unwrap());
+        assert!(
+            !save_terrain_on_tick(&pool, REGION, &mut map, None)
+                .await
+                .unwrap()
+        );
         assert_eq!(rows(&pool, "terrain", REGION).await, before);
         pool.close().await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -859,9 +871,11 @@ mod tests {
         let mut map = Heightmap::from_cells(256, 256, vec![21.0; 256 * 256]);
         map.assign_cell(200, 200, 26.0);
         map.check_terrain_updates();
-        assert!(save_terrain_on_tick(&pool, REGION, &mut map, Some(&physics))
-            .await
-            .unwrap());
+        assert!(
+            save_terrain_on_tick(&pool, REGION, &mut map, Some(&physics))
+                .await
+                .unwrap()
+        );
         // The worker's retained field reads the edited cell and an untouched
         // one: the tick's map is the field the scene cooked.
         let edited = physics
