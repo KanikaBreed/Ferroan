@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! P4.28a1: the four conformance cases of the Phase 4 plan's conformance
-//! paragraph, run as shipped on Ferroan's `Executor` host through the shim.
+//! P4.28a1 and P4.28a5: the conformance cases of the Phase 4 plan's
+//! conformance paragraph, run as shipped on Ferroan's `Executor` host through
+//! the shim.
 //!
 //! These tests exist only under the crate's `conformance` feature: that
 //! feature carries the test-only part of the shim, so the default library
@@ -14,11 +15,14 @@
 //! The scripts are read from the pinned `slua` tree the build stages under
 //! `OUT_DIR` (`slua-src/tests/conformance`), at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`
 //! (docs/REFERENCES.md). They are not edited. The digest file records what
-//! the pin ships, and the pass is the script's `OK`, which
-//! `tests/SLConformance.test.cpp` at that pin requires of the bare VM. The
-//! host is not that bare VM: the shim's test-only part registers `integer`,
-//! `collectgarbage`, `give_uuid` and `give_quaternion`, the environment
-//! carries the constant globals and the `luaopen_ll` testing helpers, and
+//! the pin ships. The pass of the values, memory-hygiene and ruleset cases
+//! is the script's `OK`, which `tests/SLConformance.test.cpp` at that pin
+//! requires of the bare VM; the pass of the two OoM cases is the script
+//! fault the conformance paragraph expects on this host. The host is not
+//! that bare VM: the shim's test-only part registers `integer`,
+//! `collectgarbage`, `give_uuid` and `give_quaternion` for every case, plus
+//! what the P4.28a5 cases' own registrations add, the environment carries
+//! the constant globals and the `luaopen_ll` testing helpers, and
 //! `LLEvents` and `LLTimers` stay with the `Executor`.
 
 #![cfg(feature = "conformance")]
@@ -28,17 +32,25 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
-use ferroan_scripting::ScriptThread;
+use ferroan_scripting::{ConformanceCase, ScriptThread};
 use sha2::{Digest, Sha256};
 
-/// The scripts the four P4.28a1 cases run, in the order the digest file
-/// lists them. `uuid.lua` and `quaternion.lua` call the test-only `give_uuid`
-/// and `give_quaternion`; the other two copy no C function.
-const SCRIPTS: [&str; 4] = [
+/// The scripts the cases run, in the order the digest file lists them. The
+/// first four are the P4.28a1 cases; `uuid.lua` and `quaternion.lua` call
+/// the test-only `give_uuid` and `give_quaternion`, the other two copy no C
+/// function. The last four are the P4.28a5 memory cases: memory hygiene
+/// copies no C function, the two OoM cases register `change_memcat`, and
+/// `ruleset_builder_collection.lua` calls the registered `ruleset_apply` and
+/// `ruleset_serialize_rel`.
+const SCRIPTS: [&str; 8] = [
     "uuid_table_keys.lua",
     "uuid.lua",
     "quaternion.lua",
     "slfunctions.lua",
+    "memory_hygiene.lua",
+    "table_clone_oom.lua",
+    "weak_table_oom.lua",
+    "ruleset_builder_collection.lua",
 ];
 
 fn pinned_script(name: &str) -> Vec<u8> {
@@ -62,7 +74,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn the_four_scripts_are_the_pinned_ones() {
+fn the_scripts_are_the_pinned_ones() {
     let digest = std::fs::read_to_string(fixture("digest.sha256")).unwrap();
     let mut rows = digest
         .lines()
@@ -80,16 +92,19 @@ fn the_four_scripts_are_the_pinned_ones() {
     }
     assert!(
         rows.next().is_none(),
-        "the digest file lists a fifth script"
+        "the digest file lists a script past the {}",
+        SCRIPTS.len()
     );
 }
 
-fn runs_ok(name: &str) {
+fn runs_ok(name: &str, case: ConformanceCase) {
     let script = pinned_script(name);
     let mut worker = ScriptThread::start().unwrap();
-    let run = worker.run_conformance(&script).unwrap_or_else(|error| {
-        panic!("{name} did not pass: {error}");
-    });
+    let run = worker
+        .run_conformance(&script, case)
+        .unwrap_or_else(|error| {
+            panic!("{name} did not pass: {error}");
+        });
     assert_eq!(run.result, b"OK", "{name} did not return OK");
     worker.stop().unwrap();
 }
@@ -120,31 +135,89 @@ fn refusal_series() -> &'static Mutex<()> {
 
 #[test]
 fn uuid_table_keys_passes_with_ok() {
-    runs_ok("uuid_table_keys.lua");
+    runs_ok("uuid_table_keys.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn push_uuid_string_passes_with_ok() {
-    runs_ok("uuid.lua");
+    runs_ok("uuid.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn push_quaternion_passes_with_ok() {
-    runs_ok("quaternion.lua");
+    runs_ok("quaternion.lua", ConformanceCase::Value);
 }
 
 #[test]
 fn slfunctions_passes_with_ok() {
-    runs_ok("slfunctions.lua");
+    runs_ok("slfunctions.lua", ConformanceCase::Value);
+}
+
+// The four P4.28a5 memory cases below. Memory hygiene and
+// ruleset_builder_collection expect `OK` with the host's raised limit (the
+// bare VM ran both with no limit). Table Clone OoM and Weak Table OoM expect
+// the script fault the conformance paragraph expects on this host: the
+// host's limit does not refuse the allocations the bare VM's 200- and
+// 48000-byte limits refused, so each script runs on to its own assert and
+// stops there. The fault text carries the script's own message, which tells
+// that assert apart from a registration the run never reached: without
+// `change_memcat` the OoM cases would fault on a nil global call, and
+// without the ruleset registrations the collection case would fault the
+// same way instead of returning OK.
+
+#[test]
+fn memory_hygiene_passes_with_ok() {
+    runs_ok("memory_hygiene.lua", ConformanceCase::MemoryHygiene);
+}
+
+#[test]
+fn ruleset_builder_collection_passes_with_ok() {
+    runs_ok(
+        "ruleset_builder_collection.lua",
+        ConformanceCase::RulesetBuilderCollection,
+    );
+}
+
+#[test]
+fn table_clone_oom_faults_in_the_script() {
+    let script = pinned_script("table_clone_oom.lua");
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(&script, ConformanceCase::TableCloneOom)
+        .expect_err(
+            "the host's limit does not refuse the clone, so the script's own assert stops it",
+        );
+    let text = error.to_string();
+    assert!(
+        text.contains("assertion failed!"),
+        "the fault is the script's own assert: {text}"
+    );
+    worker.stop().unwrap();
+}
+
+#[test]
+fn weak_table_oom_faults_in_the_script() {
+    let script = pinned_script("weak_table_oom.lua");
+    let mut worker = ScriptThread::start().unwrap();
+    let error = worker
+        .run_conformance(&script, ConformanceCase::WeakTableOom)
+        .expect_err("the host's limit and the engine-default flags leave the weak entry in place, so the script's own assert stops it");
+    let text = error.to_string();
+    assert!(
+        text.contains("assertion failed!"),
+        "the fault is the script's own assert: {text}"
+    );
+    worker.stop().unwrap();
 }
 
 // The three review fixes below are regression tests for the pinned rule the
-// four cases above cannot show on their own: each pinned script returns one
-// `OK`, so none of them tells the first value from the last, and none reaches
-// the result cap or the integer helper's conversion. The scripts are test
-// literals; the pinned rule they prove is `tests/SLConformance.test.cpp` at
-// the same pin: the compare reads `lua_tostring(L, -1)` (342-344), and
-// `lua_test_integer` (138-145) is the helper the fix hardens.
+// cases above cannot show on their own: each pinned script that returns a
+// result returns one `OK`, so none of them tells the first value from the
+// last, and none reaches the result cap or the integer helper's conversion.
+// The scripts are test literals; the pinned rule they prove is
+// `tests/SLConformance.test.cpp` at the same pin: the compare reads
+// `lua_tostring(L, -1)` (342-344), and `lua_test_integer` (138-145) is the
+// helper the fix hardens.
 
 /// The pinned check reads the last value on the resumed stack, so a chunk
 /// that returns two values must record the last one, not the first.
@@ -152,11 +225,11 @@ fn slfunctions_passes_with_ok() {
 fn the_record_is_the_last_returned_value() {
     let mut worker = ScriptThread::start().unwrap();
     let run = worker
-        .run_conformance(b"return \"OK\", \"NO\"\n")
+        .run_conformance(b"return \"OK\", \"NO\"\n", ConformanceCase::Value)
         .expect("the two-value chunk runs");
     assert_eq!(run.result, b"NO", "the first value must not win");
     let run = worker
-        .run_conformance(b"return \"NO\", \"OK\"\n")
+        .run_conformance(b"return \"NO\", \"OK\"\n", ConformanceCase::Value)
         .expect("the reversed chunk runs");
     assert_eq!(run.result, b"OK", "the last value must win");
     worker.stop().unwrap();
@@ -177,7 +250,7 @@ fn an_overlong_result_is_refused_before_the_copy() {
     let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let mut worker = ScriptThread::start().unwrap();
     let error = worker
-        .run_conformance(b"return string.rep(\"x\", 5000)\n")
+        .run_conformance(b"return string.rep(\"x\", 5000)\n", ConformanceCase::Value)
         .expect_err("the 5,000-byte result is past the 4,096-byte cap");
     let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let text = error.to_string();
@@ -213,7 +286,7 @@ fn the_integer_helper_refuses_unrepresentable_values() {
     for (expr, want) in probes {
         let source = format!("return tostring(pcall(function() return {expr} end))\n");
         let run = worker
-            .run_conformance(source.as_bytes())
+            .run_conformance(source.as_bytes(), ConformanceCase::Value)
             .unwrap_or_else(|error| panic!("probe {expr} did not run: {error}"));
         let want_bytes: &[u8] = if *want { b"true" } else { b"false" };
         assert_eq!(run.result, want_bytes, "probe {expr}");
@@ -238,7 +311,7 @@ fn the_integer_helper_refuses_unrepresentable_values() {
     for (expr, want) in value_checks {
         let source = format!("return {expr}\n");
         let run = worker
-            .run_conformance(source.as_bytes())
+            .run_conformance(source.as_bytes(), ConformanceCase::Value)
             .unwrap_or_else(|error| panic!("the value check {expr} did not run: {error}"));
         assert_eq!(run.result, want.as_bytes(), "the value check {expr}");
     }

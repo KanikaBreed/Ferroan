@@ -1,9 +1,15 @@
-# The four P4.28a1 conformance scripts, secondlife/slua at
+# The conformance scripts P4.28a1 and P4.28a5 run, secondlife/slua at
 # a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md), as shipped:
 # tests/conformance/<name>, read unedited from the tree the build stages under
-# OUT_DIR. The expected result of each is the string OK, which
-# tests/SLConformance.test.cpp requires of the bare VM at that pin.
+# OUT_DIR. The expected result of the first five is the string OK, which
+# tests/SLConformance.test.cpp requires of the bare VM at that pin; the two
+# OoM cases expect the script fault the Phase 4 plan's conformance paragraph
+# expects on the Executor host, and the ruleset collection case expects OK.
 d18ca0312bb19ba7a96257c92eedc47dc7cd72f5a6a61f6d98b104b74603424f  uuid_table_keys.lua
 720cde1e2254601d8233d1d3ab0e557659eb4dbfeb69b4459415c5e2707419d9  uuid.lua
 9350fb4354fa87c9fc399004fc3876186af61fe0ae073cf764a59c54ef3a426e  quaternion.lua
 e47eb9f1efd847c2f5c61732c54871c268401946e95f749edcbf23ca09162eab  slfunctions.lua
+4a88b49da1547058e46083893d1c1ad4967c141f7c118721b78752a6652b0e01  memory_hygiene.lua
+ea7cd11a45183b8e5a09c2c01e8c52a4efd0a014296422b6acbeaf092e921bae  table_clone_oom.lua
+3bfc377bdccd6376cce6d140a72682cb5b4d49e62c76a8fb4dba73e554bef6fd  weak_table_oom.lua
+f256de10a9ffcbb189c11825ca368b570add11003c72351806b9cab428a82911  ruleset_builder_collection.lua

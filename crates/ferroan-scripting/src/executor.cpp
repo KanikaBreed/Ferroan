@@ -1965,7 +1965,7 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
 }
 
 // ---------------------------------------------------------------------------
-// Test-only conformance host (P4.28a1).
+// Test-only conformance host (P4.28a1, P4.28a5).
 //
 // The functions in this section are ported from tests/SLConformance.test.cpp
 // in Linden's SLua at a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1. That file's
@@ -1978,6 +1978,11 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
 // default library carries neither this section nor the entry point.
 // ---------------------------------------------------------------------------
 #ifdef FERROAN_CONFORMANCE
+// The ruleset builder is a public header of the pinned tree (VM/include),
+// not a test file; it carries the P4.28a5 ruleset_builder_collection case's
+// test-only registrations below.
+#include "llruleset_builder.h"
+
 namespace {
 
 struct ConformanceRecord {
@@ -2088,6 +2093,83 @@ int give_quaternion(lua_State *L) {
     return 1;
 }
 
+// ---------------------------------------------------------------------------
+// P4.28a5: the memory cases.
+//
+// Memory hygiene (1823) registers nothing: its pinned TEST_CASE passes no
+// setup, and the row copies no C function for it. The two OoM cases
+// (Table Clone OoM 1209, Weak Table OoM 1245) each register change_memcat
+// (1215-1216, 1253-1254). Their rest of setup is not copied: max_mem
+// (1213, 1251) is a RuntimeState field behind GL->userdata, which the shim
+// does not set, and the beforeallocate assignment (1218, 1256) installs the
+// bare VM's own callback where the Executor installs its own (Script.cpp
+// 174-181). The Weak Table OoM case's ScopedFastFlag SLuaEagerWeakClear
+// (1247) is not copied either: the engine's default is false (the flag is
+// declared with a false default at lgctraverse.cpp 24 and nothing in the
+// library sets it), and the conformance paragraph expects both cases to be
+// script faults on this host, which is the regime the eager-clearing flag
+// off leaves them in. ruleset_builder_collection (1870) calls
+// slua_ruleset_fix_names (1886) and registers ruleset_apply and
+// ruleset_serialize_rel (1892-1897, 1900-1905) through registerRulesetTestFn
+// (1828-1834) over the synthetic descriptor table (1872-1883). Its
+// REQUIRE(isfixed(gcvalue(luaA_toobject(...)))) (1888) is not copied,
+// because it reads VM internals.
+// ---------------------------------------------------------------------------
+
+// change_memcat, 1215 and 1253, copied as shipped. It moves the thread's
+// active memory category, so the allocations after it bill to that category
+// and the memory limit sees only the user-memcat ones (lmem.cpp 658).
+int conformance_change_memcat(lua_State *L) {
+    lua_setmemcat(L, luaL_checkinteger(L, 1));
+    return 0;
+}
+
+// The synthetic descriptor table and its def, 1872-1883. The def is built
+// once and lives for the process, as the header asks (llruleset_builder.h:
+// "Caller owns the returned pointer (process lifetime expected)"). The
+// descriptor names are string literals, whose storage the header requires.
+const RulesetBuilderDef *conformance_collection_def() {
+    static const RulesetParamDescriptor kDescs[] = {
+        // Synthetic descriptor table exercising the two collection semantics.
+        // tag 5: 'C' string-csv   (like PRIM_MEDIA_WHITELIST)
+        // tag 7: 'M' string-map   (like HTTP_CUSTOM_HEADER)
+        // tag 9: 's' plain string (control: must be unaffected)
+        {"whitelist", 'C', 5},
+        {"custom_headers", 'M', 7},
+        {"label", 's', 9},
+    };
+    static RulesetBuilderDef *s_def =
+        ruleset_builder_def_build(kDescs, sizeof(kDescs) / sizeof(kDescs[0]));
+    return s_def;
+}
+
+// Expose fn as a global with def as upvalue 1, registerRulesetTestFn,
+// 1828-1834, copied as shipped.
+void register_ruleset_test_fn(lua_State *L, const char *name, lua_CFunction fn,
+                              const RulesetBuilderDef *def) {
+    lua_pushlightuserdata(L, (void *)def);
+    lua_pushcclosurek(L, fn, name, 1, nullptr);
+    lua_setglobal(L, name);
+}
+
+// The ruleset_apply body, 1892-1897, copied as shipped: coerce params
+// (dict->list if needed) and return them.
+int conformance_ruleset_apply(lua_State *L) {
+    const auto *def = (const RulesetBuilderDef *)lua_tolightuserdata(L, lua_upvalueindex(1));
+    slua_ruleset_coerce(L, 1, def);
+    lua_settop(L, 1);
+    return 1;
+}
+
+// The ruleset_serialize_rel body, 1900-1905, copied as shipped: serialize
+// through a relative index.
+int conformance_ruleset_serialize_rel(lua_State *L) {
+    const auto *def = (const RulesetBuilderDef *)lua_tolightuserdata(L, lua_upvalueindex(1));
+    lua_pushvalue(L, 1);
+    slua_ruleset_serialize(L, -1, def);
+    return 1;
+}
+
 // conformance_main wraps the staged main chunk. The bare VM resumes the chunk
 // with no result limit and reads the last value off the resumed thread's
 // stack (SLConformance.test.cpp 342-344: REQUIRE(lua_gettop(L)),
@@ -2142,10 +2224,32 @@ void populate_conformance(IEnvironment &, lua_State *L) {
     lua_setglobal(L, "give_quaternion");
 }
 
+// The two OoM cases (P4.28a5): the conformance environment plus
+// change_memcat, the one registration each pinned setup makes that this
+// shim copies (1215-1216, 1253-1254).
+void populate_conformance_oom(IEnvironment &environment, lua_State *L) {
+    populate_conformance(environment, L);
+    lua_pushcfunction(L, conformance_change_memcat, "change_memcat");
+    lua_setglobal(L, "change_memcat");
+}
+
+// ruleset_builder_collection (P4.28a5): the conformance environment, the
+// def's names interned and fixed while the base state is still being set up
+// (the header asks for the call during VM setup, before
+// lua_fixallcollectable, and openVM's sandbox and fixing run after this
+// callback), then the two test functions (1886, 1892-1897, 1900-1905).
+void populate_conformance_ruleset(IEnvironment &environment, lua_State *L) {
+    populate_conformance(environment, L);
+    const RulesetBuilderDef *def = conformance_collection_def();
+    slua_ruleset_fix_names(L, def);
+    register_ruleset_test_fn(L, "ruleset_apply", conformance_ruleset_apply, def);
+    register_ruleset_test_fn(L, "ruleset_serialize_rel", conformance_ruleset_serialize_rel, def);
+}
+
 } // namespace
 
-extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, uint8_t *result,
-                                            size_t result_cap, size_t *result_len, char *err,
+extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, int conformance_case,
+                                            uint8_t *result, size_t result_cap, size_t *result_len, char *err,
                                             size_t err_cap) {
     if (result_len == nullptr) {
         write_cstr(err, err_cap, "missing conformance record");
@@ -2158,6 +2262,11 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
     }
     if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
         write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (conformance_case < FERROAN_CONFORMANCE_CASE_VALUE ||
+        conformance_case > FERROAN_CONFORMANCE_CASE_RULESET_BUILDER_COLLECTION) {
+        write_cstr(err, err_cap, "unknown conformance case");
         return 1;
     }
     try {
@@ -2179,7 +2288,26 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
         record.result_cap = result_cap;
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
-        callbacks.populateEnvironment = populate_conformance;
+        // The case selects the test-only registrations its pinned setup
+        // makes (P4.28a5). Memory hygiene's pinned TEST_CASE passes no
+        // setup, so it runs on the values environment: the row copies no C
+        // function for it, and everything it reads — ll.GetUsedMemory from
+        // the luaopen_ll testing helpers, the base and coroutine libraries —
+        // the environment already carries.
+        switch (conformance_case) {
+        case FERROAN_CONFORMANCE_CASE_TABLE_CLONE_OOM:
+        case FERROAN_CONFORMANCE_CASE_WEAK_TABLE_OOM:
+            callbacks.populateEnvironment = populate_conformance_oom;
+            break;
+        case FERROAN_CONFORMANCE_CASE_RULESET_BUILDER_COLLECTION:
+            callbacks.populateEnvironment = populate_conformance_ruleset;
+            break;
+        case FERROAN_CONFORMANCE_CASE_VALUE:
+        case FERROAN_CONFORMANCE_CASE_MEMORY_HYGIENE:
+        default:
+            callbacks.populateEnvironment = populate_conformance;
+            break;
+        }
         auto provisioner = std::make_shared<Provisioner<Script>>(callbacks);
         auto environment = provisioner->createEnvironment(false, 0);
         if (!environment || environment->getBaseState() == nullptr) {
@@ -2239,7 +2367,24 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, u
             if (fault == nullptr || fault[0] == '\0') {
                 fault = "script faulted";
             }
-            write_cstr(err, err_cap, fault);
+            // The fault string is the engine's kind label ("runtime error",
+            // "not enough memory"); the extended string carries the script's
+            // own message and the traceback, the detail the pinned
+            // checkStatus folds into the FAIL text of a case that stops
+            // (SLConformance.test.cpp 88-116: the error object plus
+            // lua_debugtrace). A memory fault's extended string starts with
+            // the fault string itself, so it is appended only when it adds
+            // something, and the caller can tell the script's own assert
+            // from a registration the run never reached.
+            const std::string &extended = script->getExtendedFaultString();
+            if (!extended.empty() && extended.compare(0, std::strlen(fault), fault) != 0) {
+                std::string text(fault);
+                text += '\n';
+                text += extended;
+                write_err(err, err_cap, text.data(), text.size());
+            } else {
+                write_cstr(err, err_cap, fault);
+            }
             return 1;
         }
         if (outcome.status != HandlerRunStatus::Ok) {

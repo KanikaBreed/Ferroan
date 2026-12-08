@@ -1127,6 +1127,40 @@ pub(crate) fn run_quanta(
 #[cfg(feature = "conformance")]
 const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
+/// One pinned conformance case (P4.28a1, P4.28a5). The case selects the
+/// test-only registrations the shim makes for it, mirroring what each pinned
+/// `TEST_CASE`'s setup registers on the bare VM.
+#[cfg(feature = "conformance")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConformanceCase {
+    /// The P4.28a1 values and UUID cases: the conformance environment alone.
+    Value,
+    /// Memory hygiene (1823): its pinned setup registers nothing.
+    MemoryHygiene,
+    /// Table Clone OoM (1209): the environment plus `change_memcat` (1215).
+    TableCloneOom,
+    /// Weak Table OoM (1245): the environment plus `change_memcat` (1253).
+    WeakTableOom,
+    /// ruleset_builder_collection (1870): the environment, the interned and
+    /// fixed descriptor names (1886), `ruleset_apply` (1892-1897) and
+    /// `ruleset_serialize_rel` (1900-1905).
+    RulesetBuilderCollection,
+}
+
+#[cfg(feature = "conformance")]
+impl ConformanceCase {
+    /// The `FERROAN_CONFORMANCE_CASE_*` value in `ferroan_executor.h`.
+    fn as_i32(self) -> c_int {
+        match self {
+            Self::Value => 0,
+            Self::MemoryHygiene => 1,
+            Self::TableCloneOom => 2,
+            Self::WeakTableOom => 3,
+            Self::RulesetBuilderCollection => 4,
+        }
+    }
+}
+
 /// One conformance script's run (P4.28a1).
 #[cfg(feature = "conformance")]
 #[derive(Debug, PartialEq, Eq)]
@@ -1142,14 +1176,19 @@ pub struct ConformanceRun {
 /// The script thread is the caller. The shim compiles the source with
 /// `luau_compile_asset`, builds the image, instantiates the script and runs
 /// its staged main under the Resident policy, with the test-only helpers of
-/// the conformance paragraph registered. The script's last returned value is
-/// the result, as the pinned suite checks the last value on the stack. A
-/// fault is an `ExecError::Engine` carrying the engine's fault text; the
-/// source is bounded by [`CHUNK_BYTES`], and a returned value longer than
-/// [`CONFORMANCE_RESULT_BYTES`] is refused on `script.conformance-result`
-/// before the shim copies it.
+/// the conformance paragraph and `case`'s own registrations (P4.28a5) in
+/// place. The script's last returned value is the result, as the pinned
+/// suite checks the last value on the stack. A fault is an
+/// `ExecError::Engine` carrying the engine's fault text and, when it adds to
+/// it, the extended fault text with the script's own message and the
+/// traceback; the source is bounded by [`CHUNK_BYTES`], and a returned value
+/// longer than [`CONFORMANCE_RESULT_BYTES`] is refused on
+/// `script.conformance-result` before the shim copies it.
 #[cfg(feature = "conformance")]
-pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError> {
+pub(crate) fn run_conformance(
+    source: &[u8],
+    case: ConformanceCase,
+) -> Result<ConformanceRun, ExecError> {
     bound_source(source)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
     let mut result_len = 0usize;
@@ -1172,6 +1211,7 @@ pub(crate) fn run_conformance(source: &[u8]) -> Result<ConformanceRun, ExecError
         ferroan_executor_conformance(
             source.as_ptr(),
             source.len(),
+            case.as_i32(),
             result.as_mut_ptr(),
             result.len(),
             &mut result_len,
@@ -1389,6 +1429,7 @@ unsafe extern "C" {
     fn ferroan_executor_conformance(
         source: *const u8,
         len: usize,
+        conformance_case: c_int,
         result: *mut u8,
         result_cap: usize,
         result_len: *mut usize,
