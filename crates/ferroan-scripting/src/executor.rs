@@ -749,9 +749,11 @@ pub(crate) fn lane_answer(
         return Err(ExecError::Engine(message_from(&err)));
     }
     if events_dropped != 0 {
-        // The pin's event queue drops an incoming ordinary event when full;
-        // the readout carries the depth the dropped event would have made.
-        refuse(
+        // The pin's event queue drops an incoming ordinary event when full:
+        // a drop, not a refusal of the caller's work — the answer itself
+        // lands. The readout carries the depth the dropped event would have
+        // made, as `script.event-retain` does.
+        drop_bound(
             SCRIPT_LANE_EVENTS,
             Kind::Hard,
             LANE_EVENTS as u64,

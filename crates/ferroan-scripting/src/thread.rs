@@ -2709,6 +2709,86 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The lane event cap at its boundary: a handler that makes
+    /// [`executor::LANE_EVENTS`] + 1 lane calls, each answer carrying a
+    /// dataserver event, keeps the first 64 events in answer order and
+    /// drops the 65th when its answer arrives — the pin's event queue drops
+    /// an incoming ordinary event when full — and the drop reports on
+    /// `script.lane-events` as a drop, the answer itself landing.
+    #[test]
+    fn the_lane_event_cap_drops_the_sixty_fifth_event() {
+        use crate::lane::{LaneAnswer, LaneEvent, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let body_calls = Arc::clone(&calls);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |_args| {
+                        // The calls park one at a time, so the counter is
+                        // the call's own index; each answer carries that
+                        // index as the event's data.
+                        let index = body_calls.fetch_add(1, Ordering::SeqCst);
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Void,
+                            delay_ms: 0,
+                            event: Some(LaneEvent {
+                                key: vec![
+                                    0x5a, 0x5a, 0x5a, 0x5a, 0x00, 0x00, 0x40, 0x00, 0x80, 0x00,
+                                    0x00, 0x00, 0x00, 0x00, 0xa2, 0x70,
+                                ],
+                                data: index.to_string().into_bytes(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                integer i;\
+                for (i = 0; i < 65; i++) {\
+                    llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                }\
+                llSay(0, \"done\");\
+            }\
+            dataserver(key query_id, string data) {\
+                llSay(0, \"ds \" + data);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item(103),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        let mut expected = vec![say(0, b"done")];
+        for index in 0..executor::LANE_EVENTS {
+            expected.push(say(0, format!("ds {index}").as_bytes()));
+        }
+        let says = collect_says(&notes, expected.len());
+        assert_eq!(
+            says, expected,
+            "the cap must keep the first 64 events, in answer order"
+        );
+        // The 65th event was dropped at its answer, never dispatched.
+        assert_quiet(&notes);
+        assert!(
+            ferroan_diag::metrics().lines().any(|line| line
+                == r#"ferroan_limit_hits_total{limit="script.lane-events",action="drop"} 1"#),
+            "the dropped event must report on script.lane-events"
+        );
+        thread.stop().unwrap();
+    }
+
     #[test]
     fn a_region_start_never_runs_on_rez() {
         let mut thread = ScriptThread::start().unwrap();
