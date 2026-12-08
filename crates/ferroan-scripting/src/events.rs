@@ -174,6 +174,10 @@ impl EventQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lane::LaneArg;
+    use crate::thread::{RegionNote, RegionSink, ScriptThread};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn the_queue_matches_the_pin_extract() {
@@ -554,20 +558,27 @@ mod tests {
         );
     }
 
-    /// P4.19n's service-call lane against the Phlox recording (`tools/script-oracle`,
-    /// P4.19n). The scripts the recording names are the ones in `service.lsl`,
-    /// byte for byte, and the recording's mode is the code default `auto`.
+    /// P4.21's service-call lane against the Phlox recording (`tools/script-oracle`,
+    /// P4.19n). The scripts the recording names are the ones in `service.lsl`, byte
+    /// for byte, and the recording's mode is the code default `auto`. The Rust lane
+    /// runs each section here and its observations are compared against the recorded
+    /// lines: the parked call and its lane state, the single delivery when the worker
+    /// and the deadline both finish, the `FailureValue` when the deadline wins and the
+    /// dropped late answer, and the async lane's cap of 6 in flight.
     ///
-    /// The Rust scheduler does not have the service lane yet: the parked call, the single
-    /// delivery when the worker and the deadline both finish, the `FailureValue` when the
-    /// deadline wins and the dropped late answer, and the async lane's cap of 6 in flight
-    /// are P4.21/Q273, which this recording is its pass rule (TASKS.md P4.19n "The Rust
-    /// match against that file is the pass rule of P4.21"; docs/plans/PHASE4-SCRIPTING.md
-    /// P4.21). This row records the pin and classifies every observation; it claims no
-    /// match. Each recorded line is listed in `pending` below by its recorded line. The
-    /// coverage check fails when a recorded line is neither matched nor pending, or when
-    /// a pending line is no longer recorded, so nothing unclassified is left and a changed
-    /// recording cannot slip through unreviewed.
+    /// One recorded line is **not** matched, and stays pending: `parked|call
+    /// iwGetAgentData`. The pin's parked call is `iwGetAgentData`, which the engine
+    /// cannot compile — `builtins.txt` does not declare it, so the compiler refuses the
+    /// source (the S1.2 compiler patch that would declare it is future work). The
+    /// stand-in is `llReadKeyValue`, which the pin defers on the same service lane
+    /// (`SyscallShim.cs`) and which `builtins.txt` does declare; the stand-in scripts
+    /// are the recorded ones with that one call swapped, and the async scripts run
+    /// verbatim. The line records the pin's function name, which the stand-in does not
+    /// reproduce, so it is classified pending with that reason rather than claimed.
+    ///
+    /// The coverage check fails when a recorded line is neither matched by the Rust
+    /// path nor pending, or when a pending line is no longer recorded, so nothing
+    /// unclassified is left and a changed recording cannot slip through unreviewed.
     #[test]
     fn the_service_call_lane_matches_the_phlox_recording() {
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
@@ -654,17 +665,48 @@ mod tests {
             assert_eq!(sha256(lsl_body.as_bytes()), *sha, "script {name}");
         }
 
-        // What awaits P4.21/Q273, by its recorded line: the parked call and its lane state,
-        // the single delivery when the worker and the deadline both finish, the failure
-        // value and the dropped late answer when the deadline wins, and the async lane's
-        // cap of 6. The Rust scheduler has none of these yet; this row does not claim them.
+        // The section lines, by section, for the replays to match against.
+        let section_lines = |name: &str| -> Vec<String> {
+            recorded
+                .iter()
+                .filter(|line| line.starts_with(&format!("{name}|")))
+                .map(|line| line[name.len() + 1..].to_owned())
+                .collect()
+        };
+
+        // What the Rust lane produces, by running each section and comparing the
+        // observations against the recorded lines. The async scripts are the recorded
+        // ones, byte for byte; the parked and deadline-first stand-ins are the recorded
+        // ones with `iwGetAgentData` swapped for `llReadKeyValue` (the reason the one
+        // pending line stays pending).
+        let mut matched: Vec<String> = Vec::new();
+        replay_parked_and_delivery(
+            &section_lines("parked"),
+            &section_lines("worker-first"),
+            &mut matched,
+        );
+        replay_deadline_first(&section_lines("deadline-first"), &mut matched);
+        let async_scripts: Vec<&str> = parts
+            .iter()
+            .filter(|(name, _)| name.starts_with("async-"))
+            .map(|(_, body)| body.as_str())
+            .collect();
+        assert_eq!(async_scripts.len(), 8, "the recording's eight async scripts");
+        replay_async_cap(&section_lines("async-cap"), &async_scripts, &mut matched);
+
+        // What stays pending Q273, by its recorded line: the pin's parked call names
+        // `iwGetAgentData`, which the engine cannot compile, so the stand-in's call is
+        // `llReadKeyValue` and this line is not reproduced. Every other line is matched.
         let pending: &[&str] = SERVICE_CALL_LANE_PENDING;
 
-        // Coverage: every recorded observation is pending Q273, once each, and nothing
-        // else is claimed.
+        // Coverage: every recorded observation is matched by the Rust lane or pending
+        // Q273, once each, and nothing else is claimed.
         let mut want: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for line in pending {
             *want.entry(*line).or_default() += 1;
+        }
+        for line in &matched {
+            *want.entry(line.as_str()).or_default() += 1;
         }
         let mut got: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
         for line in &recorded {
@@ -672,65 +714,593 @@ mod tests {
         }
         assert_eq!(
             got, want,
-            "a recorded observation is neither matched by the Rust path nor pending Q273, \
+            "a recorded observation is neither matched by the Rust lane nor pending Q273, \
              or a pending line is no longer recorded"
         );
+        // The matched lines are exactly the recording's, once each: a replay that
+        // matched a line twice or invented one fails here.
+        assert_eq!(matched.len(), recorded.len() - pending.len());
     }
 
-    /// Every recorded line of `service.txt`'s sections, as P4.21/Q273 pending, until the
-    /// Rust scheduler has the service lane and matches them.
-    const SERVICE_CALL_LANE_PENDING: &[&str] = &[
-        // parked: the call the lane holds, the script parked in it, and the lane's state.
-        "parked|call iwGetAgentData",
-        "parked|runstate Syscall",
-        "parked|outstanding 1",
-        "parked|deadline-delta 35000",
-        "parked|service-threads 1",
-        "parked|entered 1",
-        "parked|said ask",
-        // worker-first: the worker's single delivery, and the deadline pass after it that
-        // finds the call finished and delivers nothing again.
-        "worker-first|said ask",
-        "worker-first|said got [First User]",
-        "worker-first|said done",
-        "worker-first|deliveries 1",
-        "worker-first|runstate Waiting",
-        "worker-first|sweep returns 0",
-        "worker-first|outstanding after deadline 0",
-        "worker-first|deliveries after deadline 1",
-        // deadline-first: the failure value when the deadline wins, the late answer dropped
-        // while the script waits on its second call, and the second call's own name.
-        "deadline-first|said T1 []",
-        "deadline-first|said T2 [Second User]",
-        "deadline-first|said done",
-        "deadline-first|late-handled yes",
-        "deadline-first|runstate when late Syscall",
-        "deadline-first|answers 2",
-        // async-cap: the lane's cap of 6 in flight with 2 queued and 8 scripts parked,
-        // every call answering with its own user's name, and the lane drained after.
-        "async-cap|workers 6",
-        "async-cap|queued 2",
-        "async-cap|parked 8",
-        "async-cap|entered 6",
-        "async-cap|ask 0 key",
-        "async-cap|ask 1 key",
-        "async-cap|ask 2 key",
-        "async-cap|ask 3 key",
-        "async-cap|ask 4 key",
-        "async-cap|ask 5 key",
-        "async-cap|ask 6 key",
-        "async-cap|ask 7 key",
-        "async-cap|ds 0 Lane User0",
-        "async-cap|ds 1 Lane User1",
-        "async-cap|ds 2 Lane User2",
-        "async-cap|ds 3 Lane User3",
-        "async-cap|ds 4 Lane User4",
-        "async-cap|ds 5 Lane User5",
-        "async-cap|ds 6 Lane User6",
-        "async-cap|ds 7 Lane User7",
-        "async-cap|workers after 0",
-        "async-cap|queued after 0",
-    ];
+    /// The recorded line that stays pending Q273: the pin's parked call names
+    /// `iwGetAgentData`, which the engine cannot compile (`builtins.txt` does not
+    /// declare it, so the compiler refuses the source), so the stand-in's call is
+    /// `llReadKeyValue`. The line records the pin's function name, which the
+    /// stand-in does not reproduce, so it is classified pending with that reason
+    /// rather than claimed. Every other recorded line is matched by the Rust lane.
+    const SERVICE_CALL_LANE_PENDING: &[&str] = &["parked|call iwGetAgentData"];
+
+    /// The gate the match test holds the service bodies at, as the oracle
+    /// harness's `Gate` does: `run` counts the entries and blocks until
+    /// `open`, so the saturated lane state is observed rather than raced.
+    struct LaneGate {
+        entered: std::sync::atomic::AtomicUsize,
+        inside: std::sync::atomic::AtomicUsize,
+        open: std::sync::atomic::AtomicBool,
+    }
+
+    impl LaneGate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                entered: std::sync::atomic::AtomicUsize::new(0),
+                inside: std::sync::atomic::AtomicUsize::new(0),
+                open: std::sync::atomic::AtomicBool::new(false),
+            })
+        }
+
+        /// The body's gate: count the entry, block until opened, count the exit.
+        fn run(&self) {
+            use std::sync::atomic::Ordering;
+            self.entered.fetch_add(1, Ordering::SeqCst);
+            self.inside.fetch_add(1, Ordering::SeqCst);
+            while !self.open.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            self.inside.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        fn enter_count(&self) -> usize {
+            self.entered.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn inside_count(&self) -> usize {
+            self.inside.load(std::sync::atomic::Ordering::SeqCst)
+        }
+
+        fn open(&self) {
+            self.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// A sink that collects every say's text and every fault, for the match test.
+    fn lane_note_sink() -> (RegionSink, Arc<Mutex<Vec<String>>>) {
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let sink_notes = Arc::clone(&notes);
+        let sink: RegionSink = Box::new(move |note| {
+            let mut notes = sink_notes.lock().expect("lane notes");
+            match note {
+                RegionNote::Says(says) => {
+                    for say in says {
+                        notes.push(String::from_utf8_lossy(&say.message).into_owned());
+                    }
+                }
+                RegionNote::Fault(message) => notes.push(format!("FAULT:{message}")),
+            }
+        });
+        (sink, notes)
+    }
+
+    /// Wait until `pred` holds, or fail after the note wait.
+    fn lane_poll(what: &str, mut pred: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !pred() {
+            assert!(Instant::now() < until, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The first space-separated token and the rest, for the recorded lines.
+    fn split_key_value(line: &str) -> (&str, &str) {
+        line.split_once(' ').unwrap_or((line, ""))
+    }
+
+    /// The held record of `item`, which the match test keeps it held.
+    fn held_state(thread: &ScriptThread, item: uuid::Uuid) -> crate::executor::RegionStart {
+        thread
+            .region_state(item)
+            .expect("the region state reads")
+            .expect("the session is held")
+    }
+
+    /// The script's runstate as the recording names it: parked in a lane call is
+    /// `Syscall`, otherwise `Waiting`.
+    fn runstate(state: &crate::executor::RegionStart) -> &'static str {
+        if state.lane_parked {
+            "Syscall"
+        } else {
+            "Waiting"
+        }
+    }
+
+    /// No session faulted: every note was a say.
+    fn assert_no_faults(notes: &Mutex<Vec<String>>) {
+        for note in notes.lock().expect("lane notes").iter() {
+            assert!(!note.starts_with("FAULT:"), "the session faulted: {note}");
+        }
+    }
+
+    /// The body's first argument as its text: the agent key the call carries.
+    fn arg_text(args: &[LaneArg]) -> Vec<u8> {
+        args.first()
+            .map(|arg| match arg {
+                LaneArg::String(bytes) | LaneArg::Key(bytes) => bytes.clone(),
+                LaneArg::Int(value) => value.to_le_bytes().to_vec(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// The async lane's name for an agent key, as the recording's `ds i Lane Useri`
+    /// lines name them. The eight keys are the last four bytes of `service.lsl`.
+    fn async_name(key: &[u8]) -> Option<&'static str> {
+        let suffix = key.len().checked_sub(4)?;
+        Some(match &key[suffix..] {
+            b"c270" => "Lane User0",
+            b"d270" => "Lane User1",
+            b"e270" => "Lane User2",
+            b"f270" => "Lane User3",
+            b"a271" => "Lane User4",
+            b"b271" => "Lane User5",
+            b"c271" => "Lane User6",
+            b"d271" => "Lane User7",
+            _ => return None,
+        })
+    }
+
+    /// The parked and worker-first sections on one script thread: the call is held
+    /// at the gate, the script parks in `Syscall`, the gate opens before the
+    /// deadline and the worker answers once, then the clock moves past the
+    /// deadline and the sweep finds the call finished and delivers nothing again.
+    fn replay_parked_and_delivery(
+        parked_lines: &[String],
+        worker_lines: &[String],
+        matched: &mut Vec<String>,
+    ) {
+        use crate::executor::CHANGED_REGION_START;
+        use crate::lane::{LaneAnswer, LaneClock, LaneKind, LaneOutcome, LaneRegistration};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let cell = Arc::new(AtomicU64::new(0));
+        let mut thread = ScriptThread::start_with_lane_clock(LaneClock::Injected {
+            cell: Arc::clone(&cell),
+        })
+        .expect("the script thread starts");
+        let gate = LaneGate::new();
+        let body_gate = Arc::clone(&gate);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_gate.run();
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .expect("the body registers");
+        let (sink, notes) = lane_note_sink();
+        let item = uuid::Uuid::from_u128(300);
+        let script = b"default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"got [\" + n + \"]\");\
+                llSay(0, \"done\");\
+            }\
+        }";
+        let start = thread
+            .region_start(item, script, CHANGED_REGION_START, true, sink)
+            .expect("the parked start opens");
+        assert!(start.lane_parked, "the parked call did not park the script");
+        lane_poll("the parked call to reach the gate", || gate.enter_count() > 0);
+
+        // The parked section: the script is parked in Syscall, the lane holds one
+        // call with its deadline still ahead, one service thread runs it, and the
+        // gate holds it. The pin's call line names iwGetAgentData and stays pending.
+        for line in parked_lines {
+            let (key, value) = split_key_value(line);
+            match key {
+                "call" => {}
+                "runstate" => {
+                    assert_eq!(value, runstate(&held_state(&thread, item)), "parked runstate");
+                    matched.push(format!("parked|{line}"));
+                }
+                "outstanding" => {
+                    let stats = thread.lane_stats().expect("the stats read");
+                    assert_eq!(value, stats.outstanding.to_string(), "parked outstanding");
+                    matched.push(format!("parked|{line}"));
+                }
+                "deadline-delta" => {
+                    let stats = thread.lane_stats().expect("the stats read");
+                    let delta = stats.earliest_deadline_delta.unwrap_or(u64::MAX);
+                    assert_eq!(value, delta.to_string(), "parked deadline-delta");
+                    matched.push(format!("parked|{line}"));
+                }
+                "service-threads" => {
+                    let stats = thread.lane_stats().expect("the stats read");
+                    assert_eq!(
+                        value,
+                        stats.service_threads.to_string(),
+                        "parked service-threads"
+                    );
+                    matched.push(format!("parked|{line}"));
+                }
+                "entered" => {
+                    assert_eq!(value, gate.enter_count().to_string(), "parked entered");
+                    matched.push(format!("parked|{line}"));
+                }
+                "said" => {
+                    let text = line.strip_prefix("said ").expect("a said line").to_owned();
+                    lane_poll(&format!("parked said {text}"), || {
+                        notes.lock().expect("lane notes").iter().any(|s| *s == text)
+                    });
+                    matched.push(format!("parked|{line}"));
+                }
+                other => panic!("unhandled parked line: {other}"),
+            }
+        }
+
+        // The gate opens before the deadline: the worker answers once and the
+        // script resumes with the name the real service gave.
+        gate.open();
+        lane_poll("the worker-first delivery", || {
+            let notes = notes.lock().expect("lane notes");
+            notes.iter().any(|s| s == "got [First User]") && notes.iter().any(|s| s == "done")
+        });
+
+        // The clock moves past the call's deadline. The sweep finds the call
+        // finished and drops it without delivering again; the return queue is read
+        // around the sweep, before any drain can take a posted return away.
+        let before = thread.lane_stats().expect("the stats read").sweep_posts;
+        cell.store(35_000, Ordering::SeqCst);
+        let after = thread.lane_step().expect("the lane steps");
+        let posted = after.sweep_posts - before;
+
+        for line in worker_lines {
+            let (key, value) = split_key_value(line);
+            let observed = value.rsplit(' ').next().unwrap_or(value);
+            match key {
+                "said" => {
+                    let text = line.strip_prefix("said ").expect("a said line");
+                    let notes = notes.lock().expect("lane notes");
+                    assert!(notes.iter().any(|s| s == text), "worker-first said {text}");
+                    drop(notes);
+                    matched.push(format!("worker-first|{line}"));
+                }
+                "deliveries" => {
+                    let notes = notes.lock().expect("lane notes");
+                    let count = notes.iter().filter(|s| *s == "got [First User]").count();
+                    drop(notes);
+                    assert_eq!(observed, count.to_string(), "worker-first {line}");
+                    matched.push(format!("worker-first|{line}"));
+                }
+                "runstate" => {
+                    assert_eq!(value, "Waiting", "the recorded runstate is Waiting");
+                    assert!(!held_state(&thread, item).lane_parked, "the script is still parked");
+                    matched.push(format!("worker-first|{line}"));
+                }
+                "sweep" => {
+                    assert_eq!(observed, posted.to_string(), "worker-first {line}");
+                    matched.push(format!("worker-first|{line}"));
+                }
+                "outstanding" => {
+                    assert_eq!(observed, after.outstanding.to_string(), "worker-first {line}");
+                    matched.push(format!("worker-first|{line}"));
+                }
+                other => panic!("unhandled worker-first line: {other}"),
+            }
+        }
+        assert_no_faults(&notes);
+        thread.stop().expect("the thread stops");
+    }
+
+    /// The deadline-first section: the first call is held past its deadline, the
+    /// sweep answers the script with the failure value (`""`) and it parks in its
+    /// second call; the first answer then arrives while the script waits on the
+    /// second, its sequence number no longer matches, and the lane drops it.
+    fn replay_deadline_first(lines: &[String], matched: &mut Vec<String>) {
+        use crate::executor::CHANGED_REGION_START;
+        use crate::lane::{
+            LaneAnswer, LaneClock, LaneFault, LaneKind, LaneOutcome, LaneRegistration,
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let cell = Arc::new(AtomicU64::new(0));
+        let mut thread = ScriptThread::start_with_lane_clock(LaneClock::Injected {
+            cell: Arc::clone(&cell),
+        })
+        .expect("the script thread starts");
+        let first_gate = LaneGate::new();
+        let second_gate = LaneGate::new();
+        let body_first = Arc::clone(&first_gate);
+        let body_second = Arc::clone(&second_gate);
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |args| {
+                        let key = arg_text(args);
+                        if key.ends_with(b"a270") {
+                            body_first.run();
+                            Ok(LaneOutcome {
+                                value: LaneAnswer::String(b"First User".to_vec()),
+                                delay_ms: 0,
+                                event: None,
+                            })
+                        } else if key.ends_with(b"b270") {
+                            body_second.run();
+                            Ok(LaneOutcome {
+                                value: LaneAnswer::String(b"Second User".to_vec()),
+                                delay_ms: 0,
+                                event: None,
+                            })
+                        } else {
+                            Err(LaneFault {
+                                message: "unexpected agent key".to_owned(),
+                            })
+                        }
+                    }),
+                },
+            )
+            .expect("the body registers");
+        let (sink, notes) = lane_note_sink();
+        let item = uuid::Uuid::from_u128(301);
+        let script = b"default {\
+            state_entry() {\
+                string a = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"T1 [\" + a + \"]\");\
+                string b = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000b270\");\
+                llSay(0, \"T2 [\" + b + \"]\");\
+                llSay(0, \"done\");\
+            }\
+        }";
+        thread
+            .region_start(item, script, CHANGED_REGION_START, true, sink)
+            .expect("the deadline-first start opens");
+        lane_poll(
+            "the first call to reach the gate",
+            || first_gate.enter_count() > 0,
+        );
+
+        // The deadline passes while the gate holds the call: the sweep answers the
+        // script with the failure value ("") and it parks in its second call.
+        cell.store(35_000, Ordering::SeqCst);
+        thread.lane_step().expect("the lane steps");
+        lane_poll("T1 [] and the second call", || {
+            let notes = notes.lock().expect("lane notes");
+            notes.iter().any(|s| s == "T1 []") && second_gate.enter_count() > 0
+        });
+        assert!(
+            held_state(&thread, item).lane_parked,
+            "the script is not parked in its second call"
+        );
+        assert_eq!(
+            first_gate.inside_count(),
+            1,
+            "the first call left the gate before the run opened it"
+        );
+
+        // The late answer now arrives while the script waits on its second call.
+        // Its sequence number no longer matches and the lane drops it, so the
+        // second call still gets its own name and the late answer never lands.
+        first_gate.open();
+        lane_poll("the late answer to be handled", || {
+            thread.lane_stats().expect("the stats read").late_answer_dropped > 0
+        });
+        let runstate_when_late = runstate(&held_state(&thread, item)).to_owned();
+        let transcript_late: Vec<String> = notes.lock().expect("lane notes").clone();
+
+        // The second call's own name.
+        second_gate.open();
+        lane_poll("the second call to deliver", || {
+            notes.lock().expect("lane notes").iter().any(|s| s == "done")
+        });
+        let transcript: Vec<String> = notes.lock().expect("lane notes").clone();
+        let late_dropped = thread.lane_stats().expect("the stats read").late_answer_dropped;
+        let answers = transcript.iter().filter(|s| s.starts_with('T')).count();
+
+        for line in lines {
+            match line.as_str() {
+                line if line == "said T1 []" => {
+                    assert!(
+                        transcript_late.contains(&"T1 []".to_owned())
+                            && transcript.contains(&"T1 []".to_owned()),
+                        "deadline-first said T1 []"
+                    );
+                    matched.push(format!("deadline-first|{line}"));
+                }
+                line if line == "said T2 [Second User]" => {
+                    assert!(
+                        transcript.contains(&"T2 [Second User]".to_owned()),
+                        "deadline-first said T2"
+                    );
+                    matched.push(format!("deadline-first|{line}"));
+                }
+                line if line == "said done" => {
+                    assert!(transcript.contains(&"done".to_owned()), "deadline-first said done");
+                    matched.push(format!("deadline-first|{line}"));
+                }
+                line if line == "late-handled yes" => {
+                    assert_eq!(late_dropped, 1, "the late answer was not dropped once");
+                    matched.push(format!("deadline-first|{line}"));
+                }
+                line if line == "runstate when late Syscall" => {
+                    assert_eq!(runstate_when_late, "Syscall", "the runstate when late");
+                    matched.push(format!("deadline-first|{line}"));
+                }
+                line if line == "answers 2" => {
+                    assert_eq!(answers, 2, "the answer count");
+                    matched.push(format!("deadline-first|{line}"));
+                }
+                other => panic!("unhandled deadline-first line: {other}"),
+            }
+        }
+        // The late answer did not land: the transcript was one line when it was
+        // handled, and exactly the three says at the end.
+        assert_eq!(transcript_late, vec!["T1 []".to_owned()], "the late answer landed");
+        assert_eq!(
+            transcript,
+            vec![
+                "T1 []".to_owned(),
+                "T2 [Second User]".to_owned(),
+                "done".to_owned()
+            ],
+            "the deadline-first transcript"
+        );
+        assert_no_faults(&notes);
+        thread.stop().expect("the thread stops");
+    }
+
+    /// The async-cap section: eight `llRequestUsername` calls, each a long syscall
+    /// the lane runs on its drain workers, cap 6. The lane saturates at 6 workers
+    /// with 2 queued and 8 scripts parked; the gate then opens, every call answers
+    /// with its own user's name and a 100 ms delay, and the workers drain.
+    fn replay_async_cap(lines: &[String], async_scripts: &[&str], matched: &mut Vec<String>) {
+        use crate::executor::CHANGED_REGION_START;
+        use crate::lane::{
+            LaneAnswer, LaneEvent, LaneFault, LaneKind, LaneOutcome, LaneRegistration,
+        };
+
+        let mut thread = ScriptThread::start().expect("the script thread starts");
+        let gate = LaneGate::new();
+        let body_gate = Arc::clone(&gate);
+        thread
+            .lane_register(
+                "llRequestUsername",
+                LaneRegistration {
+                    kind: LaneKind::Async,
+                    failure: LaneAnswer::Void,
+                    body: Arc::new(move |args| {
+                        body_gate.run();
+                        let key = arg_text(args);
+                        let name = async_name(&key).ok_or_else(|| LaneFault {
+                            message: "unexpected agent key".to_owned(),
+                        })?;
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::Key(key.clone()),
+                            delay_ms: 100,
+                            event: Some(LaneEvent {
+                                key,
+                                data: name.as_bytes().to_vec(),
+                            }),
+                        })
+                    }),
+                },
+            )
+            .expect("the body registers");
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        for (index, script) in async_scripts.iter().enumerate() {
+            let sink_notes = Arc::clone(&notes);
+            let sink: RegionSink = Box::new(move |note| {
+                let mut notes = sink_notes.lock().expect("lane notes");
+                if let RegionNote::Says(says) = note {
+                    for say in says {
+                        notes.push(String::from_utf8_lossy(&say.message).into_owned());
+                    }
+                }
+            });
+            let item = uuid::Uuid::from_u128(400 + index as u128);
+            thread
+                .region_start(item, script.as_bytes(), CHANGED_REGION_START, true, sink)
+                .expect("an async start opens");
+        }
+
+        // The lane saturates: 6 workers, each holding one call at the gate, 2 calls
+        // queued, all 8 scripts parked.
+        lane_poll("the async lane to saturate", || {
+            let stats = thread.lane_stats().expect("the stats read");
+            stats.async_workers == 6 && stats.async_queued == 2 && stats.parked == 8
+                && gate.enter_count() == 6
+        });
+        let saturated = thread.lane_stats().expect("the stats read");
+        let saturated_entered = gate.enter_count();
+
+        // The gate opens: every queued call runs, every script answers with its own
+        // user's name and the 100 ms sleep the answer carries, and the workers drain.
+        gate.open();
+        lane_poll("the async calls to all answer", || {
+            let notes = notes.lock().expect("lane notes");
+            (0..8).all(|index| {
+                let ask = format!("ask {index} key");
+                let ds = format!("ds {index} Lane User{index}");
+                notes.iter().any(|s| *s == ask) && notes.iter().any(|s| *s == ds)
+            })
+        });
+        lane_poll("the async workers to drain", || {
+            let stats = thread.lane_stats().expect("the stats read");
+            stats.async_workers == 0 && stats.async_queued == 0
+        });
+        let drained = thread.lane_stats().expect("the stats read");
+        let final_notes = notes.lock().expect("lane notes").clone();
+
+        for line in lines {
+            let (key, value) = split_key_value(line);
+            let observed = value.rsplit(' ').next().unwrap_or(value);
+            match key {
+                "workers" if value == "6" => {
+                    assert_eq!(value, saturated.async_workers.to_string(), "async-cap workers");
+                    matched.push(format!("async-cap|{line}"));
+                }
+                "queued" if value == "2" => {
+                    assert_eq!(value, saturated.async_queued.to_string(), "async-cap queued");
+                    matched.push(format!("async-cap|{line}"));
+                }
+                "parked" => {
+                    assert_eq!(value, saturated.parked.to_string(), "async-cap parked");
+                    matched.push(format!("async-cap|{line}"));
+                }
+                "entered" => {
+                    assert_eq!(value, saturated_entered.to_string(), "async-cap entered");
+                    matched.push(format!("async-cap|{line}"));
+                }
+                // The recorded line is the say's whole text: `ask i key` and
+                // `ds i Lane Useri` are what the scripts say.
+                "ask" | "ds" => {
+                    assert!(
+                        final_notes.iter().any(|s| *s == line.as_str()),
+                        "async-cap {line}"
+                    );
+                    matched.push(format!("async-cap|{line}"));
+                }
+                "workers" => {
+                    assert_eq!(
+                        observed,
+                        drained.async_workers.to_string(),
+                        "async-cap {line}"
+                    );
+                    matched.push(format!("async-cap|{line}"));
+                }
+                "queued" => {
+                    assert_eq!(
+                        observed,
+                        drained.async_queued.to_string(),
+                        "async-cap {line}"
+                    );
+                    matched.push(format!("async-cap|{line}"));
+                }
+                other => panic!("unhandled async-cap line: {other}"),
+            }
+        }
+        assert_no_faults(&notes);
+        thread.stop().expect("the thread stops");
+    }
 
     struct Fixture {
         depth: usize,

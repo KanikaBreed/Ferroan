@@ -2542,6 +2542,55 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// A lane call's answer resumes the parked handler: the continuation
+    /// pushes the value, the handler runs on, and the says after the call
+    /// reach the sink (P4.21). This is the resume half of the lane without
+    /// the deadline or the gate; the recording match exercises both.
+    #[test]
+    fn a_lane_answer_resumes_the_parked_script() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .lane_register(
+                "llReadKeyValue",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(|_args| {
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                string n = llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"got [\" + n + \"]\");\
+                llSay(0, \"done\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(item(101), source, executor::CHANGED_REGION_START, true, sink)
+            .unwrap();
+        let says = collect_says(&notes, 3);
+        assert_eq!(
+            says,
+            vec![
+                say(0, b"ask"),
+                say(0, b"got [First User]"),
+                say(0, b"done"),
+            ],
+            "the answer did not resume the handler with the value"
+        );
+        thread.stop().unwrap();
+    }
+
     #[test]
     fn a_region_start_never_runs_on_rez() {
         let mut thread = ScriptThread::start().unwrap();
@@ -3776,3 +3825,4 @@ mod tests {
             .collect()
     }
 }
+
