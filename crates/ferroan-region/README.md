@@ -20,7 +20,7 @@ Q79b provides per-scene neighbour discovery and outbound child admission and pos
 
 ### Movement and capabilities
 
-Walking follows the stored movement intent. When the client asks, the seed also grants the configured inventory and asset fetch capabilities and `NewFileAgentInventory`. User inventory and asset bytes come from Robust; the library is the in-process `DefaultLibrary` tree.
+Walking follows the stored movement intent. When the client asks, the seed also grants the configured inventory and asset fetch capabilities and `NewFileAgentInventory`. User inventory and asset bytes come from Robust; the library is the in-process `DefaultLibrary` tree, loaded from Nini control files the pinned reader parses strictly: the whole document must be well-formed XML rooted at `Nini`, `Section` and `Key` elements must carry their exact-case `Name`/`Value` attributes, and a section must not repeat a key. A file the reader would refuse contributes no section: a refused control file is logged and the region keeps its root-only library, and a refused folders or items file is logged and skipped beside the files that load. The file-count and byte allowances are `library.files`, `library.file-bytes` and `library.total-bytes` in [docs/LIMITS.md](../../docs/LIMITS.md).
 
 ### Storage at startup
 

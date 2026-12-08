@@ -31,6 +31,19 @@
 
 //! The in-process inventory library. Tranquillity reads Nini XML here; it is
 //! not an HTTP Robust service. A missing file keeps the root folder.
+//!
+//! Every file is decoded in its XML encoding (BOM, then the declaration, then
+//! UTF-8) and parsed as one document before any of its sections is applied,
+//! the way `LibraryService.LoadFromFile` does at the pin
+//! (Source/OpenSim.Services.InventoryService/LibraryService.cs:250 parses the
+//! document and :257 catches the reader's error). A file the pin's reader
+//! would refuse — bytes that are not valid in their encoding, a document that
+//! is not well-formed XML, a root that is not the element `Nini`, a `Section`
+//! or `Key` without its `Name` or `Value` attribute, a section that repeats a
+//! key — is refused per file with [`LibraryError::Malformed`] and contributes
+//! no section: a refused control file fails [`Library::open`] and the region
+//! keeps its root-only library, and a refused folders or items file is logged
+//! and skipped beside the files that load.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -62,6 +75,17 @@ pub enum LibraryError {
     TooLarge,
     #[error("library file could not be read")]
     Io,
+    /// The file is not a Nini library document the pinned reader would accept:
+    /// the bytes are not valid in their XML encoding, or the document is not
+    /// well-formed, or its root is not `Nini`, or a `Section`/`Key` element
+    /// lacks its exact-case `Name`/`Value` attribute, or one section repeats a
+    /// key. `LibraryService.LoadFromFile` skips such a file without applying
+    /// any of its sections (LibraryService.cs:250 parses, :257 catches); the
+    /// cases where the pin's reader throws something `LoadFromFile` does not
+    /// catch (an undeclared prefix, a repeated key, a missing attribute)
+    /// refuse the file here rather than take the process down.
+    #[error("library file is not well-formed Nini XML")]
+    Malformed,
 }
 
 #[derive(Clone, Debug)]
@@ -257,11 +281,7 @@ impl Library {
         files: &mut usize,
         total: &mut u64,
     ) -> Result<(), LibraryError> {
-        let sections = match read_sections(path, files, total) {
-            Ok(sections) => sections,
-            Err(LibraryError::Missing) => return Ok(()),
-            Err(error) => return Err(error),
-        };
+        let sections = nested_sections(path, files, total)?;
         for section in sections {
             let id = uuid_value(section.get("folderID"), ROOT_TEXT);
             let parent = uuid_value(section.get("parentFolderID"), ROOT_TEXT);
@@ -293,11 +313,7 @@ impl Library {
         files: &mut usize,
         total: &mut u64,
     ) -> Result<(), LibraryError> {
-        let sections = match read_sections(path, files, total) {
-            Ok(sections) => sections,
-            Err(LibraryError::Missing) => return Ok(()),
-            Err(error) => return Err(error),
-        };
+        let sections = nested_sections(path, files, total)?;
         for section in sections {
             let id = uuid_value(section.get("inventoryID"), ROOT_TEXT);
             let folder = uuid_value(section.get("folderID"), ROOT_TEXT);
@@ -365,6 +381,27 @@ fn contained(section: &HashMap<String, String>, key: &str, base: &Path) -> Optio
     Some(base.join(path))
 }
 
+/// Read a folders or items file named by the control file. A missing file
+/// contributes no section, and a file the pin's reader would refuse is logged
+/// and skipped beside the files that load: `LibraryService.LoadFromFile` is
+/// called once per file (LibraryService.cs:156-160) and one file's parse
+/// error drops only that file.
+fn nested_sections(
+    path: &Path,
+    files: &mut usize,
+    total: &mut u64,
+) -> Result<Vec<HashMap<String, String>>, LibraryError> {
+    match read_sections(path, files, total) {
+        Ok(sections) => Ok(sections),
+        Err(LibraryError::Missing) => Ok(Vec::new()),
+        Err(LibraryError::Malformed) => {
+            eprintln!("ferroan-region: {}", LibraryError::Malformed);
+            Ok(Vec::new())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn read_sections(
     path: &Path,
     files: &mut usize,
@@ -416,8 +453,8 @@ fn read_sections(
     let bytes = read_within(&mut file, MAX_FILE_BYTES, *total, MAX_TOTAL_BYTES)?;
     *files += 1;
     *total = total.saturating_add(bytes.len() as u64);
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(parse_nini(&strip_comments(&text)))
+    let text = decode_library_text(&bytes)?;
+    parse_nini(&text)
 }
 
 /// Read at most one byte past the tighter of the two allowances.
@@ -459,104 +496,145 @@ fn read_within<R: Read>(
     Ok(bytes)
 }
 
-fn strip_comments(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("<!--") {
-        out.push_str(&rest[..start]);
-        rest = match rest[start + 4..].find("-->") {
-            Some(end) => &rest[start + 4 + end + 3..],
-            None => "",
-        };
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Scan Nini sections. Every byte is safe: tag prefixes are matched on
-/// bytes, so a multi-byte character next to a tag cannot panic the scan
-/// (F038 F041 F042). Unknown or malformed tags are skipped, as the scan
-/// already skips every byte that is not `<`.
-fn parse_nini(text: &str) -> Vec<HashMap<String, String>> {
-    let mut sections = Vec::new();
-    let mut current: Option<HashMap<String, String>> = None;
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'<' {
-            index += 1;
-            continue;
-        }
-        // `index` is a char boundary here: '<' is ASCII, never a UTF-8
-        // continuation byte. The prefix checks below stay on bytes; a
-        // fixed-width `str` slice could end inside a multi-byte character.
-        if tag_at(bytes, index, b"</Section") {
-            if let Some(section) = current.take() {
-                sections.push(section);
-            }
-            index += 9;
-            continue;
-        }
-        if tag_at(bytes, index, b"<Section") {
-            if let Some(section) = current.take() {
-                sections.push(section);
-            }
-            current = Some(HashMap::new());
-            index += 8;
-            continue;
-        }
-        if tag_at(bytes, index, b"<Key")
-            && let Some(offset) = bytes[index..].iter().position(|byte| *byte == b'>')
-        {
-            let end = index + offset;
-            // Both ends are char boundaries: the slice starts at '<' and
-            // ends just before '>', which are ASCII.
-            let tag = &text[index..end];
-            if let Some(section) = current.as_mut()
-                && let (Some(name), Some(value)) = (attr(tag, "Name"), attr(tag, "Value"))
-            {
-                section.insert(name, decode_entities(&value));
-            }
-            index = end + 1;
-            continue;
-        }
-        index += 1;
-    }
-    if let Some(section) = current {
-        sections.push(section);
-    }
-    sections
-}
-
-/// True when the ASCII tag `tag` sits at `index`, ignoring case.
-fn tag_at(bytes: &[u8], index: usize, tag: &[u8]) -> bool {
-    bytes.len() >= index + tag.len() && bytes[index..index + tag.len()].eq_ignore_ascii_case(tag)
-}
-
-/// The value of the `name` attribute in `tag`, quoted with `"` or `'`.
+/// The encoding a library file is decoded in: the BOM, else what the file
+/// starts with without a BOM, else the declaration, else UTF-8.
 ///
-/// `name` is never empty: the only caller, [`parse_nini`], passes the
-/// literals "Name" and "Value" (F018). An empty `name` would make
-/// `find("")` match at every position and the loop below would never
-/// advance.
-fn attr(tag: &str, name: &str) -> Option<String> {
-    // F018: an empty key matches at every position and `from` never advances.
-    debug_assert!(!name.is_empty(), "attr: the name is a fixed literal");
-    let lower = tag.to_ascii_lowercase();
-    let key = name.to_ascii_lowercase();
+/// The names are the ones .NET carries without a code-page provider: UTF-8,
+/// UTF-16, UTF-32, ISO-8859-1 and US-ASCII; a declaration naming anything
+/// else is refused, as the pin's reader refuses it (probe:
+/// decl-cp1252-ascii). A UTF-16 or UTF-32 declaration without a BOM is
+/// refused too ("There is no Unicode byte order mark", probe:
+/// decl-utf16-no-bom). Bytes that are not valid in the chosen encoding are
+/// [`LibraryError::Malformed`] (probe: invalid-utf8). The result is valid
+/// UTF-8, so the walker below slices it only at character boundaries.
+fn decode_library_text(bytes: &[u8]) -> Result<String, LibraryError> {
+    let (bom, rest) = split_bom(bytes);
+    let preliminary = bom.unwrap_or_else(|| sniff_xml(rest));
+    if is_wide(preliminary) {
+        let text = decode_units(rest, preliminary)?;
+        if let Some(name) = declared_in_text(&text)?
+            && !wide_matches(preliminary, map_declared(&name)?)
+        {
+            return Err(LibraryError::Malformed);
+        }
+        return Ok(text);
+    }
+    let encoding = match declared_in_bytes(rest)? {
+        Some(name) => eight_bit(&name)?,
+        None => XmlText::Utf8,
+    };
+    decode_units(rest, encoding)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XmlText {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    Utf32Le,
+    Utf32Be,
+    Latin1,
+    Ascii,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Declared {
+    Utf8,
+    Latin1,
+    Ascii,
+    Utf16,
+    Utf16Le,
+    Utf16Be,
+    Utf32,
+    Utf32Le,
+    Utf32Be,
+}
+
+fn split_bom(bytes: &[u8]) -> (Option<XmlText>, &[u8]) {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE, 0x00, 0x00]) {
+        return (Some(XmlText::Utf32Le), rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return (Some(XmlText::Utf32Be), rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return (Some(XmlText::Utf16Le), rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return (Some(XmlText::Utf16Be), rest);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return (Some(XmlText::Utf8), rest);
+    }
+    (None, bytes)
+}
+
+/// No BOM. `3C 00 00 00` is UTF-32 LE and `00 00 00 3C` is UTF-32 BE. Two
+/// ASCII units with zero high bytes are UTF-16, which is how a file that
+/// starts at `<Nini` is recognized without a declaration (probes:
+/// utf16le-no-bom-nodecl, utf16be-no-bom-nodecl). Bytes that match no wide
+/// pattern are UTF-8, and the declaration below still gets its say.
+fn sniff_xml(bytes: &[u8]) -> XmlText {
+    if bytes.len() >= 4 && bytes.starts_with(&[0x00, 0x00, 0x00, 0x3C]) {
+        return XmlText::Utf32Be;
+    }
+    if bytes.len() >= 4 && bytes.starts_with(&[0x3C, 0x00, 0x00, 0x00]) {
+        return XmlText::Utf32Le;
+    }
+    if bytes.len() >= 4 && bytes[0] != 0 && bytes[1] == 0 && bytes[2] != 0 && bytes[3] == 0 {
+        return XmlText::Utf16Le;
+    }
+    if bytes.len() >= 4 && bytes[0] == 0 && bytes[1] != 0 && bytes[2] == 0 && bytes[3] != 0 {
+        return XmlText::Utf16Be;
+    }
+    XmlText::Utf8
+}
+
+fn is_wide(encoding: XmlText) -> bool {
+    matches!(
+        encoding,
+        XmlText::Utf16Le | XmlText::Utf16Be | XmlText::Utf32Le | XmlText::Utf32Be
+    )
+}
+
+fn declared_in_bytes(bytes: &[u8]) -> Result<Option<String>, LibraryError> {
+    if !bytes.starts_with(b"<?xml") {
+        return Ok(None);
+    }
+    let Some(end) = bytes.windows(2).position(|pair| pair == b"?>") else {
+        return Err(LibraryError::Malformed);
+    };
+    let prolog = std::str::from_utf8(&bytes[..end]).map_err(|_| LibraryError::Malformed)?;
+    Ok(encoding_attribute(prolog))
+}
+
+fn declared_in_text(text: &str) -> Result<Option<String>, LibraryError> {
+    if !text.starts_with("<?xml") {
+        return Ok(None);
+    }
+    let Some(end) = text.find("?>") else {
+        return Err(LibraryError::Malformed);
+    };
+    Ok(encoding_attribute(&text[..end]))
+}
+
+fn encoding_attribute(prolog: &str) -> Option<String> {
+    let lower = prolog.to_ascii_lowercase();
     let mut from = 0;
-    while let Some(found) = lower[from..].find(&key) {
-        let name_at = from + found;
-        let after = name_at + key.len();
-        let tail = lower[after..].trim_start();
-        if tail.starts_with('=') {
-            let equals = after + (lower[after..].len() - tail.len());
-            let value = tag.get(equals + 1..)?.trim_start();
-            let quote = value.chars().next()?;
-            if quote == '"' || quote == '\'' {
-                let rest = &value[quote.len_utf8()..];
-                let end = rest.find(quote)?;
-                return Some(rest[..end].to_owned());
+    while let Some(found) = lower[from..].find("encoding") {
+        let at = from + found;
+        let after = at + "encoding".len();
+        let before_ok = at == 0 || lower.as_bytes()[at - 1].is_ascii_whitespace();
+        if before_ok {
+            let tail = prolog[after..].trim_start();
+            if let Some(rest) = tail.strip_prefix('=') {
+                let rest = rest.trim_start();
+                let quote = rest.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    let inner = &rest[quote.len_utf8()..];
+                    let end = inner.find(quote)?;
+                    return Some(inner[..end].to_owned());
+                }
             }
         }
         from = after;
@@ -564,12 +642,879 @@ fn attr(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-fn decode_entities(text: &str) -> String {
-    text.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+fn normalize_encoding(name: &str) -> String {
+    name.chars()
+        .filter(|ch| !matches!(ch, '-' | '_' | '.'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn map_declared(name: &str) -> Result<Declared, LibraryError> {
+    match normalize_encoding(name).as_str() {
+        "utf8" => Ok(Declared::Utf8),
+        "utf16" => Ok(Declared::Utf16),
+        "utf16le" | "unicode" => Ok(Declared::Utf16Le),
+        "utf16be" => Ok(Declared::Utf16Be),
+        "utf32" => Ok(Declared::Utf32),
+        "utf32le" => Ok(Declared::Utf32Le),
+        "utf32be" => Ok(Declared::Utf32Be),
+        "iso88591" | "latin1" | "l1" | "cp819" | "ibm819" | "csisolatin1" => Ok(Declared::Latin1),
+        "usascii" | "ascii" | "ansix341968" => Ok(Declared::Ascii),
+        _ => Err(LibraryError::Malformed),
+    }
+}
+
+fn eight_bit(name: &str) -> Result<XmlText, LibraryError> {
+    match map_declared(name)? {
+        Declared::Utf8 => Ok(XmlText::Utf8),
+        Declared::Latin1 => Ok(XmlText::Latin1),
+        Declared::Ascii => Ok(XmlText::Ascii),
+        Declared::Utf16
+        | Declared::Utf16Le
+        | Declared::Utf16Be
+        | Declared::Utf32
+        | Declared::Utf32Le
+        | Declared::Utf32Be => Err(LibraryError::Malformed),
+    }
+}
+
+fn wide_matches(stream: XmlText, wanted: Declared) -> bool {
+    matches!(
+        (stream, wanted),
+        (XmlText::Utf16Le, Declared::Utf16 | Declared::Utf16Le)
+            | (XmlText::Utf16Be, Declared::Utf16 | Declared::Utf16Be)
+            | (XmlText::Utf32Le, Declared::Utf32 | Declared::Utf32Le)
+            | (XmlText::Utf32Be, Declared::Utf32 | Declared::Utf32Be)
+    )
+}
+
+fn decode_units(bytes: &[u8], encoding: XmlText) -> Result<String, LibraryError> {
+    match encoding {
+        XmlText::Utf8 => std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| LibraryError::Malformed),
+        XmlText::Ascii => {
+            if bytes.iter().any(|byte| *byte >= 0x80) {
+                return Err(LibraryError::Malformed);
+            }
+            std::str::from_utf8(bytes)
+                .map(str::to_owned)
+                .map_err(|_| LibraryError::Malformed)
+        }
+        XmlText::Latin1 => Ok(bytes.iter().copied().map(char::from).collect()),
+        XmlText::Utf16Le => decode_utf16(bytes, true),
+        XmlText::Utf16Be => decode_utf16(bytes, false),
+        XmlText::Utf32Le => decode_utf32(bytes, true),
+        XmlText::Utf32Be => decode_utf32(bytes, false),
+    }
+}
+
+fn decode_utf16(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
+    // A trailing odd byte is never delivered to the reader: the pin's parser
+    // stops at the root element's close, so a complete document with one
+    // trailing byte still loads (probe: utf16le-odd). A document cut short
+    // fails the walk below, as the pin's reader fails it.
+    let units = if bytes.len() % 2 == 1 {
+        &bytes[..bytes.len() - 1]
+    } else {
+        bytes
+    };
+    let (pairs, _) = units.as_chunks::<2>();
+    char::decode_utf16(pairs.iter().copied().map(|pair| {
+        if little {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        }
+    }))
+    .collect::<Result<String, _>>()
+    .map_err(|_| LibraryError::Malformed)
+}
+
+fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
+    let units = if bytes.len().is_multiple_of(4) {
+        bytes
+    } else {
+        &bytes[..bytes.len() - bytes.len() % 4]
+    };
+    let mut text = String::new();
+    for chunk in units.as_chunks::<4>().0 {
+        let unit = if little {
+            u32::from_le_bytes(*chunk)
+        } else {
+            u32::from_be_bytes(*chunk)
+        };
+        text.push(char::from_u32(unit).ok_or(LibraryError::Malformed)?);
+    }
+    Ok(text)
+}
+
+/// One library document's sections, in document order, each a map of its
+/// `Key` names to values.
+///
+/// The document is validated the way the pinned reader validates it. Nini
+/// 0.9.2.16 hands the decoded text to the .NET XML reader, and
+/// `LibraryService.LoadFromFile` skips a file whose document does not parse
+/// (LibraryService.cs:250 loads the document before invoking the section
+/// actions, :257 catches the reader's error), so no section of a refused file
+/// is applied. The rules below are the ones the probe of that exact package
+/// stack showed; a document that breaks any of them is
+/// [`LibraryError::Malformed`] and contributes nothing:
+///
+/// - the document must be well-formed XML: one root element, every start tag
+///   closed by its own end tag, comments, processing instructions, CDATA
+///   sections and a DOCTYPE well-formed, and character data free of bare
+///   `&`, stray `]]>` and characters XML does not allow;
+/// - the root element must be exactly `Nini`; its direct `Section` children
+///   (exact case) become configs and must carry a `Name` attribute, and the
+///   direct `Key` children of a config must carry `Name` and `Value`;
+/// - a config must not repeat a key;
+/// - every other element is ignored — a continued or longer name (`Keyé`,
+///   `SectionExtra`), another case (`section`, `KEY`), a prefix
+///   (`foo:Section`, prefix declared), a nested `Section`, or a `Key`'s
+///   children — but its contents must still be well-formed and its prefixes
+///   declared.
+fn parse_nini(text: &str) -> Result<Vec<HashMap<String, String>>, LibraryError> {
+    parse_document(text).ok_or(LibraryError::Malformed)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    /// Before the root element.
+    Prolog,
+    /// Inside the root element.
+    Open,
+    /// After the root element closed.
+    Closed,
+}
+
+/// What the parser does with an open element's children.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The `Nini` root: its direct `Section` children become configs.
+    Root,
+    /// A `Section` that is a direct child of the root: its direct `Key`
+    /// children become that config's keys.
+    Section,
+    /// Any other element. It is validated, and nothing inside it is read.
+    Ignored,
+}
+
+struct Open<'a> {
+    name: &'a str,
+    role: Role,
+    /// The namespace prefixes this element declares with `xmlns:p`.
+    decls: Vec<&'a str>,
+}
+
+struct Attr<'a> {
+    name: &'a str,
+    /// The value with character references decoded and the literal characters
+    /// kept, as the pin's reader presents it.
+    value: String,
+}
+
+struct Tag<'a> {
+    name: &'a str,
+    attrs: Vec<Attr<'a>>,
+    /// The namespace prefixes this element declares.
+    decls: Vec<&'a str>,
+    self_closing: bool,
+    /// The index past the tag's `>`, absolute in the document.
+    end: usize,
+}
+
+/// The reserved namespace URIs the declarations themselves are checked
+/// against. The pin's reader refuses a default `xmlns` bound to the reserved
+/// URI and an `xmlns:xml` bound to anything else.
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+
+fn parse_document(text: &str) -> Option<Vec<HashMap<String, String>>> {
+    let mut state = State::Prolog;
+    let mut stack: Vec<Open<'_>> = Vec::new();
+    let mut sections: Vec<HashMap<String, String>> = Vec::new();
+    let mut current: Option<HashMap<String, String>> = None;
+    let mut index = 0usize;
+    while index < text.len() {
+        if text.as_bytes()[index] != b'<' {
+            let end = scan_text(text, index)?;
+            if state != State::Open && !text[index..end].bytes().all(is_xml_space) {
+                // Character data outside the root: only whitespace is misc.
+                return None;
+            }
+            index = end;
+            continue;
+        }
+        let rest = &text[index..];
+        let bytes = rest.as_bytes();
+        if bytes.starts_with(b"<!--") {
+            index += scan_comment(rest)?;
+            continue;
+        }
+        if bytes.starts_with(b"<!") {
+            if bytes.starts_with(b"<![CDATA[") {
+                if state != State::Open {
+                    return None;
+                }
+                index += rest.find("]]>")? + 3;
+                continue;
+            }
+            if bytes.starts_with(b"<!DOCTYPE") {
+                if state != State::Prolog {
+                    // "DTD must be defined before the document root element"
+                    // (probe: doctype-after-root).
+                    return None;
+                }
+                index += scan_doctype(rest)?;
+                continue;
+            }
+            // `<!ENTITY`, `<!ELEMENT` and friends only appear inside a
+            // DOCTYPE subset; the pin's reader refuses them here.
+            return None;
+        }
+        if bytes.starts_with(b"<?") {
+            let (target, target_end) = scan_pi_target(rest)?;
+            if target == "xml" {
+                // The declaration is the first node of the document; a
+                // second one, or one behind anything at all, is refused
+                // (probes: second-decl, space-before-decl,
+                // comment-before-decl).
+                if index != 0 || state != State::Prolog {
+                    return None;
+                }
+                index += scan_declaration(rest)?;
+                continue;
+            }
+            if target.eq_ignore_ascii_case("xml") {
+                // `<?XML ...?>` is not a declaration and not a legal
+                // processing-instruction name (probe: upper-xml-decl).
+                return None;
+            }
+            let end = rest[target_end..].find("?>")?;
+            if rest[target_end..target_end + end].contains('\0') {
+                return None;
+            }
+            index += target_end + end + 2;
+            continue;
+        }
+        if bytes.starts_with(b"</") {
+            let (name, end) = scan_end_tag(rest)?;
+            if state != State::Open {
+                return None;
+            }
+            let top = stack.last()?;
+            if top.name != name {
+                // A start tag closed by another name is not well-formed
+                // (probe: mismatched-close).
+                return None;
+            }
+            let open = stack.pop()?;
+            match open.role {
+                Role::Root => {
+                    debug_assert!(current.is_none());
+                    state = State::Closed;
+                }
+                // The role is set only with a current config.
+                Role::Section => sections.push(current.take()?),
+                Role::Ignored => {}
+            }
+            index += end;
+            continue;
+        }
+        let Tag {
+            name,
+            attrs,
+            decls,
+            self_closing,
+            end,
+        } = scan_start_tag(text, index, &stack)?;
+        match state {
+            State::Prolog => {
+                if name != "Nini" {
+                    // The pin's reader throws "Did not find Nini XML root
+                    // node", past LoadFromFile's catch: the file contributes
+                    // nothing (probes: foreign-root, upper-case, lower-case).
+                    return None;
+                }
+                if self_closing {
+                    state = State::Closed;
+                } else {
+                    state = State::Open;
+                    stack.push(Open {
+                        name,
+                        role: Role::Root,
+                        decls,
+                    });
+                }
+            }
+            State::Open => {
+                let role = stack.last()?.role;
+                if name == "Section" && role == Role::Root {
+                    // A config. The pin's reader throws past its catch on a
+                    // Section without its Name attribute (probe:
+                    // section-no-name); the name itself is not read.
+                    attr_value(&attrs, "Name")?;
+                    if self_closing {
+                        sections.push(HashMap::new());
+                    } else {
+                        current = Some(HashMap::new());
+                        stack.push(Open {
+                            name,
+                            role: Role::Section,
+                            decls,
+                        });
+                    }
+                } else if name == "Key" && role == Role::Section {
+                    // The direct keys of a config. A Key without Name or
+                    // Value, or with the attribute names in another case,
+                    // throws past the catch (probes: key-no-name,
+                    // key-no-value, attr-lower, attr-upper).
+                    let key = attr_value(&attrs, "Name")?.to_owned();
+                    let value = attr_value(&attrs, "Value")?.to_owned();
+                    let section = current.as_mut()?;
+                    if section.insert(key, value).is_some() {
+                        // The pin's dictionary add throws on a repeated key
+                        // (probe: duplicate-keys).
+                        return None;
+                    }
+                    if !self_closing {
+                        // A Key's children are not the config's keys (probe:
+                        // key-with-children, key-inside-key).
+                        stack.push(Open {
+                            name,
+                            role: Role::Ignored,
+                            decls,
+                        });
+                    }
+                } else if !self_closing {
+                    // A nested Section, a Key outside a config, and every
+                    // other name: ignored, contents still validated (probes:
+                    // nested-sections, key-at-root, section-inside-foo,
+                    // lower-section, section-extra, upper-key,
+                    // prefixed-section, key-acute).
+                    stack.push(Open {
+                        name,
+                        role: Role::Ignored,
+                        decls,
+                    });
+                }
+            }
+            // A second root element: "There are multiple root elements"
+            // (probe: two-roots).
+            State::Closed => return None,
+        }
+        // `end` is absolute in the document: the index past the tag's `>`.
+        index = end;
+    }
+    match state {
+        State::Prolog | State::Open => None,
+        State::Closed => {
+            debug_assert!(current.is_none());
+            Some(sections)
+        }
+    }
+}
+
+/// The prefixes an element declares, with the rules the pin's reader
+/// enforces on the declarations themselves: one default `xmlns`, no
+/// `xmlns:xmlns`, no repeated prefix on one element, and `xmlns:xml` only
+/// with the XML namespace. The URIs are not compared further: Ferroan reads
+/// element and attribute names as written, so a URI is only ever a declared
+/// string here.
+fn declarations<'a>(attrs: &[Attr<'a>]) -> Option<Vec<&'a str>> {
+    let mut decls: Vec<&str> = Vec::new();
+    let mut saw_default = false;
+    for attr in attrs {
+        if attr.name == "xmlns" {
+            if saw_default || attr.value == XMLNS_NAMESPACE {
+                return None;
+            }
+            saw_default = true;
+        } else if let Some(local) = attr.name.strip_prefix("xmlns:") {
+            let first = local.as_bytes().first().copied().unwrap_or(b'0');
+            if !is_name_start(first) || local == "xmlns" {
+                return None;
+            }
+            if local == "xml" && attr.value != XML_NAMESPACE {
+                return None;
+            }
+            if decls.contains(&local) {
+                return None;
+            }
+            decls.push(local);
+        }
+    }
+    Some(decls)
+}
+
+/// True when `prefix` is bound: `xml` always, and anything else an `xmlns:p`
+/// declaration on this element or on an open ancestor. The pin's reader
+/// refuses an undeclared prefix (probe: undeclared-prefix).
+fn prefix_in_scope(prefix: &str, own: &[&str], stack: &[Open<'_>]) -> bool {
+    prefix == "xml"
+        || own.contains(&prefix)
+        || stack.iter().any(|open| open.decls.contains(&prefix))
+}
+
+/// The value of the exact-case attribute `name`.
+fn attr_value<'a>(attrs: &'a [Attr<'a>], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|attr| attr.name == name)
+        .map(|attr| attr.value.as_str())
+}
+
+/// One start tag: its name, its attributes scanned and validated, the
+/// prefixes it declares, and where it ends. Every attribute is validated even
+/// on an element the parser ignores: the pin's reader refuses an unquoted,
+/// duplicated or value-less attribute, a bare `<` or an undefined entity in a
+/// value, and a prefix nothing declares, wherever the element sits (probes:
+/// unquoted-attr, dup-attr, attr-no-value, lt-in-attr,
+/// undefined-entity-attr, undeclared-prefix).
+fn scan_start_tag<'a>(text: &'a str, start: usize, stack: &[Open<'_>]) -> Option<Tag<'a>> {
+    debug_assert_eq!(text.as_bytes()[start], b'<');
+    let rest = &text[start + 1..];
+    let (name, mut index) = scan_name(rest)?;
+    let split = split_qname(name)?;
+    let mut attrs: Vec<Attr<'_>> = Vec::new();
+    let mut self_closing = false;
+    let end;
+    loop {
+        let mut spaced = false;
+        while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
+            spaced = true;
+            index += 1;
+        }
+        if index >= rest.len() {
+            // The tag never reaches its close.
+            return None;
+        }
+        let byte = rest.as_bytes()[index];
+        if byte == b'/' {
+            if rest.as_bytes().get(index + 1) != Some(&b'>') {
+                return None;
+            }
+            self_closing = true;
+            end = index + 2;
+            break;
+        }
+        if byte == b'>' {
+            end = index + 1;
+            break;
+        }
+        if !spaced {
+            // Attributes are separated by whitespace.
+            return None;
+        }
+        let (attr_name, next) = scan_name(&rest[index..])?;
+        split_qname(attr_name)?;
+        index += next;
+        while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
+            index += 1;
+        }
+        if rest.as_bytes().get(index) != Some(&b'=') {
+            return None;
+        }
+        index += 1;
+        while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
+            index += 1;
+        }
+        let quote = *rest.as_bytes().get(index)?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        index += 1;
+        let (value_end, value) = scan_attr_value(&rest[index..], char::from(quote))?;
+        index += value_end;
+        if attrs.iter().any(|attr| attr.name == attr_name) {
+            return None;
+        }
+        attrs.push(Attr {
+            name: attr_name,
+            value,
+        });
+    }
+    let decls = declarations(&attrs)?;
+    if !split.0.is_empty() && !prefix_in_scope(split.0, &decls, stack) {
+        return None;
+    }
+    for attr in &attrs {
+        if attr.name == "xmlns" || attr.name.starts_with("xmlns:") {
+            continue;
+        }
+        let prefix = split_qname(attr.name)?.0;
+        if !prefix.is_empty() && !prefix_in_scope(prefix, &decls, stack) {
+            return None;
+        }
+    }
+    Some(Tag {
+        name,
+        attrs,
+        decls,
+        self_closing,
+        end: start + 1 + end,
+    })
+}
+
+/// One XML name: a name-start byte and name bytes. A colon is a name byte,
+/// so `foo:bar` scans as one name and [`split_qname`] checks the two parts.
+fn scan_name(text: &str) -> Option<(&str, usize)> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || !is_name_start(bytes[0]) {
+        return None;
+    }
+    let mut index = 1;
+    while index < bytes.len() && is_name_char(bytes[index]) {
+        index += 1;
+    }
+    Some((&text[..index], index))
+}
+
+/// The two parts of a prefixed name. An empty part or a second colon is not
+/// a name the pin's reader accepts.
+fn split_qname(name: &str) -> Option<(&str, &str)> {
+    let Some((prefix, local)) = name.split_once(':') else {
+        return Some(("", name));
+    };
+    if local.is_empty() || local.contains(':') {
+        return None;
+    }
+    let prefix_start = prefix.as_bytes().first().copied().unwrap_or(b'0');
+    let local_start = local.as_bytes().first().copied().unwrap_or(b'0');
+    if !is_name_start(prefix_start) || !is_name_start(local_start) {
+        return None;
+    }
+    Some((prefix, local))
+}
+
+/// The first byte of a name: an ASCII letter, `_`, or a non-ASCII byte. The
+/// pin's reader uses the XML name productions; every non-ASCII byte counts as
+/// a name byte here, which keeps `Keyé` a name that is not `Key` — the
+/// review's case — and matches the OAR tail reader's approximation. Non-ASCII
+/// non-letters in a name are the residual: the pin's reader refuses such a
+/// file outright, and Ferroan reads the element as one it ignores.
+fn is_name_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_' || byte >= 0x80
+}
+
+fn is_name_char(byte: u8) -> bool {
+    is_name_start(byte) || byte.is_ascii_digit() || byte == b'-' || byte == b'.' || byte == b':'
+}
+
+fn is_xml_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// The characters XML 1.0 allows: tab, line feed, carriage return, and the
+/// ranges that exclude the controls, the surrogates and the non-characters.
+fn is_xml_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{10FFFF}'
+    )
+}
+
+/// One run of character data, up to the next `<` or the end of the document.
+/// Character data may not contain `]]>`, a bare `&`, a reference to an
+/// undeclared entity, a NUL or any character XML does not allow; the pin's
+/// reader refuses each (probes: stray-close-brackets, bare-amp,
+/// undefined-entity-text, nul-in-text, control-byte). The run's text is not
+/// read: Nini ignores character data (probe: text-nodes).
+fn scan_text(text: &str, from: usize) -> Option<usize> {
+    let mut index = from;
+    while index < text.len() {
+        let ch = text[index..].chars().next()?;
+        let width = ch.len_utf8();
+        if ch == '<' {
+            break;
+        }
+        if !is_xml_char(ch) {
+            return None;
+        }
+        if ch == ']' && text[index..].starts_with("]]>") {
+            return None;
+        }
+        if ch == '&' {
+            index = scan_reference(text, index)?.0;
+            continue;
+        }
+        index += width;
+    }
+    Some(index)
+}
+
+/// One `&...;` reference at `from`, with the text it contributes and the
+/// index past it. A predefined entity contributes its character; a numeric
+/// reference contributes its scalar, and one XML does not allow contributes
+/// U+FFFD, the way the pin's reader replaces it (probes: numref-attr,
+/// numref-zero, numref-surrogate, numref-huge). Any other name is an
+/// undeclared entity, which the pin's reader refuses (undefined-entity-attr,
+/// undefined-entity-text), and a reference that does not end at `;` is not a
+/// reference at all (bare-amp).
+fn scan_reference(text: &str, from: usize) -> Option<(usize, String)> {
+    debug_assert_eq!(text.as_bytes()[from], b'&');
+    let rest = &text[from + 1..];
+    let mut offset = from + 1;
+    if let Some(digit_part) = rest.strip_prefix('#') {
+        offset += 1;
+        let (radix, digits) = if digit_part.starts_with('x') || digit_part.starts_with('X') {
+            offset += 1;
+            (16, &digit_part[1..])
+        } else {
+            (10, digit_part)
+        };
+        let semicolon = digits.find(';')?;
+        let body = &digits[..semicolon];
+        if body.is_empty()
+            || !body.bytes().all(|byte| {
+                if radix == 16 {
+                    byte.is_ascii_hexdigit()
+                } else {
+                    byte.is_ascii_digit()
+                }
+            })
+        {
+            return None;
+        }
+        let scalar = u32::from_str_radix(body, radix)
+            .ok()
+            .and_then(char::from_u32);
+        return Some((
+            offset + semicolon + 1,
+            scalar.unwrap_or('\u{FFFD}').to_string(),
+        ));
+    }
+    let semicolon = rest.find(';')?;
+    let decoded = match &rest[..semicolon] {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        _ => return None,
+    };
+    Some((offset + semicolon + 1, decoded.to_owned()))
+}
+
+/// One quoted attribute value, character references decoded. The literal
+/// characters are kept as written: the pin's reader does not fold a literal
+/// tab or line break into a space (probes: norm literal-tab, norm literal-lf,
+/// norm numref-tab). A `<`, a NUL, a character XML does not allow or an
+/// unterminated value is refused (probes: lt-in-attr, nul-in-text); a `>`
+/// inside the quotes is an ordinary character (probe: gt-in-attr).
+fn scan_attr_value(text: &str, quote: char) -> Option<(usize, String)> {
+    let mut out = String::new();
+    let mut index = 0;
+    while index < text.len() {
+        let ch = text[index..].chars().next()?;
+        let width = ch.len_utf8();
+        if ch == quote {
+            return Some((index + width, out));
+        }
+        if ch == '<' || !is_xml_char(ch) {
+            return None;
+        }
+        if ch == '&' {
+            let (end, decoded) = scan_reference(text, index)?;
+            out.push_str(&decoded);
+            index = end;
+            continue;
+        }
+        out.push(ch);
+        index += width;
+    }
+    None
+}
+
+/// A comment. Its body may not contain `--` and may not end in `-`; the
+/// pin's reader refuses both (probe: comment-double-dash), and a `--` that
+/// straddles the body's last character and the close is how an ending `-`
+/// shows in the bytes, so the search runs one byte past the body. The
+/// returned index is the whole comment's length, `<!--` included.
+fn scan_comment(text: &str) -> Option<usize> {
+    let rest = &text[4..];
+    let end = rest.find("-->")?;
+    if rest[..end + 1].contains("--") {
+        return None;
+    }
+    Some(end + 7)
+}
+
+/// A processing-instruction target. `<??>` and `<? ?>` have no target and
+/// the pin's reader refuses them (probes: pi-empty, pi-space).
+fn scan_pi_target(text: &str) -> Option<(&str, usize)> {
+    let rest = &text[2..];
+    let (name, end) = scan_name(rest)?;
+    Some((name, end))
+}
+
+/// The XML declaration, which must be the first node. The `version` is
+/// required and must be 1.0; `standalone` is yes or no; `encoding` is not
+/// checked here because the decoder above already checked the name against
+/// the encodings .NET carries. Any other pseudo-attribute, a repeated one, or
+/// an unquoted value is refused, as the pin's reader refuses them (probes:
+/// decl-no-version, decl-version-11, version-2, decl-unknown-attr,
+/// decl-standalone-maybe, decl-standalone).
+fn scan_declaration(text: &str) -> Option<usize> {
+    debug_assert!(text.starts_with("<?xml"));
+    let end = text.find("?>")?;
+    let inner = &text[5..end];
+    let mut index = 0;
+    let mut saw_version = false;
+    let mut saw_encoding = false;
+    let mut standalone: Option<String> = None;
+    loop {
+        while index < inner.len() && is_xml_space(inner.as_bytes()[index]) {
+            index += 1;
+        }
+        if index >= inner.len() {
+            break;
+        }
+        let (name, next) = scan_name(&inner[index..])?;
+        index += next;
+        while index < inner.len() && is_xml_space(inner.as_bytes()[index]) {
+            index += 1;
+        }
+        if inner.as_bytes().get(index) != Some(&b'=') {
+            return None;
+        }
+        index += 1;
+        while index < inner.len() && is_xml_space(inner.as_bytes()[index]) {
+            index += 1;
+        }
+        let quote = *inner.as_bytes().get(index)?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        index += 1;
+        let (value_end, value) = scan_attr_value(&inner[index..], char::from(quote))?;
+        index += value_end;
+        match name {
+            "version" => {
+                if saw_version || value != "1.0" {
+                    return None;
+                }
+                saw_version = true;
+            }
+            "encoding" => {
+                if saw_encoding {
+                    return None;
+                }
+                saw_encoding = true;
+            }
+            "standalone" => {
+                if standalone.is_some() {
+                    return None;
+                }
+                standalone = Some(value);
+            }
+            _ => return None,
+        }
+    }
+    if !saw_version {
+        return None;
+    }
+    if standalone.is_some_and(|value| value != "yes" && value != "no") {
+        return None;
+    }
+    Some(end + 2)
+}
+
+/// An end tag. It carries no attributes and no slash: the pin's reader
+/// refuses both (probe: endtag-with-attr). The returned index is past the
+/// tag's `>`, relative to the start of `</`.
+fn scan_end_tag(text: &str) -> Option<(&str, usize)> {
+    let rest = &text[2..];
+    let (name, mut index) = scan_name(rest)?;
+    while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
+        index += 1;
+    }
+    if rest.as_bytes().get(index) != Some(&b'>') {
+        return None;
+    }
+    Some((name, index + 3))
+}
+
+/// A document type declaration, only before the root. The internal subset is
+/// skipped, bracket- and quote-aware. Ferroan does not process the
+/// declarations inside it, so an entity defined there is still an undeclared
+/// reference below; the pin's reader that resolves it is the residual
+/// difference, on a file shape no library file uses. The name is required
+/// (probe: doctype-no-name; the subset shape is probe: doctype-subset). The
+/// returned index is the whole declaration's length, `<!DOCTYPE` included.
+fn scan_doctype(text: &str) -> Option<usize> {
+    debug_assert!(text.starts_with("<!DOCTYPE"));
+    let rest = &text[9..];
+    let mut index = 0;
+    while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
+        index += 1;
+    }
+    let (_, next) = scan_name(&rest[index..])?;
+    index += next;
+    // Between the name and the subset or the close: anything, quoted or not.
+    let mut quote: Option<u8> = None;
+    while index < rest.len() {
+        let byte = rest.as_bytes()[index];
+        if let Some(open) = quote {
+            if byte == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+            index += 1;
+            continue;
+        }
+        if byte == b'>' {
+            return Some(index + 10);
+        }
+        if byte == b'[' {
+            index += 1;
+            break;
+        }
+        index += 1;
+    }
+    if index >= rest.len() {
+        return None;
+    }
+    // The internal subset: brackets nest, quoted strings hide theirs.
+    let mut depth = 1u32;
+    let mut quote: Option<u8> = None;
+    while index < rest.len() && depth > 0 {
+        let byte = rest.as_bytes()[index];
+        if let Some(open) = quote {
+            if byte == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' || byte == b'\'' {
+            quote = Some(byte);
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            _ => {}
+        }
+        index += 1;
+    }
+    if depth > 0 {
+        return None;
+    }
+    while index < rest.len() && is_xml_space(rest.as_bytes()[index]) {
+        index += 1;
+    }
+    if rest.as_bytes().get(index) != Some(&b'>') {
+        return None;
+    }
+    Some(index + 10)
 }
 
 fn text_value(value: Option<&String>, default: &str) -> String {
@@ -685,57 +1630,358 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// F038: `<N` plus a lossy replacement byte. The `</Section` prefix check
-    /// sliced `rest[..9]`, which ended inside the three-byte replacement.
+    /// F038: `<N` plus a truncated multi-byte character. The lenient scan
+    /// sliced `rest[..9]` inside the character; the strict reader refuses the
+    /// file: the bytes are not valid UTF-8, let alone a Nini document.
     #[test]
     fn f038_parse_nini_multibyte() {
-        let input = include_bytes!("../tests/findings/f038.bin");
-        let text = String::from_utf8_lossy(input);
-        let sections = parse_nini(&strip_comments(&text));
-        assert!(sections.is_empty());
+        refuses_finding("f038");
     }
 
-    /// F041: random bytes with lossy replacements next to a `<`. The `<Key`
-    /// prefix check sliced `rest[..4]`, which could end inside a character.
+    /// F041: random bytes next to a `<`. The lenient `<Key` prefix check
+    /// sliced `rest[..4]`, which could end inside a character; the strict
+    /// reader refuses the file: the bytes are not valid UTF-8.
     #[test]
     fn f041_parse_nini_random() {
-        let input = include_bytes!("../tests/findings/f041.bin");
-        let text = String::from_utf8_lossy(input);
-        let sections = parse_nini(&strip_comments(&text));
-        assert!(sections.is_empty());
+        refuses_finding("f041");
     }
 
     /// F042: the same class as F041 at the `<Section` prefix, `rest[..8]`.
     #[test]
     fn f042_parse_nini_random() {
-        let input = include_bytes!("../tests/findings/f042.bin");
-        let text = String::from_utf8_lossy(input);
-        let sections = parse_nini(&strip_comments(&text));
-        assert!(sections.is_empty());
+        refuses_finding("f042");
     }
 
-    /// F018: `attr` with an empty name never advances, because `find("")`
-    /// matches at every position. The generated test extracted an empty name
-    /// from this input and called `attr` directly. The only caller,
-    /// `parse_nini`, passes the literals "Name" and "Value", so the
-    /// production path cannot reach the stuck loop.
+    /// F018: the generated harness called the lenient `attr` with an empty
+    /// name extracted from this input and the scan never advanced. The strict
+    /// reader has no empty name to match and refuses the file: its root
+    /// element is not `Nini`.
     #[test]
     fn f018_attr_empty_name() {
         let input = include_bytes!("../tests/findings/f018.bin");
-        let text = String::from_utf8_lossy(input);
-        assert_eq!(text, "<Key Name=\"\" Value=\"$\\S\">");
-        // An empty key matches at position 0 of any slice: the harness hang.
-        assert_eq!(text.find(""), Some(0));
-        // The production path through parse_nini completes and ignores a key
-        // outside a section.
-        assert!(parse_nini(&strip_comments(&text)).is_empty());
-        // The fixed keys parse_nini passes terminate and read the tag.
-        assert_eq!(attr(&text, "Name").as_deref(), Some(""));
-        assert_eq!(attr(&text, "Value").as_deref(), Some("$\\S"));
+        assert_eq!(
+            std::str::from_utf8(input).unwrap(),
+            "<Key Name=\"\" Value=\"$\\S\">"
+        );
+        refuses_finding("f018");
     }
 
-    /// The bounded read enforces both allowances on the open handle, so a
-    /// file that grew or was replaced after the metadata check cannot slip
+    /// A finding file as the control file: the strict reader refuses the
+    /// whole load, and no section of the file is applied.
+    fn refuses_finding(name: &str) {
+        let dir = temp_dir(name);
+        let input: &[u8] = match name {
+            "f018" => include_bytes!("../tests/findings/f018.bin"),
+            "f038" => include_bytes!("../tests/findings/f038.bin"),
+            "f041" => include_bytes!("../tests/findings/f041.bin"),
+            "f042" => include_bytes!("../tests/findings/f042.bin"),
+            other => panic!("unknown finding: {other}"),
+        };
+        fs::write(dir.join("Libraries.xml"), input).unwrap();
+        assert!(matches!(
+            Library::open(&dir.join("Libraries.xml"), "OpenSim Library"),
+            Err(LibraryError::Malformed)
+        ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ferroan-library-{tag}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The document the pinned reader is probed with: one section, one key.
+    const PROBE_DOC: &str =
+        "<Nini><Section Name=\"S\"><Key Name=\"RootVersion\" Value=\"429\"/></Section></Nini>";
+
+    /// The bytes through the loader's own decode and parse steps.
+    fn decoded(bytes: &[u8]) -> Result<Vec<HashMap<String, String>>, LibraryError> {
+        decode_library_text(bytes).and_then(|text| parse_nini(&text))
+    }
+
+    /// `text` in UTF-16, with or without its byte order mark.
+    fn utf16(text: &str, little: bool, bom: bool) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if bom {
+            bytes.extend_from_slice(if little { &[0xFF, 0xFE] } else { &[0xFE, 0xFF] });
+        }
+        for unit in text.encode_utf16() {
+            let pair = if little {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            };
+            bytes.extend_from_slice(&pair);
+        }
+        bytes
+    }
+
+    /// FIX 1 (review case): a control file with a complete section setting
+    /// root version 429 but no closing document tag. The pin parses the whole
+    /// document before it invokes any section action (LibraryService.cs:250)
+    /// and skips the file when the reader throws (:257, probe: missing-close),
+    /// so no section is applied: the load itself fails.
+    #[test]
+    fn a_control_file_without_its_close_tag_applies_nothing() {
+        let dir = temp_dir("fix1");
+        fs::write(
+            dir.join("Libraries.xml"),
+            "<Nini>\n  <Section Name=\"OpenSim Standard Library\">\n    <Key Name=\"RootVersion\" Value=\"429\"/>\n  </Section>\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            Library::open(&dir.join("Libraries.xml"), "OpenSim Library"),
+            Err(LibraryError::Malformed)
+        ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A refused nested file drops only its own sections: the control file
+    /// names it once per file (LibraryService.cs:156-160) and one file's
+    /// parse error leaves the files beside it loaded.
+    #[test]
+    fn a_malformed_nested_file_is_skipped_beside_its_siblings() {
+        let dir = temp_dir("nested");
+        fs::write(
+            dir.join("Libraries.xml"),
+            "<Nini>\
+               <Section Name=\"Textures Library\">\
+                 <Key Name=\"foldersFile\" Value=\"folders.xml\"/>\
+                 <Key Name=\"itemsFile\" Value=\"items.xml\"/>\
+               </Section>\
+               <Section Name=\"Broken\">\
+                 <Key Name=\"foldersFile\" Value=\"broken.xml\"/>\
+               </Section>\
+             </Nini>",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("folders.xml"),
+            "<Nini><Section Name=\"Texture Library\">\
+               <Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/>\
+               <Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/>\
+               <Key Name=\"name\" Value=\"Texture Library\"/>\
+               <Key Name=\"type\" Value=\"0\"/>\
+             </Section></Nini>",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("items.xml"),
+            "<Nini><Section Name=\"plain\">\
+               <Key Name=\"inventoryID\" Value=\"00000000-0000-2222-4444-100000001000\"/>\
+               <Key Name=\"assetID\" Value=\"00000000-0000-2222-3333-100000001000\"/>\
+               <Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/>\
+               <Key Name=\"name\" Value=\"4-tile2\"/>\
+             </Section></Nini>",
+        )
+        .unwrap();
+        fs::write(dir.join("broken.xml"), "<Nini><Section Name=\"x\">").unwrap();
+        let library = Library::open(&dir.join("Libraries.xml"), "OpenSim Library").unwrap();
+        let folder = Uuid::parse_str("00000112-000f-0000-0000-000100bba001").unwrap();
+        assert_eq!(library.child_folders(library.root_id()).len(), 1);
+        assert_eq!(library.child_items(folder).len(), 1);
+        let item = library
+            .item(Uuid::parse_str("00000000-0000-2222-4444-100000001000").unwrap())
+            .unwrap();
+        assert_eq!(item.name, "4-tile2");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// FIX 2a (review case): `<Keyé` is not `<Key`. The lenient scan
+    /// prefix-matched it and overwrote root version 429 with 7; the pin's
+    /// reader matches the full element name exactly (probe: key-acute).
+    #[test]
+    fn a_longer_key_name_does_not_overwrite_the_real_key() {
+        let dir = temp_dir("fix2a");
+        fs::write(
+            dir.join("Libraries.xml"),
+            "<Nini>\n  <Section Name=\"S\">\n    <Key Name=\"RootVersion\" Value=\"429\"/>\n    <Keyé Name=\"RootVersion\" Value=\"7\"/>\n  </Section>\n</Nini>\n",
+        )
+        .unwrap();
+        let library = Library::open(&dir.join("Libraries.xml"), "OpenSim Library").unwrap();
+        assert_eq!(library.folder(library.root_id()).unwrap().version, 429);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Elements whose name is not exactly `Section` or `Key` are ignored, but
+    /// their contents must still be well-formed: a lower-case `section`, an
+    /// upper-case `KEY`, a longer `SectionExtra`, a declared-prefix
+    /// `foo:Section`, a `Key` at the root, and a `Key`'s own children (the
+    /// key itself still reads) all leave the config untouched (probes:
+    /// lower-section, upper-key, section-extra, prefixed-section, key-at-root,
+    /// key-with-children).
+    #[test]
+    fn names_that_are_not_exactly_section_or_key_are_ignored() {
+        let doc = "<Nini xmlns:foo=\"http://example.org\">\
+                     <section Name=\"lower\"/>\
+                     <KEY Name=\"k\" Value=\"v\"/>\
+                     <SectionExtra Name=\"x\"/>\
+                     <foo:Section Name=\"prefixed\"/>\
+                     <Key Name=\"at-root\" Value=\"1\"/>\
+                     <Section Name=\"S\">\
+                       <Key Name=\"RootVersion\" Value=\"429\">\
+                         <nested Name=\"deep\"/>\
+                       </Key>\
+                       <Key Name=\"itemsFile\" Value=\"items.xml\"/>\
+                     </Section>\
+                   </Nini>";
+        let sections = parse_nini(doc).unwrap();
+        assert_eq!(sections.len(), 1);
+        assert_eq!(
+            sections[0].get("RootVersion").map(String::as_str),
+            Some("429")
+        );
+        assert_eq!(
+            sections[0].get("itemsFile").map(String::as_str),
+            Some("items.xml")
+        );
+    }
+
+    /// A `Section` without `Name`, a `Key` without `Name` or `Value`, and
+    /// attribute names in another case throw past the pin's catch (probes:
+    /// section-no-name, key-no-name, key-no-value, attr-lower, attr-upper).
+    #[test]
+    fn missing_or_miscased_required_attributes_are_refused() {
+        for doc in [
+            "<Nini><Section/></Nini>",
+            "<Nini><Section Name=\"S\"><Key Value=\"v\"/></Section></Nini>",
+            "<Nini><Section Name=\"S\"><Key Name=\"k\"/></Section></Nini>",
+            "<Nini><Section name=\"S\"><Key Name=\"k\" Value=\"v\"/></Section></Nini>",
+            "<Nini><Section Name=\"S\"><Key name=\"k\" Value=\"v\"/></Section></Nini>",
+            "<Nini><Section Name=\"S\"><Key Name=\"k\" value=\"v\"/></Section></Nini>",
+        ] {
+            assert!(parse_nini(doc).is_err(), "accepted {doc}");
+        }
+    }
+
+    /// A section that repeats a key: the pin's dictionary add throws past the
+    /// catch (probe: duplicate-keys).
+    #[test]
+    fn a_repeated_key_is_refused() {
+        let doc = "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"1\"/><Key Name=\"k\" Value=\"2\"/></Section></Nini>";
+        assert!(parse_nini(doc).is_err());
+    }
+
+    /// FIX 2b (review case): a BOM-marked UTF-16 control file. The old loader
+    /// lossy-decoded UTF-8, found no section and left version 1; the pin's
+    /// reader honors the BOM (probes: utf16le-bom, utf16be-bom).
+    #[test]
+    fn a_utf16_control_file_with_a_bom_loads() {
+        for (tag, little) in [("le", true), ("be", false)] {
+            let dir = temp_dir(tag);
+            fs::write(dir.join("Libraries.xml"), utf16(PROBE_DOC, little, true)).unwrap();
+            let library = Library::open(&dir.join("Libraries.xml"), "OpenSim Library").unwrap();
+            assert_eq!(library.folder(library.root_id()).unwrap().version, 429);
+            fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The encoding decisions, from probe runs of the pinned reader stack:
+    /// the BOM decides first, a BOM-less file is sniffed for its null pattern,
+    /// the declaration names the encoding of eight-bit files, and anything
+    /// outside the encodings .NET carries is refused (probes: utf8-bom,
+    /// utf16le-no-bom-nodecl, utf16be-no-bom-nodecl, decl-latin1-high,
+    /// decl-utf8-upper, decl-utf16-no-bom, decl-cp1252-ascii, bom-decl-mismatch,
+    /// utf16le-decl-no-bom, invalid-utf8, utf16le-lone-surrogate, utf16le-odd).
+    #[test]
+    fn the_encoding_follows_bom_then_sniff_then_declaration() {
+        // Accepted.
+        assert!(decoded(PROBE_DOC.as_bytes()).is_ok());
+        let mut utf8_bom = vec![0xEF, 0xBB, 0xBF];
+        utf8_bom.extend_from_slice(PROBE_DOC.as_bytes());
+        assert!(decoded(&utf8_bom).is_ok(), "utf8-bom");
+        assert!(
+            decoded(&utf16(PROBE_DOC, true, false)).is_ok(),
+            "sniffed utf16le"
+        );
+        assert!(
+            decoded(&utf16(PROBE_DOC, false, false)).is_ok(),
+            "sniffed utf16be"
+        );
+        let mut latin1 = Vec::new();
+        latin1.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n");
+        for ch in
+            "<Nini><Section Name=\"Café\"><Key Name=\"k\" Value=\"v\"/></Section></Nini>".chars()
+        {
+            latin1.push(u8::try_from(ch as u32).unwrap_or(b'?'));
+        }
+        let sections = decoded(&latin1).expect("declared latin1");
+        assert_eq!(sections[0].get("k").map(String::as_str), Some("v"));
+        // A complete document with one trailing odd byte: the pin's reader
+        // stops at the root close and accepts it (probe: utf16le-odd).
+        let mut odd = utf16(PROBE_DOC, true, true);
+        odd.push(b'A');
+        assert!(decoded(&odd).is_ok(), "utf16le-odd");
+
+        // Refused: a wide declaration without a BOM (probe:
+        // decl-utf16-no-bom: "There is no Unicode byte order mark"), an
+        // encoding .NET has no provider for (decl-cp1252-ascii), a declaration
+        // whose endianness contradicts the BOM (bom-decl-mismatch), a
+        // declaration behind eight-bit bytes with wide content
+        // (utf16le-decl-no-bom), bytes that are not valid UTF-8 (invalid-utf8)
+        // and a lone surrogate (utf16le-lone-surrogate).
+        assert!(
+            decoded(
+                b"<?xml version=\"1.0\" encoding=\"utf-16\"?>\n<Nini><Section Name=\"S\"/></Nini>"
+            )
+            .is_err()
+        );
+        assert!(decoded(
+            b"<?xml version=\"1.0\" encoding=\"windows-1252\"?><Nini><Section Name=\"S\"/></Nini>"
+        )
+        .is_err());
+        let mismatched = utf16(
+            "<?xml version=\"1.0\" encoding=\"utf-16be\"?><Nini><Section Name=\"S\"/></Nini>",
+            true,
+            true,
+        );
+        assert!(decoded(&mismatched).is_err(), "bom-decl-mismatch");
+        let mut wide_after_eight_bit = b"<?xml version=\"1.0\" encoding=\"utf-16le\"?>\n".to_vec();
+        wide_after_eight_bit.extend_from_slice(&utf16(
+            "<Nini><Section Name=\"S\"/></Nini>",
+            true,
+            false,
+        ));
+        assert!(
+            decoded(&wide_after_eight_bit).is_err(),
+            "utf16le-decl-no-bom"
+        );
+        assert!(decoded(b"<Nini>\xC3(\x3C/Nini>").is_err(), "invalid-utf8");
+        let mut lone = utf16(PROBE_DOC, true, true);
+        lone.extend_from_slice(&0xD800u16.to_le_bytes());
+        assert!(decoded(&lone).is_err(), "utf16le-lone-surrogate");
+    }
+
+    /// Character references in attribute values: the predefined entities
+    /// decode (probe: predef-in-attr, entity-in-key-name), a numeric reference
+    /// decodes to its scalar, and one XML does not allow becomes U+FFFD rather
+    /// than an error (probes: numref-attr, numref-zero, numref-surrogate,
+    /// numref-huge). A reference to an undeclared name is refused in a value
+    /// and in character data (probes: undefined-entity-attr,
+    /// undefined-entity-text).
+    #[test]
+    fn character_references_decode_or_replace_without_error() {
+        let doc = "<Nini><Section Name=\"S&amp;T\"><Key Name=\"a&amp;b\" Value=\"&lt;&gt;&amp;&quot;&apos;\"/><Key Name=\"hex\" Value=\"&#x41;\"/><Key Name=\"nul\" Value=\"&#0;\"/><Key Name=\"bad\" Value=\"&#xD800;&#x110000;\"/></Section></Nini>";
+        let sections = parse_nini(doc).unwrap();
+        assert_eq!(sections[0].get("a&b").map(String::as_str), Some("<>&\"'"));
+        assert_eq!(sections[0].get("hex").map(String::as_str), Some("A"));
+        assert_eq!(sections[0].get("nul").map(String::as_str), Some("\0"));
+        assert_eq!(
+            sections[0].get("bad").map(String::as_str),
+            Some("\u{FFFD}\u{FFFD}")
+        );
+        assert!(
+            parse_nini(
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"&foo;\"/></Section></Nini>"
+            )
+            .is_err()
+        );
+        assert!(parse_nini("<Nini><Section Name=\"S\">&foo;</Section></Nini>").is_err());
+    }
+
+    /// FIX 3: the bounded read enforces both allowances on the open handle, so
+    /// a file that grew or was replaced after the metadata check cannot slip
     /// past them. The read stops one byte past the tighter allowance: enough
     /// to see the overrun, never the rest of the file.
     #[test]
@@ -807,10 +2053,196 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ferroan-library-{tag}-{}", Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    /// Documents the pinned reader accepts, each with the probe that showed
+    /// it: comments, character data, CDATA, processing instructions, a DOCTYPE
+    /// before the root, single-quoted attributes, whitespace and tabs around
+    /// `=`, an empty value, a `>` inside a value, a self-closing root, and
+    /// whitespace, a comment or a PI after the root close.
+    #[test]
+    fn well_formed_documents_load() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "comments",
+                "<Nini><!-- c --><Section Name=\"S\"><Key Name=\"k\" Value=\"v\"/></Section><!-- t --></Nini>",
+            ),
+            (
+                "text-nodes",
+                "<Nini>text<Section Name=\"S\"><Key Name=\"k\" Value=\"v\"/></Section></Nini>",
+            ),
+            ("cdata", "<Nini><![CDATA[x]]><Section Name=\"S\"/></Nini>"),
+            ("pi", "<Nini><?php x ?><Section Name=\"S\"/></Nini>"),
+            (
+                "pi-xmlfoo",
+                "<?xmlfoo x ?><Nini><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "doctype",
+                "<!DOCTYPE Nini><Nini><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "doctype-subset",
+                "<!DOCTYPE Nini [<!ENTITY e \"x\">]><Nini><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "single-quotes",
+                "<Nini><Section Name='S'><Key Name='k' Value='v'/></Section></Nini>",
+            ),
+            (
+                "tab-around-equals",
+                "<Nini><Section Name\t=\t\"S\"/></Nini>",
+            ),
+            (
+                "empty-attr-value",
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"\"/></Section></Nini>",
+            ),
+            (
+                "gt-in-attr",
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"a>b\"/></Section></Nini>",
+            ),
+            (
+                "root-attr",
+                "<Nini version=\"1\"><Section Name=\"S\"/></Nini>",
+            ),
+            ("root-self-closing", "<Nini/>"),
+            (
+                "space-after-root",
+                "<Nini><Section Name=\"S\"/></Nini> \t\n",
+            ),
+            (
+                "comment-after-root",
+                "<Nini><Section Name=\"S\"/></Nini><!-- t -->",
+            ),
+            (
+                "pi-after-root",
+                "<Nini><Section Name=\"S\"/></Nini><?php x ?>",
+            ),
+            (
+                "decl",
+                "<?xml version=\"1.0\"?><Nini><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "decl-standalone",
+                "<?xml version=\"1.0\" standalone=\"yes\"?><Nini><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "key-with-children",
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"v\"><x/></Key></Section></Nini>",
+            ),
+            (
+                "key-at-root",
+                "<Nini><Key Name=\"k\" Value=\"v\"/><Section Name=\"S\"><Key Name=\"b\" Value=\"2\"/></Section></Nini>",
+            ),
+        ];
+        for (tag, doc) in cases {
+            assert!(parse_nini(doc).is_ok(), "refused {tag}: {doc}");
+        }
+        // A self-closing root loads no sections; the sectionless document
+        // still parses (probes: self-closing, empty).
+        assert!(parse_nini("<Nini/>").unwrap().is_empty());
+    }
+
+    /// Documents the pinned reader refuses, each with the probe that showed
+    /// it. The list is the review's well-formedness surface: an unclosed or
+    /// mismatched element, a second root, character data at the root level,
+    /// comments and declarations out of place, malformed tags and attributes,
+    /// and characters XML does not allow.
+    #[test]
+    fn ill_formed_documents_are_refused() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "missing-close",
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"v\"/></Section>",
+            ),
+            (
+                "mismatched-close",
+                "<Nini><Section Name=\"S\"></SectionX></Nini>",
+            ),
+            (
+                "unclosed-key",
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"v\"></Section></Nini>",
+            ),
+            ("two-roots", "<Nini/><Nini/>"),
+            ("empty", ""),
+            ("decl-only", "<?xml version=\"1.0\"?>"),
+            ("text-before-root", "x<Nini/>"),
+            ("text-after-root", "<Nini></Nini>trailing"),
+            ("unquoted-attr", "<Nini><Section Name=S/></Nini>"),
+            ("dup-attr", "<Nini><Section Name=\"S\" Name=\"T\"/></Nini>"),
+            ("attr-no-value", "<Nini><Section Name/></Nini>"),
+            ("control-byte", "<Nini>\x01<Section Name=\"S\"/></Nini>"),
+            ("nul-in-text", "<Nini>a\0b<Section Name=\"S\"/></Nini>"),
+            (
+                "bare-amp",
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"a&b\"/></Section></Nini>",
+            ),
+            ("bare-lt-text", "<Nini>a < b<Section Name=\"S\"/></Nini>"),
+            (
+                "stray-close-brackets",
+                "<Nini>]]><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "undeclared-prefix",
+                "<Nini><foo:Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "unterminated-comment",
+                "<Nini><!-- x<Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "comment-double-dash",
+                "<Nini><!-- a--b --><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "comment-dash-end",
+                "<Nini><!--x---><Section Name=\"S\"/></Nini>",
+            ),
+            (
+                "endtag-with-attr",
+                "<Nini><Section Name=\"S\"></Section x=\"1\"></Nini>",
+            ),
+            (
+                "lt-in-attr",
+                "<Nini><Section Name=\"S\"><Key Name=\"k\" Value=\"a<b\"/></Section></Nini>",
+            ),
+            ("space-before-decl", " <?xml version=\"1.0\"?><Nini/>"),
+            (
+                "comment-before-decl",
+                "<!-- c --><?xml version=\"1.0\"?><Nini/>",
+            ),
+            (
+                "second-decl",
+                "<?xml version=\"1.0\"?><?xml version=\"1.0\"?><Nini/>",
+            ),
+            ("decl-no-version", "<?xml encoding=\"utf-8\"?><Nini/>"),
+            ("decl-version-11", "<?xml version=\"1.1\"?><Nini/>"),
+            ("version-2", "<?xml version=\"2.0\"?><Nini/>"),
+            (
+                "decl-unknown-attr",
+                "<?xml version=\"1.0\" foo=\"1\"?><Nini/>",
+            ),
+            (
+                "standalone-maybe",
+                "<?xml version=\"1.0\" standalone=\"maybe\"?><Nini/>",
+            ),
+            ("upper-xml-decl", "<?XML version=\"1.0\"?><Nini/>"),
+            ("pi-empty", "<??><Nini/>"),
+            ("pi-space", "<? ?><Nini/>"),
+            (
+                "plain-pi-before-root",
+                "<?php echo '<?xml version=\"1.0\"?>' ?><Nini/>",
+            ),
+            ("doctype-after-root", "<Nini/><!DOCTYPE Nini>"),
+            ("doctype-no-name", "<!DOCTYPE><Nini/>"),
+            ("entity-outside-doctype", "<!ENTITY e \"x\"><Nini/>"),
+            ("bad-pseudo-cdata", "<![x]]><Nini/>"),
+            ("name-digit", "<Nini><1Section/></Nini>"),
+            ("upper-case-root", "<NINI><Section Name=\"S\"/></NINI>"),
+            ("lower-case-root", "<nini><Section Name=\"S\"/></nini>"),
+            ("foreign-root", "<Other><Section Name=\"S\"/></Other>"),
+        ];
+        for (tag, doc) in cases {
+            assert!(parse_nini(doc).is_err(), "accepted {tag}: {doc}");
+        }
     }
 
     #[test]
