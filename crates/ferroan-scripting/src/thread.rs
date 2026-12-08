@@ -657,6 +657,12 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 fn schedule_held(host: &mut Host, held_id: u64, paused: bool, state: &RegionStart, now: u64) {
     if paused {
         host.forget(held_id);
+    } else if state.lane_parked {
+        // A service lane host call parked the script (P4.21): the lane owns
+        // the session until the scheduler answers the call, so it is off
+        // both the run queue and the sleep heap. The lane's own wake brings
+        // it back (the answer reschedules it).
+        host.forget(held_id);
     } else if state.sleep > 0.0 {
         let ready = now.saturating_add(sleep_ms(state.sleep));
         if host.sleep(held_id, ready, Wake::None).is_err() {
@@ -2137,6 +2143,40 @@ mod tests {
         assert_eq!(start.says.len(), 1);
         assert_eq!(start.says[0].channel, 0);
         assert_eq!(start.says[0].message, b"entered");
+        thread.stop().unwrap();
+    }
+
+    /// A service lane host call parks the script (P4.21): the call records its
+    /// request and suspends the handler, so the drive stops with the session
+    /// lane-owned and the says before the call are the drive's whole output.
+    /// This is the park half of the lane; the answer half (the lane runs the
+    /// call and the resume pushes the value) is exercised by the recording
+    /// match below.
+    #[test]
+    fn a_lane_call_parks_the_script() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llSay(0, \"ask\");\
+                llReadKeyValue(\"5a5a5a5a-0000-4000-8000-00000000a270\");\
+                llSay(0, \"never\");\
+            }\
+        }";
+        let start = thread
+            .region_start(item(100), source, executor::CHANGED_REGION_START, true, none())
+            .unwrap();
+        assert!(start.lane_parked, "the lane call did not park the script");
+        assert!(!start.finished, "a parked script has not finished");
+        assert_eq!(
+            start.says,
+            vec![HostSay {
+                channel: 0,
+                message: b"ask".to_vec(),
+            }],
+            "the says before the park are the drive's whole output"
+        );
+        // The session is held but off both lists while the lane owns it.
+        assert!(thread.region_state(item(100)).unwrap().is_some());
         thread.stop().unwrap();
     }
 

@@ -88,7 +88,9 @@ typedef struct FerroanRegion FerroanRegion;
  * in that cap's unit. sim_fps and time_dilation are what
  * GetRegionFPS and GetRegionTimeDilation return inside the run. Null on a
  * compile error or a fault (text in err). The source is not read when len
- * is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ * is above FERROAN_EXECUTOR_CHUNK_BYTES. *lane_parked is 1 when a service
+ * lane host call parked the script (the lane owns the session until the
+ * scheduler answers the call; see ferroan_executor_lane_take_request).
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int run, float sim_fps, float time_dilation,
@@ -97,7 +99,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
                                             size_t *trunc_observed, int *queued_state_entry,
                                             int *queued_changed, int *ran_state_entry,
                                             int *ran_changed, float *sleep, int *finished,
-                                            char *err, size_t err_cap);
+                                            int *lane_parked, char *err, size_t err_cap);
 
 /*
  * One more drive of a kept region start: clears the sleep the scheduler
@@ -113,10 +115,43 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      size_t *trunc_observed, int *queued_state_entry,
                                      int *queued_changed, int *ran_state_entry,
                                      int *ran_changed, float *sleep, int *finished,
-                                     char *err, size_t err_cap);
+                                     int *lane_parked, char *err, size_t err_cap);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
+
+/*
+ * The service lane's defer request the parked host function recorded, for
+ * the scheduler to take once after the drive that parked the session. The
+ * wire is [uint32 fn_len][fn bytes][uint32 count][args...], each argument
+ * either [uint8 kind][uint32 len][bytes] or [uint8 kind][int64 value],
+ * little endian; the kinds are 0 (string), 1 (key) and 2 (integer).
+ * Two-phase: with buf null or cap below the request's size the size goes
+ * out in *out_needed and the request stays for the retry; with the buffer
+ * sized the request is copied out and cleared. Returns 0 when copied out,
+ * 1 when the buffer is too small, 2 when the session is not parked with a
+ * request or the call is off the script thread (text in err).
+ */
+int ferroan_executor_lane_take_request(FerroanRegion *region, uint8_t *buf, size_t cap,
+                                       size_t *out_len, size_t *out_needed,
+                                       char *err, size_t err_cap);
+
+/*
+ * Stores the answer the lane ran for the parked call, after the scheduler's
+ * sequence guard passed and before it puts the session back on the run queue
+ * or the sleep heap; the next drive resumes the host function with it.
+ * value_kind is 0 (no value), 1 (string) or 2 (key); value is the answer's
+ * bytes. has_event with event_key/event_data is the dataserver event the
+ * call's body posted, delivered after the value's handler runs. The answer's
+ * bytes are the service's own answer, not outside input. Returns 0, or 1
+ * with the reason in err when the session is not parked or a piece does not
+ * fit the contract.
+ */
+int ferroan_executor_lane_answer(FerroanRegion *region, uint8_t value_kind,
+                                 const uint8_t *value, size_t value_len, int has_event,
+                                 const uint8_t *event_key, size_t event_key_len,
+                                 const uint8_t *event_data, size_t event_data_len,
+                                 char *err, size_t err_cap);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.

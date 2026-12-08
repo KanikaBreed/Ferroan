@@ -122,6 +122,11 @@ pub struct RegionStart {
     /// `PauseForParcel`, and `ProcessEnableDisable` removing it from the run
     /// queue at 2782).
     pub paused: bool,
+    /// A service lane host call parked the script (P4.21): the lane owns the
+    /// session until the scheduler answers the call. The drive neither resumed
+    /// the parked handler nor ran the session's remaining events, and the
+    /// session is off the run queue and the sleep heap while this holds.
+    pub lane_parked: bool,
 }
 
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
@@ -344,6 +349,7 @@ fn read_start(
     ran_changed: i32,
     sleep: f32,
     finished: i32,
+    lane_parked: i32,
 ) -> Result<RegionStart, ExecError> {
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     Ok(RegionStart {
@@ -356,6 +362,7 @@ fn read_start(
         sleep,
         finished: finished != 0,
         paused: false,
+        lane_parked: lane_parked != 0,
     })
 }
 
@@ -424,6 +431,7 @@ pub(crate) fn region_open(
     let mut ran_changed = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut lane_parked = 0i32;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
@@ -463,6 +471,7 @@ pub(crate) fn region_open(
             &mut ran_changed,
             &mut sleep,
             &mut finished,
+            &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -486,6 +495,7 @@ pub(crate) fn region_open(
         ran_changed,
         sleep,
         finished,
+        lane_parked,
     );
     match start {
         Ok(start) => Ok((
@@ -529,6 +539,7 @@ pub(crate) fn region_continue(
     let mut ran_changed = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut lane_parked = 0i32;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
@@ -560,6 +571,7 @@ pub(crate) fn region_continue(
             &mut ran_changed,
             &mut sleep,
             &mut finished,
+            &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -586,8 +598,146 @@ pub(crate) fn region_continue(
         ran_changed,
         sleep,
         finished,
+        lane_parked,
     )
     .map_err(RegionFault::from)
+}
+
+/// The service lane's defer request the parked host function recorded, for
+/// the lane to take once after the drive that parked the session (P4.21).
+///
+/// The wire the shim packs is `[u32 fn_len][fn bytes][u32 count][args...]`,
+/// each argument either `[u8 kind][u32 len][bytes]` or `[u8 kind][i64
+/// value]`, little endian; the lane parses it (see `crate::lane`). The take
+/// is two-phase because the request's size is not known ahead: the first call
+/// with a null buffer reports the size, the second copies the request into a
+/// buffer of exactly that size and clears it. The copy is the script's own
+/// strings and keys, bounded by the engine's memory account before the wire
+/// carried them (the same basis the say record copies on), and every length
+/// is checked before it is copied.
+///
+/// Returns the wire bytes, or an error when the session is not parked with a
+/// request or the call is off the script thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lane_take_request(session: &mut RegionSession) -> Result<Vec<u8>, ExecError> {
+    let mut needed = 0usize;
+    let mut out_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call does not free it. `err` is ours and the shim
+    // writes the message into it. The null buffer is only a size query: the
+    // shim reads no request bytes into it.
+    // Lifetime: the shim keeps `err` and the two out scalars for the call
+    // only.
+    // Threading: the script thread is the caller and owns this value; the
+    // shim flags a take from another thread.
+    // Bounds: the buffer is null here, so the shim writes no bytes; it only
+    // reports the size in `needed`.
+    let code = unsafe {
+        ferroan_executor_lane_take_request(
+            session.raw,
+            ptr::null_mut(),
+            0,
+            &mut out_len,
+            &mut needed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 1 {
+        // Code 0 would mean the request was copied into a null buffer, which
+        // the shim's two-phase contract forbids; code 2 is the refusal.
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    let mut buf = vec![0u8; needed];
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: as above; `buf` is ours, sized to `needed` from the size
+    // query, and the shim copies the request into it.
+    // Lifetime: the shim keeps `err` and the out scalars for the call only.
+    // Threading: the script thread is the caller; the shim flags a take from
+    // another thread.
+    // Bounds: `buf.len()` is `needed`, the exact size the shim reported, so
+    // the copy fits; `err.len()` is the capacity the shim writes.
+    let code = unsafe {
+        ferroan_executor_lane_take_request(
+            session.raw,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut out_len,
+            &mut needed,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    buf.truncate(out_len.min(buf.len()));
+    Ok(buf)
+}
+
+/// Stores the answer the lane ran for the parked call (P4.21), after the
+/// scheduler's sequence guard passed and before it puts the session back on
+/// the run queue or the sleep heap; the next drive resumes the host function
+/// with it.
+///
+/// `value_kind` is 0 (no value), 1 (string) or 2 (key); `value` is the
+/// answer's bytes. `event` is the dataserver event the call's body posted
+/// (query key, answer text), delivered after the value's handler runs. The
+/// answer's bytes are the service's own answer, not outside input; its bound
+/// arrives with the service wiring, as the pin carries the result object with
+/// no copy.
+///
+/// Returns an error when the session is not parked or a piece does not fit
+/// the contract.
+pub(crate) fn lane_answer(
+    session: &mut RegionSession,
+    value_kind: u8,
+    value: &[u8],
+    event: Option<(&[u8], &[u8])>,
+) -> Result<(), ExecError> {
+    let mut err = [0u8; 512];
+    let (has_event, event_key, event_key_len, event_data, event_data_len) = match event {
+        Some((key, data)) => (
+            1,
+            key.as_ptr(),
+            key.len(),
+            data.as_ptr(),
+            data.len(),
+        ),
+        None => (0, ptr::null(), 0, ptr::null(), 0),
+    };
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call does not free it. `value`, `event_key` and
+    // `event_data` are borrowed for the call: the shim copies what it reads
+    // into the session's own record. `err` is ours.
+    // Lifetime: the shim keeps every argument for the call only.
+    // Threading: the script thread is the caller and owns this value; the
+    // shim flags an answer from another thread.
+    // Bounds: `value`, `event_key` and `event_data` are the lane's own answer
+    // bytes (not outside input), and the shim copies each at its own length.
+    let code = unsafe {
+        ferroan_executor_lane_answer(
+            session.raw,
+            value_kind,
+            value.as_ptr(),
+            value.len(),
+            has_event,
+            event_key,
+            event_key_len,
+            event_data,
+            event_data_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    Ok(())
 }
 
 /// Unpack the shim's say record: `[int32 channel][uint32 length][bytes]`,
@@ -1177,6 +1327,7 @@ unsafe extern "C" {
         ran_changed: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
+        lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -1197,10 +1348,33 @@ unsafe extern "C" {
         ran_changed: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
+        lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+    fn ferroan_executor_lane_take_request(
+        region: *mut FerroanRegion,
+        buf: *mut u8,
+        cap: usize,
+        out_len: *mut usize,
+        out_needed: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
+    fn ferroan_executor_lane_answer(
+        region: *mut FerroanRegion,
+        value_kind: u8,
+        value: *const u8,
+        value_len: usize,
+        has_event: c_int,
+        event_key: *const u8,
+        event_key_len: usize,
+        event_data: *const u8,
+        event_data_len: usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,
