@@ -200,7 +200,10 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * instantiated and its staged main runs under the Resident policy. The
  * test-only part of the shim registers integer, collectgarbage, give_uuid and
  * give_quaternion, and the environment carries the constant globals and the
- * luaopen_ll testing helpers. LLEvents and LLTimers stay with the Executor.
+ * luaopen_ll testing helpers. It also re-opens the base and ares libraries,
+ * which the Executor's safe subset withholds (getfenv and setfenv, the
+ * `ares` global), so the P4.28a3 cases run as shipped. LLEvents and LLTimers
+ * stay with the Executor.
  * The script's last return value is recorded when it is a string or a
  * number, as the pinned suite checks the last value on the stack. Its bytes
  * are written into result only when they fit result_cap; *result_len is the

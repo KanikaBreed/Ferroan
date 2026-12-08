@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! P4.28a1 and P4.28a2: the conformance cases of the Phase 4 plan's
-//! conformance paragraph, run as shipped on Ferroan's `Executor` host
-//! through the shim.
+//! P4.28a1, P4.28a2 and P4.28a3: the conformance cases of the Phase 4
+//! plan's conformance paragraph, run as shipped on Ferroan's `Executor`
+//! host through the shim.
 //!
 //! These tests exist only under the crate's `conformance` feature: that
 //! feature carries the test-only part of the shim, so the default library
@@ -28,6 +28,16 @@
 //! environment already opens — `bit32`, `buffer`, `lljson`, `llbase64`,
 //! `ll` and `llcompat` (`Executor/src/Executor.cpp` kSafeLuaLibs and
 //! `luaopen_ll`) — beside the `integer` helper the test-only part carries.
+//!
+//! The four P4.28a3 cases (dangerouslyexecuterequiredmodule, Fake require(),
+//! SL Ares and Ares Scavenger, `tests/SLConformance.test.cpp` 1035, 1056,
+//! 1061 and 1066) copy no C function either: `dangerouslyexecuterequiredmodule`
+//! comes from the coroutine library the `Executor` opens, and `vector`,
+//! `quaternion`, `uuid` and `lljson` are already there. The two the safe
+//! subset withholds — `getfenv` and the global `ares` — the test-only part
+//! re-opens with the engine's own `luaopen_base` and `luaopen_eris`, the
+//! same pull `runConformance`'s `luaL_openlibs` makes. The with-breaks
+//! companion of 1035 and the interrupt-count cases stay on P4.28b.
 
 #![cfg(feature = "conformance")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -40,10 +50,10 @@ use ferroan_scripting::ScriptThread;
 use sha2::{Digest, Sha256};
 
 /// The scripts the conformance cases run, in the order the digest file lists
-/// them: the four P4.28a1 cases, then the four P4.28a2 cases. `uuid.lua` and
-/// `quaternion.lua` call the test-only `give_uuid` and `give_quaternion`; the
-/// other six copy no C function.
-const SCRIPTS: [&str; 8] = [
+/// them: the four P4.28a1 cases, then the four P4.28a2 cases, then the four
+/// P4.28a3 cases. `uuid.lua` and `quaternion.lua` call the test-only
+/// `give_uuid` and `give_quaternion`; the other ten copy no C function.
+const SCRIPTS: [&str; 12] = [
     "uuid_table_keys.lua",
     "uuid.lua",
     "quaternion.lua",
@@ -52,6 +62,10 @@ const SCRIPTS: [&str; 8] = [
     "bit32_s32.lua",
     "llbase64.lua",
     "llcompat.lua",
+    "dangerouslyexecuterequiredmodule.lua",
+    "fake_require.lua",
+    "sl_ares.lua",
+    "ares_scavenger.lua",
 ];
 
 fn pinned_script(name: &str) -> Vec<u8> {
@@ -93,7 +107,7 @@ fn the_scripts_are_the_pinned_ones() {
     }
     assert!(
         rows.next().is_none(),
-        "the digest file lists a script beyond the eight"
+        "the digest file lists a script beyond the twelve"
     );
 }
 
@@ -181,8 +195,45 @@ fn llcompat_passes_with_ok() {
     runs_ok("llcompat.lua");
 }
 
+// The four P4.28a3 cases below run the same host. They copy no C function:
+// dangerouslyexecuterequiredmodule is the coroutine library's own (lcorolib.cpp
+// 556, opened by kSafeLuaLibs), and vector, quaternion, uuid and lljson come
+// from the Executor's environment. The test-only part re-opens the base
+// library, which restores the getfenv the Executor nils (Executor.cpp
+// kGlobalsToRemove), and the ares library, whose kSafeLuaLibs entry is
+// commented out — the pull runConformance's luaL_openlibs makes on the bare
+// VM. The bare VM runs dangerouslyexecuterequiredmodule.lua under both values
+// of FFlag::LuauCoroutineFinally (1038-1045); the host runs it under the
+// engine's default, the flag this build never sets (lapi.cpp 27), one of the
+// two configurations the pinned script proves itself under. Its with-breaks
+// companion (1048) stays on P4.28b.
+
+/// dangerouslyexecuterequiredmodule (tests/SLConformance.test.cpp 1035).
+#[test]
+fn dangerouslyexecuterequiredmodule_passes_with_ok() {
+    runs_ok("dangerouslyexecuterequiredmodule.lua");
+}
+
+/// Fake require() (tests/SLConformance.test.cpp 1056).
+#[test]
+fn fake_require_passes_with_ok() {
+    runs_ok("fake_require.lua");
+}
+
+/// SL Ares (tests/SLConformance.test.cpp 1061).
+#[test]
+fn sl_ares_passes_with_ok() {
+    runs_ok("sl_ares.lua");
+}
+
+/// Ares Scavenger (tests/SLConformance.test.cpp 1066).
+#[test]
+fn ares_scavenger_passes_with_ok() {
+    runs_ok("ares_scavenger.lua");
+}
+
 // The three review fixes below are regression tests for the pinned rule the
-// eight cases above cannot show on their own: each pinned script returns one
+// twelve cases above cannot show on their own: each pinned script returns one
 // `OK`, so none of them tells the first value from the last, and none reaches
 // the result cap or the integer helper's conversion. The scripts are test
 // literals; the pinned rule they prove is `tests/SLConformance.test.cpp` at

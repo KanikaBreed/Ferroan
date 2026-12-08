@@ -2129,6 +2129,28 @@ int conformance_main(lua_State *L) {
 // before this callback, and loadDefaultState leaves LLEvents and LLTimers to
 // the Executor. The shim does not set GL->userdata.
 void populate_conformance(IEnvironment &, lua_State *L) {
+    // P4.28a3: the Executor's environment withholds two things the bare VM's
+    // luaL_openlibs gives every conformance script, and the require and Ares
+    // cases read both. open_safe_libs nils getfenv and setfenv (Executor.cpp
+    // kGlobalsToRemove), and its kSafeLuaLibs entry for the ares library is
+    // commented out; runConformance has both, ares from the linit.cpp preload
+    // list and getfenv and setfenv from the base library. Re-open the base
+    // library and the ares library here. luaopen_base merges into the existing
+    // _G — luaL_register finds it under _LOADED["_G"] (laux.cpp) — so the
+    // re-open restores getfenv and setfenv exactly as luaL_openlibs leaves
+    // them and re-registers the other base globals to the same functions. It
+    // also puts the base gcinfo and print back over the Executor's
+    // replacements: the bare VM runs those, the Executor replaces them for
+    // per-script accounting, and no conformance case reads either. The
+    // conformance host runs one script per VM, so the VM-wide gcinfo would
+    // report the same script. luaopen_eris registers the global `ares`
+    // (persist, unpersist, settings); openVM then sets its strict mode as
+    // usual, after this callback. Neither call copies a C function: both are
+    // the engine's own openers, declared in lualib.h.
+    luaopen_base(L);
+    lua_pop(L, 1);
+    luaopen_eris(L);
+    lua_pop(L, 1);
     luaSL_set_constant_globals(L);
     luaopen_ll(L, true);
     lua_pop(L, 1);
