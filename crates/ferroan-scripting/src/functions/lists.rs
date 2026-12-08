@@ -260,6 +260,13 @@ fn list_compare(list1: &[LslValue], list2: &[LslValue]) -> i32 {
 /// which is what `operator +` and `Append` do; no call in this row reaches it,
 /// and it is here so the port is total over the indices C# can pass.
 fn get_sublist(list: &[LslValue], start: i32, end: i32) -> Result<Vec<LslValue>, IwListError> {
+    // An empty list has no sublist. C# answers the empty list for any indices,
+    // and without this guard the clamps below raise `start` to 0 and drive `end`
+    // to -1, so the inclusive slice at the foot of the first branch runs past
+    // the end. This keeps the totality the doc above claims.
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
     let len = list.len() as i32;
     let mut start = start;
     let mut end = end;
