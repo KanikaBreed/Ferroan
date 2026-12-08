@@ -746,11 +746,10 @@ mod tests {
     /// the trailing NUL, which the literal expectations pin.
     #[test]
     fn f133_limited_text_maximum() {
-        let input = [0u8];
-        let text = String::from_utf8_lossy(&input[..0]).into_owned();
-        // The finding's maximum, ungated: the clamped call returns empty in
-        // every profile.
-        assert!(limited_text("Description", &text, usize::MAX).is_empty());
+        // The finding's maximum with the generator's empty text — the single
+        // 0x00 input carries no text bytes — ungated: the clamped call
+        // returns empty in every profile.
+        assert!(limited_text("Description", "", usize::MAX).is_empty());
         // Mutation-killer: fails in every profile if the clamp is removed —
         // debug and overflow-check builds panic on `max + 1`, a plain
         // release build returns the wrapped 200-byte prefix plus the NUL.
