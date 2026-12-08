@@ -1951,10 +1951,10 @@ seen = 1
                 continue;
             };
             let mut parts = rest.split_whitespace();
-            if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
-                if let Ok(value) = value.parse() {
-                    cases.insert(name.to_owned(), value);
-                }
+            if let (Some(name), Some(value)) = (parts.next(), parts.next())
+                && let Ok(value) = value.parse()
+            {
+                cases.insert(name.to_owned(), value);
             }
         }
         cases
