@@ -201,6 +201,21 @@ impl Budget {
         out.push_str(add);
         Ok(())
     }
+
+    /// Make room in `v` for `add` more items, charging any growth of its
+    /// buffer before the buffer grows, and return the bytes charged. The
+    /// buffer at least doubles, so pushing one item at a time stays linear.
+    pub(crate) fn reserve<T>(&mut self, v: &mut Vec<T>, add: usize) -> Result<usize, LlsdError> {
+        let needed = v.len().saturating_add(add);
+        if needed <= v.capacity() {
+            return Ok(0);
+        }
+        let grown = needed.max(v.capacity().saturating_mul(2)).max(4);
+        let bytes = (grown - v.capacity()).saturating_mul(size_of::<T>());
+        self.charge(bytes)?;
+        v.reserve_exact(grown - v.len());
+        Ok(bytes)
+    }
 }
 
 fn per_byte_allowance(len: usize) -> usize {

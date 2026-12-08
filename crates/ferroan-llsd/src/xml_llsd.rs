@@ -41,6 +41,8 @@
 //! name, and the value is the element after it. [`to_xml`] writes the bytes
 //! `SerializeLLSDXmlToBytes` writes.
 
+use std::borrow::Cow;
+
 use base64::Engine as _;
 
 use crate::dotnet::{DOTNET_NAN, base64_decoded_len, from_base64, parse_double, parse_uuid};
@@ -79,46 +81,49 @@ impl From<LlsdError> for Fail {
     }
 }
 
-/// The node an `XmlTextReader` stands on.
+/// The node an `XmlTextReader` stands on. Names, and text with no entity
+/// in it, borrow the decoded document; only expanded text is owned, and
+/// that is charged to the budget as it grows.
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+enum Tok<'a> {
     /// Before the first read, or at the end of the document.
     None,
     Declaration,
     /// Text of XML white space only, with no entity in it.
-    Whitespace(String),
-    Text(String),
-    CData(String),
+    Whitespace(&'a str),
+    Text(Cow<'a, str>),
+    CData(&'a str),
     Comment,
     Instruction,
     Start {
-        local: String,
-        attrs: Vec<(String, String)>,
+        local: &'a str,
+        attrs: Vec<(&'a str, Cow<'a, str>)>,
         empty: bool,
     },
     End {
-        local: String,
+        local: &'a str,
     },
 }
 
-impl Tok {
+impl Tok<'_> {
     /// `XmlNodeType` Text, CDATA, Whitespace or SignificantWhitespace.
     fn text(&self) -> Option<&str> {
         match self {
-            Tok::Whitespace(t) | Tok::Text(t) | Tok::CData(t) => Some(t),
+            Tok::Text(t) => Some(t),
+            Tok::Whitespace(t) | Tok::CData(t) => Some(t),
             _ => None,
         }
     }
 
     fn is_end(&self, name: &str) -> bool {
-        matches!(self, Tok::End { local } if local == name)
+        matches!(self, Tok::End { local } if *local == name)
     }
 }
 
 /// An open element: its name as written, and how many namespace prefixes
 /// were declared before it.
-struct Open {
-    name: String,
+struct Open<'a> {
+    name: &'a str,
     scope: usize,
 }
 
@@ -132,9 +137,15 @@ struct Reader<'a> {
     pos: usize,
     started: bool,
     root_seen: bool,
-    open: Vec<Open>,
-    prefixes: Vec<String>,
-    tok: Tok,
+    open: Vec<Open<'a>>,
+    prefixes: Vec<&'a str>,
+    tok: Tok<'a>,
+    /// What the parse may still build. The reader charges what it owns
+    /// before it allocates, and the value readers charge what they keep.
+    budget: Budget,
+    /// What the buffers [`Reader::tok`] owns hold in charge, given back
+    /// when the next node replaces it.
+    tok_charge: usize,
 }
 
 fn is_white(c: char) -> bool {
@@ -163,7 +174,7 @@ pub(crate) fn is_name_char(c: char) -> bool {
 impl<'a> Reader<'a> {
     /// A reader over a document [`crate::xml_encoding::decode_document`]
     /// has already turned into UTF-8.
-    fn new(src: &'a [u8], declaration_end: Option<usize>) -> Self {
+    fn new(src: &'a [u8], declaration_end: Option<usize>, budget: Budget) -> Self {
         Reader {
             src,
             declaration_end,
@@ -173,7 +184,50 @@ impl<'a> Reader<'a> {
             open: Vec::new(),
             prefixes: Vec::new(),
             tok: Tok::None,
+            budget,
+            tok_charge: 0,
         }
+    }
+
+    /// Stand on `tok`, whose owned buffers hold `charge`. The node before
+    /// it is dropped and its charge given back.
+    fn set_tok(&mut self, tok: Tok<'a>, charge: usize) {
+        self.tok = tok;
+        self.budget.release(self.tok_charge);
+        self.tok_charge = charge;
+    }
+
+    /// The input from `start` to the cursor, which the reader has already
+    /// checked character by character.
+    fn slice_from(&self, start: usize) -> Result<&'a str, Fail> {
+        let src: &'a [u8] = self.src;
+        std::str::from_utf8(&src[start..self.pos]).map_err(|_| Fail::Char)
+    }
+
+    /// Append `c` to `out`, charging the growth first.
+    fn push_char(&mut self, out: &mut String, c: char) -> Result<(), Fail> {
+        let mut buf = [0u8; 4];
+        self.budget.push_str(out, c.encode_utf8(&mut buf))?;
+        Ok(())
+    }
+
+    /// Append one UTF-16 unit to `out` as `String::from_utf16_lossy` reads
+    /// the whole run: a high surrogate waits in `high` for its low half,
+    /// and a half left alone becomes U+FFFD.
+    fn push_unit(&mut self, out: &mut String, high: &mut Option<u16>, unit: u16) -> Result<(), Fail> {
+        if let Some(h) = high.take() {
+            if (0xdc00..0xe000).contains(&unit) {
+                let code = 0x10000 + ((u32::from(h) - 0xd800) << 10) + (u32::from(unit) - 0xdc00);
+                return self.push_char(out, char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
+            self.push_char(out, '\u{fffd}')?;
+        }
+        match unit {
+            0xd800..=0xdbff => *high = Some(unit),
+            0xdc00..=0xdfff => self.push_char(out, '\u{fffd}')?,
+            _ => self.push_char(out, char::from_u32(u32::from(unit)).unwrap_or('\u{fffd}'))?,
+        }
+        Ok(())
     }
 
     fn xml(&self, msg: &'static str) -> Fail {
@@ -232,22 +286,19 @@ impl<'a> Reader<'a> {
     }
 
     /// An XML name, at most one `:` and not at either end.
-    fn name(&mut self) -> Result<String, Fail> {
-        let mut out = String::new();
+    fn name(&mut self) -> Result<&'a str, Fail> {
+        let start = self.pos;
         match self.peek_char()? {
-            Some((c, width)) if is_name_start(c) => {
-                out.push(c);
-                self.pos += width;
-            }
+            Some((c, width)) if is_name_start(c) => self.pos += width,
             _ => return Err(self.xml("expected a name")),
         }
         while let Some((c, width)) = self.peek_char()? {
             if !is_name_char(c) {
                 break;
             }
-            out.push(c);
             self.pos += width;
         }
+        let out = self.slice_from(start)?;
         if out.matches(':').count() > 1 || out.starts_with(':') || out.ends_with(':') {
             return Err(self.xml("bad qualified name"));
         }
@@ -257,44 +308,71 @@ impl<'a> Reader<'a> {
     /// Text up to `<` (or the end of an attribute value at `quote`), with
     /// entities expanded. Returns the text and whether an entity was in it.
     ///
-    /// The text is gathered as UTF-16, as `XmlTextReader` holds it, so two
-    /// references to the halves of a surrogate pair make one character. A
-    /// half left alone becomes U+FFFD, as it does when C# encodes the string
-    /// as UTF-8.
-    fn chars_until(&mut self, quote: Option<u8>) -> Result<(String, bool), Fail> {
-        let mut out: Vec<u16> = Vec::new();
-        let mut entity = false;
-        let done = |out: &[u16], entity| Ok((String::from_utf16_lossy(out), entity));
+    /// Text with no entity is a slice of the input. With one, the text is
+    /// built as `XmlTextReader` holds it, in UTF-16 terms, so two references
+    /// to the halves of a surrogate pair make one character and a half left
+    /// alone becomes U+FFFD, as it does when C# encodes the string as UTF-8.
+    /// The built text is charged as it grows and holds its capacity in
+    /// charge.
+    fn chars_until(&mut self, quote: Option<u8>) -> Result<(Cow<'a, str>, bool), Fail> {
+        let start = self.pos;
+        let mut owned: Option<String> = None;
+        let mut high: Option<u16> = None;
         loop {
             match self.src.get(self.pos) {
-                None => return done(&out, entity),
-                Some(b'<') if quote.is_none() => return done(&out, entity),
+                None => break,
+                Some(b'<') if quote.is_none() => break,
                 Some(b'<') => return Err(self.xml("'<' in an attribute value")),
-                Some(&b) if Some(b) == quote => return done(&out, entity),
+                Some(&b) if Some(b) == quote => break,
                 Some(b'&') => {
-                    out.extend_from_slice(&self.entity()?);
-                    entity = true;
+                    let mut out = match owned.take() {
+                        Some(out) => out,
+                        None => {
+                            let mut out = String::new();
+                            let before = self.slice_from(start)?;
+                            self.budget.push_str(&mut out, before)?;
+                            out
+                        }
+                    };
+                    let (units, count) = self.entity()?;
+                    for &unit in &units[..count] {
+                        self.push_unit(&mut out, &mut high, unit)?;
+                    }
+                    owned = Some(out);
                 }
                 Some(b']') if quote.is_none() && self.starts(b"]]>") => {
                     return Err(self.xml("']]>' in text"));
                 }
                 Some(_) => {
-                    let mut buf = [0u16; 2];
-                    out.extend_from_slice(self.take_char()?.encode_utf16(&mut buf));
+                    let c = self.take_char()?;
+                    if let Some(out) = owned.as_mut() {
+                        if high.take().is_some() {
+                            self.push_char(out, '\u{fffd}')?;
+                        }
+                        self.push_char(out, c)?;
+                    }
                 }
             }
+        }
+        match owned {
+            Some(mut out) => {
+                if high.is_some() {
+                    self.push_char(&mut out, '\u{fffd}')?;
+                }
+                Ok((Cow::Owned(out), true))
+            }
+            None => Ok((Cow::Borrowed(self.slice_from(start)?), false)),
         }
     }
 
     /// `&lt;` and the other four, or a character reference, as UTF-16
-    /// units. A named entity other than those is an error, because the DTD
-    /// that could declare it is ignored.
-    fn entity(&mut self) -> Result<Vec<u16>, Fail> {
+    /// units and how many there are. A named entity other than those is an
+    /// error, because the DTD that could declare it is ignored.
+    fn entity(&mut self) -> Result<([u16; 2], usize), Fail> {
         self.pos += 1;
         if self.starts(b"#") {
             self.pos += 1;
-            let units = self.char_ref()?;
-            return Ok(units);
+            return self.char_ref();
         }
         for (name, c) in [
             (&b"lt;"[..], b'<'),
@@ -305,7 +383,7 @@ impl<'a> Reader<'a> {
         ] {
             if self.starts(name) {
                 self.pos += name.len();
-                return Ok(vec![u16::from(c)]);
+                return Ok(([u16::from(c), 0], 1));
             }
         }
         Err(self.xml("undeclared entity"))
@@ -318,7 +396,7 @@ impl<'a> Reader<'a> {
     /// that it is split into a pair by `XmlCharType.SplitSurrogateChar`,
     /// each half cut to 16 bits, which for a value past U+10FFFF is not a
     /// real pair.
-    fn char_ref(&mut self) -> Result<Vec<u16>, Fail> {
+    fn char_ref(&mut self) -> Result<([u16; 2], usize), Fail> {
         let radix = if self.starts(b"x") {
             self.pos += 1;
             16
@@ -354,26 +432,28 @@ impl<'a> Reader<'a> {
         self.pos += 1;
         let value = value as u32;
         if value <= 0xffff {
-            return Ok(vec![value as u16]);
+            return Ok(([value as u16, 0], 1));
         }
         let v = value - 0x10000;
         let high = (0xd800 + v / 1024) as u16;
         let low = (0xdc00 + v % 1024) as u16;
-        Ok(vec![high, low])
+        Ok(([high, low], 2))
     }
 
-    /// Move past `end`, checking every character on the way.
-    fn chars_past(&mut self, end: &[u8]) -> Result<String, Fail> {
-        let mut out = String::new();
+    /// Move past `end`, checking every character on the way, and return
+    /// the text before it as a slice of the input.
+    fn chars_past(&mut self, end: &[u8]) -> Result<&'a str, Fail> {
+        let start = self.pos;
         loop {
             if self.starts(end) {
+                let text = self.slice_from(start)?;
                 self.pos += end.len();
-                return Ok(out);
+                return Ok(text);
             }
             if self.at_end() {
                 return Err(self.xml("unexpected end of file"));
             }
-            out.push(self.take_char()?);
+            self.take_char()?;
         }
     }
 
@@ -385,7 +465,7 @@ impl<'a> Reader<'a> {
             // document was decoded.
             if let Some(end) = self.declaration_end {
                 self.pos = end;
-                self.tok = Tok::Declaration;
+                self.set_tok(Tok::Declaration, 0);
                 return Ok(());
             }
         }
@@ -397,7 +477,7 @@ impl<'a> Reader<'a> {
                 if !self.root_seen {
                     return Err(self.xml("root element is missing"));
                 }
-                self.tok = Tok::None;
+                self.set_tok(Tok::None, 0);
                 return Ok(());
             }
             if self.src[self.pos] != b'<' {
@@ -409,7 +489,7 @@ impl<'a> Reader<'a> {
             if self.starts(b"<!--") {
                 self.pos += 4;
                 self.comment()?;
-                self.tok = Tok::Comment;
+                self.set_tok(Tok::Comment, 0);
                 return Ok(());
             }
             if self.starts(b"<![CDATA[") {
@@ -418,7 +498,7 @@ impl<'a> Reader<'a> {
                 }
                 self.pos += 9;
                 let text = self.chars_past(b"]]>")?;
-                self.tok = Tok::CData(text);
+                self.set_tok(Tok::CData(text), 0);
                 return Ok(());
             }
             if self.starts(b"<!DOCTYPE") {
@@ -438,7 +518,7 @@ impl<'a> Reader<'a> {
                     return Err(self.xml("bad processing instruction"));
                 }
                 self.chars_past(b"?>")?;
-                self.tok = Tok::Instruction;
+                self.set_tok(Tok::Instruction, 0);
                 return Ok(());
             }
             if self.starts(b"<!") {
@@ -500,16 +580,20 @@ impl<'a> Reader<'a> {
                     Some(_) => return Err(self.xml("data at the root level")),
                 }
             }
-            let text = String::from_utf8_lossy(&self.src[start..self.pos]).into_owned();
-            self.tok = Tok::Whitespace(text);
+            let text = self.slice_from(start)?;
+            self.set_tok(Tok::Whitespace(text), 0);
             return Ok(());
         }
         let (text, entity) = self.chars_until(None)?;
-        self.tok = if !entity && text.chars().all(is_white) {
-            Tok::Whitespace(text)
-        } else {
-            Tok::Text(text)
+        let charge = match &text {
+            Cow::Owned(t) => t.capacity(),
+            Cow::Borrowed(_) => 0,
         };
+        let tok = match text {
+            Cow::Borrowed(t) if !entity && t.chars().all(is_white) => Tok::Whitespace(t),
+            text => Tok::Text(text),
+        };
+        self.set_tok(tok, charge);
         Ok(())
     }
 
@@ -530,7 +614,10 @@ impl<'a> Reader<'a> {
         self.pos += 1;
         let name = self.name()?;
         let scope = self.prefixes.len();
-        let mut attrs: Vec<(String, String)> = Vec::new();
+        let mut attrs: Vec<(&'a str, Cow<'a, str>)> = Vec::new();
+        // The attribute list and any expanded values, which the new node
+        // owns.
+        let mut charge = 0usize;
         let empty = loop {
             let spaced = self.skip_white();
             if self.starts(b"/>") {
@@ -560,6 +647,9 @@ impl<'a> Reader<'a> {
             };
             self.pos += 1;
             let (value, _) = self.chars_until(Some(quote))?;
+            if let Cow::Owned(v) = &value {
+                charge = charge.saturating_add(v.capacity());
+            }
             if self.at_end() {
                 return Err(self.xml("unterminated attribute value"));
             }
@@ -568,31 +658,37 @@ impl<'a> Reader<'a> {
                 return Err(self.xml("duplicate attribute"));
             }
             if let Some(prefix) = key.strip_prefix("xmlns:") {
-                self.prefixes.push(prefix.to_owned());
+                self.budget.reserve(&mut self.prefixes, 1)?;
+                self.prefixes.push(prefix);
             }
+            let grown = self.budget.reserve(&mut attrs, 1)?;
+            charge = charge.saturating_add(grown);
             attrs.push((key, value));
         };
-        for qualified in std::iter::once(&name).chain(attrs.iter().map(|(k, _)| k)) {
+        for qualified in std::iter::once(name).chain(attrs.iter().map(|(k, _)| *k)) {
             if let Some((prefix, _)) = qualified.split_once(':')
                 && prefix != "xml"
                 && prefix != "xmlns"
-                && !self.prefixes.iter().any(|p| p == prefix)
+                && !self.prefixes.iter().any(|p| *p == prefix)
             {
                 return Err(self.xml("undeclared namespace prefix"));
             }
         }
-        let local = local_name(&name).to_owned();
+        let local = local_name(name);
         self.root_seen = true;
         if empty {
             self.prefixes.truncate(scope);
         } else {
             self.open.push(Open { name, scope });
         }
-        self.tok = Tok::Start {
-            local,
-            attrs,
-            empty,
-        };
+        self.set_tok(
+            Tok::Start {
+                local,
+                attrs,
+                empty,
+            },
+            charge,
+        );
         Ok(())
     }
 
@@ -612,9 +708,12 @@ impl<'a> Reader<'a> {
             return Err(self.xml("end tag does not match its start tag"));
         }
         self.prefixes.truncate(open.scope);
-        self.tok = Tok::End {
-            local: local_name(&name).to_owned(),
-        };
+        self.set_tok(
+            Tok::End {
+                local: local_name(name),
+            },
+            0,
+        );
         Ok(())
     }
 
@@ -632,8 +731,10 @@ impl<'a> Reader<'a> {
 
     /// `XmlReader.ReadString`: on an element, step into it (an empty one
     /// gives "" and stays put); then join text, CDATA and white space until
-    /// some other node. The joined text is charged to `budget` as it grows.
-    fn read_string(&mut self, budget: &mut Budget) -> Result<String, Fail> {
+    /// some other node. The joined text holds its capacity in charge: text
+    /// the node already owns moves over with its charge, and borrowed text
+    /// is charged as it is copied.
+    fn read_string(&mut self) -> Result<String, Fail> {
         if let Tok::Start { empty, .. } = self.tok {
             if empty {
                 return Ok(String::new());
@@ -644,8 +745,18 @@ impl<'a> Reader<'a> {
             }
         }
         let mut out = String::new();
-        while let Some(text) = self.tok.text() {
-            budget.push_str(&mut out, text)?;
+        loop {
+            match &mut self.tok {
+                Tok::Text(Cow::Owned(owned)) if out.capacity() == 0 => {
+                    let owned = std::mem::take(owned);
+                    self.tok_charge = self.tok_charge.saturating_sub(owned.capacity());
+                    out = owned;
+                }
+                tok => match tok.text() {
+                    Some(text) => self.budget.push_str(&mut out, text)?,
+                    None => break,
+                },
+            }
             self.read()?;
         }
         Ok(out)
@@ -655,12 +766,13 @@ impl<'a> Reader<'a> {
     /// `f` reads it, and its charge is given back after.
     fn read_scalar<R>(
         &mut self,
-        budget: &mut Budget,
         f: impl FnOnce(&str, &mut Budget) -> Result<R, Fail>,
     ) -> Result<R, Fail> {
-        let text = self.read_string(budget)?;
-        let result = f(&text, budget);
-        budget.release(text.capacity());
+        let text = self.read_string()?;
+        let result = f(&text, &mut self.budget);
+        let held = text.capacity();
+        drop(text);
+        self.budget.release(held);
         result
     }
 
@@ -668,8 +780,8 @@ impl<'a> Reader<'a> {
         match &self.tok {
             Tok::Start { attrs, .. } => attrs
                 .iter()
-                .find(|(k, _)| k == name)
-                .map(|(_, v)| v.as_str()),
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.as_ref()),
             _ => None,
         }
     }
@@ -690,18 +802,18 @@ fn parse_int(text: &str) -> i32 {
 }
 
 /// `ParseLLSDXmlElement`.
-fn element(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
+fn element(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
     r.skip_whitespace()?;
     let (kind, empty) = match &r.tok {
-        Tok::Start { local, empty, .. } => (local.clone(), *empty),
+        Tok::Start { local, empty, .. } => (*local, *empty),
         _ => return Err(Fail::Llsd("expected an element")),
     };
     if empty && kind != "map" && kind != "array" && is_value_name(&kind) {
-        let value = empty_value(&kind);
+        let value = empty_value(kind);
         r.read()?;
         return Ok(value);
     }
-    let value = match kind.as_str() {
+    let value = match kind {
         "undef" => {
             r.read()?;
             r.skip_whitespace()?;
@@ -709,18 +821,18 @@ fn element(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
         }
         "boolean" => {
             r.read()?;
-            r.read_scalar(budget, |text, _| {
+            r.read_scalar(|text, _| {
                 let text = text.trim();
                 Ok(Llsd::Boolean(text == "true" || text == "1"))
             })?
         }
         "integer" => {
             r.read()?;
-            r.read_scalar(budget, |text, _| Ok(Llsd::Integer(parse_int(text.trim()))))?
+            r.read_scalar(|text, _| Ok(Llsd::Integer(parse_int(text.trim()))))?
         }
         "real" => {
             r.read()?;
-            r.read_scalar(budget, |text, budget| {
+            r.read_scalar(|text, budget| {
                 let text = text.trim();
                 // Lower case takes at most one and a half times the bytes.
                 let lower_bytes = text.len().saturating_mul(2);
@@ -737,14 +849,14 @@ fn element(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
         }
         "uuid" => {
             r.read()?;
-            r.read_scalar(budget, |text, budget| {
+            r.read_scalar(|text, budget| {
                 let uuid = budget.with_utf16_units(text, parse_uuid)?;
                 Ok(Llsd::Uuid(uuid.unwrap_or_default()))
             })?
         }
         "date" => {
             r.read()?;
-            r.read_scalar(budget, |text, budget| {
+            r.read_scalar(|text, budget| {
                 Ok(Llsd::Date(
                     parse_date_within(text.trim(), budget)?.unwrap_or(0),
                 ))
@@ -753,14 +865,14 @@ fn element(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
         "string" => {
             r.read()?;
             // The text was charged as it was read, and the value keeps it.
-            Llsd::String(r.read_string(budget)?)
+            Llsd::String(r.read_string()?)
         }
         "binary" => {
             if r.attr("encoding").is_some_and(|e| e != "base64") {
                 return Err(Fail::Binary);
             }
             r.read()?;
-            r.read_scalar(budget, |text, budget| {
+            r.read_scalar(|text, budget| {
                 let text = text.trim();
                 budget.charge(base64_decoded_len(text))?;
                 Ok(Llsd::Binary(from_base64(text).ok_or(Fail::Binary)?))
@@ -768,21 +880,21 @@ fn element(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
         }
         "uri" => {
             r.read()?;
-            let text = r.read_string(budget)?;
-            if !uri_accepts_within(&text, budget)? {
+            let text = r.read_string()?;
+            if !uri_accepts_within(&text, &mut r.budget)? {
                 return Err(Fail::Uri);
             }
             Llsd::Uri(text)
         }
-        "map" => return map(r, budget),
-        "array" => return array(r, budget),
+        "map" => return map(r),
+        "array" => return array(r),
         _ => {
             // C# steps past the element before it finds no end tag there.
             r.read()?;
             return Err(Fail::Llsd("unknown LLSD element"));
         }
     };
-    if !r.tok.is_end(&kind) {
+    if !r.tok.is_end(kind) {
         return Err(Fail::Llsd("expected the element's end tag"));
     }
     r.read()?;
@@ -825,7 +937,7 @@ fn empty_value(kind: &str) -> Llsd {
 }
 
 /// `ParseLLSDXmlMap`: `<key>` and a value, repeated, up to `</map>`.
-fn map(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
+fn map(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
     let mut entries = Map::new();
     let empty = matches!(r.tok, Tok::Start { empty: true, .. });
     r.read()?;
@@ -838,23 +950,23 @@ fn map(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
             r.read()?;
             return Ok(Llsd::Map(entries));
         }
-        if !matches!(&r.tok, Tok::Start { local, .. } if local == "key") {
+        if !matches!(&r.tok, Tok::Start { local, .. } if *local == "key") {
             return Err(Fail::Llsd("expected <key>"));
         }
         // The key text is charged as it is read.
-        let key = r.read_string(budget)?;
+        let key = r.read_string()?;
         if !r.tok.is_end("key") {
             return Err(Fail::Llsd("expected </key>"));
         }
         r.read()?;
-        budget.charge(MAP_ENTRY_COST)?;
-        let value = element(r, budget)?;
+        r.budget.charge(MAP_ENTRY_COST)?;
+        let value = element(r)?;
         entries.insert(key, value);
     }
 }
 
 /// `ParseLLSDXmlArray`: values up to `</array>`.
-fn array(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
+fn array(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
     let mut items = Vec::new();
     let empty = matches!(r.tok, Tok::Start { empty: true, .. });
     r.read()?;
@@ -867,8 +979,8 @@ fn array(r: &mut Reader<'_>, budget: &mut Budget) -> Result<Llsd, Fail> {
             r.read()?;
             return Ok(Llsd::Array(items));
         }
-        budget.charge_values(1)?;
-        items.push(element(r, budget)?);
+        r.budget.charge_values(1)?;
+        items.push(element(r)?);
     }
 }
 
@@ -898,17 +1010,16 @@ fn from_xml_within(src: &[u8], mut budget: Budget) -> Result<Llsd, LlsdError> {
         Err(EncodingFail::Xml(msg, pos)) => return Err(LlsdError::Xml(XmlError { pos, msg })),
         Err(EncodingFail::TooLarge(e)) => return Err(e),
     };
-    let mut r = Reader::new(&decoded.text, decoded.declaration_end);
-    let budget = &mut budget;
+    let mut r = Reader::new(&decoded.text, decoded.declaration_end, budget);
     let result = (|| {
-        budget.charge(VALUE_COST)?;
+        r.budget.charge(VALUE_COST)?;
         r.read()?;
         r.skip_whitespace()?;
         if matches!(&r.tok, Tok::Start { local, .. } if is_value_name(local)) {
             // A bare value with no wrapper, which Ferroan's callers parse
             // (event-queue elements, stored fragments). C# would read this
             // root as the wrapper too.
-            return element(&mut r, budget);
+            return element(&mut r);
         }
         r.read()?;
         r.skip_whitespace()?;
@@ -916,7 +1027,7 @@ fn from_xml_within(src: &[u8], mut budget: Budget) -> Result<Llsd, LlsdError> {
             // The first element closed with no value in it.
             return Ok(Llsd::Undef);
         }
-        element(&mut r, budget)
+        element(&mut r)
     })();
     match result {
         Ok(value) => Ok(value),
@@ -1427,6 +1538,58 @@ mod tests {
         }
         doc.push_str("</array></llsd>");
         assert!(from_xml_within(doc.as_bytes(), budget_with(12 * VALUE_COST + 30)).is_ok());
+    }
+
+    /// Text with no entity is read in place and copied once, into the
+    /// value; expanded text is charged as the reader builds it, and moves
+    /// into the value with its charge. Attribute values the reader expands
+    /// are charged too, though no value keeps them.
+    #[test]
+    fn the_reader_charges_text_before_it_builds_it() {
+        let plain = format!("<llsd><string>{}</string></llsd>", "a".repeat(4096));
+        assert!(matches!(
+            from_xml_within(plain.as_bytes(), budget_with(VALUE_COST + 4095)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert!(from_xml_within(plain.as_bytes(), budget_with(VALUE_COST + 4096)).is_ok());
+
+        let expanded = format!("<llsd><string>&amp;{}</string></llsd>", "a".repeat(4095));
+        assert!(matches!(
+            from_xml_within(expanded.as_bytes(), budget_with(VALUE_COST + 4095)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert_eq!(
+            from_xml_within(expanded.as_bytes(), budget_with(VALUE_COST + 4096)).unwrap(),
+            Llsd::String(format!("&{}", "a".repeat(4095)))
+        );
+
+        let attr = |value: &str| format!("<llsd><string a=\"{value}\">x</string></llsd>");
+        let borrowed = attr(&"a".repeat(4096));
+        assert!(from_xml_within(borrowed.as_bytes(), budget_with(VALUE_COST + 1024)).is_ok());
+        let built = attr(&format!("&amp;{}", "a".repeat(4095)));
+        assert!(matches!(
+            from_xml_within(built.as_bytes(), budget_with(VALUE_COST + 1024)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert!(from_xml_within(built.as_bytes(), budget_with(VALUE_COST + 8192)).is_ok());
+    }
+
+    #[test]
+    fn surrogate_halves_join_across_references_only() {
+        for (text, want) in [
+            ("&#xD83D;x", "\u{fffd}x"),
+            ("a&#xDE00;", "a\u{fffd}"),
+            ("&#xD83D;&#xD83D;&#xDE00;", "\u{fffd}😀"),
+            ("x&#xD83D;", "x\u{fffd}"),
+            ("&#xDE00;&#xD83D;", "\u{fffd}\u{fffd}"),
+            ("&#xD83D;&lt;&#xDE00;", "\u{fffd}<\u{fffd}"),
+        ] {
+            assert_eq!(
+                value(&format!("<string>{text}</string>")),
+                Llsd::String(want.into()),
+                "{text:?}"
+            );
+        }
     }
 
     #[test]
