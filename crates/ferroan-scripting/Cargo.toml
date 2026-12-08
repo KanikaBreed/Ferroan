@@ -7,6 +7,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Test-only golden-fixture harness (P4.27a). Off by default: `SavedThread`
+# and the shim's saved entries restore and run a saved thread on the
+# calling thread, and an ordinary library consumer must not reach them
+# (D6 keeps the engine on the script thread). The crate's own fixture
+# tests and `cargo xtask check` enable this feature; the plain build
+# exports no off-thread entry.
+golden-fixtures = []
+
 [dependencies]
 ferroan-config = { path = "../ferroan-config" }
 ferroan-diag = { path = "../ferroan-diag" }

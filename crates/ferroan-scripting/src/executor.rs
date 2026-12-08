@@ -856,19 +856,26 @@ pub(crate) fn region_restore(
     ))
 }
 
+#[cfg(feature = "golden-fixtures")]
 /// The handler run answered: the handler ran to completion.
 pub const RUN_OK: i32 = 0;
+#[cfg(feature = "golden-fixtures")]
 /// The handler was preempted or yielded mid-execution; resume it later.
 pub const RUN_PREEMPTED: i32 = 1;
+#[cfg(feature = "golden-fixtures")]
 /// LSL only: the handler requested a state change and finished.
 pub const RUN_STATE_CHANGE: i32 = 2;
+#[cfg(feature = "golden-fixtures")]
 /// The handler errored; the fault fields were updated.
 pub const RUN_FAULT: i32 = 3;
+#[cfg(feature = "golden-fixtures")]
 /// The script has no handler for this event.
 pub const RUN_NOT_RUN: i32 = 4;
+#[cfg(feature = "golden-fixtures")]
 /// A handler is already in flight; the dispatch was refused.
 pub const RUN_REFUSED: i32 = 5;
 
+#[cfg(feature = "golden-fixtures")]
 /// `moving_start`, the event's index in the engine's registry.
 ///
 /// The registry counts from 1 in file order
@@ -877,6 +884,7 @@ pub const RUN_REFUSED: i32 = 5;
 /// know before the engine sees it.
 pub const EVENT_MOVING_START: i32 = 29;
 
+#[cfg(feature = "golden-fixtures")]
 /// The registers a restored script carries, read once at the open.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedRegisters {
@@ -894,6 +902,7 @@ pub struct SavedRegisters {
     pub sleep: f32,
 }
 
+#[cfg(feature = "golden-fixtures")]
 /// One dispatch or resume of a restored script.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedRun {
@@ -909,6 +918,7 @@ pub struct SavedRun {
     pub printed: Vec<u8>,
 }
 
+#[cfg(feature = "golden-fixtures")]
 impl SavedRun {
     /// The status as a name, for a test's message.
     pub fn status_name(&self) -> &'static str {
@@ -924,6 +934,7 @@ impl SavedRun {
     }
 }
 
+#[cfg(feature = "golden-fixtures")]
 /// One restored script kept outside the region sessions.
 ///
 /// [`Self::open`] builds the image from the asset bytes, instantiates the
@@ -938,6 +949,7 @@ pub struct SavedThread {
     _nosend: PhantomData<*const ()>,
 }
 
+#[cfg(feature = "golden-fixtures")]
 impl SavedThread {
     /// Restore one saved thread onto a fresh instance of the asset's image.
     ///
@@ -1186,6 +1198,7 @@ impl SavedThread {
     }
 }
 
+#[cfg(feature = "golden-fixtures")]
 impl fmt::Debug for SavedThread {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The handle is an opaque native pointer; the registers are the
@@ -1194,6 +1207,7 @@ impl fmt::Debug for SavedThread {
     }
 }
 
+#[cfg(feature = "golden-fixtures")]
 impl Drop for SavedThread {
     fn drop(&mut self) {
         if self.raw.is_null() {
@@ -1858,6 +1872,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
+    #[cfg(feature = "golden-fixtures")]
     fn ferroan_executor_saved_open(
         asset: *const u8,
         asset_len: usize,
@@ -1873,6 +1888,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanSaved;
+    #[cfg(feature = "golden-fixtures")]
     fn ferroan_executor_saved_dispatch(
         saved: *mut FerroanSaved,
         event: c_int,
@@ -1885,6 +1901,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    #[cfg(feature = "golden-fixtures")]
     fn ferroan_executor_saved_resume(
         saved: *mut FerroanSaved,
         status: *mut i32,
@@ -1896,6 +1913,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    #[cfg(feature = "golden-fixtures")]
     fn ferroan_executor_saved_save(
         saved: *mut FerroanSaved,
         out: *mut u8,
@@ -1905,6 +1923,7 @@ unsafe extern "C" {
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
+    #[cfg(feature = "golden-fixtures")]
     fn ferroan_executor_saved_close(saved: *mut FerroanSaved);
     fn ferroan_executor_run_quanta(
         source: *const u8,
@@ -2010,6 +2029,7 @@ struct FerroanRegion {
 }
 
 #[repr(C)]
+#[cfg(feature = "golden-fixtures")]
 struct FerroanSaved {
     _private: [u8; 0],
 }

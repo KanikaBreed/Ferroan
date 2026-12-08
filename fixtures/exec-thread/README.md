@@ -41,7 +41,8 @@ additionally checks suspended-frame phases through VM internals, and the
 `errored-*` verifies call `reset()`, which is outside this row.
 
 The Rust comparison tests
-(`crates/ferroan-scripting/tests/exec_thread.rs`) check the digest, restore
+(`crates/ferroan-scripting/tests/exec_thread.rs`, behind the crate's
+`golden-fixtures` feature, which `cargo xtask check` enables) check the digest, restore
 each payload onto its asset through the shim's `restoreState`, compare the
 restored registers with the registers the payload itself records, run the
 scenario's verify through dispatch and resume, serialize the thread at both

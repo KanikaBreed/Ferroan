@@ -100,11 +100,20 @@ mod write;
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use executor::{
-    ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, EVENT_MOVING_START,
-    ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES,
-    QuantaRun, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED, RUN_STATE_CHANGE,
-    RegionStart, START_SAY_BYTES, START_SAYS, STATE_BYTES, SavedRegisters, SavedRun, SavedThread,
-    admit_asset_len, admit_source_len, admit_state_len,
+    ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,
+    HostSay, MemoryFault, MemoryGrow, MemoryHost, MemoryPair, QUANTA_RESUMES, QuantaRun,
+    RegionStart, START_SAY_BYTES, START_SAYS, STATE_BYTES, admit_asset_len, admit_source_len,
+    admit_state_len,
+};
+/// The golden-fixture harness over the engine's `restoreState`: test-only,
+/// behind the crate's `golden-fixtures` feature, so an ordinary library
+/// consumer has no off-thread entry to the engine (D6 keeps it on the
+/// script thread). [`ScriptThread`] reaches the saved-thread entries through
+/// its own command loop.
+#[cfg(feature = "golden-fixtures")]
+pub use executor::{
+    EVENT_MOVING_START, RUN_FAULT, RUN_NOT_RUN, RUN_OK, RUN_PREEMPTED, RUN_REFUSED,
+    RUN_STATE_CHANGE, SavedRegisters, SavedRun, SavedThread,
 };
 
 pub use error::Failure;

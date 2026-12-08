@@ -551,6 +551,12 @@ fn check(docs_only: bool) -> ExitCode {
     if docs_only {
         return ExitCode::SUCCESS;
     }
+    // The golden-fixtures feature carries the test-only part of the
+    // scripting shim (P4.27a): `SavedThread` and the shim's saved entries
+    // restore and run a saved thread on the calling thread. It is off by
+    // default so an ordinary library consumer cannot reach it; the check
+    // runs clippy and the tests with it on, and the plain build stays
+    // gate-free.
     let steps: [&[&str]; 3] = [
         &["fmt", "--all", "--", "--check"],
         &[
@@ -558,11 +564,19 @@ fn check(docs_only: bool) -> ExitCode {
             "--workspace",
             "--all-targets",
             "--locked",
+            "--features",
+            "ferroan-scripting/golden-fixtures",
             "--",
             "-D",
             "warnings",
         ],
-        &["test", "--workspace", "--locked"],
+        &[
+            "test",
+            "--workspace",
+            "--locked",
+            "--features",
+            "ferroan-scripting/golden-fixtures",
+        ],
     ];
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     for step in steps {

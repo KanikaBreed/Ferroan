@@ -24,6 +24,7 @@
 //! executor state only — sleep, memory limit, fault, the state registers and
 //! the thread blob; host state is P4.27b and is not in it.
 
+#![cfg(feature = "golden-fixtures")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use ferroan_scripting::{
@@ -721,6 +722,10 @@ fn an_unknown_event_index_is_refused() {
     }
 }
 
+/// Serialises the two memory-limit tests: both assert on the same
+/// process-wide diag counter, so side by side they would race.
+static LIMIT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A restored payload whose memory limit is above the engine default is
 /// refused: the engine's `restoreState` applies the payload's own limit with
 /// `setMemoryLimitUnsafe` (`Script.cpp` 887), and Ferroan refuses the
@@ -730,6 +735,9 @@ fn an_unknown_event_index_is_refused() {
 /// limit the engine's own parse accepts.
 #[test]
 fn a_restored_memory_limit_above_the_default_is_refused() {
+    let _guard = LIMIT_TEST_LOCK
+        .lock()
+        .expect("the other memory-limit test is not running");
     let asset = fixture("between-handlers-lsl/exec3.0-ares7.0.sluac");
     let state = fixture("between-handlers-lsl/exec3.0-ares7.0.state");
     let at = memory_limit_offset(state);
@@ -762,6 +770,9 @@ fn a_restored_memory_limit_above_the_default_is_refused() {
 /// fail here.
 #[test]
 fn a_lowered_memory_limit_still_restores() {
+    let _guard = LIMIT_TEST_LOCK
+        .lock()
+        .expect("the other memory-limit test is not running");
     let asset = fixture("between-handlers-lsl/exec3.0-ares7.0.sluac");
     let state = fixture("between-handlers-lsl/exec3.0-ares7.0.state");
     let recorded = payload_registers(state);
