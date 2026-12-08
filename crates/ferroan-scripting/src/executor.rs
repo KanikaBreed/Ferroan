@@ -26,6 +26,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::os::raw::{c_char, c_int};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ferroan_diag::{
     Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_REPLACE_CHARS, SCRIPT_SAY_LIST,
@@ -1551,6 +1552,24 @@ enum Outcome {
     Throw,
 }
 
+/// The string blocks [`ferroan_pure_call`] has handed the shim and the shim
+/// has not freed yet. The shim frees every block it is handed — after the
+/// push copied its bytes and on the VM's refusal of the push both (the
+/// guard in `pure_invoke`) — so the count returns to its baseline after
+/// every call, and a refused push that leaks its block is what a test sees.
+/// The two ends run on the script thread; the run's reply channel is what
+/// orders a test's reading after its own runs.
+static PURE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+
+/// Test-only: the blocks handed to the shim and not yet freed. Other
+/// tests' script threads can be mid-call when this is read, so the leak
+/// test compares the count over many refused pushes, where one leaked
+/// block per push outweighs any transient in-flight block.
+#[cfg(test)]
+fn pure_blocks_in_flight() -> u64 {
+    PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
 /// One pure function call. `func` is a [`PURE_*`] id; the argument block
 /// and the out pointers follow the contract in `executor.cpp`.
 ///
@@ -1713,6 +1732,7 @@ pub unsafe extern "C" fn ferroan_pure_call(
                 *out_len = value.len();
                 *out_cap = value.capacity();
             }
+            PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
             PURE_OK_STR
         }
         Ok(Outcome::Throw) => PURE_THROW,
@@ -1739,6 +1759,7 @@ pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap:
     unsafe {
         drop(Vec::from_raw_parts(ptr, len, cap));
     }
+    PURE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
 fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
@@ -2244,6 +2265,46 @@ seen = 1
                 "ferroan_limit_hits_total{limit=\"script.replace-chars\",action=\"refuse\"}"
             )),
             "the replace refusal is not in the metrics"
+        );
+    }
+
+    /// A push the VM refuses must release its block (the review's leak).
+    /// The result is 200 hits of an 800-unit replacement: 160,000 units,
+    /// under the port's own cap and over the VM's 131,072-byte limit, so
+    /// the engine refuses the single allocation before it is copied — the
+    /// memory callback rejects an allocation larger than the whole limit,
+    /// interned or not. The script dies with the engine's memory-error
+    /// text, the say before it is kept, and the Rust-owned block is freed
+    /// on the refusal path too: the in-flight count returns to its
+    /// baseline. One leaked block per refused push would move the count by
+    /// the number of pushes, which outweighs any transient in-flight
+    /// block of another test's script.
+    #[test]
+    fn a_push_the_memory_limit_refuses_releases_its_block() {
+        let source = b"ll.Say(7, \"before\")\n\
+                       local src = string.rep(\"a\", 200)\n\
+                       local rep = string.rep(\"b\", 800)\n\
+                       local out = ll.ReplaceSubString(src, \"a\", rep, 0)\n\
+                       ll.Say(7, \"after\")";
+        let pushes = 32u64;
+        let before = pure_blocks_in_flight();
+        for _ in 0..pushes {
+            let run = run_script_says(source, false, crate::RegionClock::default()).unwrap();
+            assert_eq!(run.says.len(), 1, "only the say before the refused push");
+            assert_eq!(run.says[0].channel, 7);
+            assert_eq!(run.says[0].message, b"before");
+            let fault = run.fault.expect("the refused push stopped the run");
+            assert!(
+                fault.contains("not enough memory"),
+                "the fault is not the engine's memory error: {fault}"
+            );
+        }
+        let after = pure_blocks_in_flight();
+        let delta =
+            i64::try_from(after).unwrap_or(i64::MAX) - i64::try_from(before).unwrap_or(i64::MAX);
+        assert!(
+            delta < 8,
+            "refused pushes leaked blocks: {before} in flight, {after} after {pushes} pushes"
         );
     }
 

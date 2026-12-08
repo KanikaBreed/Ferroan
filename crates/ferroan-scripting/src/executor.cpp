@@ -507,10 +507,33 @@ int32_t pure_int(lua_State *L, int idx) {
     return value;
 }
 
+// The block a guarded push hands the VM. It lives on `pure_invoke`'s frame
+// for the duration of the protected call below.
+struct PurePushBlock {
+    uint8_t *ptr;
+    size_t len;
+    size_t cap;
+};
+
+// The guarded push itself. The VM can refuse it: interning a string runs
+// the `beforeallocate` check, and `findstring` (lstring.cpp) refuses a
+// script that is at its memory limit with LUA_ERRMEM even for a string the
+// interning table already holds. The VM raises that error through its own
+// longjmp chain - every host build keeps longjmp mode (build.rs) - so a
+// C++ catch cannot see it, and only a protected call of the VM's can. The
+// block is Rust-owned and must be released on the refusal too; the caller
+// frees it once this call returns non-zero.
+int pure_push_entry(lua_State *L) {
+    auto *block = static_cast<PurePushBlock *>(lua_touserdata(L, 1));
+    lua_pushlstring(L, reinterpret_cast<const char *>(block->ptr), block->len);
+    return 1;
+}
+
 // Calls one Rust entry and pushes the result. A throw or an internal error
 // raises a Lua error, which stops the script the way the pin's kill stops
-// it. The string block is freed after the push copied its bytes; the Lua
-// string owns its own copy.
+// it. The string block is freed after the push copied its bytes - on the
+// push's success and on the VM's refusal of it both - so the Lua string
+// owns its own copy and nothing Rust-owned outlives the call.
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
     int32_t int_result = 0;
     uint8_t *out = nullptr;
@@ -524,11 +547,41 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         return luaSL_pushnativeinteger(L, int_result);
     }
     if (status == FERROAN_PURE_OK_STR) {
-        // `lua_pushlstring` returns void in this build; the push cannot fail
-        // here because a string this long is already inside the byte cap.
-        lua_pushlstring(L, reinterpret_cast<const char *>(out), out_len);
+        // The push runs inside a protected call: a result larger than the
+        // script's whole memory limit is refused before it is copied (the
+        // engine's memory callback rejects a single allocation that can
+        // never fit), and the refusal is the VM's longjmp, which would
+        // otherwise skip the release below.
+        PurePushBlock block{out, out_len, out_cap};
+        int top = lua_gettop(L);
+        lua_pushcfunction(L, pure_push_entry, "pure_push_entry");
+        lua_pushlightuserdata(L, &block);
+        int pushed = lua_pcall(L, 1, 1, 0);
+        if (pushed == 0) {
+            // The Lua string owns its own copy; the block is free.
+            ferroan_pure_free_string(out, out_len, out_cap);
+            return 1;
+        }
+        // The refusal left the VM's error object on the stack. Read its
+        // text, drop it, free the block, and re-raise the VM's own error,
+        // so the script dies as the engine's memory error kills it (the
+        // fault reads "not enough memory", Script.cpp) and not as a new
+        // failure of the shim's.
+        char msg[512];
+        msg[0] = '\0';
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            size_t msg_len = 0;
+            const char *text = lua_tolstring(L, -1, &msg_len);
+            if (text != nullptr) {
+                size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+                std::memcpy(msg, text, n);
+                msg[n] = '\0';
+            }
+        }
+        lua_settop(L, top);
         ferroan_pure_free_string(out, out_len, out_cap);
-        return 1;
+        luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
+        return 0;
     }
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
     return 0;
