@@ -59,11 +59,11 @@ using Luau::Executor::ScriptConfig;
 using Luau::Executor::kDefaultMemoryLimit;
 
 // ---------------------------------------------------------------------------
-// The pure script functions of P4.F1.7 (Q341). The bodies are Rust, in
-// crates/ferroan-scripting/src/functions.rs, and the C entry the trampolines
-// below call is in crates/ferroan-scripting/src/executor.rs, the D123
-// boundary that marshals the Lua values. The ids and the status codes match
-// the constants in that file.
+// The pure script functions of P4.F1.7 (Q341) and P4.F1.8 (Q342). The bodies
+// are Rust, in crates/ferroan-scripting/src/functions.rs, and the C entry the
+// trampolines below call is in crates/ferroan-scripting/src/executor.rs, the
+// D123 boundary that marshals the Lua values. The ids and the status codes
+// match the constants in that file.
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
@@ -94,6 +94,15 @@ enum : int32_t {
     FERROAN_PURE_IW_REVERSE_STRING = 12,
     FERROAN_PURE_IW_CHAR2INT = 13,
     FERROAN_PURE_IW_INT2CHAR = 14,
+    FERROAN_PURE_STRING_TO_BASE64 = 15,
+    FERROAN_PURE_BASE64_TO_STRING = 16,
+    FERROAN_PURE_INTEGER_TO_BASE64 = 17,
+    FERROAN_PURE_BASE64_TO_INTEGER = 18,
+    FERROAN_PURE_XOR_BASE64_STRINGS = 19,
+    FERROAN_PURE_XOR_BASE64_STRINGS_CORRECT = 20,
+    FERROAN_PURE_XOR_BASE64 = 21,
+    FERROAN_PURE_ESCAPE_URL = 22,
+    FERROAN_PURE_UNESCAPE_URL = 23,
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -350,6 +359,12 @@ struct SayRecord {
     size_t say_bytes_cap = 0;
     size_t say_bytes = 0;
     std::vector<PureSay> says;
+    // P4.F1.8: the milliseconds of the last `ScriptSleep` a pure function
+    // wrote during the run. `llXorBase64Strings` writes 300 before its body
+    // (LSLSystemAPI.cs 15864); the pin's `ScriptSleep` replaces an earlier
+    // wake instead of adding to it (241-249), so the last write is the one.
+    // Wiring that sleep to the run queue is P4.23's table.
+    int32_t sleep_ms = 0;
 };
 
 // The pure string functions hand a lone unpaired UTF-16 unit on to the next
@@ -784,14 +799,119 @@ int ll_int2char(lua_State *L) {
     return pure_invoke(L, FERROAN_PURE_IW_INT2CHAR, args);
 }
 
+// ── The base64 and URL functions (P4.F1.8) ────────────────────────────────
+
+int ll_string_to_base64(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_STRING_TO_BASE64, args);
+}
+
+int ll_base64_to_string(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_BASE64_TO_STRING, args);
+}
+
+int ll_integer_to_base64(lua_State *L) {
+    FerroanPureArgs args{};
+    args.ints[0] = pure_int(L, 1);
+    args.int_count = 1;
+    return pure_invoke(L, FERROAN_PURE_INTEGER_TO_BASE64, args);
+}
+
+int ll_base64_to_integer(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_BASE64_TO_INTEGER, args);
+}
+
+int ll_xor_base64_strings(lua_State *L) {
+    // The pin sleeps 300 ms before the body (ScriptSleep at 15864, the
+    // first statement of the call). The record keeps the last sleep the
+    // run wrote; the sleep heap and the wake are P4.23's table, so the
+    // trampoline records the number and does not park the script. The
+    // host context is the SayRecord of the run entry that installed these
+    // (populate_say); a null script or context records nothing.
+    Script *script = Script::fromLuaState(L);
+    if (script != nullptr) {
+        if (auto *record = static_cast<SayRecord *>(script->getHostContext())) {
+            record->sleep_ms = 300;
+        }
+    }
+    FerroanPureArgs args{};
+    size_t len1 = 0;
+    size_t len2 = 0;
+    args.str[0] = pure_string(L, 1, &len1);
+    args.str_len[0] = len1;
+    args.str[1] = pure_string(L, 2, &len2);
+    args.str_len[1] = len2;
+    args.str_count = 2;
+    return pure_invoke(L, FERROAN_PURE_XOR_BASE64_STRINGS, args);
+}
+
+int ll_xor_base64_strings_correct(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len1 = 0;
+    size_t len2 = 0;
+    args.str[0] = pure_string(L, 1, &len1);
+    args.str_len[0] = len1;
+    args.str[1] = pure_string(L, 2, &len2);
+    args.str_len[1] = len2;
+    args.str_count = 2;
+    return pure_invoke(L, FERROAN_PURE_XOR_BASE64_STRINGS_CORRECT, args);
+}
+
+int ll_xor_base64(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len1 = 0;
+    size_t len2 = 0;
+    args.str[0] = pure_string(L, 1, &len1);
+    args.str_len[0] = len1;
+    args.str[1] = pure_string(L, 2, &len2);
+    args.str_len[1] = len2;
+    args.str_count = 2;
+    return pure_invoke(L, FERROAN_PURE_XOR_BASE64, args);
+}
+
+int ll_escape_url(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_ESCAPE_URL, args);
+}
+
+int ll_unescape_url(lua_State *L) {
+    FerroanPureArgs args{};
+    size_t len = 0;
+    args.str[0] = pure_string(L, 1, &len);
+    args.str_len[0] = len;
+    args.str_count = 1;
+    return pure_invoke(L, FERROAN_PURE_UNESCAPE_URL, args);
+}
+
 void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
     lua_pushcfunction(L, fn, name);
     lua_rawsetfield(L, -2, name);
 }
 
 // Registers the stripped names the LSL compiler imports on a table: the
-// eleven `ll` functions of P4.F1.7 and the four `iw` functions whose LSL
-// names strip to the same shape (`SubStringIndex` is the dispatch entry).
+// eleven `ll` functions of P4.F1.7, the four `iw` functions whose LSL names
+// strip to the same shape (`SubStringIndex` is the dispatch entry), and the
+// nine base64 and URL functions of P4.F1.8, which the engine's embedded
+// builtins file already declares, so no symbol-table extension is needed
+// for them.
 void register_pure(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -809,6 +929,15 @@ void register_pure(lua_State *L, const char *table) {
         pure_set(L, "ReverseString", ll_reverse_string);
         pure_set(L, "Char2Int", ll_char2int);
         pure_set(L, "Int2Char", ll_int2char);
+        pure_set(L, "StringToBase64", ll_string_to_base64);
+        pure_set(L, "Base64ToString", ll_base64_to_string);
+        pure_set(L, "IntegerToBase64", ll_integer_to_base64);
+        pure_set(L, "Base64ToInteger", ll_base64_to_integer);
+        pure_set(L, "XorBase64Strings", ll_xor_base64_strings);
+        pure_set(L, "XorBase64StringsCorrect", ll_xor_base64_strings_correct);
+        pure_set(L, "XorBase64", ll_xor_base64);
+        pure_set(L, "EscapeURL", ll_escape_url);
+        pure_set(L, "UnescapeURL", ll_unescape_url);
     }
     lua_pop(L, 1);
 }
@@ -1964,23 +2093,28 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
 // P4.F1.7: like ferroan_executor_run_script, but records every say in order,
 // up to the two caps the Rust side passes. The says go into `out`, each as a
 // little-endian int32 channel, a little-endian uint32 byte length and the
-// bytes; `*says` is the count. The recorded says are written even when the
-// script faulted or the list cap stopped it, so the compare sees everything
-// the script said before that. Returns 0 finished, 1 the script or a say
-// failed (text in `err`), 2 the buffer is too small (`*out_len` is the size
-// it needs), 3 a say passed the line cap, 4 a say passed the byte cap. Under
-// 3 and 4 `*say_over` is the value that crossed: the line count including the
-// say past the line cap, or the message-byte total including the say past the
-// byte cap.
+// bytes; `*says` is the count. When `sleep_ms` is non-null it receives the
+// milliseconds of the last ScriptSleep a pure function wrote during the run
+// (0 when none did), on every return path (P4.F1.8). The recorded says are
+// written even when the script faulted or the list cap stopped it, so the
+// compare sees everything the script said before that. Returns 0 finished,
+// 1 the script or a say failed (text in `err`), 2 the buffer is too small
+// (`*out_len` is the size it needs), 3 a say passed the line cap, 4 a say
+// passed the byte cap. Under 3 and 4 `*say_over` is the value that crossed:
+// the line count including the say past the line cap, or the message-byte
+// total including the say past the byte cap.
 extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
                                                 float sim_fps, float time_dilation,
                                                 size_t say_count_cap, size_t say_bytes_cap,
                                                 uint8_t *out, size_t out_cap, size_t *out_len,
-                                                size_t *says, uint64_t *say_over, char *err,
-                                                size_t err_cap) {
+                                                size_t *says, uint64_t *say_over, int32_t *sleep_ms,
+                                                char *err, size_t err_cap) {
     if (out_len == nullptr || says == nullptr) {
         write_cstr(err, err_cap, "missing say record");
         return 1;
+    }
+    if (sleep_ms != nullptr) {
+        *sleep_ms = 0;
     }
     if (source == nullptr && len != 0) {
         write_cstr(err, err_cap, "missing source");
@@ -2019,6 +2153,11 @@ extern "C" int ferroan_executor_run_script_says(const uint8_t *source, size_t le
         } else {
             std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
             status = run_asset(asset.data(), asset.size(), false, record, fault, sizeof(fault));
+        }
+        // The last sleep a pure function wrote, on every path: a fault keeps
+        // the says and the sleep the run recorded before it (P4.F1.8).
+        if (sleep_ms != nullptr) {
+            *sleep_ms = record.sleep_ms;
         }
         if (write_say_records(record, out, out_cap, out_len, says, err, err_cap) != 0) {
             return 2;

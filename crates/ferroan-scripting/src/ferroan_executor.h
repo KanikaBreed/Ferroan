@@ -122,10 +122,12 @@ void ferroan_executor_region_close(FerroanRegion *region);
  * Like ferroan_executor_run_script, but records every say in order, up to
  * the two caps passed here. Each say is written into out as a
  * little-endian int32 channel, a little-endian uint32 byte length, then the
- * message bytes. *says is the count and *out_len the bytes written. The
- * recorded says are written even when the script faulted or a cap stopped
- * it. Returns 0 finished, 1 the script or a say failed (text in err),
- * 2 the buffer is too small (*out_len is the size it needs), 3 a say
+ * message bytes. *says is the count and *out_len the bytes written. When
+ * sleep_ms is non-null it receives the milliseconds of the last ScriptSleep
+ * a pure function wrote during the run (0 when none did), on every return
+ * path. The recorded says are written even when the script faulted or a cap
+ * stopped it. Returns 0 finished, 1 the script or a say failed (text in
+ * err), 2 the buffer is too small (*out_len is the size it needs), 3 a say
  * passed the line cap, 4 a say passed the byte cap. Under 3 and 4 *say_over
  * is the value that crossed: the line count including the say past the line
  * cap, or the message-byte total including the say past the byte cap. The
@@ -134,7 +136,7 @@ void ferroan_executor_region_close(FerroanRegion *region);
 int ferroan_executor_run_script_says(const uint8_t *source, size_t len, int is_lsl,
                                      float sim_fps, float time_dilation, size_t say_count_cap, size_t say_bytes_cap,
                                      uint8_t *out, size_t out_cap, size_t *out_len, size_t *says, uint64_t *say_over,
-                                     char *err, size_t err_cap);
+                                     int32_t *sleep_ms, char *err, size_t err_cap);
 
 /*
  * Runs one Luau source to completion. The clock does not advance.

@@ -39,11 +39,17 @@
 // llToLower, llGetSubString, llDeleteSubString, llInsertString,
 // llStringTrim, llSubStringIndex, llReplaceSubString, llChar, llOrd,
 // iwSubStringIndex, iwReverseString, iwChar2Int and iwInt2Char, with
-// NormaliseLslRange and InLslRange. The C# source is not copied.
+// NormaliseLslRange and InLslRange. The nine base64 and URL functions of
+// P4.F1.8 follow llStringToBase64, llBase64ToString, llIntegerToBase64,
+// llBase64ToInteger, llXorBase64Strings, llXorBase64StringsCorrect,
+// llXorBase64, llEscapeURL and llUnescapeURL, with the i2ctable and
+// c2itable tables and the .NET Convert and Uri semantics the pin's runtime
+// applies. The C# source is not copied.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The pure string functions of P4.F1.7.
+//! The pure string functions of P4.F1.7 and the base64 and URL functions of
+//! P4.F1.8.
 //!
 //! Each function follows its Phlox body in `LSLSystemAPI.cs` at the pin in
 //! [REFERENCES.md](../../../docs/REFERENCES.md). Phlox strings are .NET
@@ -60,6 +66,18 @@
 //! The LSL integer arithmetic wraps like C# `unchecked`: a negative index has
 //! the length added once, and an index that wraps stays wrapped.
 //!
+//! The P4.F1.8 bodies follow the .NET runtime the pin runs on, and the
+//! recording pins what that runtime does: `Convert.FromBase64String` is
+//! strict (padding required, four whitespace characters skipped, trailing
+//! bits unchecked), `Convert.ToBase64String` is the standard alphabet,
+//! `Encoding.UTF8.GetString` replaces each invalid sequence with U+FFFD,
+//! `Uri.EscapeDataString` keeps only `A-Z a-z 0-9 - _ . ~` and escapes every
+//! other character's UTF-8 bytes in uppercase, and `Uri.UnescapeDataString`
+//! on .NET 10 leaves a bad `%` sequence unchanged instead of throwing. The
+//! `i2ctable` and `c2itable` pair is not a base64 round trip: the encoder
+//! and the decoder are not inverses, and the padding quirks
+//! `llXorBase64Strings` documents are the behaviour (docs/found/Q342.md).
+//!
 //! The shim (`executor.cpp`) registers these on the engine's `ll` table under
 //! the name the LSL compiler imports, and on the `iw` table for SLua scripts
 //! (D124). `iwSubStringIndex` arrives through the same `ll.SubStringIndex`
@@ -75,6 +93,20 @@
 /// The pin throws `ArgumentOutOfRangeException` there and the script dies.
 #[derive(Debug)]
 pub(crate) struct PastEnd;
+
+/// The result of `llXorBase64StringsCorrect` when the second payload is
+/// non-empty and decodes to the empty string: the pin's loop reads `src2[c]`
+/// of `""`, throws `IndexOutOfRangeException`, and the script dies (15917).
+#[derive(Debug)]
+pub struct IndexOutside;
+
+/// The result of `llXorBase64Strings` when the repaired second key is empty
+/// while the first is not: the pin's `pos % d2.Length` divides by zero,
+/// throws `DivideByZeroException`, and the script dies (15899). The repair
+/// reaches that path with a second string of `"Q"` or of all padding; the
+/// plan's case list does not (docs/found/Q342.md).
+#[derive(Debug)]
+pub struct DivideZero;
 
 /// `llStringLength`: `str?.Length ?? 0`, in UTF-16 code units (15568).
 pub(crate) fn string_length(src: &[u8]) -> i32 {
@@ -387,6 +419,461 @@ pub(crate) fn int_to_char(num: i32) -> Vec<u8> {
         return Vec::new();
     }
     bytes(&[num as u16])
+}
+
+/// `llStringToBase64` (15818): `Convert.ToBase64String` of the UTF-8 bytes.
+/// A null is `""`, which an LSL script cannot pass. A Ferroan string carries
+/// the same bytes .NET's UTF-8 encoder would write for the pin's string,
+/// lone surrogates included, so the encode sees one input on both sides.
+pub fn string_to_base64(src: &[u8]) -> Vec<u8> {
+    b64_encode(src)
+}
+
+/// `llBase64ToString` (15819): the strict decode, then every U+FFFD to `?`.
+/// A bad payload is `""` with no shout; the pin's `catch` swallows the
+/// `FormatException`. The lossy decode replaces each invalid sequence with
+/// U+FFFD the way `Encoding.UTF8.GetString` does, so a payload that decodes
+/// to invalid UTF-8 says `?` where the pin says it, and a valid U+FFFD in
+/// the payload becomes `?` as well (15819 replaces both).
+pub fn base64_to_string(src: &[u8]) -> Vec<u8> {
+    match b64_decode_strict(src) {
+        None => Vec::new(),
+        Some(decoded) => {
+            let text = String::from_utf8_lossy(&decoded);
+            text.replace('\u{FFFD}', "?").into_bytes()
+        }
+    }
+}
+
+/// `llIntegerToBase64` (15820-15833): the `i2ctable` form, always eight
+/// characters with the last two `=`. The left shift wraps and the right
+/// shifts are arithmetic, as C# `unchecked` does them, and the mask keeps
+/// every table index inside the alphabet. This encoder and
+/// [`base64_to_integer`] are not inverses (docs/found/Q342.md).
+pub fn integer_to_base64(number: i32) -> Vec<u8> {
+    let at = |shifted: i32| B64_ALPHABET[(shifted & 0x3F) as usize];
+    let mut out = [0u8; 8];
+    out[7] = b'=';
+    out[6] = b'=';
+    out[5] = at(number.wrapping_shl(4));
+    out[4] = at(number >> 2);
+    out[3] = at(number >> 8);
+    out[2] = at(number >> 14);
+    out[1] = at(number >> 20);
+    out[0] = at(number >> 26);
+    out.to_vec()
+}
+
+/// `llBase64ToInteger` (15834-15852): the `c2itable` decode, not
+/// `Convert.FromBase64String`. Empty or longer than eight characters is 0.
+/// A character whose digit is negative returns 0 for the whole call; `=` is
+/// digit 0 and stops with the partial value; a character at or above 128
+/// makes the table test true before that character assigns `digit`, and the
+/// call returns the partial value. Only the first six characters are read.
+pub fn base64_to_integer(src: &[u8]) -> i32 {
+    let u = units(src);
+    if u.is_empty() || u.len() > 8 {
+        return 0;
+    }
+    let mut number: i32 = 0;
+    let mut digit: i32 = 0;
+    // The six reads of the body. Positions one to five also test the length;
+    // position zero runs on a string known not to be empty.
+    for pos in 0..6usize {
+        if pos > 0 && u.len() <= pos {
+            return if digit < 0 { 0 } else { number };
+        }
+        let ch = u[pos];
+        if ch >= 128 {
+            return if digit < 0 { 0 } else { number };
+        }
+        digit = C2ITABLE[ch as usize];
+        if digit <= 0 {
+            return if digit < 0 { 0 } else { number };
+        }
+        digit -= 1;
+        number = if pos < 5 {
+            number.wrapping_add(digit.wrapping_shl(SHIFTS[pos] as u32))
+        } else {
+            // The last character contributes `--digit >> 4`, an arithmetic
+            // shift of a value the table keeps below 64.
+            number.wrapping_add(digit >> 4)
+        };
+    }
+    number
+}
+
+/// `llXorBase64Strings` (15862-15905). The 300 ms `ScriptSleep` the body
+/// runs first is the shim's, written into the run record before this is
+/// called; wiring that sleep to the run queue is P4.23's table. The padding
+/// repair of a second string whose length is not a multiple of four, the
+/// validation of both payloads and the quirks the comment at 15856-15861
+/// names are the body's: an empty first string is `""` after the sleep, an
+/// empty second returns the first, a bad payload is `""`, and the padding
+/// the first string carried is appended to the output even when the data
+/// does not need it. The XOR indexes the second key at `pos % d2.Length`
+/// with no guard, so a second key that is empty while the first is not —
+/// `"Q"` repairs to `""`, and `Convert.FromBase64String("")` accepts it —
+/// divides by zero on the pin and kills the script ([`DivideZero`]).
+pub fn xor_base64_strings(str1: &[u8], str2: &[u8]) -> Result<Vec<u8>, DivideZero> {
+    let mut s1 = units(str1);
+    let mut s2 = units(str2);
+    if s1.is_empty() {
+        return Ok(Vec::new());
+    }
+    if s2.is_empty() {
+        return Ok(str1.to_vec());
+    }
+    // The repair (15872-15880): strip the padding, then cut or pad the
+    // remainder to a multiple of four.
+    if !s2.len().is_multiple_of(4) {
+        while s2.last() == Some(&(b'=' as u16)) {
+            s2.pop();
+        }
+        match s2.len() % 4 {
+            1 => {
+                s2.pop();
+            }
+            2 => {
+                s2.push(b'=' as u16);
+                s2.push(b'=' as u16);
+            }
+            3 => {
+                s2.push(b'=' as u16);
+            }
+            _ => {}
+        }
+    }
+    // The validation (15882-15887): either payload bad is `""`. The units
+    // re-encode to the bytes the pin's characters are, whitespace skipped
+    // and everything else checked.
+    if b64_decode_strict(&bytes(&s1)).is_none() || b64_decode_strict(&bytes(&s2)).is_none() {
+        return Ok(Vec::new());
+    }
+    // The padding strip (15889-15891): the first string's padding count is
+    // appended to the output.
+    let mut padding = 0usize;
+    while s1.last() == Some(&(b'=' as u16)) {
+        s1.pop();
+        padding += 1;
+    }
+    while s2.last() == Some(&(b'=' as u16)) {
+        s2.pop();
+    }
+    let d1: Vec<u8> = s1.iter().map(|&u| alphabet_unit(u)).collect();
+    let d2: Vec<u8> = s2.iter().map(|&u| alphabet_unit(u)).collect();
+    if d2.is_empty() && !d1.is_empty() {
+        return Err(DivideZero);
+    }
+    let mut out = Vec::with_capacity(d1.len() + padding);
+    for (pos, &v) in d1.iter().enumerate() {
+        out.push(B64_ALPHABET[(v ^ d2[pos % d2.len()]) as usize]);
+    }
+    out.resize(out.len() + padding, b'=');
+    Ok(out)
+}
+
+/// `llXorBase64StringsCorrect` (15907-15920): decode both payloads, XOR the
+/// UTF-16 units with the second key wrapping, re-encode. No sleep. An empty
+/// first string returns that string or `""`; an empty second returns the
+/// first. When the second payload is non-empty and decodes to `""` — a bad
+/// payload is `""` without a shout (15819) — the loop reads `src2[c]` of the
+/// empty string and the pin throws; the script dies ([`IndexOutside`]). The
+/// XOR of two units can leave an unpaired surrogate, which re-encodes as
+/// U+FFFD, the byte .NET's UTF-8 encoder writes for one.
+pub fn xor_base64_strings_correct(str1: &[u8], str2: &[u8]) -> Result<Vec<u8>, IndexOutside> {
+    if str1.is_empty() {
+        return Ok(Vec::new());
+    }
+    if str2.is_empty() {
+        return Ok(str1.to_vec());
+    }
+    let src1 = units(&base64_to_string(str1));
+    let src2 = units(&base64_to_string(str2));
+    if src1.is_empty() {
+        // The loop would not run; `""` re-encodes as `""`.
+        return Ok(Vec::new());
+    }
+    if src2.is_empty() {
+        return Err(IndexOutside);
+    }
+    let mut out = Vec::with_capacity(src1.len());
+    let mut c = 0usize;
+    for &v in &src1 {
+        out.push(v ^ src2[c]);
+        c += 1;
+        if c >= src2.len() {
+            c = 0;
+        }
+    }
+    Ok(b64_encode(&bytes(&out)))
+}
+
+/// `llXorBase64` (21766-21788): decode both payloads, XOR the bytes with the
+/// second key wrapping, re-encode with the standard padding. A bad payload
+/// is `""`; an empty first is `""`; an empty second returns the first; a
+/// second that decodes to no bytes — whitespace only — returns the first
+/// (21778). No sleep.
+pub fn xor_base64(s1: &[u8], s2: &[u8]) -> Vec<u8> {
+    if s1.is_empty() {
+        return Vec::new();
+    }
+    if s2.is_empty() {
+        return s1.to_vec();
+    }
+    match (b64_decode_strict(s1), b64_decode_strict(s2)) {
+        (Some(b1), Some(b2)) => {
+            if b2.is_empty() {
+                return s1.to_vec();
+            }
+            let mut out = Vec::with_capacity(b1.len());
+            for (i, &v) in b1.iter().enumerate() {
+                out.push(v ^ b2[i % b2.len()]);
+            }
+            b64_encode(&out)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `llEscapeURL` (16025): `Uri.EscapeDataString` with no catch. The
+/// unreserved characters `A-Z a-z 0-9 - _ . ~` pass; every other character
+/// leaves as the uppercase percent escapes of its UTF-8 bytes. A lone
+/// surrogate — which a Ferroan string already carries as U+FFFD — escapes as
+/// `%EF%BF%BD`, the same text the pin writes for the surrogate itself. A
+/// null is `""`. Nothing throws, however long the string.
+pub fn escape_url(src: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(src);
+    let mut out = Vec::with_capacity(src.len());
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
+            out.push(c as u8);
+        } else {
+            let mut buf = [0u8; 4];
+            for &b in c.encode_utf8(&mut buf).as_bytes() {
+                out.push(b'%');
+                out.push(HEX_UPPER[(b >> 4) as usize]);
+                out.push(HEX_UPPER[(b & 0xF) as usize]);
+            }
+        }
+    }
+    out
+}
+
+/// `llUnescapeURL` (16026): `Uri.UnescapeDataString` with no catch. On .NET
+/// 10 a bad `%` sequence comes back unchanged. Each maximal run of `%XX`
+/// decodes as UTF-8; an invalid subpart of a run leaves as its own `%XX`
+/// text, the way the pin leaves `%FF`, `%C3` and `%2` alone while `%C3%A9`
+/// becomes `é`. A `+` is a `+`. A null is `""`. Nothing throws.
+pub fn unescape_url(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < src.len() {
+        if starts_run(src, i) {
+            let mut run: Vec<u8> = Vec::new();
+            while starts_run(src, i) {
+                let byte = (hex_value(src[i + 1]) << 4) | hex_value(src[i + 2]);
+                run.push(byte);
+                i += 3;
+            }
+            flush_run(&mut out, &run);
+        } else {
+            out.push(src[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The base64 alphabet, `i2ctable` (2431-2437) and `s_b64` (15854), which
+/// the same three tables.
+const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// The uppercase hex digits `Uri.EscapeDataString` writes.
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+/// The left shifts of the `llBase64ToInteger` reads, by position. The sixth
+/// position shifts right by four instead and does not read this.
+const SHIFTS: [i32; 6] = [26, 20, 14, 8, 2, 0];
+
+/// `c2itable` (2438-2448), verbatim: 128 entries, `-1` outside the alphabet,
+/// 0 for `=`, 63 for `+` and 64 for `/`.
+const C2ITABLE: [i32; 128] = [
+    // 0-15
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 16-31
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, // 32-47
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 63, -1, -1, -1, 64, // 48-63
+    53, 54, 55, 56, 57, 58, 59, 60, 61, 62, -1, -1, -1, 0, -1, -1, // 64-79
+    -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, // 80-95
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, -1, -1, -1, -1, -1, // 96-111
+    -1, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, // 112-127
+    42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, -1, -1, -1, -1, -1,
+];
+
+/// The alphabet index of one byte, or 255 when the byte is not an alphabet
+/// character. `=` is not in the table; the decoders handle padding.
+const fn build_b64_index() -> [u8; 128] {
+    let mut table = [255u8; 128];
+    let mut i = 0usize;
+    while i < 64 {
+        table[B64_ALPHABET[i] as usize] = i as u8;
+        i += 1;
+    }
+    table
+}
+
+const B64_INDEX: [u8; 128] = build_b64_index();
+
+/// `Convert.ToBase64String`: the standard alphabet, `=` padding to a
+/// multiple of four, no line breaks.
+fn b64_encode(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        // `chunks(3)` never yields an empty chunk, so `chunk[0]` is in range.
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_ALPHABET[((n >> 18) & 0x3F) as usize]);
+        out.push(B64_ALPHABET[((n >> 12) & 0x3F) as usize]);
+        out.push(if chunk.len() > 1 {
+            B64_ALPHABET[((n >> 6) & 0x3F) as usize]
+        } else {
+            b'='
+        });
+        out.push(if chunk.len() > 2 {
+            B64_ALPHABET[(n & 0x3F) as usize]
+        } else {
+            b'='
+        });
+    }
+    out
+}
+
+/// The strict decode of .NET's `Convert.FromBase64String` at the pin, which
+/// the recording's runtime applies: `' '`, `'\t'`, `'\r'` and `'\n'` are
+/// skipped anywhere; what remains must be a multiple of four characters; `=`
+/// is padding only as the last one or two characters; trailing bits are not
+/// checked, so a non-canonical payload decodes; and any other byte, including
+/// one at or above 0x80, is invalid. `None` is the pin's `FormatException`,
+/// which each caller turns into its own bad-payload answer.
+fn b64_decode_strict(src: &[u8]) -> Option<Vec<u8>> {
+    let mut chars: Vec<u8> = Vec::with_capacity(src.len());
+    for &b in src {
+        if !matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            chars.push(b);
+        }
+    }
+    if !chars.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut end = chars.len();
+    let mut pad = 0usize;
+    while end > 0 && chars[end - 1] == b'=' {
+        pad += 1;
+        end -= 1;
+    }
+    if pad > 2 || chars[..end].contains(&b'=') {
+        return None;
+    }
+    let quads = chars.len() / 4;
+    let mut out = Vec::with_capacity(quads * 3);
+    for (qi, quad) in chars.chunks(4).enumerate() {
+        let last = qi + 1 == quads;
+        let mut n = 0u32;
+        for (i, &c) in quad.iter().enumerate() {
+            let v = if c == b'=' {
+                // Padding sits only in the last quad, at positions two and
+                // three; anything else is the illegal-padding case.
+                if !last || i < 2 {
+                    return None;
+                }
+                0u8
+            } else if (c as usize) < 128 {
+                let v = B64_INDEX[c as usize];
+                if v == 255 {
+                    return None;
+                }
+                v
+            } else {
+                return None;
+            };
+            n = (n << 6) | u32::from(v);
+        }
+        // One padding byte leaves two of the quad's three, two leave one.
+        out.push((n >> 16) as u8);
+        if !(last && pad >= 2) {
+            out.push((n >> 8) as u8);
+        }
+        if !(last && pad >= 1) {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// `s_b64.IndexOf` of one UTF-16 unit: the alphabet index, or 0 for a
+/// character outside it, the pin's `idx == -1 ? 0 : idx` (15895-15898).
+fn alphabet_unit(unit: u16) -> u8 {
+    if unit < 128 {
+        let v = B64_INDEX[unit as usize];
+        if v == 255 { 0 } else { v }
+    } else {
+        0
+    }
+}
+
+/// Whether a `%XX` run starts at `i`. The length test comes first and
+/// covers all three reads: the inner run loop can reach `i == src.len()`
+/// when a run ends at the end of the string.
+fn starts_run(src: &[u8], i: usize) -> bool {
+    i + 2 < src.len()
+        && src[i] == b'%'
+        && src[i + 1].is_ascii_hexdigit()
+        && src[i + 2].is_ascii_hexdigit()
+}
+
+fn hex_value(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        // `starts_run` admitted A-F; the guard keeps this total.
+        _ => b - b'A' + 10,
+    }
+}
+
+/// Emits one `%XX` run: the bytes decode as UTF-8, and an invalid subpart
+/// leaves as its own `%XX` text, which is what .NET 10's
+/// `UnescapeDataString` does with `%FF` while decoding `%C3%A9` to `é`.
+fn flush_run(out: &mut Vec<u8>, run: &[u8]) {
+    let mut done = 0usize;
+    while done < run.len() {
+        let rest = &run[done..];
+        match std::str::from_utf8(rest) {
+            Ok(text) => {
+                out.extend_from_slice(text.as_bytes());
+                done = run.len();
+            }
+            Err(err) => {
+                let valid = err.valid_up_to();
+                if valid > 0 {
+                    // The valid prefix is UTF-8 already; its bytes are the
+                    // characters' encodings.
+                    out.extend_from_slice(&rest[..valid]);
+                    done += valid;
+                }
+                // `error_len` is `None` only for a sequence cut by the end
+                // of the run, which leaves as its own text as well.
+                let invalid = err.error_len().unwrap_or(rest.len() - valid);
+                for &b in &run[done..done + invalid] {
+                    out.push(b'%');
+                    out.push(HEX_UPPER[(b >> 4) as usize]);
+                    out.push(HEX_UPPER[(b & 0xF) as usize]);
+                }
+                done += invalid;
+            }
+        }
+    }
 }
 
 /// `NormaliseLslRange` (15579-15586): a negative index has the length added
@@ -1197,5 +1684,135 @@ mod tests {
         assert_eq!(units(&swapped), vec![0xDE00, 0xD83D]);
         // Invalid bytes decode with U+FFFD, as .NET's UTF-8 decoder does.
         assert_eq!(units(&[0xFF, b'a']), vec![0xFFFD, u16::from(b'a')]);
+    }
+
+    #[test]
+    fn base64_uses_the_standard_alphabet() {
+        assert_eq!(string_to_base64(b"abcdef"), b"YWJjZGVm");
+        assert_eq!(string_to_base64(b""), b"");
+        assert_eq!(string_to_base64("\u{E9}".as_bytes()), b"w6k=");
+        assert_eq!(string_to_base64("\u{1F600}".as_bytes()), b"8J+YgA==");
+        assert_eq!(base64_to_string(b"YWJjZGVm"), b"abcdef");
+        assert_eq!(base64_to_string(b""), b"");
+        assert_eq!(base64_to_string(b"w6k="), "\u{E9}".as_bytes());
+        assert_eq!(base64_to_string(b"8J+YgA=="), "\u{1F600}".as_bytes());
+    }
+
+    #[test]
+    fn base64_decode_is_strict_like_the_pin() {
+        // A bad payload is "" with no shout: the pin's catch swallows the
+        // FormatException.
+        assert_eq!(base64_to_string(b"!!!!"), b"");
+        // The padding is required: missing, three, or mid-string are all bad.
+        assert_eq!(base64_to_string(b"QQ"), b"");
+        assert_eq!(base64_to_string(b"A==="), b"");
+        assert_eq!(base64_to_string(b"AB=+"), b"");
+        // The four whitespace characters are skipped anywhere.
+        assert_eq!(base64_to_string(b" YWJj "), b"abc");
+        assert_eq!(base64_to_string(b"YW\tJj\n"), b"abc");
+        // The trailing bits are not checked.
+        assert_eq!(base64_to_string(b"AR=="), b"\x01");
+        // Each invalid byte leaves as its own U+FFFD, and the body replaces
+        // each with "?".
+        assert_eq!(base64_to_string(b"//8="), b"??");
+        // A valid U+FFFD in the payload is replaced too.
+        assert_eq!(base64_to_string(b"77+9"), b"?");
+    }
+
+    #[test]
+    fn integer_base64_follows_the_tables() {
+        // The encoder always writes eight characters with the last two "=";
+        // the left shift wraps and the right shifts are arithmetic.
+        assert_eq!(integer_to_base64(0), b"AAAAAA==");
+        assert_eq!(integer_to_base64(1), b"AAAAAQ==");
+        assert_eq!(integer_to_base64(-1), b"/////w==");
+        assert_eq!(integer_to_base64(i32::MIN), b"gAAAAA==");
+        assert_eq!(integer_to_base64(123456), b"AAHiQA==");
+        assert_eq!(integer_to_base64(-123456), b"//4dwA==");
+        // The decoder reads the other table and is not the inverse: "="
+        // stops with the partial value, a character at or above 128 stops
+        // with it, a negative digit zeroes the whole call, and only the
+        // first six characters are read.
+        assert_eq!(base64_to_integer(b""), 0);
+        assert_eq!(base64_to_integer(b"*"), 0);
+        assert_eq!(base64_to_integer(b"AAAAAAAAA"), 0);
+        assert_eq!(base64_to_integer(b"AB=="), 1048576);
+        assert_eq!(base64_to_integer(b"QQ=="), 1090519040);
+        assert_eq!(base64_to_integer("AB\u{C8}".as_bytes()), 1048576);
+        assert_eq!(base64_to_integer("\u{C8}".as_bytes()), 0);
+        assert_eq!(base64_to_integer(b"YWJjZGVm"), 1633837924);
+    }
+
+    #[test]
+    fn xor_base64_forms() {
+        // The same inputs on the two no-sleep forms.
+        assert_eq!(
+            xor_base64_strings_correct(b"YWJj", b"YWJk").unwrap(),
+            b"AAAH"
+        );
+        assert_eq!(xor_base64(b"YWJj", b"YWJk"), b"AAAH");
+        // An empty first returns that string; an empty second returns the
+        // first.
+        assert_eq!(xor_base64_strings_correct(b"", b"zz").unwrap(), b"");
+        assert_eq!(xor_base64_strings_correct(b"YWJj", b"").unwrap(), b"YWJj");
+        assert_eq!(xor_base64(b"", b"zz"), b"");
+        assert_eq!(xor_base64(b"zz", b""), b"zz");
+        // A bad payload is ""; a second that decodes to no bytes returns the
+        // first.
+        assert_eq!(xor_base64(b"!!!!", b"YWJj"), b"");
+        assert_eq!(xor_base64(b"YWJj", b" "), b"YWJj");
+        assert_eq!(xor_base64_strings(b"!!!!", b"YWJj").unwrap(), b"");
+        // The sleeping form's body; its 300 ms sleep is the shim's, not
+        // this function's.
+        assert_eq!(xor_base64_strings(b"YWJj", b"YWJk").unwrap(), b"AAAH");
+        assert_eq!(xor_base64_strings(b"", b"zz").unwrap(), b"");
+        assert_eq!(xor_base64_strings(b"zz", b"").unwrap(), b"zz");
+        // The repair of the second string: padding stripped, then the
+        // remainder cut or padded. The first string's padding is appended
+        // to the output even when the data does not need it.
+        assert_eq!(xor_base64_strings(b"YWJ=", b"QQ==").unwrap(), b"IGZ=");
+        assert_eq!(xor_base64_strings(b"YWJ", b"QQ").unwrap(), b"");
+        assert_eq!(xor_base64_strings(b"YWJj", b"QQ").unwrap(), b"IGZz");
+        assert_eq!(xor_base64_strings(b" YWJj", b"YWJk").unwrap(), b"YOft7");
+        // A second key that repairs to empty while the first is not divides
+        // by zero on the pin and kills the script.
+        assert!(matches!(xor_base64_strings(b"YWJj", b"Q"), Err(DivideZero)));
+        assert!(matches!(
+            xor_base64_strings(b"YWJj", b"====="),
+            Err(DivideZero)
+        ));
+        // A non-empty second payload that decodes to "" kills the Correct
+        // form: the loop reads the empty string's first unit.
+        assert!(matches!(
+            xor_base64_strings_correct(b"YWJj", b"!!!!"),
+            Err(IndexOutside)
+        ));
+    }
+
+    #[test]
+    fn url_escape_and_unescape() {
+        // Escape keeps the unreserved set and escapes everything else as the
+        // uppercase percent escapes of the UTF-8 bytes.
+        assert_eq!(escape_url(b" "), b"%20");
+        assert_eq!(escape_url(b"a b"), b"a%20b");
+        assert_eq!(escape_url("\u{E9}".as_bytes()), b"%C3%A9");
+        assert_eq!(escape_url("\u{1F600}".as_bytes()), b"%F0%9F%98%80");
+        assert_eq!(escape_url(b"-_.~!"), b"-_.~%21");
+        assert_eq!(escape_url(b"/:?&=+"), b"%2F%3A%3F%26%3D%2B");
+        // A lone surrogate arrives as the U+FFFD bytes and escapes as one.
+        assert_eq!(escape_url(b"\xEF\xBF\xBD"), b"%EF%BF%BD");
+        // Unescape decodes the valid runs and leaves bad sequences as their
+        // own text; an invalid subpart of a run leaves as its "%XX".
+        assert_eq!(unescape_url(b"a%zzb%"), b"a%zzb%");
+        assert_eq!(unescape_url(b"100%"), b"100%");
+        assert_eq!(unescape_url(b"%2"), b"%2");
+        assert_eq!(unescape_url(b"a%20b"), b"a b");
+        assert_eq!(unescape_url(b"%C3%A9"), "\u{E9}".as_bytes());
+        assert_eq!(unescape_url(b"%FF"), b"%FF");
+        assert_eq!(unescape_url(b"%C3%28"), b"%C3(");
+        assert_eq!(unescape_url(b"%FF%41"), b"%FFA");
+        assert_eq!(unescape_url(b"%E0%80%80"), b"%E0%80%80");
+        assert_eq!(unescape_url(b"%2525"), b"%25");
+        assert_eq!(unescape_url(b"a+b"), b"a+b");
     }
 }

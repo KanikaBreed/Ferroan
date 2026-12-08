@@ -639,6 +639,12 @@ pub struct HostScriptRun {
     /// The fault text when the script stopped before finishing, and `None`
     /// when it ran to the end. Says recorded before the fault are kept.
     pub fault: Option<String>,
+    /// The milliseconds of the last `ScriptSleep` a pure function wrote
+    /// during the run (P4.F1.8: `llXorBase64Strings` writes 300 before its
+    /// body), and 0 when no function wrote one. The pin's `ScriptSleep`
+    /// replaces an earlier wake instead of adding to it, so this is the last
+    /// write; wiring it to the run queue is P4.23's table.
+    pub sleep_ms: i32,
 }
 
 /// Run one LSL or Luau source through the shim and record every say.
@@ -672,13 +678,14 @@ pub(crate) fn run_script_says(
     let mut out_len = 0usize;
     let mut says = 0usize;
     let mut say_over = 0u64;
+    let mut sleep_ms = 0i32;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` is
     // borrowed for the call. `out` and `err` are ours.
     // Lifetime: the shim does not keep `source`, `out`, `out_len`, `says`,
-    // `say_over` or `err`.
+    // `say_over`, `sleep_ms` or `err`.
     // Threading: the script thread is the caller. The environment stays on
     // this thread. A second call does not share it. The say callback runs
     // on this same thread, and the shim rejects a callback from another.
@@ -701,6 +708,7 @@ pub(crate) fn run_script_says(
             &mut out_len,
             &mut says,
             &mut say_over,
+            &mut sleep_ms,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -739,6 +747,7 @@ pub(crate) fn run_script_says(
         return Ok(HostScriptRun {
             says,
             fault: Some(fault),
+            sleep_ms,
         });
     }
     if out_len > out.len() || says > SAY_LIST_COUNT as usize {
@@ -747,7 +756,11 @@ pub(crate) fn run_script_says(
         ));
     }
     let says = parse_say_records(&out[..out_len], says)?;
-    Ok(HostScriptRun { says, fault: None })
+    Ok(HostScriptRun {
+        says,
+        fault: None,
+        sleep_ms,
+    })
 }
 
 /// Reads `count` little-endian records out of one buffer: an int32 channel,
@@ -1401,6 +1414,7 @@ unsafe extern "C" {
         out_len: *mut usize,
         says: *mut usize,
         say_over: *mut u64,
+        sleep_ms: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;
@@ -1534,6 +1548,15 @@ pub(crate) const PURE_IW_SUB_STRING_INDEX: c_int = 11;
 pub(crate) const PURE_IW_REVERSE_STRING: c_int = 12;
 pub(crate) const PURE_IW_CHAR2INT: c_int = 13;
 pub(crate) const PURE_IW_INT2CHAR: c_int = 14;
+pub(crate) const PURE_STRING_TO_BASE64: c_int = 15;
+pub(crate) const PURE_BASE64_TO_STRING: c_int = 16;
+pub(crate) const PURE_INTEGER_TO_BASE64: c_int = 17;
+pub(crate) const PURE_BASE64_TO_INTEGER: c_int = 18;
+pub(crate) const PURE_XOR_BASE64_STRINGS: c_int = 19;
+pub(crate) const PURE_XOR_BASE64_STRINGS_CORRECT: c_int = 20;
+pub(crate) const PURE_XOR_BASE64: c_int = 21;
+pub(crate) const PURE_ESCAPE_URL: c_int = 22;
+pub(crate) const PURE_UNESCAPE_URL: c_int = 23;
 
 /// The status codes [`ferroan_pure_call`] returns.
 pub(crate) const PURE_OK_INT: c_int = 0;
@@ -1592,10 +1615,12 @@ pub unsafe extern "C" fn ferroan_pure_call(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::{
-        PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
-        delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
-        replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
-        sub_string_index_iw, to_lower, to_upper,
+        DivideZero, IndexOutside, PastEnd, REPLACE_MAX_CHARS, ReplaceError, base64_to_integer,
+        base64_to_string, char_from_code_point, char_to_int, delete_sub_string, escape_url,
+        get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
+        replace_sub_string, reverse_string, string_length, string_to_base64, string_trim,
+        sub_string_index, sub_string_index_iw, to_lower, to_upper, unescape_url, xor_base64,
+        xor_base64_strings, xor_base64_strings_correct,
     };
 
     if args.is_null() {
@@ -1713,6 +1738,57 @@ pub unsafe extern "C" fn ferroan_pure_call(
         PURE_IW_REVERSE_STRING => checked(1, 0).map(|()| Outcome::Str(reverse_string(str_at(0)))),
         PURE_IW_CHAR2INT => checked(1, 1).map(|()| Outcome::Int(char_to_int(str_at(0), int_at(0)))),
         PURE_IW_INT2CHAR => checked(0, 1).map(|()| Outcome::Str(int_to_char(int_at(0)))),
+        PURE_STRING_TO_BASE64 => {
+            checked(1, 0).map(|()| Outcome::Str(string_to_base64(str_at(0))))
+        }
+        PURE_BASE64_TO_STRING => {
+            checked(1, 0).map(|()| Outcome::Str(base64_to_string(str_at(0))))
+        }
+        PURE_INTEGER_TO_BASE64 => {
+            checked(0, 1).map(|()| Outcome::Str(integer_to_base64(int_at(0))))
+        }
+        PURE_BASE64_TO_INTEGER => {
+            checked(1, 0).map(|()| Outcome::Int(base64_to_integer(str_at(0))))
+        }
+        PURE_XOR_BASE64_STRINGS => checked(2, 0).map(|()| {
+            match xor_base64_strings(str_at(0), str_at(1)) {
+                Ok(value) => Outcome::Str(value),
+                Err(DivideZero) => {
+                    // The type and the message the pin throws there, as
+                    // .NET 10 words a DivideByZeroException. No case in
+                    // the plan's list reaches this path, and the
+                    // recording does not carry it (docs/found/Q342.md).
+                    write_err(
+                        err,
+                        err_cap,
+                        "System.DivideByZeroException: Attempted to divide by zero.",
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_XOR_BASE64_STRINGS_CORRECT => checked(2, 0).map(|()| {
+            match xor_base64_strings_correct(str_at(0), str_at(1)) {
+                Ok(value) => Outcome::Str(value),
+                Err(IndexOutside) => {
+                    // The type and the message the pin throws there, with
+                    // the message exactly as the recording carries it
+                    // (`fixtures/script-oracle/base64.txt`, the kill
+                    // shout's text after "stopped: ").
+                    write_err(
+                        err,
+                        err_cap,
+                        "System.IndexOutOfRangeException: Index was outside the bounds of the array.",
+                    );
+                    Outcome::Throw
+                }
+            }
+        }),
+        PURE_XOR_BASE64 => {
+            checked(2, 0).map(|()| Outcome::Str(xor_base64(str_at(0), str_at(1))))
+        }
+        PURE_ESCAPE_URL => checked(1, 0).map(|()| Outcome::Str(escape_url(str_at(0)))),
+        PURE_UNESCAPE_URL => checked(1, 0).map(|()| Outcome::Str(unescape_url(str_at(0)))),
         _ => {
             write_err(err, err_cap, "pure call without a function id");
             Err(PURE_INTERNAL)
@@ -2088,10 +2164,11 @@ seen = 1
         let text = include_str!("../../../fixtures/script-oracle/strings.txt");
         let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{overflow}{reset}").as_bytes()),
+            sha256(format!("{defaults}{flood}{text}{overflow}{reset}{base64}").as_bytes()),
             digest.trim()
         );
 
@@ -2224,6 +2301,122 @@ seen = 1
             "the fault does not carry the pin's wording: {fault}"
         );
     }
+
+    /// P4.F1.8 (Q342) base64 and URL against the Phlox recording (P4.19,
+    /// `tools/script-oracle`): a real Phlox engine ran the same source on a
+    /// frozen clock and recorded every say in order, the sleep each
+    /// `llXorBase64Strings` wrote — the script still parked at +299 ms and
+    /// running at +300 ms, three times over, because a later `ScriptSleep`
+    /// replaces an earlier one instead of adding to it — then its
+    /// `TerminateWithError` killed the script at the last statement (an
+    /// `llXorBase64StringsCorrect` of a payload that decodes to `""`) and
+    /// shouted the error on `DEBUG_CHANNEL`. The recorded says before that
+    /// shout must come back byte for byte and in order, the run must have
+    /// written the sleep the recording carries, the shout itself is Phlox's
+    /// and not the engine's, and the run's fault must carry the pin's
+    /// exception wording.
+    #[test]
+    fn the_base64_match_the_phlox_recording() {
+        let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
+        let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
+        let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
+        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let text = include_str!("../../../fixtures/script-oracle/base64.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
+        let script = include_str!("../../../fixtures/script-oracle/base64.lsl");
+        assert_eq!(
+            sha256(format!("{defaults}{flood}{strings}{overflow}{reset}{text}").as_bytes()),
+            digest.trim()
+        );
+
+        let mut recorded_script = None;
+        let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
+        let mut sleeps: Vec<i32> = Vec::new();
+        let mut parked_at_299 = false;
+        let mut ran_at_300 = 0usize;
+        let mut state = None;
+        for line in text.lines() {
+            let mut words = line.split(' ');
+            match (words.next(), words.next()) {
+                (Some("pin") | Some("engine") | Some("asset"), _) => {}
+                (Some("script"), Some(hash)) => recorded_script = Some(hash.to_owned()),
+                (Some("said"), Some(channel)) => {
+                    let hex = words
+                        .next()
+                        .unwrap_or_else(|| panic!("said line without bytes: {line}"));
+                    says.push((
+                        channel
+                            .parse()
+                            .unwrap_or_else(|e| panic!("bad channel in {line}: {e}")),
+                        unhex(hex),
+                    ));
+                }
+                (Some("sleep"), Some(value)) => sleeps.push(
+                    value
+                        .parse()
+                        .unwrap_or_else(|e| panic!("bad sleep in {line}: {e}")),
+                ),
+                (Some("wake299"), Some("asleep")) => parked_at_299 = true,
+                (Some("wake300"), Some("ran")) => ran_at_300 += 1,
+                (Some("state"), Some(value)) => state = Some(value.to_owned()),
+                _ => panic!("unknown line in base64.txt: {line}"),
+            }
+        }
+        assert_eq!(
+            recorded_script.as_deref(),
+            Some(sha256(script.as_bytes()).as_str()),
+            "the recording is of a different source"
+        );
+        assert!(says.len() > 1, "the recording has no says");
+        // Every sleep the recording carries is the same number, and each one
+        // has its step: parked at +299 ms, running at +300 ms.
+        assert!(!sleeps.is_empty(), "the recording has no sleeps");
+        assert!(
+            sleeps.windows(2).all(|pair| pair[0] == pair[1]),
+            "the recorded sleeps differ: {sleeps:?}"
+        );
+        assert!(
+            parked_at_299,
+            "the recording does not prove the script stayed parked"
+        );
+        assert_eq!(ran_at_300, sleeps.len(), "a sleep has no 300 ms wake");
+
+        // The last say is Phlox's kill shout on DEBUG_CHANNEL, and its text
+        // carries the pin's exception wording after "stopped: ".
+        let (channel, last) = says.last().cloned().unwrap();
+        assert_eq!(channel, i32::MAX, "the kill shout is not on DEBUG_CHANNEL");
+        let shout = String::from_utf8(last).unwrap();
+        let (_, wording) = shout
+            .split_once("encountered a problem and was stopped: ")
+            .unwrap_or_else(|| panic!("the kill shout carries no wording: {shout}"));
+        assert_eq!(state.as_deref(), Some("Killed"));
+
+        let worker = ScriptThread::start().unwrap();
+        let run = worker.run_script_says(script.as_bytes(), true).unwrap();
+        // The engine says everything the script said before the throw and
+        // none of Phlox's kill shout.
+        assert_eq!(run.says.len() + 1, says.len());
+        for (want, got) in says.iter().zip(run.says.iter()) {
+            assert_eq!(want.0, got.channel);
+            assert_eq!(want.1, got.message);
+        }
+        // The run wrote the sleep the recording carries; the last write wins.
+        assert_eq!(
+            run.sleep_ms,
+            sleeps[sleeps.len() - 1],
+            "the run did not write the recorded sleep"
+        );
+        let fault = run
+            .fault
+            .as_deref()
+            .unwrap_or_else(|| panic!("the throw produced no fault"));
+        assert!(
+            fault.contains(wording),
+            "the fault does not carry the pin's wording: {fault}"
+        );
+    }
+
 
     fn unhex(hex: &str) -> Vec<u8> {
         assert!(hex.len().is_multiple_of(2), "odd hex: {hex}");

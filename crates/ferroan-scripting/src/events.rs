@@ -256,10 +256,11 @@ mod tests {
         let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
         let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{strings}{overflow}{reset}").as_bytes()),
+            sha256(format!("{defaults}{text}{strings}{overflow}{reset}{base64}").as_bytes()),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -383,11 +384,12 @@ mod tests {
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let strings = include_str!("../../../fixtures/script-oracle/strings.txt");
         let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
+        let base64 = include_str!("../../../fixtures/script-oracle/base64.txt");
         let text = include_str!("../../../fixtures/script-oracle/reset.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{strings}{overflow}{text}").as_bytes()),
+            sha256(format!("{defaults}{flood}{strings}{overflow}{text}{base64}").as_bytes()),
             digest.trim()
         );
 
