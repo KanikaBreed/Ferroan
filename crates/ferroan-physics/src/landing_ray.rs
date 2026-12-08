@@ -575,6 +575,11 @@ mod tests {
             ("bare", 0x41D0_147B, true, false, 0),
             ("dynamic", 0x4226_0000, true, true, 1),
             ("many", 0x4242_0000, true, true, 18),
+            // The break stops on the middle box, and the recording's hit on
+            // it carries Pos.Z 0x4248_0004 (50.0000152587890625, not the
+            // shape's exact 50.0 top): plus the 1 m half (`dest +=
+            // localAVHalfHeight`, `ScenePresence.cs` 1598) that is
+            // 0x424C_0004, the value the sibling test derives from the hit.
             ("walk-break", 0x424C_0004, true, true, 3),
             ("via-location", 0x4226_0000, true, true, 1),
             ("via-hg", 0x4226_0000, true, true, 1),
