@@ -1593,9 +1593,10 @@ pub unsafe extern "C" fn ferroan_pure_call(
     err_cap: usize,
 ) -> c_int {
     use crate::functions::{
-        PastEnd, REPLACE_MAX_CHARS, char_from_code_point, char_to_int, delete_sub_string,
-        get_sub_string, insert_string, int_to_char, ordinal_at, replace_sub_string, reverse_string,
-        string_length, string_trim, sub_string_index, sub_string_index_iw, to_lower, to_upper,
+        PastEnd, REPLACE_MAX_CHARS, ReplaceError, char_from_code_point, char_to_int,
+        delete_sub_string, get_sub_string, insert_string, int_to_char, ordinal_at,
+        replace_sub_string, reverse_string, string_length, string_trim, sub_string_index,
+        sub_string_index_iw, to_lower, to_upper,
     };
 
     if args.is_null() {
@@ -1645,7 +1646,7 @@ pub unsafe extern "C" fn ferroan_pure_call(
         PURE_REPLACE_SUB_STRING => checked(3, 1).map(|()| {
             match replace_sub_string(str_at(0), str_at(1), str_at(2), int_at(0)) {
                 Ok(value) => Outcome::Str(value),
-                Err(over) => {
+                Err(ReplaceError::Over { observed }) => {
                     // The bound refuses before the grow loop, so a
                     // script cannot drive a multi-gigabyte allocation
                     // on the script thread. The readout is
@@ -1657,7 +1658,7 @@ pub unsafe extern "C" fn ferroan_pure_call(
                         SCRIPT_REPLACE_CHARS,
                         Kind::Hard,
                         REPLACE_MAX_CHARS,
-                        over.observed,
+                        observed,
                         "script.replace",
                     );
                     write_err(
@@ -1666,8 +1667,24 @@ pub unsafe extern "C" fn ferroan_pure_call(
                         &format!(
                             "llReplaceSubString: the result would be {} UTF-16 code \
                              units, over the {} cap ({})",
-                            over.observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
+                            observed, REPLACE_MAX_CHARS, SCRIPT_REPLACE_CHARS
                         ),
+                    );
+                    Outcome::Throw
+                }
+                Err(ReplaceError::CountOverflow) => {
+                    // The pin's checked `Math.Abs` throws at `i32::MIN`
+                    // (LSLSystemAPI.cs 15689), after the empty-input
+                    // checks and before the search, even when the
+                    // nonempty pattern has no match. The type and the
+                    // message are the pin's: the .NET 10 message of
+                    // `Math.Abs(int.MinValue)`, probed against the
+                    // runtime the pin runs on (docs/found/Q341.md).
+                    write_err(
+                        err,
+                        err_cap,
+                        "System.OverflowException: Negating the minimum value of a \
+                         twos complement number is invalid.",
                     );
                     Outcome::Throw
                 }

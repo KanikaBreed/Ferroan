@@ -195,35 +195,44 @@ pub(crate) fn sub_string_index(source: &[u8], pattern: &[u8]) -> i32 {
 /// refusal on `script.replace-chars` (`docs/LIMITS.md`).
 pub(crate) const REPLACE_MAX_CHARS: u64 = 1_048_576;
 
-/// The refusal [`replace_sub_string`] returns past [`REPLACE_MAX_CHARS`]:
-/// `observed` is the length the result would have been, in UTF-16 code
-/// units, and the readout reports it as the value that crossed the cap.
+/// The refusals [`replace_sub_string`] returns. [`ReplaceError::Over`] is
+/// past [`REPLACE_MAX_CHARS`]: `observed` is the length the result would
+/// have been, in UTF-16 code units, and the readout reports it as the value
+/// that crossed the cap. [`ReplaceError::CountOverflow`] is the pin's
+/// `OverflowException` at a count of `i32::MIN`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ReplaceOver {
-    pub(crate) observed: u64,
+pub(crate) enum ReplaceError {
+    Over { observed: u64 },
+    CountOverflow,
 }
 
 /// `llReplaceSubString` (15681-15731): a count of 0 replaces every match, a
 /// positive count replaces from the front, a negative count replaces from the
 /// end, and an empty pattern or an empty source returns the source. The
-/// search is ordinal. The pin's `Math.Abs` wraps at `i32::MIN`, which leaves
-/// its skip at 0, so a count of `i32::MIN` replaces every match there too;
-/// the saturating subtraction below gives the same answer. No oracle case
-/// reaches that edge (docs/found/Q341.md). The result is bounded by
-/// [`REPLACE_MAX_CHARS`]: the length it would be is computed, with
-/// saturating arithmetic, before anything is built, and a result past that
-/// cap comes back as [`ReplaceOver`] instead of an allocation a script can
-/// drive to gigabytes.
+/// search is ordinal. A count of `i32::MIN` throws: the pin's `Math.Abs` is
+/// checked and raises `OverflowException` at `i32::MIN` (15689), after the
+/// empty-input checks and before the search — even when the nonempty pattern
+/// has no match. The result is bounded by [`REPLACE_MAX_CHARS`]: the length
+/// it would be is computed, with saturating arithmetic, before anything is
+/// built, and a result past that cap comes back as [`ReplaceError::Over`]
+/// instead of an allocation a script can drive to gigabytes.
 pub(crate) fn replace_sub_string(
     src: &[u8],
     pattern: &[u8],
     replacement: &[u8],
     count: i32,
-) -> Result<Vec<u8>, ReplaceOver> {
+) -> Result<Vec<u8>, ReplaceError> {
     let s = units(src);
     let p = units(pattern);
     if s.is_empty() || p.is_empty() {
         return Ok(src.to_vec());
+    }
+    // The pin's checked `Math.Abs` throws at `i32::MIN` (15689) before it
+    // searches, so the count is refused here — after the empty-input
+    // checks, as the pin's — and the script dies with the exception's
+    // wording.
+    if count == i32::MIN {
+        return Err(ReplaceError::CountOverflow);
     }
     let r = units(replacement);
     let mut hits = Vec::new();
@@ -237,9 +246,8 @@ pub(crate) fn replace_sub_string(
     }
     // The hits this count replaces: 0 replaces every one, a positive count
     // the first that many from the front, a negative count the last that
-    // many from the end. `Math.Abs` wraps at `i32::MIN`, whose unsigned
-    // value is past every hit count, so every hit is replaced there too —
-    // the same rule the loop below applies per hit.
+    // many from the end. `i32::MIN` threw above, so the unsigned absolute
+    // value stays inside `i32` here.
     let replaced = match count {
         0 => hits.len(),
         c if c > 0 => (c as usize).min(hits.len()),
@@ -256,7 +264,7 @@ pub(crate) fn replace_sub_string(
         .saturating_add(added)
         .saturating_add(replaced as u64 * r.len() as u64);
     if total > REPLACE_MAX_CHARS {
-        return Err(ReplaceOver { observed: total });
+        return Err(ReplaceError::Over { observed: total });
     }
     let mut out = Vec::with_capacity(total as usize);
     let mut pos = 0usize;
@@ -879,9 +887,10 @@ mod tests {
 
     /// The bound refuses before the grow loop: the length the result would
     /// be is the kept source text plus what every replaced hit adds, and a
-    /// result past [`REPLACE_MAX_CHARS`] comes back as [`ReplaceOver`] with
-    /// that length, never as an allocation. The pin builds it with no cap
-    /// (docs/found/Q341.md); this is Ferroan's own bound.
+    /// result past [`REPLACE_MAX_CHARS`] comes back as
+    /// [`ReplaceError::Over`] with that length, never as an allocation.
+    /// The pin builds it with no cap (docs/found/Q341.md); this is
+    /// Ferroan's own bound.
     #[test]
     fn replace_sub_string_refuses_past_the_output_cap() {
         // 2000 hits of a 1024-unit replacement in a 2100-unit source: the
@@ -893,7 +902,7 @@ mod tests {
         let mut src = vec![b'a'; 2000];
         src.extend_from_slice(&[b'z'; 100]);
         let err = replace_sub_string(&src, b"a", &vec![b'b'; 1024], 0).unwrap_err();
-        assert_eq!(err.observed, 2_048_100);
+        assert!(matches!(err, ReplaceError::Over { observed: 2_048_100 }));
         // The bound counts only the hits the count replaces: a count of -512
         // replaces the last 512 hits, so the result stays under the cap
         // where count 0 refuses. 100 kept + 1488 pattern units + 512×1024
@@ -917,7 +926,48 @@ mod tests {
         assert_eq!(out.len(), 1024 * 1024);
         assert!(out.iter().all(|&byte| byte == b'b'));
         let err = replace_sub_string(&vec![b'a'; 1025], b"a", &rep, 0).unwrap_err();
-        assert_eq!(err.observed, 1025 * 1024);
+        assert!(matches!(err, ReplaceError::Over { observed: 1_049_600 }));
+    }
+
+    /// The pin's checked `Math.Abs` throws `OverflowException` at
+    /// `i32::MIN` (15689), after the empty-input checks and before the
+    /// search: the count throws even when the nonempty pattern has no
+    /// match, the counts next to the edge work, and the empty-input cases
+    /// return the source first, as the pin's do.
+    #[test]
+    fn replace_sub_string_throws_at_the_minimum_count() {
+        // The review's shape, with matches: "aba" with "a".
+        assert_eq!(
+            replace_sub_string(b"aba", b"a", b"x", i32::MIN),
+            Err(ReplaceError::CountOverflow)
+        );
+        // Without matches: the pin throws before it searches, so the port
+        // does not return the source and let the script run on.
+        assert_eq!(
+            replace_sub_string(b"abc", b"z", b"x", i32::MIN),
+            Err(ReplaceError::CountOverflow)
+        );
+        // The counts next to the edge: -2147483647 replaces the last
+        // 2147483647 matches — every one of the two here — from the end,
+        // and 2147483647 from the front.
+        assert_eq!(
+            replace_sub_string(b"aba", b"a", b"x", i32::MIN + 1).unwrap(),
+            b"xbx"
+        );
+        assert_eq!(
+            replace_sub_string(b"aba", b"a", b"x", i32::MAX).unwrap(),
+            b"xbx"
+        );
+        // An empty source or an empty pattern returns the source even at
+        // the edge count: the empty-input checks come first, as the pin's.
+        assert_eq!(
+            replace_sub_string(b"", b"a", b"x", i32::MIN).unwrap(),
+            b""
+        );
+        assert_eq!(
+            replace_sub_string(b"aba", b"", b"x", i32::MIN).unwrap(),
+            b"aba"
+        );
     }
 
     #[test]
