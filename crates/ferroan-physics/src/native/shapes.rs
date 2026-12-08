@@ -1172,12 +1172,17 @@ mod tests {
 
     /// The unit-cube mesh and the two-hull linkset compound. The mesh is
     /// cooked from the recorded vertices and triangles with the recorded
-    /// two-sided flag; a mesh shape reports volume 0. The linkset compound
-    /// is cooked from the recorded child points, positions, orientations and
-    /// user data; the registry state the recorder read back through the C#
-    /// handle table (index bits, wrapper flag, reference count, ordered
-    /// child user data) is checked against the record, then the recorded
-    /// volume, then the release order CookCompound's callers use.
+    /// two-sided flag; a mesh shape reports volume 0. A two-sided cook of
+    /// the same mesh is read back through the shape's surface triangles:
+    /// twice the recorded triangle count, and every reverse entry the
+    /// original with its last two corners swapped — the duplication the pin
+    /// writes at 1775-1784, which no volume bit can carry. The linkset
+    /// compound is cooked from the recorded child points, positions,
+    /// orientations and user data; the registry state the recorder read
+    /// back through the C# handle table (index bits, wrapper flag,
+    /// reference count, ordered child user data) is checked against the
+    /// record, then the recorded volume, then the release order
+    /// CookCompound's callers use.
     #[test]
     fn mesh_and_linkset_compound_match_the_recording() {
         let _hold = hold_cooks();
@@ -1289,6 +1294,72 @@ mod tests {
                 "mesh volume differs from the recording"
             );
             store.release_shape(mesh_shape);
+
+            // The pin's setting is false, so no recording carries the
+            // two-sided case; the duplication the C# specifies (1775-1784:
+            // each triangle followed by its reverse, the same corners in the
+            // opposite order) is read back from a two-sided cook of the same
+            // mesh instead: twice the recorded triangle count, and every
+            // second surface triangle the previous one with its last two
+            // corners swapped. The cube's eight corners are distinct
+            // positions, so a reversed entry that merely repeated its
+            // original fails the swap check.
+            let two_sided_mesh = store
+                .create_mesh_shape(&vertices, &indices, true)
+                .expect("the two-sided mesh did not cook");
+            assert_eq!(store.get_shape_volume(two_sided_mesh), 0.0);
+            let native = store
+                .try_get(two_sided_mesh)
+                .expect("the two-sided mesh is live")
+                .shape;
+            let triangles = indices.len() / 3 * 2;
+            let mut surface: Vec<oxijolt_sys::JPH_Vec3> = vec![
+                oxijolt_sys::JPH_Vec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                };
+                triangles * 3
+            ];
+            // SAFETY:
+            // Ownership: the buffer is this block's own; the extension writes
+            // into it and takes no reference to it or to the shape.
+            // Lifetime: the pointer is valid for the call; the shape is this
+            // store's live record's native, and nothing on this thread
+            // releases it inside the call.
+            // Threading: the physics thread owns the store; no step runs
+            // against this shape.
+            // Bounds: the extension writes at most `triangles` surface
+            // triangles' three vertices each — exactly the buffer's length —
+            // and returns the count it found, truncating its writes at the
+            // bound.
+            let found = unsafe {
+                oxijolt_sys::JPH_Shape_GetTriangles(
+                    native.as_ptr(),
+                    surface.as_mut_ptr(),
+                    triangles as u32,
+                )
+            };
+            assert_eq!(
+                found as usize, triangles,
+                "the two-sided mesh did not double the recorded triangle count"
+            );
+            for pair in 0..triangles / 2 {
+                let original = &surface[pair * 6..pair * 6 + 3];
+                let reverse = &surface[pair * 6 + 3..pair * 6 + 6];
+                let corner = |v: &oxijolt_sys::JPH_Vec3| (v.x, v.y, v.z);
+                assert_eq!(
+                    corner(&reverse[0]),
+                    corner(&original[0]),
+                    "two-sided triangle {pair} lost its first corner"
+                );
+                assert_eq!(
+                    (corner(&reverse[1]), corner(&reverse[2])),
+                    (corner(&original[2]), corner(&original[1])),
+                    "two-sided triangle {pair} is not its original reversed"
+                );
+            }
+            store.release_shape(two_sided_mesh);
 
             let mut kids = children;
             kids[0].shape = store
@@ -1463,8 +1534,9 @@ mod tests {
 
             // The two-sided branch cooks as well. The pin's setting is
             // false, so no recording carries it, and a mesh reports volume
-            // 0 either way (1762-1763); the duplication itself would be
-            // closed by a ray row, not a volume bit.
+            // 0 either way (1762-1763); the duplication itself is read back
+            // from the cooked shape in
+            // mesh_and_linkset_compound_match_the_recording.
             let two_sided = store
                 .create_mesh_shape(&verts, &[0, 1, 2, 0, 1, 3, 0, 3, 2, 0, 2, 1], true)
                 .expect("the two-sided mesh did not cook");
