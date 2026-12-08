@@ -5,18 +5,23 @@
 //!
 //! [`TempDir`] creates a unique folder under the system temp directory and
 //! removes it, with everything inside, when the guard is dropped, including
-//! when the test panics. Removal waits, with a bounded deadline, for a file
-//! handle the test closed to let go of the folder: a database handle can
-//! outlive the close that should have released it. Tests that need scratch
-//! space hold a guard for the whole test so `cargo test` leaves nothing
-//! behind in the temp folder, and verify the folder is gone with
-//! [`TempDir::assert_removed`] once the test's pools are closed.
+//! when the test panics. On Windows a file that is still open cannot be
+//! removed, so a test closes every database pool in the folder first, with
+//! `ferroan_db::Pool::close`, a `ferroan_db::PoolCloser` or
+//! `ferroan_db::close_sqlx_pool`. Those drain the pool; sqlx's own
+//! `Pool::close` can return with a connection still open. Removal still
+//! retries for a bounded time, so a handle another process holds for a
+//! moment (a virus scanner or the search indexer) does not fail the test.
+//! Tests that need scratch space hold a guard for the whole test so
+//! `cargo test` leaves nothing behind in the temp folder, and verify the
+//! folder is gone with [`TempDir::assert_removed`] or [`TempDir::finish`]
+//! once the test's pools are closed.
 //!
 //! [`caught`] runs a database test body and catches a panic raised inside
 //! it, so the test's teardown — closing the pool with a real await, then
-//! [`TempDir::assert_removed`] — runs on the failing path as well as the
-//! passing one, and the test re-raises the body's panic afterwards. A pool
-//! closed without the runtime that owns it waits forever for sqlx's
+//! [`TempDir::finish`] — runs on the failing path as well as the passing
+//! one, and the test re-raises the body's panic afterwards. A pool closed
+//! without the runtime that owns it waits forever for sqlx's
 //! connection-return tasks, which run only when the runtime gets control,
 //! so a teardown that races an unwinding test can never finish.
 
@@ -28,7 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How long removal waits for a file handle to let go of the folder. The
+/// How long removal retries while a file in the folder is still open. The
 /// wait is bounded: a handle that never closes must warn, not hang the test.
 const REMOVAL_WAIT: Duration = Duration::from_secs(5);
 
@@ -91,16 +96,37 @@ impl TempDir {
             path.display()
         );
     }
+
+    /// End a test whose body ran under [`caught`]: re-raise the body's
+    /// panic, or check the folder is gone and return the body's output.
+    ///
+    /// Call it after the test has closed its pools. When the body panicked,
+    /// its panic is the test's failure: the guard drops first (a folder it
+    /// cannot remove is reported on stderr) and the body's payload is
+    /// re-raised, so a failed assertion is not hidden behind the folder
+    /// check. When the body passed, the folder must be gone, as with
+    /// [`Self::assert_removed`].
+    pub fn finish<T>(self, outcome: Result<T, Box<dyn Any + Send>>) -> T {
+        match outcome {
+            Ok(value) => {
+                self.assert_removed();
+                value
+            }
+            Err(payload) => {
+                drop(self);
+                std::panic::resume_unwind(payload)
+            }
+        }
+    }
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
         // Removal runs while a panicking test unwinds, so a failed assertion
-        // still leaves nothing behind. A sharing violation means a file
-        // handle is still closing — the driver's worker can release the file
-        // after the close that should have closed it — so wait for the
-        // handles with a bounded deadline instead of giving up after a few
-        // tries, and warn instead of panicking inside a drop.
+        // still leaves nothing behind. A sharing violation means a file in
+        // the folder is still open. The test's own pools are closed by now;
+        // retry with a bounded deadline for a handle another process holds
+        // for a moment, and warn instead of panicking inside a drop.
         let deadline = Instant::now() + REMOVAL_WAIT;
         loop {
             match std::fs::remove_dir_all(&self.path) {
@@ -314,6 +340,33 @@ mod tests {
             .copied()
             .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
         assert_eq!(message, Some("intentional"));
+    }
+
+    #[test]
+    fn finish_returns_the_output_once_the_folder_is_gone() {
+        let dir = TempDir::new("ferroan-testkit-finish");
+        let path = dir.path().to_path_buf();
+        std::fs::write(path.join("inside.txt"), b"x").unwrap();
+        assert_eq!(dir.finish(Ok(7)), 7);
+        assert!(!path.exists(), "finish left {} behind", path.display());
+    }
+
+    #[test]
+    fn finish_re_raises_the_body_panic_first() {
+        let dir = TempDir::new("ferroan-testkit-finish-panic");
+        let path = dir.path().to_path_buf();
+        let outcome = drive_to_ready(caught::<()>(async {
+            panic!("the body's own assertion");
+        }));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || dir.finish(outcome)));
+        let payload = result.unwrap_err();
+        let message = payload
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+        assert_eq!(message, Some("the body's own assertion"));
+        assert!(!path.exists(), "finish left {} behind", path.display());
     }
 
     #[test]
