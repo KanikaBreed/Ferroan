@@ -34,8 +34,14 @@ async fn nothing(region: &UdpSocket) {
 #[tokio::test]
 async fn every_send_takes_the_next_sequence() {
     let (mut circuit, region) = pair().await;
-    let first = circuit.send(&UseCircuitCode::default(), true).await.unwrap();
-    let second = circuit.send(&UseCircuitCode::default(), false).await.unwrap();
+    let first = circuit
+        .send(&UseCircuitCode::default(), true)
+        .await
+        .unwrap();
+    let second = circuit
+        .send(&UseCircuitCode::default(), false)
+        .await
+        .unwrap();
     assert_eq!((first, second), (1, 2));
     let packet = next(&region).await;
     assert_eq!((packet.sequence, packet.flags & RESENT), (1, RELIABLE));
@@ -51,7 +57,10 @@ async fn every_send_takes_the_next_sequence() {
 async fn a_reliable_packet_is_resent_with_its_sequence_after_four_seconds() {
     let (mut circuit, region) = pair().await;
     let start = Instant::now();
-    let sequence = circuit.send(&UseCircuitCode::default(), true).await.unwrap();
+    let sequence = circuit
+        .send(&UseCircuitCode::default(), true)
+        .await
+        .unwrap();
     next(&region).await;
     circuit.tick_at(start + Duration::from_millis(3_900)).await;
     nothing(&region).await;
@@ -60,14 +69,26 @@ async fn a_reliable_packet_is_resent_with_its_sequence_after_four_seconds() {
     assert_eq!(resend.sequence, sequence);
     assert_eq!(resend.flags & RESENT, RESENT);
     // A resend does not take a new sequence.
-    assert_eq!(circuit.send(&UseCircuitCode::default(), false).await.unwrap(), 2);
+    assert_eq!(
+        circuit
+            .send(&UseCircuitCode::default(), false)
+            .await
+            .unwrap(),
+        2
+    );
 }
 
 #[tokio::test]
 async fn an_ack_in_a_received_header_or_packet_ack_clears_the_window() {
     let (mut circuit, _region) = pair().await;
-    let a = circuit.send(&UseCircuitCode::default(), true).await.unwrap();
-    let b = circuit.send(&UseCircuitCode::default(), true).await.unwrap();
+    let a = circuit
+        .send(&UseCircuitCode::default(), true)
+        .await
+        .unwrap();
+    let b = circuit
+        .send(&UseCircuitCode::default(), true)
+        .await
+        .unwrap();
     assert_eq!(circuit.unacked_count(), 2);
     assert!(circuit.on_receive(0, 50, &[a]));
     assert_eq!(circuit.unacked_count(), 1);
@@ -115,7 +136,10 @@ async fn waiting_acks_ride_on_the_next_datagram() {
     let (mut circuit, region) = pair().await;
     circuit.accept(RELIABLE, 7);
     circuit.accept(RELIABLE, 8);
-    circuit.send(&UseCircuitCode::default(), false).await.unwrap();
+    circuit
+        .send(&UseCircuitCode::default(), false)
+        .await
+        .unwrap();
     let packet = next(&region).await;
     assert_eq!(packet.acks, [7, 8]);
     assert_ne!(packet.flags & PacketFlags::ACK, 0);
@@ -197,7 +221,10 @@ async fn total_ack_loss_keeps_at_most_4096_notices_and_keeps_sending() {
     let mut last = 0;
     for _window in 0..64 {
         for _ in 0..MAX_UNACKED {
-            last = circuit.send(&UseCircuitCode::default(), true).await.unwrap();
+            last = circuit
+                .send(&UseCircuitCode::default(), true)
+                .await
+                .unwrap();
         }
         clock = clock.max(Instant::now());
         // Four resends, then the fifth timeout drops the packet.
@@ -218,13 +245,19 @@ async fn total_ack_loss_keeps_at_most_4096_notices_and_keeps_sending() {
 async fn a_full_window_refuses_without_taking_a_sequence() {
     let (mut circuit, _region) = pair().await;
     for _ in 0..MAX_UNACKED {
-        circuit.send(&UseCircuitCode::default(), true).await.unwrap();
+        circuit
+            .send(&UseCircuitCode::default(), true)
+            .await
+            .unwrap();
     }
     assert!(matches!(
         circuit.send(&UseCircuitCode::default(), true).await,
         Err(CircuitError::TooManyUnacked(count)) if count == MAX_UNACKED
     ));
-    let unreliable = circuit.send(&UseCircuitCode::default(), false).await.unwrap();
+    let unreliable = circuit
+        .send(&UseCircuitCode::default(), false)
+        .await
+        .unwrap();
     assert_eq!(unreliable, MAX_UNACKED as u32 + 1);
 }
 
@@ -245,8 +278,14 @@ async fn a_message_past_the_receive_buffer_is_refused() {
 async fn pings_carry_the_oldest_unacked_and_measure_the_round_trip() {
     let (mut circuit, _region) = pair().await;
     assert_eq!(circuit.next_ping(), (0, 0));
-    let sequence = circuit.send(&UseCircuitCode::default(), true).await.unwrap();
-    circuit.send(&UseCircuitCode::default(), true).await.unwrap();
+    let sequence = circuit
+        .send(&UseCircuitCode::default(), true)
+        .await
+        .unwrap();
+    circuit
+        .send(&UseCircuitCode::default(), true)
+        .await
+        .unwrap();
     let (id, oldest) = circuit.next_ping();
     assert_eq!((id, oldest), (1, sequence));
     assert_eq!(circuit.on_ping_reply(0), None);

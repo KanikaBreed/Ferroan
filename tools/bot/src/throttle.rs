@@ -102,7 +102,10 @@ mod tests {
     #[test]
     fn the_blob_is_the_one_the_csharp_fixture_replays() {
         assert_eq!(hex(&initial_throttle_bytes()), CSHARP_BOT_BLOB);
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/throttle/rates.json");
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/throttle/rates.json"
+        );
         let text = std::fs::read_to_string(path).unwrap();
         assert!(text.contains(&format!("\"blob\": \"{CSHARP_BOT_BLOB}\"")));
     }

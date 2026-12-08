@@ -24,7 +24,10 @@ pub(crate) fn fixture_request() -> LoginRequest {
 
 #[test]
 fn the_login_call_is_the_request_the_csharp_handler_read() {
-    let body = build_call("login_to_simulator", &build_params(&fixture_request()).unwrap());
+    let body = build_call(
+        "login_to_simulator",
+        &build_params(&fixture_request()).unwrap(),
+    );
     let path = format!(
         "{}/../../fixtures/login/request.xml",
         env!("CARGO_MANIFEST_DIR")
@@ -81,9 +84,15 @@ fn csharp_success_reply_decodes_with_its_types() {
     let skeleton = reply.get("inventory-skeleton");
     assert_eq!(skeleton.len(), 1);
     assert_eq!(skeleton.at(0).get("type_default"), &Llsd::Integer(8));
-    assert_eq!(skeleton.at(0).get("name"), &Llsd::String("My Inventory".into()));
+    assert_eq!(
+        skeleton.at(0).get("name"),
+        &Llsd::String("My Inventory".into())
+    );
     assert!(reply.get("event_notifications").is_array());
-    assert_eq!(reply.get("login-flags").at(0).get("gendered"), &Llsd::String("Y".into()));
+    assert_eq!(
+        reply.get("login-flags").at(0).get("gendered"),
+        &Llsd::String("Y".into())
+    );
 }
 
 #[test]
@@ -91,7 +100,12 @@ fn csharp_refusal_decodes() {
     let reply = parse_response(&fixture("reply-refused.xml")).unwrap();
     assert_eq!(reply.get("login"), &Llsd::String("false".into()));
     assert_eq!(reply.get("reason"), &Llsd::String("key".into()));
-    assert!(reply.get("message").as_str().starts_with("Could not authenticate"));
+    assert!(
+        reply
+            .get("message")
+            .as_str()
+            .starts_with("Could not authenticate")
+    );
 }
 
 #[test]
@@ -147,7 +161,10 @@ fn malformed_replies_are_refused() {
             String::from_utf8_lossy(body)
         );
     }
-    assert!(matches!(parse_response(b"<methodResponse>"), Err(XmlRpcError::Xml(_))));
+    assert!(matches!(
+        parse_response(b"<methodResponse>"),
+        Err(XmlRpcError::Xml(_))
+    ));
 }
 
 #[test]
@@ -155,7 +172,9 @@ fn text_is_escaped_in_a_call() {
     let mut param = Map::new();
     param.insert("a<b".into(), Llsd::String("x & \"y\" > z".into()));
     let body = build_call("m&n", &Llsd::Map(param));
-    assert!(body.starts_with("<?xml version=\"1.0\"?><methodCall><methodName>m&amp;n</methodName>"));
+    assert!(
+        body.starts_with("<?xml version=\"1.0\"?><methodCall><methodName>m&amp;n</methodName>")
+    );
     assert!(body.contains("<name>a&lt;b</name>"));
     assert!(!body.contains("x & "));
 }

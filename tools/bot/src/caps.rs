@@ -98,6 +98,7 @@ pub const MAX_EVENT_BODY: usize = 8 * 1024 * 1024;
 /// outlasts it.
 const POLL_TIMEOUT: Duration = Duration::from_secs(90);
 const ROUTE: &str = "bot.caps";
+const LLSD_XML: &str = "application/llsd+xml";
 
 #[derive(Debug, thiserror::Error)]
 pub enum CapsError {
@@ -133,17 +134,16 @@ pub async fn request_seed_names(
     if !matches!(url.scheme(), "http" | "https") {
         return Err(CapsError::Url);
     }
+    let body = seed_body(extra);
     let response = http
         .post(url)
-        .header(reqwest::header::CONTENT_TYPE, "application/llsd+xml")
-        .body(seed_body(extra))
+        .header(reqwest::header::CONTENT_TYPE, LLSD_XML)
+        .body(body.clone())
         .send()
         .await
         .map_err(|error| CapsError::Http(error.without_url().to_string()))?;
     let status = response.status();
-    if !status.is_success() {
-        return Err(CapsError::Status(status.as_u16()));
-    }
+    let response_type = content_type(&response);
     let bytes = read_limited(response, MAX_SEED_BODY)
         .await
         .map_err(|error| match error {
@@ -162,6 +162,16 @@ pub async fn request_seed_names(
                 }
             }
         })?;
+    record(
+        seed,
+        &body,
+        status.as_u16(),
+        response_type.as_deref(),
+        &bytes,
+    );
+    if !status.is_success() {
+        return Err(CapsError::Status(status.as_u16()));
+    }
     granted(&bytes)
 }
 
@@ -253,24 +263,21 @@ pub(crate) async fn poll_event_queue_body(
     url: &str,
     ack: Option<i32>,
 ) -> Result<Vec<u8>, EqPollError> {
+    let body = poll_body(ack);
     let response = match http
         .post(url)
-        .header(reqwest::header::CONTENT_TYPE, "application/llsd+xml")
+        .header(reqwest::header::CONTENT_TYPE, LLSD_XML)
         .timeout(POLL_TIMEOUT)
-        .body(poll_body(ack))
+        .body(body.clone())
         .send()
         .await
     {
         Ok(response) => response,
         Err(_) => return Err(EqPollError::Retry),
     };
-    match response.status().as_u16() {
-        200..=299 => {}
-        502 => return Err(EqPollError::Retry),
-        404 | 410 => return Err(EqPollError::Stop),
-        status => return Err(EqPollError::Fatal(format!("event queue status {status}"))),
-    }
-    read_limited(response, MAX_EVENT_BODY)
+    let status = response.status().as_u16();
+    let response_type = content_type(&response);
+    let bytes = read_limited(response, MAX_EVENT_BODY)
         .await
         .map_err(|error| match error {
             BodyError::Transport => EqPollError::Retry,
@@ -286,7 +293,36 @@ pub(crate) async fn poll_event_queue_body(
                     "event queue reply is {got} bytes, over the {MAX_EVENT_BODY} byte limit"
                 ))
             }
-        })
+        })?;
+    record(url, &body, status, response_type.as_deref(), &bytes);
+    match status {
+        200..=299 => Ok(bytes),
+        502 => Err(EqPollError::Retry),
+        404 | 410 => Err(EqPollError::Stop),
+        status => Err(EqPollError::Fatal(format!("event queue status {status}"))),
+    }
+}
+
+/// Note one LLSD POST in the live harness trace; a no-op outside a scenario.
+fn record(url: &str, request: &[u8], status: u16, response_type: Option<&str>, response: &[u8]) {
+    crate::trace::note_exchange(crate::trace::Exchange {
+        method: "POST",
+        url,
+        request_type: Some(LLSD_XML),
+        accept: None,
+        request_body: request,
+        status,
+        response_type,
+        response_body: response,
+    });
+}
+
+fn content_type(response: &reqwest::Response) -> Option<String> {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
 }
 
 /// `{ack, done: false}`, with no `ack` on the first poll.
@@ -332,7 +368,13 @@ pub fn crossing_hint(message: &str, body: &Llsd) -> Option<CrossingHint> {
     match message {
         "EnableSimulator" => {
             let info = body.get("SimulatorInfo").at(0);
-            endpoint_hint(info.get("IP"), info.get("Port"), info.get("Handle"), None, false)
+            endpoint_hint(
+                info.get("IP"),
+                info.get("Port"),
+                info.get("Handle"),
+                None,
+                false,
+            )
         }
         "EstablishAgentCommunication" => {
             let (ip, port) = split_host_port(&body.get("sim-ip-and-port").to_string_value())?;
@@ -399,7 +441,11 @@ fn endpoint_hint(
 fn ipv4(value: &Llsd) -> Option<[u8; 4]> {
     match value {
         Llsd::Binary(bytes) => bytes.as_slice().try_into().ok(),
-        Llsd::String(text) => text.trim().parse::<std::net::Ipv4Addr>().ok().map(|ip| ip.octets()),
+        Llsd::String(text) => text
+            .trim()
+            .parse::<std::net::Ipv4Addr>()
+            .ok()
+            .map(|ip| ip.octets()),
         _ => None,
     }
 }

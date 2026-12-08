@@ -68,7 +68,9 @@ fn names_split_on_space_and_dot() {
 
 #[test]
 fn only_second_life_hosts_are_linden_grids() {
-    assert!(is_linden_grid("https://login.agni.lindenlab.com/cgi-bin/login.cgi"));
+    assert!(is_linden_grid(
+        "https://login.agni.lindenlab.com/cgi-bin/login.cgi"
+    ));
     assert!(is_linden_grid("https://login.aditi.lindenlab.com/"));
     assert!(!is_linden_grid("http://127.0.0.1:9000/"));
     assert!(!is_linden_grid("http://notlindenlab.com/"));
@@ -102,8 +104,14 @@ fn ll_vectors_parse_with_or_without_spaces() {
 #[test]
 fn csharp_success_reply_gives_the_circuit() {
     let reply = parse_success(parse_response(&fixture("reply-success.xml")).unwrap()).unwrap();
-    assert_eq!(reply.agent_id, Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001));
-    assert_eq!(reply.session_id, Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0002));
+    assert_eq!(
+        reply.agent_id,
+        Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0001)
+    );
+    assert_eq!(
+        reply.session_id,
+        Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0002)
+    );
     assert_eq!(
         reply.secure_session_id,
         Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0003)
@@ -127,7 +135,10 @@ fn csharp_success_reply_gives_the_circuit() {
     );
     assert_eq!(reply.raw.get("agent_access"), &Llsd::String("M".into()));
     let shown = format!("{reply:?}");
-    assert!(!shown.contains("00000000-0000-4000-8000-000000000002"), "{shown}");
+    assert!(
+        !shown.contains("00000000-0000-4000-8000-000000000002"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -154,7 +165,13 @@ fn a_missing_region_size_is_256() {
 
 #[test]
 fn a_success_without_the_circuit_is_malformed() {
-    for key in ["sim_ip", "sim_port", "circuit_code", "agent_id", "seed_capability"] {
+    for key in [
+        "sim_ip",
+        "sim_port",
+        "circuit_code",
+        "agent_id",
+        "seed_capability",
+    ] {
         let mut value = parse_response(&fixture("reply-success.xml")).unwrap();
         if let Llsd::Map(map) = &mut value {
             map.shift_remove(key);
@@ -221,7 +238,10 @@ async fn login_posts_text_xml_and_reads_the_csharp_reply() {
     let seen = server.await.unwrap();
     let text = String::from_utf8_lossy(&seen[0]);
     assert!(text.starts_with("POST / HTTP/1.1"), "{text}");
-    assert!(text.to_ascii_lowercase().contains("content-type: text/xml"), "{text}");
+    assert!(
+        text.to_ascii_lowercase().contains("content-type: text/xml"),
+        "{text}"
+    );
     assert!(seen[0].ends_with(&fixture("request.xml")));
 }
 
@@ -236,22 +256,36 @@ async fn an_indeterminate_reply_is_followed_on_the_same_server() {
         for reply in replies {
             let (mut sock, _) = listener.accept().await.unwrap();
             let seen = read_http_request(&mut sock).await;
-            paths.push(String::from_utf8_lossy(&seen).lines().next().unwrap_or("").to_owned());
+            paths.push(
+                String::from_utf8_lossy(&seen)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
+            );
             sock.write_all(&reply).await.unwrap();
             sock.shutdown().await.unwrap();
         }
         paths
     });
-    let reply = login(&http_client().unwrap(), &request(&base)).await.unwrap();
+    let reply = login(&http_client().unwrap(), &request(&base))
+        .await
+        .unwrap();
     assert_eq!(reply.sim_port, 9001);
-    assert_eq!(server.await.unwrap(), ["POST / HTTP/1.1", "POST /next HTTP/1.1"]);
+    assert_eq!(
+        server.await.unwrap(),
+        ["POST / HTTP/1.1", "POST /next HTTP/1.1"]
+    );
 }
 
 #[tokio::test]
 async fn a_redirect_to_another_server_stops_the_login() {
     let (base, server) = serve(vec![indeterminate("http://192.0.2.7:9000/")]).await;
     let result = login(&http_client().unwrap(), &request(&base)).await;
-    assert!(matches!(result, Err(LoginError::Refused { .. })), "{result:?}");
+    assert!(
+        matches!(result, Err(LoginError::Refused { .. })),
+        "{result:?}"
+    );
     server.await.unwrap();
 }
 
@@ -273,7 +307,10 @@ async fn endless_redirects_stop_after_five() {
         count
     });
     let result = login(&http_client().unwrap(), &request(&base)).await;
-    assert!(matches!(result, Err(LoginError::TooManyRedirects)), "{result:?}");
+    assert!(
+        matches!(result, Err(LoginError::TooManyRedirects)),
+        "{result:?}"
+    );
     assert_eq!(server.await.unwrap(), REDIRECT_LIMIT + 1);
 }
 
@@ -295,7 +332,8 @@ async fn an_oversized_reply_is_refused() {
 #[tokio::test]
 async fn an_http_error_and_a_fault_are_errors() {
     let (base, server) = serve(vec![
-        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            .to_vec(),
         http_ok(&fixture("reply-fault.xml")),
         http_ok(b"not xml"),
     ])

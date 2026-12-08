@@ -18,7 +18,10 @@ fn fixture(name: &str) -> Vec<u8> {
 #[test]
 fn poll_bodies_are_the_ones_the_csharp_grid_received() {
     assert_eq!(poll_body(Some(13_075_747)), fixture("events.request.xml"));
-    assert_eq!(poll_body(Some(13_075_748)), fixture("empty-poll.request.xml"));
+    assert_eq!(
+        poll_body(Some(13_075_748)),
+        fixture("empty-poll.request.xml")
+    );
     assert_eq!(
         poll_body(None),
         b"<llsd><map><key>done</key><boolean>0</boolean></map></llsd>"
@@ -66,7 +69,11 @@ fn csharp_seed_replies_give_the_granted_urls() {
 fn the_csharp_event_batch_parses_and_names_the_neighbour() {
     let batch = parse_event_queue(&fixture("events.response.xml")).unwrap();
     assert_eq!(batch.id, 13_075_748);
-    let names: Vec<&str> = batch.events.iter().map(|event| event.message.as_str()).collect();
+    let names: Vec<&str> = batch
+        .events
+        .iter()
+        .map(|event| event.message.as_str())
+        .collect();
     assert_eq!(names, ["EnableSimulator", "EstablishAgentCommunication"]);
 
     let enable = crossing_hint(&batch.events[0].message, &batch.events[0].body).unwrap();
@@ -137,11 +144,17 @@ fn teleport_finish_and_crossed_region_finish_at_the_destination() {
     let teleport = crossing_hint(&batch.events[0].message, &batch.events[0].body).unwrap();
     assert_eq!((teleport.ip, teleport.port), ([127, 0, 0, 1], 9001));
     assert_eq!(teleport.handle, Some(0x0003_e900_0003_e800));
-    assert_eq!(teleport.seed.as_deref(), Some("http://127.0.0.1:9001/CAPS/seed/"));
+    assert_eq!(
+        teleport.seed.as_deref(),
+        Some("http://127.0.0.1:9001/CAPS/seed/")
+    );
     assert!(teleport.finish);
     let cross = crossing_hint(&batch.events[1].message, &batch.events[1].body).unwrap();
     assert_eq!(cross.handle, Some(0x0003_e900_0003_e800));
-    assert_eq!(cross.seed.as_deref(), Some("http://127.0.0.1:9001/CAPS/cross/"));
+    assert_eq!(
+        cross.seed.as_deref(),
+        Some("http://127.0.0.1:9001/CAPS/cross/")
+    );
     assert!(cross.finish);
     assert!(crossing_hint(&batch.events[2].message, &batch.events[2].body).is_none());
 }
@@ -150,7 +163,11 @@ fn teleport_finish_and_crossed_region_finish_at_the_destination() {
 fn a_destination_without_a_port_is_no_hint() {
     let batch = parse_event_queue(&finish_batch(0)).unwrap();
     for event in &batch.events {
-        assert!(crossing_hint(&event.message, &event.body).is_none(), "{}", event.message);
+        assert!(
+            crossing_hint(&event.message, &event.body).is_none(),
+            "{}",
+            event.message
+        );
     }
     let mut body = Llsd::new_map();
     body.insert("sim-ip-and-port", "127.0.0.1:0");
@@ -205,7 +222,10 @@ async fn the_seed_posts_the_names_and_reads_the_csharp_reply() {
     let request = server.await.unwrap();
     let text = String::from_utf8_lossy(&request);
     assert!(text.starts_with("POST /cap HTTP/1.1"), "{text}");
-    assert!(text.to_ascii_lowercase().contains("content-type: application/llsd+xml"));
+    assert!(
+        text.to_ascii_lowercase()
+            .contains("content-type: application/llsd+xml")
+    );
     assert!(request.ends_with(&seed_body(&["SimulatorFeatures".into()])));
 }
 
@@ -217,7 +237,10 @@ async fn seed_failures_are_typed() {
         Err(CapsError::Url)
     ));
     let (url, server) = serve_once(reply("404 Not Found", b"")).await;
-    assert!(matches!(request_seed(&http, &url).await, Err(CapsError::Status(404))));
+    assert!(matches!(
+        request_seed(&http, &url).await,
+        Err(CapsError::Status(404))
+    ));
     server.await.unwrap();
     let big = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -235,12 +258,18 @@ async fn seed_failures_are_typed() {
 async fn poll_statuses_follow_event_queue_get_module() {
     let http = crate::login::http_client().unwrap();
     let (url, server) = serve_once(reply("200 OK", &fixture("events.response.xml"))).await;
-    let batch = poll_event_queue(&http, &url, Some(13_075_747)).await.unwrap();
+    let batch = poll_event_queue(&http, &url, Some(13_075_747))
+        .await
+        .unwrap();
     assert_eq!(batch.events.len(), 2);
     let request = server.await.unwrap();
     assert!(request.ends_with(&fixture("events.request.xml")));
 
-    for (status, expected) in [("502 Bad Gateway", "retry"), ("404 Not Found", "stop"), ("500 Internal Server Error", "fatal")] {
+    for (status, expected) in [
+        ("502 Bad Gateway", "retry"),
+        ("404 Not Found", "stop"),
+        ("500 Internal Server Error", "fatal"),
+    ] {
         let (url, server) = serve_once(reply(status, b"")).await;
         let result = poll_event_queue(&http, &url, None).await;
         let kind = match result {
@@ -257,11 +286,49 @@ async fn poll_statuses_follow_event_queue_get_module() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/cap", closed.local_addr().unwrap());
     drop(closed);
-    assert!(matches!(poll_event_queue(&http, &url, None).await, Err(EqPollError::Retry)));
+    assert!(matches!(
+        poll_event_queue(&http, &url, None).await,
+        Err(EqPollError::Retry)
+    ));
 }
 
 #[test]
 fn a_poll_outlasts_the_held_csharp_poll() {
     // EventQueueGetModule holds a poll for (KEEPALIVE - 2) = 58 seconds.
     assert!(POLL_TIMEOUT > Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn seed_and_poll_exchanges_go_into_the_live_harness_trace() {
+    use ferroan_capture::Kind as RecordKind;
+    let http = crate::login::http_client().unwrap();
+    let trace = crate::trace::HttpTrace::new();
+    trace
+        .scope(async {
+            let (url, server) = serve_once(reply("200 OK", &fixture("seed.response.xml"))).await;
+            request_seed(&http, &url).await.unwrap();
+            server.await.unwrap();
+            let (url, server) = serve_once(reply("502 Bad Gateway", b"")).await;
+            assert!(matches!(
+                poll_event_queue(&http, &url, None).await,
+                Err(EqPollError::Retry)
+            ));
+            server.await.unwrap();
+        })
+        .await;
+    let records = trace.records();
+    let kinds: Vec<_> = records.iter().map(|record| record.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            RecordKind::HttpRequest,
+            RecordKind::HttpResponse,
+            RecordKind::HttpRequest,
+            RecordKind::HttpResponse
+        ]
+    );
+    assert!(records[0].bytes.ends_with(&seed_body(&[])));
+    assert!(records[1].bytes.ends_with(&fixture("seed.response.xml")));
+    assert!(records[2].bytes.ends_with(&poll_body(None)));
+    assert!(records[3].bytes.starts_with(b"HTTP/1.1 502 "));
 }

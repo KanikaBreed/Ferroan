@@ -265,9 +265,7 @@ pub fn is_linden_grid(uri: &str) -> bool {
 /// First token, then the next token, or `Resident` when there is one token.
 /// Separators are space and `.`.
 pub fn split_username(username: &str) -> (String, String) {
-    let mut tokens = username
-        .split([' ', '.'])
-        .filter(|token| !token.is_empty());
+    let mut tokens = username.split([' ', '.']).filter(|token| !token.is_empty());
     let first = tokens.next().unwrap_or_default().to_owned();
     let last = tokens.next().unwrap_or("Resident").to_owned();
     (first, last)
@@ -301,7 +299,10 @@ pub fn build_params(request: &LoginRequest) -> Result<Llsd, LoginError> {
         Llsd::String(format!("{CHANNEL} {LOGIN_VERSION}")),
     );
     login.insert("platform".into(), Llsd::String(PLATFORM.into()));
-    login.insert("platform_version".into(), Llsd::String(LOGIN_VERSION.into()));
+    login.insert(
+        "platform_version".into(),
+        Llsd::String(LOGIN_VERSION.into()),
+    );
     login.insert("mac".into(), Llsd::String(MAC_LABEL.into()));
     login.insert("id0".into(), Llsd::String(ID0_LABEL.into()));
     login.insert("agree_to_tos".into(), Llsd::String("true".into()));
@@ -365,8 +366,8 @@ pub fn parse_success(value: Llsd) -> Result<LoginResponse, LoginError> {
         .trim()
         .parse()
         .map_err(|_| LoginError::Malformed("sim_ip"))?;
-    let sim_port =
-        u16::try_from(int_member(&value, "sim_port")?).map_err(|_| LoginError::Malformed("sim_port"))?;
+    let sim_port = u16::try_from(int_member(&value, "sim_port")?)
+        .map_err(|_| LoginError::Malformed("sim_port"))?;
     let seed_capability = value.get("seed_capability").to_string_value();
     if seed_capability.is_empty() {
         return Err(LoginError::Malformed("seed_capability"));
@@ -381,8 +382,16 @@ pub fn parse_success(value: Llsd) -> Result<LoginResponse, LoginError> {
         agent_id: uuid_member(&value, "agent_id")?,
         session_id: uuid_member(&value, "session_id")?,
         secure_session_id: uuid_member(&value, "secure_session_id")?,
-        first_name: value.get("first_name").to_string_value().trim_matches('"').to_owned(),
-        last_name: value.get("last_name").to_string_value().trim_matches('"').to_owned(),
+        first_name: value
+            .get("first_name")
+            .to_string_value()
+            .trim_matches('"')
+            .to_owned(),
+        last_name: value
+            .get("last_name")
+            .to_string_value()
+            .trim_matches('"')
+            .to_owned(),
         sim_ip,
         sim_port,
         circuit_code: int_member(&value, "circuit_code")?,
