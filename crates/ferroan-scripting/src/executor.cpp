@@ -2255,12 +2255,19 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions too, the same bindings the
-// default script and ordinary evaluation install.
+// A quanta script sees the memory functions and the P4.F1.7 pure string
+// bindings too: the scheduled scripts run the same fifteen functions on
+// `ll` and the four `iw` names the default script's environment carries
+// (populate_say) — the review's fault was a scheduled call to
+// iw.SubStringIndex faulting because this environment omitted the
+// registration. The say functions stay out: a scheduled script's output
+// is its `print` record.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
+    register_pure(L, "ll");
+    register_iw(L);
 }
 
 std::mutex &quanta_mutex() {

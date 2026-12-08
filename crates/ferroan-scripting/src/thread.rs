@@ -2072,6 +2072,38 @@ mod tests {
         assert!(matches!(error, ScheduleError::Chunk));
     }
 
+    /// The scheduled-script environment installs the P4.F1.7 bindings too
+    /// (the review's fault: a scheduled call to `iw.SubStringIndex`
+    /// faulted because the quanta environment omitted the registration the
+    /// default script's run carries). Both scheduled entries reach them —
+    /// the one-shot run and the kept session.
+    #[test]
+    fn a_scheduled_script_calls_the_string_bindings() {
+        // The capture takes strings only, so every result is tostring'ed:
+        // a missing binding would fault the concat or tostring on nil.
+        let source = b"print(tostring(iw.SubStringIndex(\"a\", \"a\", 0, 1)))\n\
+                       print(tostring(ll.ToUpper(\"ab\")))\n\
+                       print(tostring(iw.ReverseString(\"ab\")))\n\
+                       print(tostring(iw.Char2Int(\"A\", 0)))\n\
+                       print(tostring(iw.Int2Char(65)))\n";
+        let want = "0\nAB\nba\n65\nA";
+        let mut thread = ScriptThread::start().unwrap();
+        // An `Ok` return is the run finished (the engine resumes a
+        // preempted first window to completion); the prints are the proof
+        // the bindings ran.
+        let run = thread.run_quanta(source, 0.001, 0.005).unwrap();
+        assert_eq!(run.printed, want, "the one-shot scheduled run");
+        let mut slice = thread.begin_script(1, source, 0.001, 0.005).unwrap();
+        let mut steps = 0;
+        while slice.status == 1 && steps < 8 {
+            slice = thread.resume_script(1).unwrap();
+            steps += 1;
+        }
+        assert_eq!(slice.status, 0, "{}", slice.printed);
+        assert_eq!(slice.printed, want, "the kept scheduled session");
+        thread.stop().unwrap();
+    }
+
     // The region-start sources are test literals. The expected event shape is
     // the fixture `fixtures/region-start/start.txt`, checked below.
     const REGION_START_BOTH: &[u8] = b"default {\
