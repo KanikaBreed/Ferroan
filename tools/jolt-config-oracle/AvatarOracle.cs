@@ -16,7 +16,8 @@
 //   - the character as CreateCharacter received it (the descriptor fields,
 //     the capsule, the mass, the user data) and as the backend recorded it
 //     (the record's tuning fields, the query marker's body id, handle, layer
-//     and user data, the character handle);
+//     and user data, the character handle), plus the native settings and the
+//     extended-update constants a port has to rebuild bit for bit;
 //   - one state line per heartbeat: the post-step CharacterVirtual position
 //     and reported (MovedVelocity) and asked (StepVelocity) velocities, the
 //     ground state, support, slide, ground body handle, ground-is-terrain
@@ -271,6 +272,43 @@ static partial class RecordOracle
             text.Append("marker_motion ").Append(Member(markerRecord, "MotionType").ToString()).Append('\n');
             text.Append("marker_user_data ").Append(((uint)Member(markerRecord, "UserData")).ToString(CultureInfo.InvariantCulture)).Append('\n');
             text.Append("marker_wants_contact_events ").Append(Bit((bool)Member(markerRecord, "WantsContactEvents"))).Append('\n');
+            // What CreateCharacter and the first StepCharacter leave to the
+            // platform's arithmetic: the settings struct's explicit fields
+            // (the up axis, the supporting plane under the descriptor's radius,
+            // the edge-removal flag and the push strength scaled by the base
+            // newtons), the push knobs ApplyPushes reads, the
+            // ExtendedUpdateSettings the first step builds for this record
+            // (step-up and stick-to-floor both on here: nothing loose is in
+            // the way and gravity pulls down), and the capsule's Y-to-Z turn.
+            object backendSettings = Member(Backend!, "_settings");
+            float stepHeight = (float)Member(record, "StepHeight");
+            var ext = new JoltPhysicsSharp.ExtendedUpdateSettings
+            {
+                WalkStairsStepUp = new Num.Vector3(0f, 0f, MathF.Max(0f, stepHeight)),
+                StickToFloorStepDown = new Num.Vector3(0f, 0f, -MathF.Max(0.05f, stepHeight)),
+            };
+            Num.Quaternion turn = Num.Quaternion.CreateFromAxisAngle(Num.Vector3.UnitX, MathF.PI / 2f);
+            text.Append("settings_up 00000000 00000000 3F800000\n");
+            text.Append("settings_plane_normal 00000000 00000000 3F800000\n");
+            text.Append("settings_plane_distance ")
+                .Append(F(-MathF.Max(0.01f, (float)Member(record, "CapsuleRadius")))).Append('\n');
+            text.Append("settings_edge_removal ")
+                .Append(Bit((bool)Member(backendSettings, "AvatarInternalEdgeRemoval"))).Append('\n');
+            text.Append("settings_max_strength ")
+                .Append(F(MathF.Max(0f, (float)Member(record, "PushStrength")) * 100f)).Append('\n');
+            text.Append("push_cap ").Append(F((float)Member(backendSettings, "AvatarPushMaxSpeed"))).Append('\n');
+            text.Append("push_recovery ").Append(F((float)Member(backendSettings, "AvatarPushRecovery"))).Append('\n');
+            text.Append("ext_step_up ").Append(F(ext.WalkStairsStepUp.X)).Append(' ')
+                .Append(F(ext.WalkStairsStepUp.Y)).Append(' ').Append(F(ext.WalkStairsStepUp.Z)).Append('\n');
+            text.Append("ext_step_down ").Append(F(ext.StickToFloorStepDown.X)).Append(' ')
+                .Append(F(ext.StickToFloorStepDown.Y)).Append(' ').Append(F(ext.StickToFloorStepDown.Z)).Append('\n');
+            text.Append("ext_min_step_forward ").Append(F(ext.WalkStairsMinStepForward)).Append('\n');
+            text.Append("ext_step_forward_test ").Append(F(ext.WalkStairsStepForwardTest)).Append('\n');
+            text.Append("ext_cos_angle ").Append(F(ext.WalkStairsCosAngleForwardContact)).Append('\n');
+            text.Append("ext_step_down_extra ").Append(F(ext.WalkStairsStepDownExtra.X)).Append(' ')
+                .Append(F(ext.WalkStairsStepDownExtra.Y)).Append(' ').Append(F(ext.WalkStairsStepDownExtra.Z)).Append('\n');
+            text.Append("capsule_rotation ").Append(F(turn.X)).Append(' ').Append(F(turn.Y)).Append(' ')
+                .Append(F(turn.Z)).Append(' ').Append(F(turn.W)).Append('\n');
             return text.ToString();
         }
 

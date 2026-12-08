@@ -297,6 +297,20 @@ marker_layer AvatarQuery
 marker_motion Kinematic
 marker_user_data 1000
 marker_wants_contact_events 0
+settings_up 00000000 00000000 3F800000
+settings_plane_normal 00000000 00000000 3F800000
+settings_plane_distance BE666666
+settings_edge_removal 0
+settings_max_strength 42C80000
+push_cap 42C80000
+push_recovery 40A00000
+ext_step_up 00000000 00000000 3EE66666
+ext_step_down 00000000 00000000 BEE66666
+ext_min_step_forward 3CA3D70A
+ext_step_forward_test 3E19999A
+ext_cos_angle 3E8483EF
+ext_step_down_extra 00000000 00000000 00000000
+capsule_rotation 3F3504F3 00000000 00000000 3F3504F3
 state 0 px 432A0000 py 42700000 pz 41D07AE1 vx 00000000 vy 00000000 vz 00000000 ax 00000000 ay 00000000 az 00000000 ground none terrain 0 supported 0 sliding 0 nx 00000000 ny 00000000 nz 00000000 gstate InAir marker 432A0000 42700000 41D07AE1 marker_body 00800001 active 0 placed 1
 state 1 px 432A4A79 py 42700000 pz 41D0666D vx 404CCCC0 vy 00000000 vz BDE0FC00 ax 404CCCCD ay 00000000 az BEE43A3E ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 432A4A79 42700000 41D0666D marker_body 00800001 active 0 placed 0
 state 2 px 432A94F2 py 42700000 pz 41D0666D vx 404CCCC0 vy 00000000 vz 00000000 ax 404CCCCD ay 00000000 az 00000000 ground 16777216 terrain 1 supported 1 sliding 0 nx 00000000 ny 33800001 nz 3F800000 gstate OnGround marker 432A94F2 42700000 41D0666D marker_body 00800001 active 0 placed 0
