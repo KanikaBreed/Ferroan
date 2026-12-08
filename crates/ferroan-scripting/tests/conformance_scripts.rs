@@ -355,7 +355,11 @@ fn llparticle_passes_with_ok() {
 fn the_host_keeps_the_executors_per_script_gcinfo() {
     let mut worker = ScriptThread::start().unwrap();
     let run = worker
-        .run_conformance(b"return gcinfo()\n", "gcinfo_probe.lua", ConformanceCase::Value)
+        .run_conformance(
+            b"return gcinfo()\n",
+            "gcinfo_probe.lua",
+            ConformanceCase::Value,
+        )
         .expect("the gcinfo probe runs");
     assert!(
         !run.result.is_empty(),
