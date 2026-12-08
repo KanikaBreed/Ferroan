@@ -488,9 +488,20 @@ impl<'c, 'a, 'b> VehicleStepListener<'c, 'a, 'b> {
 mod tests {
     use super::*;
     use crate::vehicle_laws::VehicleSettings;
-    use crate::vehicle_params::P_LINEAR_MOTOR;
+    use crate::vehicle_params::{P_ANGULAR_MOTOR, P_LINEAR_MOTOR};
     use crate::vehicle_step::VehicleController;
+    use std::cell::RefCell;
     use std::rc::Rc;
+
+    /// One single-precision value as 8 hex bits, the fixture's spelling.
+    fn bit(value: f32) -> String {
+        format!("{:08X}", value.to_bits())
+    }
+
+    /// A vector as three 8 hex bit groups.
+    fn bit3(v: Vec3) -> String {
+        format!("{} {} {}", bit(v[0]), bit(v[1]), bit(v[2]))
+    }
 
     fn terrain_height(_x: f32, _y: f32) -> f32 {
         0.0
@@ -522,6 +533,10 @@ mod tests {
         gravity_factor_writes: Vec<f32>,
         linear_writes: Vec<Vec3>,
         angular_writes: Vec<Vec3>,
+        /// Every read and write a [`TestStepBody`] made to it, in order, as the
+        /// ordered access log records them (one collision step's reads and
+        /// write-backs on the provider path).
+        events: RefCell<Vec<String>>,
     }
 
     impl TestBody {
@@ -535,7 +550,14 @@ mod tests {
                 gravity_factor_writes: Vec::new(),
                 linear_writes: Vec::new(),
                 angular_writes: Vec::new(),
+                events: RefCell::new(Vec::new()),
             }
+        }
+
+        fn record(&self, member: &str, op: char, payload: String) {
+            self.events
+                .borrow_mut()
+                .push(format!("{member} {op} {payload}"));
         }
     }
 
@@ -591,34 +613,57 @@ mod tests {
 
     impl StepBody for TestStepBody<'_> {
         fn position(&self) -> Vec3 {
+            self.0.record("position", 'r', bit3(self.0.position));
             self.0.position
         }
         fn rotation(&self) -> Quat {
+            self.0.record(
+                "rotation",
+                'r',
+                format!(
+                    "{} {} {} {}",
+                    bit(self.0.rotation[0]),
+                    bit(self.0.rotation[1]),
+                    bit(self.0.rotation[2]),
+                    bit(self.0.rotation[3])
+                ),
+            );
             self.0.rotation
         }
         fn linear_velocity(&self) -> Vec3 {
+            self.0.record("linear", 'r', bit3(self.0.linear));
             self.0.linear
         }
         fn angular_velocity(&self) -> Vec3 {
+            self.0.record("angular", 'r', bit3(self.0.angular));
             self.0.angular
         }
         fn add_linear_velocity(&mut self, delta: Vec3) {
+            self.0.record("add_linear_velocity", 'w', bit3(delta));
             self.0.linear = om::add(self.0.linear, delta);
         }
         fn add_angular_velocity(&mut self, delta: Vec3) {
+            self.0.record("add_angular_velocity", 'w', bit3(delta));
             self.0.angular = om::add(self.0.angular, delta);
         }
-        fn add_impulse(&mut self, _impulse: Vec3) {}
-        fn add_angular_impulse(&mut self, _impulse: Vec3) {}
+        fn add_impulse(&mut self, impulse: Vec3) {
+            self.0.record("add_impulse", 'w', bit3(impulse));
+        }
+        fn add_angular_impulse(&mut self, impulse: Vec3) {
+            self.0.record("add_angular_impulse", 'w', bit3(impulse));
+        }
         fn set_linear_velocity(&mut self, velocity: Vec3) {
+            self.0.record("set_linear_velocity", 'w', bit3(velocity));
             self.0.linear = velocity;
             self.0.linear_writes.push(velocity);
         }
         fn set_angular_velocity(&mut self, velocity: Vec3) {
+            self.0.record("set_angular_velocity", 'w', bit3(velocity));
             self.0.angular = velocity;
             self.0.angular_writes.push(velocity);
         }
         fn set_gravity_factor(&mut self, factor: f32) {
+            self.0.record("set_gravity_factor", 'w', bit(factor));
             self.0.gravity_factor = factor;
             self.0.gravity_factor_writes.push(factor);
         }
@@ -716,5 +761,76 @@ mod tests {
         assert!(!listener.provider.armed());
         assert_eq!(body.linear_writes.len(), 1);
         assert!(body.linear_writes[0][0] > 0.0);
+    }
+
+    /// The ordered reads and writes of one collision step on the provider path,
+    /// as the C# `OnStep` runs them (VehicleStepProvider.cs 82-113): the four
+    /// reads in its order — Position, LinearVelocity, AngularVelocity, then
+    /// Rotation — the gravity share the controller sets during the step, and
+    /// the `finally`'s write-back, the linear velocity first and the angular
+    /// after. The provider path has no fixture case (the real `OnStep` needs
+    /// the engine's native step body, whose stand-in would compare the port
+    /// against a transcription of itself), so this log is what pins the order:
+    /// reordering the reads in `on_step_start` or swapping the write-backs in
+    /// `on_step_end` changes it and fails here.
+    #[test]
+    fn the_provider_reads_and_writes_back_in_the_pins_order() {
+        let host = test_host();
+        let mut body = TestBody::new();
+        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, Rc::new(|| 0));
+        car.process_type_change(2);
+        // Both motors set, so the controller changes both velocities and both
+        // write-backs happen, in order.
+        car.process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut body);
+        car.process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 0.5], &mut body);
+        let mut provider = VehicleStepProvider::new(&host);
+        provider.arm(1000.0, [200.0, 400.0, 500.0], false);
+        let mut listener = VehicleStepListener {
+            controller: &mut car,
+            provider,
+        };
+        let mut step = TestStepBody(&mut body);
+        listener.on_step(
+            &mut step,
+            StepInfo {
+                delta_time: 0.02,
+                is_first_step: false,
+                is_last_step: true,
+            },
+        );
+
+        let events = body.events.borrow();
+        assert_eq!(
+            events.len(),
+            7,
+            "one collision step reads four, sets the gravity factor once and \
+             writes back twice, and nothing else: {events:?}"
+        );
+        assert_eq!(
+            &events[..4],
+            [
+                format!("position r {}", bit3(body.position)),
+                "linear r 00000000 00000000 00000000".to_string(),
+                "angular r 00000000 00000000 00000000".to_string(),
+                "rotation r 00000000 00000000 00000000 3F800000".to_string(),
+            ],
+            "on_step_start reads the step body in the C# OnStep's order: \
+             position, linear, angular, rotation"
+        );
+        assert_eq!(
+            events[4], "set_gravity_factor w 3F800000",
+            "the gravity share the controller sets during the step reaches the \
+             engine at the moment it is made"
+        );
+        assert_eq!(
+            events[5],
+            format!("set_linear_velocity w {}", bit3(body.linear)),
+            "the finally writes the linear velocity back, first"
+        );
+        assert_eq!(
+            events[6],
+            format!("set_angular_velocity w {}", bit3(body.angular)),
+            "and the angular velocity after it"
+        );
     }
 }
