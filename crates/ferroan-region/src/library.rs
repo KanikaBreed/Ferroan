@@ -33,7 +33,8 @@
 //! not an HTTP Robust service. A missing file keeps the root folder.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use ferroan_diag::{self, Kind, LIBRARY_FILE_BYTES, LIBRARY_FILES, LIBRARY_TOTAL_BYTES};
@@ -379,7 +380,15 @@ fn read_sections(
         );
         return Err(LibraryError::TooLarge);
     }
-    let meta = fs::metadata(path).map_err(|_| LibraryError::Missing)?;
+    // Open once and read the same handle. The path can be replaced or grown
+    // between the size check and the read, so the metadata length below is
+    // only an early refusal; the bounded read is what enforces the two
+    // allowances.
+    let mut file = File::open(path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => LibraryError::Missing,
+        _ => LibraryError::Io,
+    })?;
+    let meta = file.metadata().map_err(|_| LibraryError::Io)?;
     if !meta.is_file() {
         return Err(LibraryError::Missing);
     }
@@ -404,11 +413,50 @@ fn read_sections(
         );
         return Err(LibraryError::TooLarge);
     }
-    let bytes = fs::read(path).map_err(|_| LibraryError::Io)?;
+    let bytes = read_within(&mut file, MAX_FILE_BYTES, *total, MAX_TOTAL_BYTES)?;
     *files += 1;
     *total = total.saturating_add(bytes.len() as u64);
     let text = String::from_utf8_lossy(&bytes);
     Ok(parse_nini(&strip_comments(&text)))
+}
+
+/// Read at most one byte past the tighter of the two allowances.
+///
+/// `file_limit` is one file. `total` is the bytes already accepted and
+/// `total_limit` the aggregate. The extra byte is how an overrun of a file
+/// that grew or was replaced after the metadata check is seen without reading
+/// the rest of it. The report names the allowance that bound the read: the
+/// per-file row when one file alone is over it, and the aggregate row when
+/// the accepted total is what the file would break.
+fn read_within<R: Read>(
+    reader: &mut R,
+    file_limit: u64,
+    total: u64,
+    total_limit: u64,
+) -> Result<Vec<u8>, LibraryError> {
+    let room = file_limit.min(total_limit.saturating_sub(total));
+    let mut bytes = Vec::new();
+    reader
+        .take(room.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| LibraryError::Io)?;
+    let read = bytes.len() as u64;
+    if read > file_limit {
+        ferroan_diag::refuse(LIBRARY_FILE_BYTES, Kind::Hard, file_limit, read, "library");
+        return Err(LibraryError::TooLarge);
+    }
+    let next_total = total.saturating_add(read);
+    if next_total > total_limit {
+        ferroan_diag::refuse(
+            LIBRARY_TOTAL_BYTES,
+            Kind::Hard,
+            total_limit,
+            next_total,
+            "library",
+        );
+        return Err(LibraryError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 fn strip_comments(text: &str) -> String {
@@ -567,6 +615,7 @@ fn uuid_value(value: Option<&String>, default: &str) -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn root_version_and_group_permissions_follow_the_nini_quirk() {
@@ -683,6 +732,85 @@ mod tests {
         // The fixed keys parse_nini passes terminate and read the tag.
         assert_eq!(attr(&text, "Name").as_deref(), Some(""));
         assert_eq!(attr(&text, "Value").as_deref(), Some("$\\S"));
+    }
+
+    /// The bounded read enforces both allowances on the open handle, so a
+    /// file that grew or was replaced after the metadata check cannot slip
+    /// past them. The read stops one byte past the tighter allowance: enough
+    /// to see the overrun, never the rest of the file.
+    #[test]
+    fn the_bounded_read_enforces_the_file_and_total_allowances() {
+        // An exact fit reads whole.
+        let exact = vec![b'x'; 16];
+        let mut reader = exact.as_slice();
+        assert_eq!(read_within(&mut reader, 16, 0, 64).unwrap().len(), 16);
+
+        // One byte over the file allowance: refused after the allowance plus
+        // one, not after the whole file.
+        let over = vec![b'x'; 64];
+        let mut reader = CountingRead::new(&over);
+        assert!(matches!(
+            read_within(&mut reader, 16, 0, 64),
+            Err(LibraryError::TooLarge)
+        ));
+        assert_eq!(reader.read, 17);
+
+        // The aggregate allowance binds when the file alone fits.
+        let file = vec![b'x'; 16];
+        let mut reader = CountingRead::new(&file);
+        assert!(matches!(
+            read_within(&mut reader, 64, 56, 64),
+            Err(LibraryError::TooLarge)
+        ));
+        assert_eq!(reader.read, 9);
+
+        // The aggregate at its exact limit reads whole.
+        let file = vec![b'x'; 8];
+        let mut reader = CountingRead::new(&file);
+        assert_eq!(read_within(&mut reader, 64, 56, 64).unwrap().len(), 8);
+    }
+
+    struct CountingRead<'a> {
+        rest: &'a [u8],
+        read: usize,
+    }
+
+    impl<'a> CountingRead<'a> {
+        fn new(rest: &'a [u8]) -> Self {
+            Self { rest, read: 0 }
+        }
+    }
+
+    impl Read for CountingRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let count = self.rest.len().min(buf.len());
+            buf[..count].copy_from_slice(&self.rest[..count]);
+            self.rest = &self.rest[count..];
+            self.read += count;
+            Ok(count)
+        }
+    }
+
+    /// A control file over the per-file allowance is refused before it is read
+    /// (docs/LIMITS.md, `library.file-bytes`).
+    #[test]
+    fn a_control_file_over_the_file_allowance_is_refused() {
+        let dir = temp_dir("big");
+        let mut bytes = b"<Nini><!--".to_vec();
+        bytes.extend(std::iter::repeat_n(b'x', 2 * 1024 * 1024));
+        bytes.extend_from_slice(b"--></Nini>");
+        fs::write(dir.join("Libraries.xml"), &bytes).unwrap();
+        assert!(matches!(
+            Library::open(&dir.join("Libraries.xml"), "OpenSim Library"),
+            Err(LibraryError::TooLarge)
+        ));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ferroan-library-{tag}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
