@@ -47,19 +47,22 @@ const MAX_NUMBER_DIGITS: isize = 8;
 const TWO_DIGIT_YEAR_MAX: i32 = 2049;
 
 /// `DateTime.TryParse` as ticks since the Unix epoch, or `None` where it
-/// returns false, for text a caller already holds (a built XML tree).
+/// returns false, outside any budget (the tests' entry point).
+#[cfg(test)]
 pub(crate) fn parse_date_text(text: &str) -> Option<i64> {
     let units: Vec<u16> = text.encode_utf16().collect();
-    parse_units(&units)
+    parse_date_units(&units)
 }
 
-/// [`parse_date_text`] inside a parse: the UTF-16 copy is charged to
+/// `DateTime.TryParse` inside a parse: the UTF-16 copy is charged to
 /// `budget` before it is allocated, and given back after.
 pub(crate) fn parse_date_within(text: &str, budget: &mut Budget) -> Result<Option<i64>, LlsdError> {
-    budget.with_utf16_units(text, parse_units)
+    budget.with_utf16_units(text, parse_date_units)
 }
 
-fn parse_units(units: &[u16]) -> Option<i64> {
+/// `DateTime.TryParse` on the UTF-16 units of a .NET string a reader
+/// already holds, as ticks since the Unix epoch.
+pub(crate) fn parse_date_units(units: &[u16]) -> Option<i64> {
     try_parse(units, now_ticks()).map(|ticks| ticks - UNIX_EPOCH_TICKS)
 }
 

@@ -43,8 +43,9 @@ use base64::Engine as _;
 use ferroan_diag::{Kind, LLSD_NOTATION_DEPTH};
 
 use crate::dotnet::{base64_decoded_len, from_base64, hex_nibble, parse_double, parse_uuid};
-use crate::dotnet_uri::uri_accepts_within;
-use crate::number::{format_date, format_real, parse_date_within};
+use crate::date_parse::parse_date_units;
+use crate::dotnet_uri::uri_accepts_units;
+use crate::number::{format_date, format_real};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
 
 /// Deepest nesting of arrays and maps a parse follows (`llsd.notation-depth`).
@@ -276,31 +277,30 @@ fn element(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, Ll
         b'b' => binary(r, budget),
         b's' => sized_string(r, budget),
         b'\'' | b'"' => {
-            let text = delimited(r, marker)?;
-            budget.charge(text.len())?;
-            Ok(Llsd::String(text))
+            let units = delimited(r, marker, budget)?;
+            Ok(Llsd::String(units_to_string(units, budget)?))
         }
         b'l' => {
             if r.read() < 0 {
                 return Err(LlsdError::Eof);
             }
-            let text = delimited(r, b'"')?;
+            let units = delimited(r, b'"', budget)?;
             // `new Uri(text, UriKind.RelativeOrAbsolute)`, whose exception
-            // becomes "Invalid Uri format detected".
-            if !uri_accepts_within(&text, budget)? {
+            // becomes "Invalid Uri format detected". It reads the units the
+            // text was gathered in, with no copy.
+            if !uri_accepts_units(&units) {
                 return Err(bad("invalid notation URI"));
             }
-            budget.charge(text.len())?;
-            Ok(Llsd::Uri(text))
+            Ok(Llsd::Uri(units_to_string(units, budget)?))
         }
         b'd' => {
             if r.read() < 0 {
                 return Err(LlsdError::Eof);
             }
-            let text = delimited(r, b'"')?;
-            parse_date_within(&text, budget)?
-                .map(Llsd::Date)
-                .ok_or(bad("invalid notation date"))
+            let units = delimited(r, b'"', budget)?;
+            let date = parse_date_units(&units);
+            release_units(units, budget);
+            date.map(Llsd::Date).ok_or(bad("invalid notation date"))
         }
         b'[' => array(r, budget, deeper(depth)?),
         b'{' => map(r, budget, deeper(depth)?),
@@ -398,10 +398,14 @@ fn binary(r: &mut Reader, budget: &mut Budget) -> Result<Llsd, LlsdError> {
     if r.read() < 0 {
         return Err(LlsdError::Eof);
     }
-    let text = delimited(r, b'"')?;
+    let units = delimited(r, b'"', budget)?;
+    let text = units_to_string(units, budget)?;
     budget.charge(base64_decoded_len(&text))?;
-    let bytes = from_base64(&text).ok_or(bad("notation binary is not base64"))?;
-    Ok(Llsd::Binary(bytes))
+    let bytes = from_base64(&text).ok_or(bad("notation binary is not base64"));
+    let held = text.capacity();
+    drop(text);
+    budget.release(held);
+    Ok(Llsd::Binary(bytes?))
 }
 
 /// `s(n)"…"`: `GetLengthInBrackets`, then one opening character, `n` UTF-16
@@ -431,8 +435,7 @@ fn sized_string(r: &mut Reader, budget: &mut Budget) -> Result<Llsd, LlsdError> 
     if len > r.units.len() - r.pos {
         return Err(LlsdError::Eof);
     }
-    budget.charge(len)?;
-    let text = String::from_utf16_lossy(r.read_block(len));
+    let text = units_to_string_within(r.read_block(len), budget)?;
     if r.read() < 0 {
         return Err(LlsdError::Eof);
     }
@@ -443,7 +446,11 @@ fn sized_string(r: &mut Reader, budget: &mut Budget) -> Result<Llsd, LlsdError> 
 /// \n \r \t \v`, `\xHH`, and any other character as itself). A NUL ends
 /// the text without an error. The end of input before `delim` is an error;
 /// C# loops there without end.
-fn delimited(r: &mut Reader, delim: u8) -> Result<String, LlsdError> {
+///
+/// The text comes back as the UTF-16 units C# holds, charged to `budget`
+/// at their capacity before each growth; [`units_to_string`] or
+/// [`release_units`] gives the charge back.
+fn delimited(r: &mut Reader, delim: u8, budget: &mut Budget) -> Result<Vec<u16>, LlsdError> {
     let mut out: Vec<u16> = Vec::new();
     loop {
         let c = r.read();
@@ -454,6 +461,7 @@ fn delimited(r: &mut Reader, delim: u8) -> Result<String, LlsdError> {
             break;
         }
         if !is(c, b'\\') {
+            budget.reserve(&mut out, 1)?;
             out.push(c as u16);
             continue;
         }
@@ -473,7 +481,7 @@ fn delimited(r: &mut Reader, delim: u8) -> Result<String, LlsdError> {
                         return Err(LlsdError::Eof);
                     }
                     if h == 0 {
-                        return Ok(String::from_utf16_lossy(&out));
+                        return Ok(out);
                     }
                     let nibble = hex_nibble(h as u16).ok_or(bad("bad notation hex escape"))?;
                     byte = byte << 4 | nibble;
@@ -489,9 +497,38 @@ fn delimited(r: &mut Reader, delim: u8) -> Result<String, LlsdError> {
             Ok(b'v') => 0x0b,
             _ => e as u16,
         };
+        budget.reserve(&mut out, 1)?;
         out.push(unit);
     }
-    Ok(String::from_utf16_lossy(&out))
+    Ok(out)
+}
+
+/// The string `String::from_utf16_lossy` makes of `units`, charged before
+/// it is built.
+fn units_to_string_within(units: &[u16], budget: &mut Budget) -> Result<String, LlsdError> {
+    let chars = || char::decode_utf16(units.iter().copied());
+    let bytes = chars()
+        .map(|c| c.map_or(char::REPLACEMENT_CHARACTER.len_utf8(), char::len_utf8))
+        .sum();
+    budget.charge(bytes)?;
+    let mut text = String::with_capacity(bytes);
+    text.extend(chars().map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    Ok(text)
+}
+
+/// [`units_to_string_within`] on what [`delimited`] read; the units are
+/// dropped and their charge given back.
+fn units_to_string(units: Vec<u16>, budget: &mut Budget) -> Result<String, LlsdError> {
+    let text = units_to_string_within(&units, budget)?;
+    release_units(units, budget);
+    Ok(text)
+}
+
+/// Drop what [`delimited`] read and give its charge back.
+fn release_units(units: Vec<u16>, budget: &mut Budget) {
+    let held = units.capacity().saturating_mul(size_of::<u16>());
+    drop(units);
+    budget.release(held);
 }
 
 /// `DeserializeLLSDNotationArray`: values separated by `,` up to `]`. After
@@ -690,6 +727,54 @@ mod tests {
             read("b64\"QUJDRA==\"").unwrap(),
             Llsd::Binary(b"ABCD".to_vec())
         );
+    }
+
+    /// A budget with only `left` bytes still free.
+    fn budget_with(left: usize) -> Budget {
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - left).unwrap();
+        budget
+    }
+
+    fn element_within(text: &str, budget: &mut Budget) -> Result<Llsd, LlsdError> {
+        let mut r = Reader {
+            units: text.encode_utf16().collect(),
+            pos: 0,
+        };
+        element(&mut r, budget, 0)
+    }
+
+    /// The quoted text is charged as its UTF-16 units grow. The date and
+    /// URI readers walk those units with no second copy; the URI's string
+    /// is charged beside them before it is built, and the units are given
+    /// back after.
+    #[test]
+    fn date_and_uri_text_is_charged_while_it_is_live() {
+        let date = format!("d\"{}\"", "x".repeat(4096));
+        assert!(matches!(
+            element_within(&date, &mut budget_with(8191)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert!(matches!(
+            element_within(&date, &mut budget_with(8192)),
+            Err(LlsdError::Invalid(_))
+        ));
+        let mut budget = budget_with(64);
+        assert_eq!(
+            element_within("d\"2020-01-02\"", &mut budget).unwrap(),
+            Llsd::Date(15_779_232_000_000_000)
+        );
+        assert_eq!(budget.remaining(), 64);
+
+        let uri = format!("l\"http://x/{}\"", "b".repeat(4087));
+        assert!(matches!(
+            element_within(&uri, &mut budget_with(8192 + 4095)),
+            Err(LlsdError::TooLarge)
+        ));
+        let mut budget = budget_with(8192 + 4096);
+        assert!(matches!(element_within(&uri, &mut budget), Ok(Llsd::Uri(_))));
+        assert_eq!(budget.remaining(), 8192);
     }
 
     #[test]

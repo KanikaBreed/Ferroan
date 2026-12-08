@@ -46,8 +46,8 @@ use std::borrow::Cow;
 use base64::Engine as _;
 
 use crate::dotnet::{DOTNET_NAN, base64_decoded_len, from_base64, parse_double, parse_uuid};
-use crate::dotnet_uri::{uri_accepts, uri_accepts_within};
-use crate::number::{format_date, format_real, parse_date_text, parse_date_within, push_ascii_low};
+use crate::dotnet_uri::uri_accepts_within;
+use crate::number::{format_date, format_real, parse_date_within, push_ascii_low};
 use crate::xml::{Element, Node, XmlError};
 use crate::xml_encoding::{Fail as EncodingFail, decode_document};
 use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
@@ -1050,20 +1050,58 @@ fn from_xml_within(src: &[u8], mut budget: Budget) -> Result<Llsd, LlsdError> {
 /// ignored, and nothing after it is read. With no child element it is
 /// undef; other text before the value is an error, as C# reports.
 pub fn from_xml_element(el: &Element) -> Result<Llsd, LlsdError> {
+    let mut budget = Budget::for_tree();
     if local_name(&el.name) != "llsd" {
-        return tree_value(el, 0);
+        return tree_value(el, 0, &mut budget);
     }
     for node in &el.children {
         match node {
             Node::Text(t) if t.chars().all(is_white) => {}
             Node::Text(_) => return Err(LlsdError::Invalid("expected an element")),
-            Node::Element(child) => return tree_value(child, 1),
+            Node::Element(child) => return tree_value(child, 1, &mut budget),
         }
     }
     Ok(Llsd::Undef)
 }
 
-fn tree_value(el: &Element, depth: usize) -> Result<Llsd, LlsdError> {
+/// The text of a scalar element, its text children joined: charged before
+/// it is built, and holding its capacity in charge.
+fn tree_text(el: &Element, budget: &mut Budget) -> Result<String, LlsdError> {
+    if el.elements().next().is_some() {
+        return Err(LlsdError::Invalid("element inside an LLSD scalar"));
+    }
+    let texts = || {
+        el.children.iter().filter_map(|node| match node {
+            Node::Text(t) => Some(t.as_str()),
+            Node::Element(_) => None,
+        })
+    };
+    let len = texts().fold(0usize, |n, t| n.saturating_add(t.len()));
+    budget.charge(len)?;
+    let mut out = String::with_capacity(len);
+    texts().for_each(|t| out.push_str(t));
+    Ok(out)
+}
+
+/// [`tree_text`] for a value that does not keep the text: `f` reads it,
+/// and its charge is given back after.
+fn tree_scalar<R>(
+    el: &Element,
+    budget: &mut Budget,
+    f: impl FnOnce(&str, &mut Budget) -> Result<R, LlsdError>,
+) -> Result<R, LlsdError> {
+    let text = tree_text(el, budget)?;
+    let result = f(&text, budget);
+    let held = text.capacity();
+    drop(text);
+    budget.release(held);
+    result
+}
+
+/// One value of a built tree, charging what it builds (the text copies,
+/// the UTF-16 copies the date, URI and UUID readers walk, and the value
+/// itself) to `budget` before it is allocated, as [`from_xml`] does.
+fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, LlsdError> {
     if depth > MAX_DEPTH {
         return Err(LlsdError::Invalid("LLSD XML nested too deeply"));
     }
@@ -1071,42 +1109,51 @@ fn tree_value(el: &Element, depth: usize) -> Result<Llsd, LlsdError> {
     if el.self_closing && is_value_name(kind) {
         return Ok(empty_value(kind));
     }
-    let text = || -> Result<String, LlsdError> {
-        if el.elements().next().is_some() {
-            return Err(LlsdError::Invalid("element inside an LLSD scalar"));
-        }
-        Ok(el.text())
-    };
     Ok(match kind {
         "undef" => {
-            if !text()?.chars().all(is_white) {
+            if el.elements().next().is_some() {
+                return Err(LlsdError::Invalid("element inside an LLSD scalar"));
+            }
+            let white = el.children.iter().all(|node| match node {
+                Node::Text(t) => t.chars().all(is_white),
+                Node::Element(_) => true,
+            });
+            if !white {
                 return Err(LlsdError::Invalid("text inside <undef>"));
             }
             Llsd::Undef
         }
-        "boolean" => {
-            let t = text()?;
+        "boolean" => tree_scalar(el, budget, |t, _| {
             let t = t.trim();
-            Llsd::Boolean(t == "true" || t == "1")
-        }
-        "integer" => Llsd::Integer(parse_int(text()?.trim())),
-        "real" => {
-            let t = text()?.trim().to_lowercase();
-            Llsd::Real(if t == "nan" {
+            Ok(Llsd::Boolean(t == "true" || t == "1"))
+        })?,
+        "integer" => tree_scalar(el, budget, |t, _| Ok(Llsd::Integer(parse_int(t.trim()))))?,
+        "real" => tree_scalar(el, budget, |t, budget| {
+            let t = t.trim();
+            // Lower case takes at most one and a half times the bytes.
+            let lower_bytes = t.len().saturating_mul(2);
+            budget.charge(lower_bytes)?;
+            let t = t.to_lowercase();
+            let value = if t == "nan" {
                 DOTNET_NAN
             } else {
                 parse_double(&t).unwrap_or(0.0)
-            })
-        }
-        "uuid" => {
-            let units: Vec<u16> = text()?.encode_utf16().collect();
-            Llsd::Uuid(parse_uuid(&units).unwrap_or_default())
-        }
-        "date" => Llsd::Date(parse_date_text(text()?.trim()).unwrap_or(0)),
-        "string" => Llsd::String(text()?),
+            };
+            budget.release(lower_bytes);
+            Ok(Llsd::Real(value))
+        })?,
+        "uuid" => tree_scalar(el, budget, |t, budget| {
+            let uuid = budget.with_utf16_units(t, parse_uuid)?;
+            Ok(Llsd::Uuid(uuid.unwrap_or_default()))
+        })?,
+        "date" => tree_scalar(el, budget, |t, budget| {
+            Ok(Llsd::Date(parse_date_within(t.trim(), budget)?.unwrap_or(0)))
+        })?,
+        // The text was charged as it was built, and the value keeps it.
+        "string" => Llsd::String(tree_text(el, budget)?),
         "uri" => {
-            let t = text()?;
-            if !uri_accepts(&t) {
+            let t = tree_text(el, budget)?;
+            if !uri_accepts_within(&t, budget)? {
                 return Err(LlsdError::Invalid("URI that new Uri refuses"));
             }
             Llsd::Uri(t)
@@ -1115,15 +1162,22 @@ fn tree_value(el: &Element, depth: usize) -> Result<Llsd, LlsdError> {
             if el.attr("encoding").is_some_and(|e| e != "base64") {
                 return Err(LlsdError::InvalidBinary("unsupported encoding"));
             }
-            Llsd::Binary(
-                from_base64(text()?.trim()).ok_or(LlsdError::InvalidBinary("invalid base64"))?,
-            )
+            tree_scalar(el, budget, |t, budget| {
+                let t = t.trim();
+                budget.charge(base64_decoded_len(t))?;
+                Ok(Llsd::Binary(
+                    from_base64(t).ok_or(LlsdError::InvalidBinary("invalid base64"))?,
+                ))
+            })?
         }
         "array" => {
             let mut items = Vec::new();
             for node in &el.children {
                 match node {
-                    Node::Element(child) => items.push(tree_value(child, depth + 1)?),
+                    Node::Element(child) => {
+                        budget.charge_values(1)?;
+                        items.push(tree_value(child, depth + 1, budget)?);
+                    }
                     Node::Text(t) if t.chars().all(is_white) => {}
                     Node::Text(_) => return Err(LlsdError::Invalid("text inside <array>")),
                 }
@@ -1145,10 +1199,12 @@ fn tree_value(el: &Element, depth: usize) -> Result<Llsd, LlsdError> {
                             if child.elements().next().is_some() {
                                 return Err(LlsdError::Invalid("expected </key>"));
                             }
-                            key = Some(child.text());
+                            // The key text is charged as it is built.
+                            key = Some(tree_text(child, budget)?);
                         }
                         Some(k) => {
-                            entries.insert(k, tree_value(child, depth + 1)?);
+                            budget.charge(MAP_ENTRY_COST)?;
+                            entries.insert(k, tree_value(child, depth + 1, budget)?);
                         }
                     },
                 }
@@ -1736,6 +1792,31 @@ mod tests {
             ),
             "<?xml version=\"1.0\" ?>\n<llsd>\n    <map>\n    <key>a</key>\n        <array></array>\n    <key>b</key>\n        <array>\n            <string />\n        </array>\n    </map>\n</llsd>\n"
         );
+    }
+
+    /// The tree conversion charges what the stream reader does: the text
+    /// copy, and the UTF-16 copy the date, UUID and URI readers walk.
+    #[test]
+    fn tree_conversion_charges_its_copies() {
+        let within = |doc: &str, left: usize| {
+            let el = crate::xml::parse(doc.as_bytes()).unwrap();
+            tree_value(&el, 0, &mut budget_with(left))
+        };
+        for kind in ["date", "uuid"] {
+            let doc = format!("<{kind}>{}</{kind}>", "x".repeat(4096));
+            assert!(matches!(within(&doc, 4096 + 8191), Err(LlsdError::TooLarge)));
+            assert!(within(&doc, 4096 + 8192).is_ok());
+        }
+        let uri = format!("<uri>http://x/{}</uri>", "b".repeat(4087));
+        assert!(matches!(within(&uri, 4096 + 8191), Err(LlsdError::TooLarge)));
+        assert!(matches!(within(&uri, 4096 + 8192), Ok(Llsd::Uri(_))));
+        // Text a scalar does not keep is given back.
+        let mut doc = String::from("<array>");
+        for _ in 0..10 {
+            doc.push_str("<date>2020-01-02</date>");
+        }
+        doc.push_str("</array>");
+        assert!(within(&doc, 10 * VALUE_COST + 30).is_ok());
     }
 
     #[test]

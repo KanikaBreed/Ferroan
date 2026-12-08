@@ -41,7 +41,9 @@ pub(crate) fn ticks_to_seconds(ticks: i64) -> f64 {
 
 /// `DateTime.TryParse` under en-US with the process in UTC, as ticks since
 /// the Unix epoch (see [`crate::date_parse`]).
-pub(crate) use crate::date_parse::{parse_date_text, parse_date_within};
+#[cfg(test)]
+pub(crate) use crate::date_parse::parse_date_text;
+pub(crate) use crate::date_parse::parse_date_within;
 
 /// `OSDDate.AsString`.
 pub(crate) fn format_date(ticks: i64) -> String {

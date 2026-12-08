@@ -132,6 +132,15 @@ impl Budget {
         }
     }
 
+    /// The budget for converting a tree that is already in memory
+    /// ([`from_xml_element`]): only the cap, [`MAX_PARSED_BYTES`].
+    pub(crate) fn for_tree() -> Self {
+        Budget {
+            allowance: MAX_PARSED_BYTES,
+            used: 0,
+        }
+    }
+
     /// Take `bytes` from the budget, or refuse the parse.
     pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), LlsdError> {
         match self.used.checked_add(bytes) {

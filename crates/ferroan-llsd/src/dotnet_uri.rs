@@ -213,17 +213,25 @@ fn at(s: &[u16], i: usize) -> u16 {
 }
 
 /// Whether `new Uri(text, UriKind.RelativeOrAbsolute)` returns rather than
-/// throws on .NET 10.0.14 for Linux, for text a caller already holds (a
-/// built XML tree).
+/// throws on .NET 10.0.14 for Linux, outside any budget (the tests' entry
+/// point).
+#[cfg(test)]
 pub(crate) fn uri_accepts(text: &str) -> bool {
     let s: Vec<u16> = text.encode_utf16().collect();
     accepts(&s)
 }
 
-/// [`uri_accepts`] inside a parse: the UTF-16 copy is charged to `budget`
-/// before it is allocated, and given back after.
+/// Whether `new Uri(text, UriKind.RelativeOrAbsolute)` returns, inside a
+/// parse: the UTF-16 copy is charged to `budget` before it is allocated,
+/// and given back after.
 pub(crate) fn uri_accepts_within(text: &str, budget: &mut Budget) -> Result<bool, LlsdError> {
     budget.with_utf16_units(text, accepts)
+}
+
+/// Whether `new Uri(text, UriKind.RelativeOrAbsolute)` returns, on the
+/// UTF-16 units of a .NET string a reader already holds.
+pub(crate) fn uri_accepts_units(s: &[u16]) -> bool {
+    accepts(s)
 }
 
 /// `CreateThis` and `InitializeUri` for `UriKind.RelativeOrAbsolute`.
