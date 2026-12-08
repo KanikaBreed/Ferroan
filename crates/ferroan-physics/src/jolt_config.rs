@@ -326,6 +326,21 @@ pub struct JoltLoad {
     pub heartbeat_seconds: f32,
 }
 
+impl JoltLoad {
+    /// The lines [`load`] logs at warning level, in its order: the engine
+    /// warning, each `FromConfig` warning, a bad `TestCommands` warning, then
+    /// the step-rate warning. The step-rate note is logged at info level and
+    /// is not in this list.
+    pub fn logged_warnings(&self) -> Vec<&str> {
+        let mut lines = Vec::with_capacity(self.warnings.len() + 3);
+        lines.extend(self.engine_warning.as_deref());
+        lines.extend(self.warnings.iter().map(String::as_str));
+        lines.extend(self.test_commands_warning.as_deref());
+        lines.extend(self.step_warning.as_deref());
+        lines
+    }
+}
+
 /// The warning [`load`] logs when `physics` is not the exact string `Jolt`.
 pub fn startup_physics_warning(value: &str) -> Option<String> {
     if value == "Jolt" {
@@ -351,25 +366,10 @@ pub fn startup_physics_warning(value: &str) -> Option<String> {
 pub fn load(config: &Config, heartbeat_seconds: f32) -> JoltLoad {
     let physics = config.get("Startup", "physics").unwrap_or("");
     let engine_warning = startup_physics_warning(physics);
-    if let Some(warning) = &engine_warning {
-        tracing::warn!("{warning}");
-    }
     let (parsed, warnings, test_commands, test_commands_warning) = from_config(config);
-    for warning in &warnings {
-        tracing::warn!("{warning}");
-    }
-    if let Some(warning) = &test_commands_warning {
-        tracing::warn!("{warning}");
-    }
     let (effective_step_rate, step_warning, step_note) =
         parsed.effective_physics_step_rate(heartbeat_seconds);
-    if let Some(warning) = &step_warning {
-        tracing::warn!("{warning}");
-    }
-    if let Some(note) = &step_note {
-        tracing::info!("{note}");
-    }
-    JoltLoad {
+    let loaded = JoltLoad {
         config: parsed,
         warnings,
         step_warning,
@@ -379,7 +379,14 @@ pub fn load(config: &Config, heartbeat_seconds: f32) -> JoltLoad {
         effective_step_rate,
         test_commands,
         heartbeat_seconds,
+    };
+    for warning in loaded.logged_warnings() {
+        tracing::warn!("{warning}");
     }
+    if let Some(note) = &loaded.step_note {
+        tracing::info!("{note}");
+    }
+    loaded
 }
 
 fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String>) {
@@ -1563,49 +1570,10 @@ mod tests {
     }
 
     fn warn_lines(config: &Config) -> Vec<String> {
-        let store = WarnStore(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
-        tracing::subscriber::with_default(store.clone(), || {
-            let _ = load(config, 0.0909);
-        });
-        store.0.lock().unwrap().clone()
-    }
-
-    #[derive(Clone)]
-    struct WarnStore(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
-
-    impl tracing::Subscriber for WarnStore {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            *metadata.level() == tracing::Level::WARN
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            let mut message = String::new();
-            event.record(&mut Message(&mut message));
-            if let Ok(mut guard) = self.0.lock() {
-                guard.push(message);
-            }
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-
-    struct Message<'a>(&'a mut String);
-
-    impl tracing::field::Visit for Message<'_> {
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            if field.name() == "message" {
-                self.0.push_str(value);
-            }
-        }
-
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                self.0.push_str(&format!("{value:?}"));
-            }
-        }
+        load(config, 0.0909)
+            .logged_warnings()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     }
 }
