@@ -395,15 +395,30 @@ fn value_matches(value: &Value<'_>, held: &Held) -> bool {
     }
 }
 
+// The two `key` globals carry no initializer, so the staged main gives each
+// the type's default key, and the blob loads a different key into each. The
+// say then reads them the way compiled LSL does: `if (gId)` compiles to
+// `lsl.is_key_truthy` (LSLCompiler.cpp 924-930 at SLua a02d459a), which
+// raises a type error on anything that is not a UTAG_UUID userdata
+// (llsl.cpp 909-925), and `key == key` compares the interned userdata
+// (llsl.cpp `push_uuid_common` 1142-1188). A load that replaced a key global
+// with a plain string ends this run in an engine type error at `if (gId)`;
+// a load that kept the key answers `truthy=t`, `nullish=f`, `same=1` and
+// `other=0`.
 const HAND_SOURCE: &[u8] = b"integer gCount = 99;\n\
 float gScale = 2.5;\n\
 string gLabel = \"init\";\n\
 key gId;\n\
+key gNull;\n\
 vector gPos = <0, 0, 0>;\n\
 quaternion gSpin = <0, 0, 0, 1>;\n\
 list gItems = [];\n\
 default {\n\
     state_entry() {\n\
+        string truthy = \"f\";\n\
+        if (gId) truthy = \"t\";\n\
+        string nullish = \"f\";\n\
+        if (gNull) nullish = \"t\";\n\
         llSay(0, \"count=\" + (string)gCount\n\
               + \";scale=\" + (string)(gScale == 1.5)\n\
               + \";label=\" + gLabel\n\
@@ -411,13 +426,17 @@ default {\n\
               + \";pos=\" + (string)(gPos == <1.5, -2.0, 0.25>)\n\
               + \";spin=\" + (string)(gSpin == <0, 0, 0.5, 0.5>)\n\
               + \";items=\" + (string)llGetListLength(gItems)\n\
-              + \",\" + llList2String(gItems, 0));\n\
+              + \",\" + llList2String(gItems, 0)\n\
+              + \";truthy=\" + truthy\n\
+              + \";nullish=\" + nullish\n\
+              + \";same=\" + (string)(gId == (key)\"00000000-ffff-ffff-ffff-000000000001\")\n\
+              + \";other=\" + (string)(gId == (key)\"00000000-0000-0000-0000-000000000000\"));\n\
     }\n\
 }\n";
 
 fn hand_blob() -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&7u32.to_le_bytes());
+    out.extend_from_slice(&8u32.to_le_bytes());
     entry(&mut out, "_ggCount", 1, |out| {
         out.extend_from_slice(&(-5i32).to_le_bytes())
     });
@@ -430,6 +449,11 @@ fn hand_blob() -> Vec<u8> {
     });
     entry(&mut out, "_ggId", 3, |out| {
         let id = b"00000000-ffff-ffff-ffff-000000000001";
+        out.extend_from_slice(&(id.len() as u32).to_le_bytes());
+        out.extend_from_slice(id);
+    });
+    entry(&mut out, "_ggNull", 3, |out| {
+        let id = b"00000000-0000-0000-0000-000000000000";
         out.extend_from_slice(&(id.len() as u32).to_le_bytes());
         out.extend_from_slice(id);
     });
@@ -464,7 +488,11 @@ fn entry(out: &mut Vec<u8>, name: &str, kind: u8, payload: impl FnOnce(&mut Vec<
 #[test]
 fn a_hand_built_blob_reaches_the_globals() {
     // The initializers differ from the loaded values, so the script reads the
-    // snapshot and not what the staged main initialized.
+    // snapshot and not what the staged main initialized. The two `key` entries
+    // load as keys: the `truthy` and `nullish` entries are `lsl.is_key_truthy`
+    // on the loaded values, and `same` and `other` compare the loaded key with
+    // a key literal through the interned userdata. A plain-string load ends
+    // the run in an engine type error at `if (gId)`.
     let thread = ScriptThread::start().unwrap();
     let (say, _) = thread
         .run_snapshot_script(HAND_SOURCE, &hand_blob())
@@ -472,7 +500,7 @@ fn a_hand_built_blob_reaches_the_globals() {
     assert_eq!(say.channel, 0);
     assert_eq!(
         String::from_utf8_lossy(&say.message),
-        "count=-5;scale=1;label=loaded;id=00000000-ffff-ffff-ffff-000000000001;pos=1;spin=1;items=2,7"
+        "count=-5;scale=1;label=loaded;id=00000000-ffff-ffff-ffff-000000000001;pos=1;spin=1;items=2,7;truthy=t;nullish=f;same=1;other=0"
     );
 }
 

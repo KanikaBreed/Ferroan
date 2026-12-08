@@ -30,9 +30,14 @@
 //! before it is written. The compiled code narrows a float global the same way
 //! when the script assigns one (`LOP_LSL_DOUBLE2FLOAT`, `LSLCompiler.cpp`
 //! 1268-1277), and LSL vectors and rotations are float32. A key global is a
-//! plain string: YEngine stores both `string` and `key` globals in
+//! plain string in the blob: YEngine stores both `string` and `key` globals in
 //! `string[] iarStrings` (`XMRInstAbstract.cs` 52), so the slot map cannot
-//! tell them apart and neither does this encoder.
+//! tell them apart and neither does this encoder. The shim keeps the declared
+//! type on the way in: the staged main initializes every declared `key` global
+//! as a `UTAG_UUID` userdata, and a string value loaded into such a global is
+//! pushed as a key userdata (`executor.cpp` `write_globals`), so the compiled
+//! code's `lsl.is_key_truthy` and the interned key equality keep working
+//! after the load.
 
 use ferroan_diag::{Kind, SCRIPT_SNAPSHOT_BYTES, refuse};
 

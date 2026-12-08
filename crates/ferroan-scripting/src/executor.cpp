@@ -768,6 +768,22 @@ void push_parsed(lua_State *L, const ParsedValue &value) {
 // Write every entry into its own global. This runs between handlers: the
 // staged main has finished and state_entry has not started, so no coroutine
 // is mid-instruction. The handler thread shares the instance's globals.
+//
+// A declared `key` global holds a UTAG_UUID userdata after the staged main:
+// the compiler initializes every key global by calling the `uuid` builtin on
+// its initializer, or on the type's default key when the declaration carries
+// none (`visit(LSLGlobalVariable)` LSLCompiler.cpp 509-535, `pushConstant`'s
+// LST_KEY arm 2018-2031 and the default key Tailslide/tailslide/builtins.cc
+// 49-66 at SLua a02d459a; the builtin is `lsl_key_ctor` llsl.cpp 102-122,
+// registered as `uuid` at 1780). The compiled code keeps treating the global
+// as a key: `if (k)` compiles to `lsl.is_key_truthy` (LSLCompiler.cpp
+// 924-930), which raises a type error on anything that is not UTAG_UUID
+// userdata (llsl.cpp 909-925), and `key == key` compares the interned
+// userdata (llsl.cpp `push_uuid_common` 1142-1188). The slot map cannot tell
+// a `key` from a `string` global — `iarStrings` holds both (Pin10
+// `XMRInstAbstract.cs` 52) — so the value the staged main left tells them
+// apart here: a string value loaded into such a global goes in as a key
+// userdata (`luaSL_pushuuidlstring`, llsl.h 100), keeping the declared type.
 int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char *err,
                   size_t err_cap) {
     lua_State *L = script.getInstanceState();
@@ -776,6 +792,16 @@ int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char
         return 1;
     }
     for (const ParsedGlobal &global : globals) {
+        if (global.value.kind == 3) {
+            lua_getglobal(L, global.name.c_str());
+            const bool key_global = lua_touserdatatagged(L, -1, UTAG_UUID) != nullptr;
+            lua_pop(L, 1);
+            if (key_global) {
+                luaSL_pushuuidlstring(L, global.value.text.data(), global.value.text.size());
+                lua_setglobal(L, global.name.c_str());
+                continue;
+            }
+        }
         push_parsed(L, global.value);
         lua_setglobal(L, global.name.c_str());
     }
