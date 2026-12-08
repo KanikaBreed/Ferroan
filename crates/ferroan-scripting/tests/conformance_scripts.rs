@@ -15,11 +15,14 @@
 //! The scripts are read from the pinned `slua` tree the build stages under
 //! `OUT_DIR` (`slua-src/tests/conformance`), at `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1`
 //! (docs/REFERENCES.md). They are not edited. The digest file records what
-//! the pin ships. The pass of the values, memory-hygiene and ruleset cases
-//! is the script's `OK`, which `tests/SLConformance.test.cpp` at that pin
-//! requires of the bare VM; the pass of the two OoM cases is the script
-//! fault the conformance paragraph expects on this host. The host is not
-//! that bare VM: the shim's test-only part registers `integer`,
+//! the pin ships. The pass of the values, memory-hygiene, ruleset and Table
+//! Clone OoM cases is the script's `OK`, which `tests/SLConformance.test.cpp`
+//! at that pin requires of the bare VM — Table Clone OoM's `OK` at its
+//! pinned 200-byte limit is the refused clone caught by the script's own
+//! `pcall`, the bare VM's result at that limit; the pass of Weak Table OoM
+//! is the `not enough memory` fault its pinned 48,000-byte limit produces
+//! on this host, the regime the engine-default flags leave it in. The host
+//! is not that bare VM: the shim's test-only part registers `integer`,
 //! `collectgarbage`, `give_uuid` and `give_quaternion` for every case, plus
 //! what the P4.28a5 cases' own registrations add, the environment carries
 //! the constant globals and the `luaopen_ll` testing helpers, and
@@ -155,15 +158,20 @@ fn slfunctions_passes_with_ok() {
 
 // The four P4.28a5 memory cases below. Memory hygiene and
 // ruleset_builder_collection expect `OK` with the host's raised limit (the
-// bare VM ran both with no limit). Table Clone OoM and Weak Table OoM expect
-// the script fault the conformance paragraph expects on this host: the
-// host's limit does not refuse the allocations the bare VM's 200- and
-// 48000-byte limits refused, so each script runs on to its own assert and
-// stops there. The fault text carries the script's own message, which tells
-// that assert apart from a registration the run never reached: without
-// `change_memcat` the OoM cases would fault on a nil global call, and
-// without the ruleset registrations the collection case would fault the
-// same way instead of returning OK.
+// bare VM ran both with no limit). The two OoM cases run at the limits
+// their pinned setups charged (`SLConformance.test.cpp` 1213, 1251), not at
+// the corpus limit: Table Clone OoM's clone is refused at 200 bytes and the
+// script's `pcall` catches the refusal, so its `OK` is the bare VM's own
+// result and the refusal's evidence; Weak Table OoM's second fill is
+// refused at 48000 with nothing to catch it — the engine-default flags
+// leave the pinned `SLuaEagerWeakClear` (1247) off, and the script's own
+// comment names the regime ("Before eager weak clearing this OOMs on the
+// second fill") — so it faults with the engine's memory label. A fault
+// that stops on the script's own code carries the script's message, which
+// tells that assert apart from a registration the run never reached:
+// without `change_memcat` the OoM cases would fault on a nil global call,
+// and without the ruleset registrations the collection case would fault
+// the same way instead of returning OK.
 
 #[test]
 fn memory_hygiene_passes_with_ok() {
@@ -178,34 +186,52 @@ fn ruleset_builder_collection_passes_with_ok() {
     );
 }
 
+/// Table Clone OoM runs at its pinned 200-byte limit
+/// (`SLConformance.test.cpp` 1213) and passes with the script's `OK`: the
+/// clone's allocation is refused (`Script::memoryLimitCallback`,
+/// `Script.cpp` 981-1031), the script's `pcall` catches the `LUA_ERRMEM`,
+/// `assert(not pcall(table.clone, foo))` holds, and the chunk returns
+/// "OK" — the bare VM's own result at that limit. The `OK` is the refusal's
+/// evidence: a host that refused nothing (the raised 512 KiB corpus limit)
+/// would let the clone succeed, fail the script's own assert at line 5, and
+/// fault instead.
 #[test]
-fn table_clone_oom_faults_in_the_script() {
+fn table_clone_oom_passes_with_ok_at_its_pinned_limit() {
     let script = pinned_script("table_clone_oom.lua");
     let mut worker = ScriptThread::start().unwrap();
-    let error = worker
+    let run = worker
         .run_conformance(&script, ConformanceCase::TableCloneOom)
-        .expect_err(
-            "the host's limit does not refuse the clone, so the script's own assert stops it",
-        );
-    let text = error.to_string();
-    assert!(
-        text.contains("assertion failed!"),
-        "the fault is the script's own assert: {text}"
-    );
+        .expect("the refused clone is caught by the script's pcall, so the chunk completes");
+    assert_eq!(run.result, b"OK", "the script passes with its own OK");
     worker.stop().unwrap();
 }
 
+/// Weak Table OoM runs at its pinned 48,000-byte limit
+/// (`SLConformance.test.cpp` 1251) and faults with the engine's memory
+/// label: the engine-default flags leave the pinned `SLuaEagerWeakClear`
+/// (1247) off, the dead table's weak entry survives the heap walk, both
+/// fills cannot fit at once, and the second fill's allocation at line 20 is
+/// refused with no `pcall` to catch it — the fault the script's own comment
+/// names. The text is the specific fault, not any assertion failure: a
+/// `LUA_ERRMEM` fault's extended string starts with the fault string
+/// itself, so the entry writes the label alone, and a host at the raised
+/// 512 KiB limit would refuse nothing and stop at the script's line-22
+/// assert instead.
 #[test]
-fn weak_table_oom_faults_in_the_script() {
+fn weak_table_oom_faults_with_not_enough_memory() {
     let script = pinned_script("weak_table_oom.lua");
     let mut worker = ScriptThread::start().unwrap();
     let error = worker
         .run_conformance(&script, ConformanceCase::WeakTableOom)
-        .expect_err("the host's limit and the engine-default flags leave the weak entry in place, so the script's own assert stops it");
+        .expect_err("the 48,000-byte limit refuses the second fill");
     let text = error.to_string();
     assert!(
-        text.contains("assertion failed!"),
-        "the fault is the script's own assert: {text}"
+        text.contains("not enough memory"),
+        "the fault is the refused allocation's, the engine's memory label: {text}"
+    );
+    assert!(
+        !text.contains("assertion failed!"),
+        "the fault is the refusal, not the script's own assert: {text}"
     );
     worker.stop().unwrap();
 }
@@ -214,11 +240,11 @@ fn weak_table_oom_faults_in_the_script() {
 /// `LUA_ERRMEM` fault's extended string starts with the fault string
 /// itself (`Script.cpp` 505-527 — the label `LUA_MEMERRMSG` is the
 /// message, then the traceback), so the entry appends the extended string
-/// only when it adds to the label, and the label appears exactly once. No
-/// pinned script produces this fault on this host — the raised 512 KiB
-/// limit refuses none of the corpus's allocations, and the two OoM cases
-/// stop at their own asserts — so the probe is a test literal: a
-/// top-level `table.create` past the limit, with no `pcall` to catch the
+/// only when it adds to the label, and the label appears exactly once. The
+/// pinned Weak Table OoM case now produces this fault from its own script
+/// (its second fill refused at the pinned 48,000-byte limit); the probe
+/// stays on the values case as the test literal for a single top-level
+/// allocation past the corpus limit itself, with no `pcall` to catch the
 /// refusal. Appending the extended string without the prefix check would
 /// repeat the label and fail the count below.
 #[test]

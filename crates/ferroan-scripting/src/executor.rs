@@ -1129,7 +1129,9 @@ const CONFORMANCE_RESULT_BYTES: usize = 4096;
 
 /// One pinned conformance case (P4.28a1, P4.28a5). The case selects the
 /// test-only registrations the shim makes for it, mirroring what each pinned
-/// `TEST_CASE`'s setup registers on the bare VM.
+/// `TEST_CASE`'s setup registers on the bare VM, and the memory limit that
+/// setup charged (P4.28a5: the two OoM cases' own pinned limits, the other
+/// cases the host's corpus limit).
 #[cfg(feature = "conformance")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConformanceCase {
@@ -1137,9 +1139,14 @@ pub enum ConformanceCase {
     Value,
     /// Memory hygiene (1823): its pinned setup registers nothing.
     MemoryHygiene,
-    /// Table Clone OoM (1209): the environment plus `change_memcat` (1215).
+    /// Table Clone OoM (1209): the environment plus `change_memcat` (1215),
+    /// run at the pinned 200-byte limit (1213). The refused clone is caught
+    /// by the script's own `pcall`, so the case passes with `OK`.
     TableCloneOom,
-    /// Weak Table OoM (1245): the environment plus `change_memcat` (1253).
+    /// Weak Table OoM (1245): the environment plus `change_memcat` (1253),
+    /// run at the pinned 48,000-byte limit (1251). The second fill is
+    /// refused with nothing to catch it, so the case faults with the
+    /// engine's memory label.
     WeakTableOom,
     /// ruleset_builder_collection (1870): the environment, the interned and
     /// fixed descriptor names (1886), `ruleset_apply` (1892-1897) and
@@ -1176,9 +1183,10 @@ pub struct ConformanceRun {
 /// The script thread is the caller. The shim compiles the source with
 /// `luau_compile_asset`, builds the image, instantiates the script and runs
 /// its staged main under the Resident policy, with the test-only helpers of
-/// the conformance paragraph and `case`'s own registrations (P4.28a5) in
-/// place. The script's last returned value is the result, as the pinned
-/// suite checks the last value on the stack. A fault is an
+/// the conformance paragraph and `case`'s own registrations and pinned
+/// memory limit (P4.28a5) in place. The script's last returned value is the
+/// result, as the pinned suite checks the last value on the stack. A fault
+/// is an
 /// `ExecError::Engine` carrying the engine's fault text and, when it adds to
 /// it, the extended fault text with the script's own message and the
 /// traceback; the source is bounded by [`CHUNK_BYTES`], and a returned value

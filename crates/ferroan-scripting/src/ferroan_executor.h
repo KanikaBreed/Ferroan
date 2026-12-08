@@ -219,7 +219,9 @@ void ferroan_executor_quanta_close(FerroanQuanta *script);
  * source. The P4.28a5 cases add what their pinned setups register: the two
  * OoM cases register change_memcat, and ruleset_builder_collection interns
  * and fixes its descriptor names, then registers ruleset_apply and
- * ruleset_serialize_rel. Memory hygiene registers nothing. The script's last
+ * ruleset_serialize_rel. Memory hygiene registers nothing. The two OoM cases
+ * run at the memory limits their pinned setups charged (200 and 48000
+ * bytes); the other cases run at the host's corpus limit. The script's last
  * return value is recorded when it is a string or a number, as the pinned
  * suite checks the last value on the stack. Its bytes are written into result
  * only when they fit result_cap; *result_len is the full length, and the

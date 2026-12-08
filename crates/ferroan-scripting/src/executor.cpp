@@ -2008,6 +2008,24 @@ struct ConformanceRecord {
 // past the limit faults, and the row sees the fault.
 const int kConformanceMemoryLimit = 512 * 1024;
 
+// The two OoM cases run at the limit their pinned setup charged them
+// (SLConformance.test.cpp 1213: Table Clone OoM at 200 bytes, 1251: Weak
+// Table OoM at 48000), not at the corpus limit above: the bare VM installed
+// its memoryLimitCallback against state->max_mem at exactly those values
+// (1218, 1256), and here Script::memoryLimitCallback enforces the same
+// values through the instantiation config, which the Script constructor
+// takes directly (Script.cpp 118). The config path is also how a limit the
+// public setMemoryLimit would refuse gets in: Table Clone OoM's charged
+// bytecode is past 200 bytes (Script.cpp 1163-1172 refuses the value), but
+// the callback only compares during the run. At those limits the cases
+// produce the bare VM's own results: Table Clone OoM's refused clone is
+// caught by the script's pcall and it returns OK, and Weak Table OoM's
+// second fill is refused with nothing to catch it and it faults "not enough
+// memory". Raising a limit to avoid either result would test a regime the
+// pin never ran.
+const int kTableCloneOomMemoryLimit = 200;
+const int kWeakTableOomMemoryLimit = 48000;
+
 // lua_test_integer, SLConformance.test.cpp 138-145. Nothing in Lua-land can
 // make an integer, so the conformance scripts get this helper. It takes a
 // number, or a decimal string for values a double can't hold. The pin casts
@@ -2101,14 +2119,19 @@ int give_quaternion(lua_State *L) {
 // (Table Clone OoM 1209, Weak Table OoM 1245) each register change_memcat
 // (1215-1216, 1253-1254). Their rest of setup is not copied: max_mem
 // (1213, 1251) is a RuntimeState field behind GL->userdata, which the shim
-// does not set, and the beforeallocate assignment (1218, 1256) installs the
-// bare VM's own callback where the Executor installs its own (Script.cpp
-// 174-181). The Weak Table OoM case's ScopedFastFlag SLuaEagerWeakClear
-// (1247) is not copied either: the engine's default is false (the flag is
-// declared with a false default at lgctraverse.cpp 24 and nothing in the
-// library sets it), and the conformance paragraph expects both cases to be
-// script faults on this host, which is the regime the eager-clearing flag
-// off leaves them in. ruleset_builder_collection (1870) calls
+// does not set — each case's pinned limit travels instead through the
+// instantiation config (kTableCloneOomMemoryLimit, kWeakTableOomMemoryLimit)
+// — and the beforeallocate assignment (1218, 1256) installs the bare VM's
+// own callback where the Executor installs its own (Script.cpp 174-181),
+// which enforces the configured limit the same way. The Weak Table OoM
+// case's ScopedFastFlag SLuaEagerWeakClear (1247) is not copied: the
+// engine's default is false (the flag is declared with a false default at
+// lgctraverse.cpp 24 and nothing in the library sets it), and flag-off is
+// the regime the case faults in at its pinned 48000-byte limit — the
+// script's own comment names it ("Before eager weak clearing this OOMs on
+// the second fill"). Table Clone OoM's refused clone is caught by the
+// script's pcall, so at its pinned 200-byte limit it returns OK, the bare
+// VM's own result. ruleset_builder_collection (1870) calls
 // slua_ruleset_fix_names (1886) and registers ruleset_apply and
 // ruleset_serialize_rel (1892-1897, 1900-1905) through registerRulesetTestFn
 // (1828-1834) over the synthetic descriptor table (1872-1883). Its
@@ -2289,15 +2312,22 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, i
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
         // The case selects the test-only registrations its pinned setup
-        // makes (P4.28a5). Memory hygiene's pinned TEST_CASE passes no
-        // setup, so it runs on the values environment: the row copies no C
-        // function for it, and everything it reads — ll.GetUsedMemory from
-        // the luaopen_ll testing helpers, the base and coroutine libraries —
-        // the environment already carries.
+        // makes (P4.28a5), and the memory limit its pinned setup charged:
+        // the two OoM cases run at their own pinned limits (1213, 1251),
+        // every other case at the corpus limit. Memory hygiene's pinned
+        // TEST_CASE passes no setup, so it runs on the values environment:
+        // the row copies no C function for it, and everything it reads —
+        // ll.GetUsedMemory from the luaopen_ll testing helpers, the base and
+        // coroutine libraries — the environment already carries.
+        int memory_limit = kConformanceMemoryLimit;
         switch (conformance_case) {
         case FERROAN_CONFORMANCE_CASE_TABLE_CLONE_OOM:
+            callbacks.populateEnvironment = populate_conformance_oom;
+            memory_limit = kTableCloneOomMemoryLimit;
+            break;
         case FERROAN_CONFORMANCE_CASE_WEAK_TABLE_OOM:
             callbacks.populateEnvironment = populate_conformance_oom;
+            memory_limit = kWeakTableOomMemoryLimit;
             break;
         case FERROAN_CONFORMANCE_CASE_RULESET_BUILDER_COLLECTION:
             callbacks.populateEnvironment = populate_conformance_ruleset;
@@ -2345,7 +2375,7 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, i
 
         ScriptConfig script_config;
         script_config.hostContext = &record;
-        script_config.memoryLimit = kConformanceMemoryLimit;
+        script_config.memoryLimit = memory_limit;
         auto script = provisioner->instantiateScript(image, script_config);
         if (!script || !script->loadDefaultState()) {
             write_cstr(err, err_cap, "default state did not load");
