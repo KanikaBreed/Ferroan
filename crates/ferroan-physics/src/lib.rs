@@ -21,6 +21,8 @@
 //! and reads the pose after the reply. P3.3c steps the harness drop on a
 //! region scene: both stored drop fixtures match bit for bit. P3.3d casts the
 //! off-grid rest ray and the three analytic rays on that scene, bit for bit.
+//! P3.3h steps a `CharacterVirtual` avatar outside the solve on that scene:
+//! the stand and walk recordings close bit for bit on linux-x64.
 //! P3.3b replays
 //! the dilation window and
 //! the stats
@@ -185,8 +187,8 @@ pub use mesh_cache::{
 };
 pub use native::{
     AnalyticKind, JOLT_COMMIT, JOLT_VERSION, JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError,
-    PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, ScenePrim, ScenePrimShape,
-    SceneRayHit,
+    PhysicsSystem, PrimDynamics, ProfilePrim, SceneBodyState, SceneCharacterState, ScenePrim,
+    ScenePrimShape, SceneRayHit,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

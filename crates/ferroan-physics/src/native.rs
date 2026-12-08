@@ -55,7 +55,10 @@
 // `SAFETY` comment covers that whole call.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+mod avatar;
 mod ellipsoid;
+
+pub use avatar::SceneCharacterState;
 
 use std::cell::Cell;
 use std::error::Error;
@@ -94,7 +97,7 @@ use oxijolt_sys::{
     JPH_BodyLockInterface_UnlockRead, JPH_BodyLockInterface_UnlockWrite, JPH_BodyLockRead,
     JPH_BodyLockWrite, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
-    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer,
+    JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CharacterBase_Destroy,
     JPH_CollisionCollectorType_AllHitSorted, JPH_ContactListener, JPH_ContactListener_Create,
     JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
     JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
@@ -447,6 +450,15 @@ pub(crate) struct SceneSettings {
     /// `[Jolt] TwoSidedMeshCollision`: a triangle mesh adds each triangle's
     /// reverse (`JoltPhysicsBackend.cs` 1775–1777, `JoltConfig.cs` 439).
     pub(crate) two_sided_meshes: bool,
+    /// `[Jolt] AvatarInternalEdgeRemoval`: the character settings'
+    /// `EnhancedInternalEdgeRemoval` (`JoltPhysicsBackend.cs` 3044).
+    pub(crate) avatar_enhanced_edge_removal: bool,
+    /// `[Jolt] AvatarPushMaxSpeed`: the push cap, and the allowance a new
+    /// character starts with (`JoltPhysicsBackend.cs` 3077, 4033).
+    pub(crate) avatar_push_max_speed: f32,
+    /// `[Jolt] AvatarPushRecovery`: the allowance refill per second
+    /// (`JoltPhysicsBackend.cs` 4040).
+    pub(crate) avatar_push_recovery: f32,
 }
 
 impl SceneSettings {
@@ -456,6 +468,9 @@ impl SceneSettings {
         gravity_z: GRAVITY_Z,
         max_bodies: REGION_MAX_BODIES,
         two_sided_meshes: false,
+        avatar_enhanced_edge_removal: false,
+        avatar_push_max_speed: 100.0,
+        avatar_push_recovery: 5.0,
     };
 
     /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
@@ -473,6 +488,9 @@ impl SceneSettings {
             gravity_z,
             max_bodies,
             two_sided_meshes: false,
+            avatar_enhanced_edge_removal: false,
+            avatar_push_max_speed: 100.0,
+            avatar_push_recovery: 5.0,
         })
     }
 
@@ -480,6 +498,22 @@ impl SceneSettings {
     pub(crate) fn with_two_sided_meshes(self, two_sided_meshes: bool) -> Self {
         Self {
             two_sided_meshes,
+            ..self
+        }
+    }
+
+    /// The same settings with the `[Jolt]` avatar keys as given
+    /// (`ToBackendSettings`, `JoltPhysicsBackend.cs` 890).
+    pub(crate) fn with_avatar(
+        self,
+        edge_removal: bool,
+        push_max_speed: f32,
+        push_recovery: f32,
+    ) -> Self {
+        Self {
+            avatar_enhanced_edge_removal: edge_removal,
+            avatar_push_max_speed: push_max_speed,
+            avatar_push_recovery: push_recovery,
             ..self
         }
     }
@@ -1167,6 +1201,15 @@ pub(crate) struct RegionScene {
     /// Each welded child's root, by the child's local id. One entry per
     /// child in a root's `children`.
     linked_to: std::collections::BTreeMap<u32, u32>,
+    /// The characters in creation order (`_characterList`, stepped before
+    /// every `Update2`).
+    characters: Vec<avatar::CharacterEntry>,
+    /// The character handle table (`_characters`), separate from `slots`:
+    /// the first character is 16777216 whatever the body table holds.
+    char_slots: HandleSlots,
+    /// `_removedBodyIds` (2244): bodies destroyed since the last character
+    /// phase, so a character standing on one finds its ground again.
+    removed_ids: std::collections::HashSet<u32>,
     /// The body handle table the query hits report.
     slots: HandleSlots,
     settings: SceneSettings,
@@ -1206,6 +1249,9 @@ impl RegionScene {
             more_bodies: Vec::new(),
             prims: std::collections::BTreeMap::new(),
             linked_to: std::collections::BTreeMap::new(),
+            characters: Vec::new(),
+            char_slots: HandleSlots::default(),
+            removed_ids: std::collections::HashSet::new(),
             slots: HandleSlots::default(),
             settings,
             deterministic: created.deterministic,
@@ -1300,6 +1346,12 @@ impl RegionScene {
             law.set_step_seconds(delta_time / collision_steps.max(1) as f32);
         }
         let _guard = system_lock();
+        // Phase 1 of Step (`JoltPhysicsBackend.cs` 5131-5147): every
+        // controller is stepped BEFORE the solve, so it sees the world at
+        // frame start, and each query marker is synced to the just-stepped
+        // pose. The lock spans the phase as it spans the `Update2` below:
+        // `ExtendedUpdate` draws on the same `TempAllocator`.
+        self.step_characters(delta_time);
         // SAFETY: `system`, `temp` and `jobs` are the pointers `new` stored.
         // `collision_steps` is 6 or the `CollisionStepsAt` result, at least 1.
         // The physics thread holds the lock, so create and destroy do not run.
@@ -1328,9 +1380,10 @@ impl RegionScene {
     /// Refuses a box or prim past the configured table. Pin9 counts terrain
     /// as a body and `CreateAndAddBody` refuses past `MaxBodies`
     /// (`JoltPhysicsBackend.cs` 2131-2138). The terrain slot is held whether
-    /// or not `SetTerrain` has run yet.
+    /// or not `SetTerrain` has run yet, and each character's query marker
+    /// counts as the C# `_bodies` table counts its marker record.
     fn held_bodies(&self) -> usize {
-        self.more_bodies.len() + self.prims.len()
+        self.more_bodies.len() + self.prims.len() + self.marker_count()
     }
 
     fn admit_body(&self) -> Result<(), NativeError> {
@@ -1491,6 +1544,7 @@ impl RegionScene {
                     JPH_Shape_Destroy(held.compound);
                 }
             }
+            self.note_removed_body(held.id);
             self.release_handle(held.id);
             let (offset, relative) = link_offset_of(&root_part, part.position, part.prim_rotation);
             self.linked_to.insert(local, root);
@@ -1553,6 +1607,7 @@ impl RegionScene {
                 Some(compound)
             };
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_id);
+            self.note_removed_body(old_id);
             self.release_handle(old_id);
             if let Some(law) = self.sink.law() {
                 law.clear_parts(old_id);
@@ -1956,6 +2011,7 @@ impl RegionScene {
             JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
         }
         Self::destroy_held_shapes(&held, &_guard);
+        self.note_removed_body(held.id);
         self.release_handle(held.id);
         self.note(format!("RemoveBody prim user={local:X}"));
         true
@@ -2505,7 +2561,9 @@ impl Drop for RegionScene {
         let _guard = system_lock();
         // SAFETY:
         // Ownership: each pointer was created for this value, and this is the
-        // one destroy. Bodies are removed before shapes. The listener is
+        // one destroy. Each character's marker body, controller and two
+        // shapes are destroyed first, in `RemoveCharacter`'s order; bodies
+        // are removed before shapes. The listener is
         // cleared before it is destroyed. The system destroy deletes the three
         // layer tables. Null pointers are skipped.
         // Lifetime: nothing reads the pointers after this call. The listener
@@ -2518,6 +2576,14 @@ impl Drop for RegionScene {
         // They do not index a layer.
         unsafe {
             if !self.bodies.is_null() {
+                for entry in &self.characters {
+                    if entry.marker != 0 {
+                        JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, entry.marker);
+                    }
+                    JPH_CharacterBase_Destroy(entry.character.cast());
+                    JPH_Shape_Destroy(entry.wrapper);
+                    JPH_Shape_Destroy(entry.inner);
+                }
                 for held in self.prims.values() {
                     JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, held.id);
                 }
@@ -6672,6 +6738,659 @@ mod tests {
                 (7302, 0x0200_0000),
                 (7302, 0x0300_0000)
             ]
+        );
+    }
+
+    // ---- Q394: avatars against the two recordings ----
+    //
+    // `avatar-stand.txt` and `avatar-walk.txt` are the harness scenarios of
+    // the same names run at physics rate 0, one step per 1/11 s heartbeat, on
+    // the deterministic linux-x64 joltc the pin records. Each closes the
+    // ported `CreateCharacter` (3024), `StepCharacter` (4102) and
+    // `RemoveCharacter` (3760) against the recording: the terrain the scenario
+    // stands on, the descriptor and the native settings the port rebuilds,
+    // every state line (creation plus one per heartbeat) and every sample the
+    // harness read after its drain. D150 pins the bit-for-bit comparison on
+    // Linux x64; other hosts compare structure exactly and floats within a
+    // centimetre, since the terrain tangent and the solver may round
+    // differently off the pin.
+
+    /// One `state` line of an avatar recording: every field as recorded.
+    struct AvatarState {
+        index: usize,
+        position: [u32; 3],
+        velocity: [u32; 3],
+        asked: [u32; 3],
+        ground: Option<u32>,
+        terrain: bool,
+        supported: bool,
+        sliding: bool,
+        normal: [u32; 3],
+        gstate: String,
+        marker: [u32; 3],
+        marker_body: u32,
+        active: u32,
+        placed: bool,
+    }
+
+    /// One `sample` line: the harness's own read after the drain.
+    struct AvatarSample {
+        position: [u32; 3],
+        velocity: [u32; 3],
+        touching: bool,
+        active: u32,
+    }
+
+    /// One avatar recording: the provenance, the terrain rows, the descriptor
+    /// and settings block, the state lines and the sample lines.
+    struct AvatarRecording {
+        slope: f32,
+        frames: usize,
+        rows: Vec<u32>,
+        terrain_sha256: String,
+        fields: std::collections::BTreeMap<String, String>,
+        states: Vec<AvatarState>,
+        samples: Vec<AvatarSample>,
+    }
+
+    impl AvatarRecording {
+        fn parse(text: &str) -> Self {
+            let mut fields = std::collections::BTreeMap::new();
+            let mut rows = Vec::new();
+            let mut states = Vec::new();
+            let mut samples = Vec::new();
+            let mut slope = None;
+            let mut frames = None;
+            let mut terrain_sha256 = None;
+            for line in text.lines() {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                match words.first().copied() {
+                    Some("slope") => slope = Some(hex_f32(words[1])),
+                    Some("frames") => frames = Some(words[1].parse().expect("frames")),
+                    Some("terrain_sha256") => terrain_sha256 = Some(words[1].to_string()),
+                    Some("row") => rows.push(u32::from_str_radix(words[2], 16).expect("row bits")),
+                    Some("state") => states.push(parse_avatar_state(&words)),
+                    Some("sample") => samples.push(parse_avatar_sample(&words)),
+                    _ => {
+                        if let Some((key, rest)) = line.split_once(' ') {
+                            fields.insert(key.to_string(), rest.to_string());
+                        }
+                    }
+                }
+            }
+            let frames = frames.expect("frames");
+            assert_eq!(rows.len(), 256, "terrain rows");
+            assert_eq!(states.len(), frames, "state lines");
+            assert_eq!(samples.len(), frames, "sample lines");
+            for (position, state) in states.iter().enumerate() {
+                assert_eq!(state.index, position, "state line order");
+            }
+            Self {
+                slope: slope.expect("slope"),
+                frames,
+                rows,
+                terrain_sha256: terrain_sha256.expect("terrain_sha256"),
+                fields,
+                states,
+                samples,
+            }
+        }
+
+        fn field(&self, key: &str) -> &str {
+            self.fields.get(key).expect(key).as_str()
+        }
+
+        fn field_u32(&self, key: &str) -> u32 {
+            self.field(key).parse().unwrap_or_else(|e| panic!("{key}: {e}"))
+        }
+    }
+
+    fn parse_avatar_state(words: &[&str]) -> AvatarState {
+        let mut values = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+        let mut at = 2;
+        while at < words.len() {
+            let key = words[at];
+            let count = if key == "marker" { 3 } else { 1 };
+            let end = (at + 1 + count).min(words.len());
+            values.entry(key).or_default().extend(&words[at + 1..end]);
+            at += 1 + count;
+        }
+        let one = |key: &str| {
+            values
+                .get(key)
+                .and_then(|taken| taken.first().copied())
+                .unwrap_or_else(|| panic!("state {key}"))
+        };
+        let hex = |key: &str| u32::from_str_radix(one(key), 16).unwrap_or_else(|e| panic!("state {key}: {e}"));
+        let flag = |key: &str| one(key) == "1";
+        let marker = values
+            .get("marker")
+            .expect("state marker")
+            .iter()
+            .map(|word| u32::from_str_radix(word, 16).expect("marker bits"))
+            .collect::<Vec<u32>>()
+            .try_into()
+            .expect("three marker bits");
+        AvatarState {
+            index: words[1].parse().expect("state index"),
+            position: [hex("px"), hex("py"), hex("pz")],
+            velocity: [hex("vx"), hex("vy"), hex("vz")],
+            asked: [hex("ax"), hex("ay"), hex("az")],
+            ground: if one("ground") == "none" {
+                None
+            } else {
+                Some(one("ground").parse().expect("ground handle"))
+            },
+            terrain: flag("terrain"),
+            supported: flag("supported"),
+            sliding: flag("sliding"),
+            normal: [hex("nx"), hex("ny"), hex("nz")],
+            gstate: one("gstate").to_string(),
+            marker,
+            marker_body: hex("marker_body"),
+            active: one("active").parse().expect("active"),
+            placed: flag("placed"),
+        }
+    }
+
+    fn parse_avatar_sample(words: &[&str]) -> AvatarSample {
+        assert_eq!(words[7], "touching", "sample shape");
+        assert_eq!(words[9], "active", "sample shape");
+        let hex = |at: usize| u32::from_str_radix(words[at], 16).expect("sample bits");
+        AvatarSample {
+            position: [hex(1), hex(2), hex(3)],
+            velocity: [hex(4), hex(5), hex(6)],
+            touching: words[8] == "1",
+            active: words[10].parse().expect("sample active"),
+        }
+    }
+
+    /// `Course.HeightAt` (Harness.cs 385-410) and its `Heightmap`: rows
+    /// constant in x, `z = y <= 40 ? 25 : 25 + (min(y, 100) - 40) * tan`,
+    /// with the tangent in C#'s left-to-right order and the level ground the
+    /// flat course uses.
+    fn course_map(slope: f32) -> Vec<f32> {
+        let mut map = vec![0.0f32; 256 * 256];
+        for y in 0..256 {
+            let z = course_height(y as f32, slope);
+            for x in 0..256 {
+                map[y * 256 + x] = z;
+            }
+        }
+        map
+    }
+
+    fn course_height(y: f32, slope_deg: f32) -> f32 {
+        if slope_deg <= 0.0 || y <= 40.0 {
+            return 25.0;
+        }
+        let tangent = (slope_deg * std::f32::consts::PI / 180.0).tan();
+        25.0 + (y.min(100.0) - 40.0) * tangent
+    }
+
+    /// `FloatMapSha256`: the map's little-endian floats, uppercase hex.
+    fn terrain_digest(map: &[f32]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        for value in map {
+            hasher.update(value.to_le_bytes());
+        }
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect()
+    }
+
+    fn ground_state_name(state: u8) -> &'static str {
+        match state {
+            0 => "OnGround",
+            1 => "OnSteepGround",
+            2 => "NotSupported",
+            3 => "InAir",
+            other => panic!("ground state {other}"),
+        }
+    }
+
+    /// The pinned host compares bits (D150); other hosts compare within a
+    /// centimetre, since the terrain tangent and the solver may round
+    /// differently off the pin.
+    fn near_floats(label: &str, name: &str, got: [f32; 3], want: [u32; 3]) {
+        let pinned = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for axis in 0..3 {
+            let want = f32::from_bits(want[axis]);
+            if pinned {
+                assert_eq!(got[axis].to_bits(), want.to_bits(), "{label} {name} axis {axis}");
+            } else {
+                assert!(
+                    (got[axis] - want).abs() <= 0.01,
+                    "{label} {name} axis {axis}: {} vs {want}",
+                    got[axis]
+                );
+            }
+        }
+    }
+
+    fn compare_avatar_state(
+        label: &str,
+        index: usize,
+        got: &SceneCharacterState,
+        want: &AvatarState,
+    ) {
+        // Handles, counts, flags and the ground state are platform-independent.
+        assert_eq!(got.ground, want.ground.unwrap_or(0), "{label} state {index} ground");
+        assert_eq!(got.ground_is_terrain, want.terrain, "{label} state {index} terrain");
+        assert_eq!(got.supported, want.supported, "{label} state {index} supported");
+        assert_eq!(got.sliding, want.sliding, "{label} state {index} sliding");
+        assert_eq!(
+            ground_state_name(got.ground_state),
+            want.gstate,
+            "{label} state {index} gstate"
+        );
+        assert_eq!(got.marker_body, want.marker_body, "{label} state {index} marker_body");
+        assert_eq!(got.active, want.active, "{label} state {index} active");
+        assert_eq!(got.placed, want.placed, "{label} state {index} placed");
+        // The marker is copied to the controller's pose every step.
+        assert_eq!(
+            got.marker.map(f32::to_bits),
+            got.position.map(f32::to_bits),
+            "{label} state {index} marker sync"
+        );
+        near_floats(label, "position", got.position, want.position);
+        near_floats(label, "velocity", got.linear_velocity, want.velocity);
+        near_floats(label, "asked", got.asked_velocity, want.asked);
+        near_floats(label, "normal", got.ground_normal, want.normal);
+        near_floats(label, "marker", got.marker, want.marker);
+    }
+
+    fn compare_avatar_sample(
+        label: &str,
+        beat: usize,
+        got: &SceneCharacterState,
+        want: &AvatarSample,
+    ) {
+        assert_eq!(got.active, want.active, "{label} sample {beat} active");
+        assert_eq!(got.supported, want.touching, "{label} sample {beat} touching");
+        near_floats(label, "sample position", got.position, want.position);
+        near_floats(label, "sample velocity", got.linear_velocity, want.velocity);
+    }
+
+    /// The descriptor, the intent and the native settings the port rebuilds,
+    /// against the block the recorder took while the run was alive.
+    #[allow(clippy::too_many_arguments)]
+    fn compare_avatar_desc(
+        rec: &AvatarRecording,
+        desc: &crate::MarkerDesc,
+        desired: [f32; 3],
+        scene: &SceneSettings,
+        handle: u32,
+        marker_handle: u32,
+    ) {
+        let bits = |value: f32| format!("{:08X}", value.to_bits());
+        assert_eq!(rec.field("desc_half_height"), bits(desc.half_height));
+        assert_eq!(rec.field("desc_radius"), bits(desc.radius));
+        assert_eq!(
+            rec.field("desc_support_radius"),
+            bits(crate::character::at_least(0.01, desc.radius))
+        );
+        assert_eq!(rec.field("desc_mass"), bits(desc.mass));
+        assert_eq!(rec.field("desc_max_slope"), bits(desc.max_slope_angle));
+        assert_eq!(rec.field("desc_step_height"), bits(desc.step_height));
+        assert_eq!(rec.field("desc_push_strength"), bits(desc.push_strength));
+        assert_eq!(rec.field("desc_jump_speed"), bits(desc.jump_speed));
+        assert_eq!(rec.field("desc_user_data"), desc.user_data.to_string());
+        assert_eq!(
+            rec.field("desc_wants_contact_events"),
+            if desc.wants_contact_events { "1" } else { "0" }
+        );
+        assert_eq!(
+            rec.field("intent_desired"),
+            &format!("{} {} {}", bits(desired[0]), bits(desired[1]), bits(desired[2]))
+        );
+        assert_eq!(rec.field("intent_jump"), "0");
+        assert_eq!(rec.field("intent_flying"), "0");
+        assert_eq!(rec.field("carry"), "00000000 00000000 00000000");
+        assert_eq!(rec.field("push"), "00000000 00000000 00000000");
+        assert_eq!(rec.field_u32("character_handle"), handle);
+        assert_eq!(rec.field_u32("marker_handle"), marker_handle);
+        assert_eq!(rec.field("marker_layer"), "AvatarQuery");
+        assert_eq!(rec.field("marker_motion"), "Kinematic");
+        assert_eq!(rec.field("marker_user_data"), desc.user_data.to_string());
+        // The native settings the port rebuilds, field for field.
+        let settings = avatar::character_settings(desc, scene);
+        assert_eq!(rec.field("settings_up"), "00000000 00000000 3F800000");
+        assert_eq!(settings.base.up.x.to_bits(), 0);
+        assert_eq!(settings.base.up.y.to_bits(), 0);
+        assert_eq!(settings.base.up.z.to_bits(), 0x3F80_0000);
+        assert_eq!(rec.field("settings_plane_normal"), "00000000 00000000 3F800000");
+        assert_eq!(settings.base.supportingVolume.normal.x.to_bits(), 0);
+        assert_eq!(settings.base.supportingVolume.normal.y.to_bits(), 0);
+        assert_eq!(settings.base.supportingVolume.normal.z.to_bits(), 0x3F80_0000);
+        assert_eq!(
+            rec.field("settings_plane_distance"),
+            bits(settings.base.supportingVolume.distance)
+        );
+        assert_eq!(
+            rec.field("settings_edge_removal"),
+            if scene.avatar_enhanced_edge_removal { "1" } else { "0" }
+        );
+        assert_eq!(rec.field("settings_max_strength"), bits(settings.maxStrength));
+        assert_eq!(rec.field("push_cap"), bits(scene.avatar_push_max_speed));
+        assert_eq!(rec.field("push_recovery"), bits(scene.avatar_push_recovery));
+        // The first step's extended update: step-up and stick-to-floor both
+        // on in these recordings (nothing loose is in the way, gravity pulls
+        // down), over the binding's defaults for the four untouched fields.
+        let ext = avatar::extended_update(desc.step_height, true, true);
+        assert_eq!(
+            rec.field("ext_step_up"),
+            &format!(
+                "{} {} {}",
+                bits(ext.walkStairsStepUp.x),
+                bits(ext.walkStairsStepUp.y),
+                bits(ext.walkStairsStepUp.z)
+            )
+        );
+        assert_eq!(
+            rec.field("ext_step_down"),
+            &format!(
+                "{} {} {}",
+                bits(ext.stickToFloorStepDown.x),
+                bits(ext.stickToFloorStepDown.y),
+                bits(ext.stickToFloorStepDown.z)
+            )
+        );
+        assert_eq!(
+            rec.field("ext_min_step_forward"),
+            bits(ext.walkStairsMinStepForward)
+        );
+        assert_eq!(
+            rec.field("ext_step_forward_test"),
+            bits(ext.walkStairsStepForwardTest)
+        );
+        assert_eq!(
+            rec.field("ext_cos_angle"),
+            bits(ext.walkStairsCosAngleForwardContact)
+        );
+        assert_eq!(rec.field("ext_step_down_extra"), "00000000 00000000 00000000");
+        // The capsule's Y-to-Z turn.
+        let turn = quarter_turn_x();
+        assert_eq!(
+            rec.field("capsule_rotation"),
+            &format!(
+                "{} {} {} {}",
+                bits(turn.x),
+                bits(turn.y),
+                bits(turn.z),
+                bits(turn.w)
+            )
+        );
+    }
+
+    /// Drives one recorded avatar scenario through the real thread API and
+    /// closes every line of the recording: the terrain, the descriptor and
+    /// the settings the port rebuilds, every state line and every sample.
+    fn run_avatar_recording(name: &str, fixture: &str, x: f32, y: f32, target: [f32; 3]) {
+        let rec = AvatarRecording::parse(fixture);
+        assert_eq!(rec.field("scenario"), name);
+        assert_eq!(rec.field("rate_hz"), "11");
+        assert_eq!(rec.field("physics_rate_hz"), "0");
+        assert_eq!(rec.field("reads"), "2");
+        assert_eq!(rec.field("baseline"), "det-886e0886-linux-x64");
+        assert_eq!(rec.field("heartbeat"), "1/11");
+
+        // The course the scenario stands or walks on, bit for bit.
+        let map = course_map(rec.slope);
+        for (row, bits) in rec.rows.iter().enumerate() {
+            assert_eq!(map[row * 256].to_bits(), *bits, "{name} terrain row {row}");
+        }
+        assert_eq!(terrain_digest(&map), rec.terrain_sha256, "{name} terrain digest");
+
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&map).expect("terrain");
+        // The harness warms the terrain before the scenario's Setup.
+        physics.heartbeat(f64::from(dt)).expect("warm-up");
+
+        // The scene settings the engine builds from the same config.
+        let loaded = crate::jolt_config::load(&config, dt);
+        let jolt = &loaded.config;
+        let scene = SceneSettings::new(jolt.gravity, jolt.max_bodies)
+            .expect("scene settings")
+            .with_two_sided_meshes(jolt.two_sided_mesh_collision)
+            .with_avatar(
+                jolt.avatar_enhanced_edge_removal,
+                jolt.avatar_push_max_speed,
+                jolt.avatar_push_recovery,
+            );
+
+        // The harness spawn: the course under the actor, the standing capsule
+        // half-height under that, one centimetre of air.
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let spawn = [x, y, (course_height(y, rec.slope) + stand_half) + 0.01];
+        let desc = crate::marker_descriptor(crate::MarkerRequest {
+            position: spawn,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            size: crate::DEFAULT_AVATAR_SIZE,
+            jump_speed: jolt.avatar_jump_speed,
+            subscribed_ms: 100,
+            user_data: 1000,
+        });
+        let handle = physics.add_scene_character(desc).expect("character");
+        let factors = crate::SpeedFactors {
+            walk: jolt.avatar_walk_speed_factor,
+            run: jolt.avatar_run_speed_factor,
+            fly: jolt.avatar_fly_speed_factor,
+            fly_down: jolt.avatar_fly_down_speed_factor,
+        };
+        let desired = crate::desired_velocity(crate::Intent {
+            target,
+            flying: false,
+            always_run: false,
+            factors,
+        });
+        physics
+            .set_scene_character_movement(handle, desired, false, false)
+            .expect("movement");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1, "{name} character count");
+        let marker_handle = states[0].marker_handle;
+
+        compare_avatar_desc(&rec, &desc, desired, &scene, handle, marker_handle);
+
+        // State 0 is the state at creation, before the first heartbeat; state
+        // k is the state after heartbeat k-1; sample k is the harness read
+        // after heartbeat k.
+        compare_avatar_state(name, 0, &states[0], &rec.states[0]);
+        for beat in 0..rec.frames {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+            let states = physics.scene_character_states().expect("states");
+            assert_eq!(states.len(), 1, "{name} character count");
+            compare_avatar_sample(name, beat, &states[0], &rec.samples[beat]);
+            if beat + 1 < rec.frames {
+                compare_avatar_state(name, beat + 1, &states[0], &rec.states[beat + 1]);
+            }
+        }
+
+        // The query marker is a query citizen: an avatar-filter ray from above
+        // sees it, and the terrain layer is filtered out.
+        let final_position = physics.scene_character_states().expect("states")[0].position;
+        let hit = physics
+            .scene_ray(
+                [final_position[0], final_position[1], final_position[2] + 2.0],
+                [0.0, 0.0, -1.0],
+                10.0,
+                QUERY_AVATAR,
+            )
+            .expect("ray")
+            .unwrap_or_else(|| panic!("{name} marker ray missed"));
+        assert_eq!(hit.body, marker_handle, "{name} marker ray body");
+        assert_eq!(
+            hit.user_data,
+            u64::from(desc.user_data),
+            "{name} marker ray user data"
+        );
+    }
+
+    #[test]
+    fn avatar_stand_matches_the_recording() {
+        run_avatar_recording(
+            "avatar-stand",
+            include_str!("../../../fixtures/jolt-record/avatar-stand.txt"),
+            128.0,
+            70.0,
+            [0.0, 0.0, 0.0],
+        );
+    }
+
+    #[test]
+    fn avatar_walk_matches_the_recording() {
+        run_avatar_recording(
+            "avatar-walk",
+            include_str!("../../../fixtures/jolt-record/avatar-walk.txt"),
+            170.0,
+            60.0,
+            [4.096, 0.0, 0.0],
+        );
+    }
+
+    /// The refusals and the lifecycle the thread API answers: a non-finite
+    /// position, an unusable orientation and a non-finite desired velocity
+    /// leave the scene unchanged; a removed handle leaves and is refused
+    /// again; its slot is reissued with a new generation.
+    #[test]
+    fn character_refusals_and_lifecycle() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).expect("terrain");
+        let descriptor = |position: [f32; 3], orientation: [f32; 4]| crate::MarkerDesc {
+            position,
+            orientation,
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        // A non-finite position and an unusable orientation are refused.
+        assert!(physics
+            .add_scene_character(descriptor([f32::NAN, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .is_err());
+        assert!(physics
+            .add_scene_character(descriptor([f32::INFINITY, 0.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .is_err());
+        assert!(physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 0.0]))
+            .is_err());
+        assert!(physics.scene_character_states().expect("states").is_empty());
+        let first = physics
+            .add_scene_character(descriptor([64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .expect("character");
+        let second = physics
+            .add_scene_character(descriptor([96.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .expect("character");
+        assert_eq!(first, 0x0100_0000);
+        assert_eq!(second, 0x0100_0001);
+        // Movement intent: a non-finite desired is refused; a known handle moves.
+        assert!(physics
+            .set_scene_character_movement(first, [f32::NAN, 0.0, 0.0], false, false)
+            .is_err());
+        assert!(physics
+            .set_scene_character_movement(0x0200_0000, [1.0, 0.0, 0.0], false, false)
+            .is_err());
+        physics
+            .set_scene_character_movement(first, [1.0, 0.0, 0.0], false, false)
+            .expect("movement");
+        // Steps run with both characters; both settle on the flat field.
+        for _ in 0..20 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 2);
+        for state in &states {
+            assert!(state.supported, "settled");
+            assert_eq!(state.ground_state, 0);
+            assert_eq!(state.ground, 0x0100_0000, "terrain handle");
+            assert!(state.ground_is_terrain);
+            assert_eq!(state.user_data, 7);
+            assert_eq!(state.marker_body != 0, true, "marker exists");
+        }
+        // Removal: the handle leaves, the other stays, and the slot is
+        // reissued with a new generation.
+        physics.remove_scene_character(first).expect("remove");
+        assert!(physics.remove_scene_character(first).is_err());
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].marker_handle != 0, true);
+        let third = physics
+            .add_scene_character(descriptor([128.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
+            .expect("re-add");
+        assert_ne!(third, first);
+        assert_eq!(
+            physics.scene_character_states().expect("states").len(),
+            2
+        );
+    }
+
+    /// Pin9 `CreateAndAddBody` on a table already at `MaxBodies` returns the
+    /// invalid id and counts the failure (`JoltPhysicsBackend.cs` 4573-4582);
+    /// `CreateCharacter` keeps the character and records the refusal
+    /// (`JoltPhysicsBackend.cs` 3070-3090). The character walks without its
+    /// marker, and the refusal is counted once through `physics.scene-bodies`.
+    #[test]
+    fn character_without_a_marker_still_walks() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxBodies = 1\n",
+        )
+        .expect("ini");
+        let _lock = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).expect("terrain");
+        let desc = crate::MarkerDesc {
+            position: [64.0, 64.0, 30.0],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        let handle = physics.add_scene_character(desc).expect("character");
+        assert_eq!(handle, 0x0100_0000);
+        for _ in 0..10 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert_eq!(states[0].marker_body, 0, "marker refused");
+        assert_eq!(states[0].marker_handle, 0);
+        assert_eq!(states[0].marker, [0.0; 3]);
+        assert!(states[0].supported, "the character walks without its marker");
+        assert_eq!(states[0].ground_state, 0);
+        assert_eq!(states[0].ground, 0x0100_0000, "terrain handle");
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - before,
+            1,
+            "one counted refusal"
         );
     }
 }
