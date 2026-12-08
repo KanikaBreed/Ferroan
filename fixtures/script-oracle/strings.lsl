@@ -12,14 +12,19 @@ default {
         llSay(7, "length.ascii|" + (string)llStringLength("abcdef"));
         llSay(7, "length.pair|" + (string)llStringLength(emoji));
 
-        // The recorded characters are the ones the pin's culture and
-        // the Unicode case mappings agree on. A sharp s is not: the
-        // pin leaves it, the Unicode mapping expands it to SS, and
-        // question 5 of the plan leaves the closeness open
-        // (docs/found/Q341.md).
+        // The recording runs under the server's en-US culture
+        // (Culture.cs 84). The pin's casing is the simple 1:1
+        // mapping: the sharp s stays, where Unicode's full casing
+        // expands it to SS (docs/found/Q341.md).
         llSay(7, "upper.plain|" + llToUpper(accented));
         llSay(7, "lower.plain|" + llToLower(accented));
         llSay(7, "lower.upper|" + llToLower("STRASSE"));
+        // The two code points the invariant culture left alone and
+        // the region's en-US maps: the dotless i up to I, the
+        // dotted I down to i.
+        llSay(7, "upper.dotless|" + llToUpper(llChar(305)));
+        llSay(7, "lower.dotted|" + llToLower(llChar(304)));
+        llSay(7, "upper.sharp|" + llToUpper("stra" + llChar(223) + "e"));
 
         llSay(7, "getsub.mid|" + llGetSubString("abcdef", 1, 3));
         llSay(7, "getsub.neg|" + llGetSubString("abcdef", -2, -1));
@@ -68,6 +73,9 @@ default {
         llSay(7, "c2i.neg|" + (string)iwChar2Int(emoji, -1));
         llSay(7, "c2i.out|" + (string)iwChar2Int(emoji, 9));
         llSay(7, "c2i.empty|" + (string)iwChar2Int("", 0));
+        // The chain the review names: a lone unit survives
+        // iwInt2Char, and iwChar2Int reads it back (15799, 15804).
+        llSay(7, "c2i.surro|" + (string)iwChar2Int(iwInt2Char(55296), 0));
 
         llSay(7, "i2c.neg|" + iwInt2Char(-1));
         llSay(7, "i2c.big|" + iwInt2Char(65536));
@@ -77,6 +85,11 @@ default {
         llSay(7, "ssi.cs|" + (string)iwSubStringIndex("aBc", "B", 0, 1));
         llSay(7, "ssi.ci|" + (string)iwSubStringIndex("aBc", "b", 0, 0));
         llSay(7, "ssi.cimiss|" + (string)iwSubStringIndex("aBc", "b", 0, 1));
+        // The zero flag selects ordinal-ignore-case (15632): É
+        // holds é, and U+017F (long s) holds nothing but itself.
+        llSay(7, "ssi.fold|" + (string)iwSubStringIndex(llChar(201) + "tage", llChar(233), 0, 0));
+        llSay(7, "ssi.long1|" + (string)iwSubStringIndex("a" + llChar(383) + "b", "aSb", 0, 0));
+        llSay(7, "ssi.long2|" + (string)iwSubStringIndex("aSb", "a" + llChar(383) + "b", 0, 0));
         llSay(7, "ssi.off|" + (string)iwSubStringIndex("abc", "c", 2, 0));
         llSay(7, "ssi.negoff|" + (string)iwSubStringIndex("abc", "b", -5, 0));
         llSay(7, "ssi.empty|" + (string)iwSubStringIndex("abc", "", 0, 0));

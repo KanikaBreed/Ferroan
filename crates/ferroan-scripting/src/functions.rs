@@ -509,18 +509,21 @@ fn trim_while(units: &[u16], head: bool, tail: bool) -> Vec<u16> {
 /// casing is the simple 1:1 mapping: it leaves nearly all of those alone and
 /// maps the Greek iota characters one to one. The tables list every
 /// divergence between `char::to_uppercase` / `char::to_lowercase` (Rust
-/// 1.100) and `string.ToUpper` / `string.ToLower` under the invariant
-/// culture — the culture the recording runs — probed over every code point on
-/// 2026-12-07 ([Q341.md](../../../docs/found/Q341.md)). Under the region's
-/// `en-US` culture the two runtimes differ on `U+0130` and `U+0131` only;
-/// the tables follow the recording, and question 5 of
+/// 1.100) and `string.ToUpper` / `string.ToLower` under the region's `en-US`
+/// culture — the culture the server sets (`Culture.cs` 84, 99-107) and the
+/// recording runs — probed over every code point on 2026-12-07
+/// ([Q341.md](../../../docs/found/Q341.md)). The invariant culture, which
+/// the tables followed before the recording's culture moved, differs from
+/// `en-US` on `U+0130` and `U+0131` only: the invariant leaves both to
+/// their own case, `en-US` maps the dotless i up to `I` and the dotted I
+/// down to `i`, and the tables follow `en-US`. Question 5 of
 /// [PHASE4-FUNCTIONS-PURE.md](../../../docs/plans/PHASE4-FUNCTIONS-PURE.md)
-/// owns that closeness. The tail entries are code points Rust 1.100's newer
-/// tables map and the pin's .NET 10 runtime leaves alone: unassigned in its
-/// Unicode tables, or without a case entry (`U+AB4B`, `U+AB4C`).
+/// owns how closely that casing matches ICU. The tail entries are code
+/// points Rust 1.100's newer tables map and the pin's .NET 10 runtime
+/// leaves alone: unassigned in its Unicode tables, or without a case entry
+/// (`U+AB4B`, `U+AB4C`).
 const CASE_UPPER: &[(u32, Option<u32>)] = &[
     (0x00DF, None),         // LATIN SMALL LETTER SHARP S
-    (0x0131, None),         // LATIN SMALL LETTER DOTLESS I
     (0x0149, None),         // LATIN SMALL LETTER N PRECEDED BY APOSTROPHE
     (0x01F0, None),         // LATIN SMALL LETTER J WITH CARON
     (0x0277, None),         // LATIN SMALL LETTER CLOSED OMEGA
@@ -645,7 +648,9 @@ const CASE_UPPER: &[(u32, Option<u32>)] = &[
     (0x1DF95, None),
 ];
 const CASE_LOWER: &[(u32, Option<u32>)] = &[
-    (0x0130, None), // LATIN CAPITAL LETTER I WITH DOT ABOVE
+    // Under `en-US` the dotted I lowers to `i`, where Rust's full mapping
+    // adds a combining dot; under the invariant culture it stayed itself.
+    (0x0130, Some(0x0069)), // LATIN CAPITAL LETTER I WITH DOT ABOVE
     (0xA7DD, None),
     (0xA7E2, None),
     (0xAB6C, None),
@@ -855,10 +860,10 @@ mod tests {
         assert_eq!(to_lower(b"ABC"), b"abc");
         assert_eq!(to_upper("a\u{E9}b".as_bytes()), "A\u{C9}B".as_bytes());
         assert_eq!(to_lower("A\u{C9}B".as_bytes()), "a\u{E9}b".as_bytes());
-        // The pin's invariant casing is the simple 1:1 mapping: the sharp s
-        // stays, where Rust's full mapping expands it to SS. The first
-        // recording showed it: llToUpper("straße") is STRAßE
-        // (docs/found/Q341.md).
+        // The pin's casing is the simple 1:1 mapping: the sharp s stays,
+        // where Rust's full mapping expands it to SS. The first recording
+        // showed it: llToUpper("straße") is STRAßE (docs/found/Q341.md),
+        // and the probe agrees under the region's en-US too.
         assert_eq!(to_upper("\u{DF}".as_bytes()), "\u{DF}".as_bytes());
         assert_eq!(to_upper("stra\u{DF}e".as_bytes()), "STRA\u{DF}E".as_bytes());
         // A ligature has no case; the full mapping's expansion is not it.
@@ -866,11 +871,11 @@ mod tests {
         // The Greek iota characters map one to one where the full mapping
         // expands them.
         assert_eq!(to_upper("\u{1F80}".as_bytes()), "\u{1F88}".as_bytes());
-        // The two code points the recording's invariant culture and the
-        // region's en-US disagree on: the table follows the recording, and
-        // the pin's runtime leaves both alone under invariant.
-        assert_eq!(to_upper("\u{131}".as_bytes()), "\u{131}".as_bytes());
-        assert_eq!(to_lower("\u{130}".as_bytes()), "\u{130}".as_bytes());
+        // The two code points the invariant culture and the region's en-US
+        // disagree on: under en-US the runtime maps the dotless i up to I
+        // and the dotted I down to i, and the tables follow the region.
+        assert_eq!(to_upper("\u{131}".as_bytes()), b"I");
+        assert_eq!(to_lower("\u{130}".as_bytes()), b"i");
         // An astral pair decodes, maps and re-encodes: Deseret carries case,
         // and an astral character without case round-trips.
         assert_eq!(to_upper("\u{10428}".as_bytes()), "\u{10400}".as_bytes());

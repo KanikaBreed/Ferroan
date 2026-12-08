@@ -2091,10 +2091,12 @@ seen = 1
         let defaults = include_str!("../../../fixtures/script-oracle/default.txt");
         let flood = include_str!("../../../fixtures/script-oracle/flood.txt");
         let text = include_str!("../../../fixtures/script-oracle/strings.txt");
+        let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
+        let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}").as_bytes()),
+            sha256(format!("{defaults}{flood}{text}{overflow}{reset}").as_bytes()),
             digest.trim()
         );
 
@@ -2131,6 +2133,76 @@ seen = 1
 
         // The last say is Phlox's kill shout on DEBUG_CHANNEL, and its text
         // carries the pin's exception wording after "stopped: ".
+        let (channel, last) = says.last().cloned().unwrap();
+        assert_eq!(channel, i32::MAX, "the kill shout is not on DEBUG_CHANNEL");
+        let shout = String::from_utf8(last).unwrap();
+        let (_, wording) = shout
+            .split_once("encountered a problem and was stopped: ")
+            .unwrap_or_else(|| panic!("the kill shout carries no wording: {shout}"));
+        assert_eq!(state.as_deref(), Some("Killed"));
+
+        let worker = ScriptThread::start().unwrap();
+        let run = worker.run_script_says(script.as_bytes(), true).unwrap();
+        // The engine says everything the script said before the throw and
+        // none of Phlox's kill shout.
+        assert_eq!(run.says.len() + 1, says.len());
+        for (want, got) in says.iter().zip(run.says.iter()) {
+            assert_eq!(want.0, got.channel);
+            assert_eq!(want.1, got.message);
+        }
+        let fault = run
+            .fault
+            .as_deref()
+            .unwrap_or_else(|| panic!("the throw produced no fault"));
+        assert!(
+            fault.contains(wording),
+            "the fault does not carry the pin's wording: {fault}"
+        );
+    }
+
+    /// The Q341 review fix: `llReplaceSubString` at the count edges against
+    /// the Phlox recording. The two counts beside `i32::MIN` replace every
+    /// match, and the minimum count throws the pin's checked `Math.Abs`
+    /// `OverflowException` after the empty-input checks and before the
+    /// search — the pattern missing changes nothing — and the kill shout
+    /// carries that wording.
+    #[test]
+    fn the_overflow_matches_the_phlox_recording() {
+        let text = include_str!("../../../fixtures/script-oracle/overflow.txt");
+        let script = include_str!("../../../fixtures/script-oracle/overflow.lsl");
+
+        let mut recorded_script = None;
+        let mut says: Vec<(i32, Vec<u8>)> = Vec::new();
+        let mut state = None;
+        for line in text.lines() {
+            let mut words = line.split(' ');
+            match (words.next(), words.next()) {
+                (Some("pin") | Some("engine") | Some("asset"), _) => {}
+                (Some("script"), Some(hash)) => recorded_script = Some(hash.to_owned()),
+                (Some("said"), Some(channel)) => {
+                    let hex = words
+                        .next()
+                        .unwrap_or_else(|| panic!("said line without bytes: {line}"));
+                    says.push((
+                        channel
+                            .parse()
+                            .unwrap_or_else(|e| panic!("bad channel in {line}: {e}")),
+                        unhex(hex),
+                    ));
+                }
+                (Some("state"), Some(value)) => state = Some(value.to_owned()),
+                (Some("queue"), _) => {}
+                _ => panic!("unknown line in overflow.txt: {line}"),
+            }
+        }
+        assert_eq!(
+            recorded_script.as_deref(),
+            Some(sha256(script.as_bytes()).as_str()),
+            "the recording is of a different source"
+        );
+        // Three says on channel 7 and the kill shout.
+        assert_eq!(says.len(), 4, "the recording has four says");
+
         let (channel, last) = says.last().cloned().unwrap();
         assert_eq!(channel, i32::MAX, "the kill shout is not on DEBUG_CHANNEL");
         let shout = String::from_utf8(last).unwrap();
