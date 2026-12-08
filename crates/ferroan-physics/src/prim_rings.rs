@@ -3397,6 +3397,15 @@ mod tests {
         );
     }
 
+    /// True when the build panics on integer overflow: the debug profile
+    /// and a `-C overflow-checks=on` run. The Q402 overflow findings ran
+    /// under such a build; a plain release build wraps the same add and
+    /// the builder returns instead.
+    fn integer_overflow_panics() -> bool {
+        let max = std::hint::black_box(i32::MAX);
+        std::panic::catch_unwind(move || max + 1).is_err()
+    }
+
     /// F064: the 24 stored bytes are the harness's six f32 fields — path
     /// begin 0, path end 1.3×10^33, twist begin 8.8×10^-44, twist end
     /// −1.48×10^20, taper x 8.1×10^-41, taper y −1.49×10^20 — with the step
@@ -3420,10 +3429,16 @@ mod tests {
             shear_y: 0.0,
             steps: 1,
         };
-        assert!(
-            std::panic::catch_unwind(|| build_linear_path(&path)).is_err(),
-            "the saturated twist add must not return"
-        );
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_linear_path(&path)).is_err(),
+                "the saturated twist add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; the wrapped path still terminates.
+            let _ = std::panic::catch_unwind(|| build_linear_path(&path));
+        }
         // The production twist domain: `i8` bytes through both arms add at
         // most 29 steps each.
         let begin = twist_radians(straight_twist_degrees(i8::MIN));
@@ -3471,10 +3486,16 @@ mod tests {
             shear_y: 0.0,
             steps: 1,
         };
-        assert!(
-            std::panic::catch_unwind(|| build_linear_path(&path)).is_err(),
-            "the saturated twist add must not return"
-        );
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_linear_path(&path)).is_err(),
+                "the saturated twist add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; the wrapped path still terminates.
+            let _ = std::panic::catch_unwind(|| build_linear_path(&path));
+        }
     }
 
     /// F066: the 12 stored bytes are the harness's `build_profile` call:
@@ -3493,10 +3514,16 @@ mod tests {
         assert_eq!(sides, 648);
         let two_pi = 2.0 * std::f32::consts::PI;
         assert!(start > two_pi && end > start);
-        assert!(
-            std::panic::catch_unwind(|| build_profile(sides, start, end, 0.0, sides)).is_err(),
-            "the saturated step add must not return"
-        );
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_profile(sides, start, end, 0.0, sides)).is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; the wrapped path still terminates.
+            let _ = std::panic::catch_unwind(|| build_profile(sides, start, end, 0.0, sides));
+        }
         production_angles_stay_bounded();
     }
 
@@ -3519,11 +3546,18 @@ mod tests {
         assert_eq!(hollow_sides, 14_296);
         assert!(hollow > 0.0);
         assert!(end > start);
-        assert!(
-            std::panic::catch_unwind(|| build_profile(sides, start, end, hollow, hollow_sides))
-                .is_err(),
-            "the saturated step add must not return"
-        );
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_profile(sides, start, end, hollow, hollow_sides))
+                    .is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; the wrapped path still terminates.
+            let _ =
+                std::panic::catch_unwind(|| build_profile(sides, start, end, hollow, hollow_sides));
+        }
     }
 
     /// F067: the 12 stored bytes are the harness's `build_profile` call:
@@ -3682,10 +3716,16 @@ mod tests {
         let stop = f32::from_le_bytes(bytes[6..10].try_into().unwrap());
         assert_eq!(sides, 46_274);
         assert!(start > 0.0 && stop > start);
-        assert!(
-            std::panic::catch_unwind(|| make_angles(sides, start, stop)).is_err(),
-            "the saturated step add must not return"
-        );
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| make_angles(sides, start, stop)).is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; the wrapped path still terminates.
+            let _ = std::panic::catch_unwind(|| make_angles(sides, start, stop));
+        }
         production_angles_stay_bounded();
     }
 
@@ -3706,10 +3746,16 @@ mod tests {
         let stop: f32 = parts[2].parse().unwrap_or(0.0);
         assert_eq!(sides, 17);
         assert!(stop > start);
-        assert!(
-            std::panic::catch_unwind(|| make_angles(sides, start, stop)).is_err(),
-            "the saturated step add must not return"
-        );
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| make_angles(sides, start, stop)).is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; the wrapped path still terminates.
+            let _ = std::panic::catch_unwind(|| make_angles(sides, start, stop));
+        }
         production_angles_stay_bounded();
     }
 }
