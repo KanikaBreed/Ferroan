@@ -963,12 +963,15 @@ fn culture_ignorable(cp: u32) -> bool {
 /// str2[..^1];` — the culture-sensitive string overload, which skips the
 /// completely ignorable characters at the end and takes the first character
 /// left ordinally, so a soft hyphen uncovers a `=` below it. One unit comes
-/// off per pass while that character is `=`, so the ignorables above it and
-/// the `=` itself all come off; this pops them in one descending walk, the
-/// same result as the pin's loop without its repeated re-walk of one tail.
-/// A surrogate pair is one character, so a non-BMP ignorable steps over two
-/// units; [`units`] never yields a lone surrogate, and the pairing test stays
-/// total for the engine's bytes.
+/// off per pass while that character is `=`: this walk finds the last
+/// character that is not completely ignorable — a surrogate pair is one
+/// character for that test — and when it is the `=`, pops a single unit and
+/// walks again, the pin's own rhythm. The one-unit pops are the semantics:
+/// a paired ignorable above the `=` uncovers its high surrogate on the next
+/// test, the lone surrogate has weight, and the loop stops with it in place
+/// (the review's case, docs/found/Q342.md). [`units`] can yield a lone
+/// surrogate — a script string carries one as its three-byte UTF-8-style
+/// encoding — and the pairing test stays total for those bytes.
 fn strip_culture_padding(units: &mut Vec<u16>) {
     let mut len = units.len();
     while len > 0 {
@@ -992,17 +995,16 @@ fn strip_culture_padding(units: &mut Vec<u16>) {
             last = Some((at, cp));
             break;
         }
-        let (at, cp) = match last {
-            Some(found) => found,
-            None => break,
-        };
+        let Some((_, cp)) = last else { break };
         if cp != 0x003D {
             // The last character left is not the padding; the pin stops.
             break;
         }
-        // The `=` and everything above it come off, as the pin's pops do.
-        units.truncate(at);
-        len = at;
+        // One unit off, as the pin's `str2[..^1]` takes, then the suffix is
+        // tested again: an ignorable pair above the `=` loses its low unit
+        // and the lone high surrogate below stops the next test.
+        units.pop();
+        len -= 1;
     }
 }
 
@@ -2108,10 +2110,21 @@ mod tests {
             b""
         );
         assert_eq!(xor_base64_strings(b"YQ==", b"QQ ").unwrap(), b"");
-        // A non-BMP ignorable is one character: skipped in the walk, and a
-        // lone high surrogate left by the pop keeps the payload bad.
+        // A non-BMP ignorable is one character for the comparison: the walk
+        // steps over the pair, finds the `Q`, and nothing strips; the
+        // mod-three padding then leaves the payload bad.
         assert_eq!(
             xor_base64_strings(b"YQ==", "Q\u{1D189}".as_bytes()).unwrap(),
+            b""
+        );
+        // The review's case: the key ends with the supplementary ignorable
+        // (U+1D189) above the padding. The pin's loop takes one unit off per
+        // test: the pair's low unit comes off, the lone high surrogate it
+        // leaves has weight, the next test fails, and the payload stays bad.
+        // The bulk strip the review rejected took the pair and the '=' in
+        // one pass and said "AA==" instead.
+        assert_eq!(
+            xor_base64_strings(b"YQ==", "YQ=\u{1D189}".as_bytes()).unwrap(),
             b""
         );
         // A key made only of ignorables has no non-ignorable character at
@@ -2126,6 +2139,33 @@ mod tests {
             xor_base64_strings(b"AAAA", "\u{200B}\u{200B}".as_bytes()).unwrap(),
             b""
         );
+    }
+
+    #[test]
+    fn the_strip_takes_one_unit_per_pass() {
+        // The pin's loop pops one unit per pass and re-tests, and the
+        // pops are the semantics: a supplementary ignorable above the
+        // padding loses its low unit and the lone high surrogate stops the
+        // walk. The bulk strip the review rejected took the pair and the
+        // '=' in one pass (docs/found/Q342.md).
+        let mut units: Vec<u16> = "YQ=\u{1D189}".encode_utf16().collect();
+        strip_culture_padding(&mut units);
+        assert_eq!(units, vec![b'Y' as u16, b'Q' as u16, b'=' as u16, 0xD834]);
+        // The same pair with no '=' under it: the walk never reaches a
+        // padding and nothing comes off.
+        let mut plain: Vec<u16> = "Q\u{1D189}".encode_utf16().collect();
+        strip_culture_padding(&mut plain);
+        assert_eq!(plain, "Q\u{1D189}".encode_utf16().collect::<Vec<u16>>());
+        // A BMP ignorable still strips whole: the '=' comes off, the pass
+        // below uncovers it again, and both the padding and the soft hyphen
+        // end up off.
+        let mut bmp: Vec<u16> = "YQ=\u{AD}=".encode_utf16().collect();
+        strip_culture_padding(&mut bmp);
+        assert_eq!(bmp, "YQ".encode_utf16().collect::<Vec<u16>>());
+        // A trailing '=' with nothing above it comes off on its own pass.
+        let mut pad: Vec<u16> = "YQ=".encode_utf16().collect();
+        strip_culture_padding(&mut pad);
+        assert_eq!(pad, "YQ".encode_utf16().collect::<Vec<u16>>());
     }
 
     /// The recording `tools/culture-oracle` wrote at the pin: every
@@ -2189,17 +2229,20 @@ mod tests {
     fn strip_culture_padding_walks_the_recorded_boundaries() {
         // One boundary code point per recorded range — its first and last,
         // and the code point on each side of them — through the real strip.
-        // The pin's repair loop (LSLSystemAPI.cs:15873) strips
-        // "AB=" + cp + "=" down to "AB" when cp is completely ignorable:
-        // the EndsWith comparison skips it, uncovers the '=' below, and the
-        // pops take both. Otherwise the last character that is not
-        // completely ignorable is cp itself, not the pad, and the strip
-        // stops at "AB=" + cp. The verdicts are the recording's, not the
-        // table's, so a wrong classification or a wrong walk fails here. No
-        // recorded range touches U+003D, so '=' — the one character the
-        // pin's EndsWith matches literally — is never a boundary; the
-        // expected value carries the exception anyway, total for any
-        // recording.
+        // The pin's repair loop (LSLSystemAPI.cs:15873) takes one unit off
+        // per test, so "AB=" + cp + "=" strips down to "AB" when cp is a
+        // completely ignorable BMP code point: the EndsWith comparison skips
+        // it, uncovers the '=' below, and the pops take both. A supplementary
+        // ignorable is one character for the comparison but two units for the
+        // pops: the low unit comes off, the lone high surrogate it leaves has
+        // weight, and the strip stops at "AB=" + high unit. Otherwise the
+        // last character that is not completely ignorable is cp itself, not
+        // the pad, and the strip stops at "AB=" + cp. The verdicts are the
+        // recording's, not the table's, so a wrong classification or a wrong
+        // walk fails here. No recorded range touches U+003D, so '=' — the one
+        // character the pin's EndsWith matches literally — is never a
+        // boundary; the expected value carries the exception anyway, total
+        // for any recording.
         let recorded = recorded_ignorable_ranges();
         for &(start, end) in &recorded {
             let mut boundaries = vec![start, end];
@@ -2220,11 +2263,18 @@ mod tests {
                 push_recorded_unit(&mut units, cp);
                 units.extend("=".encode_utf16());
                 strip_culture_padding(&mut units);
-                // An ignorable cp lets the strip reach the '=' below and
-                // take it too; '=' itself, the one literal match, comes
+                // An ignorable BMP cp lets the strip reach the '=' below
+                // and take it too; '=' itself, the one literal match, comes
                 // off every pass; anything else stops the strip and stays.
-                let expected: Vec<u16> = if ignorable || cp == 0x003D {
+                // An ignorable supplementary cp stops the strip one unit
+                // short: the pop splits the pair and the lone high surrogate
+                // it leaves keeps the payload bad.
+                let expected: Vec<u16> = if cp == 0x003D || (ignorable && cp < 0x10000) {
                     "AB".encode_utf16().collect()
+                } else if ignorable {
+                    let mut kept = "AB=".encode_utf16().collect::<Vec<u16>>();
+                    kept.push(0xD800u16 + ((cp - 0x10000) >> 10) as u16);
+                    kept
                 } else {
                     let mut kept = "AB=".encode_utf16().collect::<Vec<u16>>();
                     push_recorded_unit(&mut kept, cp);

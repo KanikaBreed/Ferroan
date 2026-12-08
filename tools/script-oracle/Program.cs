@@ -350,6 +350,13 @@ internal static class Program
                 // key is skipped and the padding it uncovers comes off.
                 string x4 = llXorBase64Strings("YQ==", "YQ=" + llChar(173) + "=");
                 llSay(7, "sleep.repair|" + x4);
+                // The review's second probe: the key ends with the
+                // supplementary ignorable (U+1D189) above the padding. The
+                // pin's loop takes one unit off per test, so the pair's low
+                // unit comes off and the lone high surrogate stops it; the
+                // payload then fails validation and the call returns "".
+                string x5 = llXorBase64Strings("YQ==", "YQ=" + llChar(119177));
+                llSay(7, "sleep.repair.pair|" + x5);
                 llSay(7, "sleep.end|done");
 
                 llSay(7, "done|before-throw");
@@ -1312,7 +1319,20 @@ internal static class Program
             if (sleep4 != 300)
                 throw new InvalidOperationException($"the fourth sleep is {sleep4} ms, not 300");
 
-            // Phase 6: the last wake runs the remaining says and the kill.
+            // Phase 6: the same step for the fifth call — the review's
+            // pair-above-the-padding case, which sleeps like every other.
+            now += 300;
+            if (!h.PumpUntil(
+                    () => Says7() >= before + 4
+                        && State() is { RunState: RuntimeState.Status.Sleeping } st
+                        && st.NextWakeup >= now + 300,
+                    Cap))
+                throw new InvalidOperationException("the script did not wake at the fifth sleep: " + h.Diagnose(item));
+            long sleep5 = SleepOf();
+            if (sleep5 != 300)
+                throw new InvalidOperationException($"the fifth sleep is {sleep5} ms, not 300");
+
+            // Phase 7: the last wake runs the remaining says and the kill.
             // PhloxExecutionScheduler.TerminateWithError sets RunState to
             // Killed and shouts the error on DEBUG_CHANNEL; either signal
             // ends the pump, and the shout is recorded like every other say.
@@ -1338,6 +1358,8 @@ internal static class Program
             Line(sb, "sleep " + sleep3.ToString(CultureInfo.InvariantCulture));
             Line(sb, "wake300 ran");
             Line(sb, "sleep " + sleep4.ToString(CultureInfo.InvariantCulture));
+            Line(sb, "wake300 ran");
+            Line(sb, "sleep " + sleep5.ToString(CultureInfo.InvariantCulture));
             Line(sb, "wake300 ran");
             Line(sb, "state " + h.RunStateOf(item));
             return sb.ToString();

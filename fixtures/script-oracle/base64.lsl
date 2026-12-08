@@ -113,6 +113,13 @@ default {
         // key is skipped and the padding it uncovers comes off.
         string x4 = llXorBase64Strings("YQ==", "YQ=" + llChar(173) + "=");
         llSay(7, "sleep.repair|" + x4);
+        // The review's second probe: the key ends with the
+        // supplementary ignorable (U+1D189) above the padding. The
+        // pin's loop takes one unit off per test, so the pair's low
+        // unit comes off and the lone high surrogate stops it; the
+        // payload then fails validation and the call returns "".
+        string x5 = llXorBase64Strings("YQ==", "YQ=" + llChar(119177));
+        llSay(7, "sleep.repair.pair|" + x5);
         llSay(7, "sleep.end|done");
 
         llSay(7, "done|before-throw");
