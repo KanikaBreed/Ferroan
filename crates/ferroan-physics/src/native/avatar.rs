@@ -53,6 +53,7 @@
 //!     `ApplyPushes` returns the velocity it was given. It still runs in
 //!     full: its allowance refill and its `-0.0`-to-`+0.0` component adds
 //!     are part of the recorded bits.
+//!
 //! `SetCharacterWantsContactEvents` waits for the contact row with the
 //! listener it gates.
 
@@ -502,6 +503,9 @@ impl RegionScene {
         // velocity in it, so find the ground again, as after a teleport (4112).
         if !self.removed_ids.is_empty() {
             let character = self.characters[index].character;
+            // SAFETY: `character` is this scene's controller, alive until
+            // `remove_character` or `Drop`; the read touches no other state.
+            // The caller holds `system_lock`, so no destroy runs concurrently.
             let ground = unsafe { JPH_CharacterBase_GetGroundBodyId(base(character)) };
             if ground != 0 && self.removed_ids.contains(&ground) {
                 // SAFETY: `character` is this scene's controller; the refresh
@@ -747,6 +751,8 @@ fn apply_pushes(
     recovery: f32,
     dt: f32,
 ) -> [f32; 3] {
+    // C# writes `!(cap > 0f)` (4034): a NaN cap takes this branch too.
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(cap > 0.0) {
         entry.push = [0.0; 3];
         entry.pending_push = [0.0; 3];
@@ -773,7 +779,7 @@ fn apply_pushes(
         } else {
             0.0
         };
-        let t = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t };
+        let t = t.clamp(0.0, 1.0);
         after = [
             before[0] + add[0] * t,
             before[1] + add[1] * t,
@@ -793,6 +799,8 @@ fn apply_pushes(
 fn set_clear(ch: *mut JPH_CharacterVirtual, set_out: [f32; 3]) -> bool {
     let level = [set_out[0], set_out[1], 0.0];
     let across = length(level);
+    // C# writes `!(across > PlacedSetOutSlack)` (4340).
+    #[allow(clippy::neg_cmp_op_on_partial_ord)]
     if !(across > PLACED_SET_OUT_SLACK) {
         return false;
     }

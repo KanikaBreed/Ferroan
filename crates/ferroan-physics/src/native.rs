@@ -7325,7 +7325,7 @@ mod tests {
             assert_eq!(state.ground, 0x0100_0000, "terrain handle");
             assert!(state.ground_is_terrain);
             assert_eq!(state.user_data, 7);
-            assert_eq!(state.marker_body != 0, true, "marker exists");
+            assert!(state.marker_body != 0, "marker exists");
         }
         // Removal: the handle leaves, the other stays, and the slot is
         // reissued with a new generation.
@@ -7333,7 +7333,7 @@ mod tests {
         assert!(physics.remove_scene_character(first).is_err());
         let states = physics.scene_character_states().expect("states");
         assert_eq!(states.len(), 1);
-        assert_eq!(states[0].marker_handle != 0, true);
+        assert!(states[0].marker_handle != 0);
         let third = physics
             .add_scene_character(descriptor([128.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0]))
             .expect("re-add");
