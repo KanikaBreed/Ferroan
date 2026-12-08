@@ -224,8 +224,8 @@ fn f124_pattern_is_accepted_and_shallow() {
     // The finding's overflow was the generated test's own recursive tree
     // builder, whose `build` recursion is about 1,089 frames deep on the
     // finding's 85-byte input. `parse` does not call that builder, and the
-    // tree it returns for this flat literal pattern stays inside the
-    // crate's own `regex.tree-depth` bound.
+    // tree it returns for this flat literal pattern measures 3 deep
+    // (`Node::depth`), inside the crate's own `regex.tree-depth` bound.
     assert!(
         parsed.tree().depth() <= TREE_DEPTH_LIMIT,
         "tree depth {}",
