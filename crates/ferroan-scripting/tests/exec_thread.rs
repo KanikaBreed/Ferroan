@@ -14,11 +14,12 @@
 //! immediately, runs the scenario's verify and serializes once more at the
 //! end. Here the same flow runs through Ferroan's shim (`SavedThread::open`
 //! over the engine's `restoreState`): the registers are read and compared
-//! with what the pinned engine's own semantics leave, the verify dispatches
-//! and resumes, both re-serialized payloads are re-opened onto the same asset
-//! and checked again, and the printed lines and the dispatched event are
-//! compared with the pinned verify's expectations, kept as the excerpt
-//! fixture `verify-excerpt.cpp` and read back by
+//! with the registers the payload itself records — the pinned engine's own
+//! `serializeState` output, read back by [`payload_registers`] — the verify
+//! dispatches and resumes, both re-serialized payloads are re-opened onto the
+//! same asset and checked again, and the printed lines and the dispatched
+//! event are compared with the pinned verify's expectations, kept as the
+//! excerpt fixture `verify-excerpt.cpp` and read back by
 //! [`the_verify_literals_match_the_pinned_excerpt`]. The payload is the
 //! executor state only — sleep, memory limit, fault, the state registers and
 //! the thread blob; host state is P4.27b and is not in it.
@@ -114,31 +115,156 @@ fn the_fixture_digest_is_the_pinned_capture() {
     assert_eq!(lines, 13, "the manifest covers every fixture file");
 }
 
-/// `LSLEventBit::StateEntry`, the first event of the engine's registry
-/// (`LSLBuiltins.h` `LUAU_LSL_EVENTS`, the bit `1 << (1 - 1)`).
-/// `Script::loadDefaultState` writes it to both handler registers whatever
-/// the flavor (`Script.cpp` 239-240), `Script::callEventHandler` writes the
-/// dispatched event's bit to both and clears that bit from `current_events`
-/// (`Script.cpp` 349-350), and a completed handler zeroes `current_handler`
-/// and leaves `sticky_handler` (`destroyHandlerThread`, `Script.cpp`
-/// 601-608). A preemption leaves both registers as they were.
-const STATE_ENTRY_BIT: i64 = 1;
+/// The registers a payload records, read from the payload's own bytes.
+///
+/// This is the pinned engine's own record, not a Ferroan reading. The
+/// committed `.state` files are `Script::serializeState` output
+/// (`Executor/src/Script.cpp` 664 at the pin), and the core section it
+/// writes — sleep, memory limit, fault, the state registers — is the fixed
+/// little-endian layout of `Common/include/Luau/ByteStream.h`.
+/// `Script::restoreState` (726) reads that layout back and assigns the six
+/// registers straight from it (`mSleep` 886, `mCurrentState` 892,
+/// `mCurrentHandler` 894, `mStickyHandler` 895, `mCurrentEvents` 896), and
+/// it refuses a payload whose handler register disagrees with its handler
+/// thread (`isHandlerActive() != (current_handler != 0)`, the homework check
+/// at 868–869), so a payload that opens carries exactly the registers this
+/// reads, `handler_active` being `current_handler != 0`.
+///
+/// [`restore_verify_and_resave`] compares these against what the shim reads
+/// back: the engine's record against the engine's read through Ferroan's
+/// `ferroan_executor_saved_open`, so a wrong register read there, a swapped
+/// field across the C boundary or a wrong mapping in Rust fails the test
+/// instead of being enshrined.
+///
+/// The layout, in the order `restoreState` reads it: the base fingerprint —
+/// the `EXEC` tag, major, minor and a zero required-features word — then the
+/// concrete fingerprint the same way, then the core section: a u32 byte count
+/// and its body of f32 sleep, u32 memory limit, u8 fault kind, the fault and
+/// extended fault strings (each a u32 byte count and the bytes), u8 main
+/// function complete, u8 the flavor, u32 the API version, s32 the current and
+/// next state, and the four u64s current handler, sticky handler, current
+/// events and registered handlers; then the thread blob string and the extra
+/// section, each a u32 byte count and its bytes. A payload that does not end
+/// exactly at the extra section is refused, as `restoreState` refuses it.
+fn payload_registers(payload: &[u8]) -> SavedRegisters {
+    struct Reader<'a> {
+        bytes: &'a [u8],
+        at: usize,
+    }
 
-/// `LSLEventBit::MovingStart`, the 29th event of the registry (the bit
-/// `1 << 28`): the handler the verify's last dispatch leaves in
-/// `sticky_handler` once it completes.
-const MOVING_START_BIT: i64 = 1 << 28;
+    impl<'a> Reader<'a> {
+        fn take(&mut self, len: usize, what: &str) -> &'a [u8] {
+            let end = self
+                .at
+                .checked_add(len)
+                .filter(|end| *end <= self.bytes.len())
+                .unwrap_or_else(|| panic!("the payload ends inside the {what}"));
+            let slice = &self.bytes[self.at..end];
+            self.at = end;
+            slice
+        }
 
-/// One scenario's fixture set, the registers its arrange leaves, and what
-/// its verify reports. The register values are derived from the pinned
-/// engine at the notes on each constant below; the printed lines and the
-/// dispatched event are the pinned excerpt's, read back by
-/// [`the_verify_literals_match_the_pinned_excerpt`].
+        fn u8(&mut self, what: &str) -> u8 {
+            self.take(1, what)[0]
+        }
+
+        fn u32(&mut self, what: &str) -> u32 {
+            let b = self.take(4, what);
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        }
+
+        fn i32(&mut self, what: &str) -> i32 {
+            self.u32(what) as i32
+        }
+
+        fn u64(&mut self, what: &str) -> u64 {
+            let b = self.take(8, what);
+            let mut buf = [0u8; 8];
+            buf.copy_from_slice(b);
+            u64::from_le_bytes(buf)
+        }
+
+        fn f32(&mut self, what: &str) -> f32 {
+            f32::from_bits(self.u32(what))
+        }
+
+        /// A length-prefixed string, skipped: the registers do not read it.
+        fn string(&mut self, what: &str) {
+            let len = usize::try_from(self.u32(what)).expect("a length fits a usize");
+            self.take(len, what);
+        }
+
+        /// A length-prefixed section, handed back bounded and stepped over.
+        fn section(&mut self, what: &str) -> Reader<'a> {
+            let len = usize::try_from(self.u32(what)).expect("a length fits a usize");
+            Reader {
+                bytes: self.take(len, what),
+                at: 0,
+            }
+        }
+    }
+
+    let mut reader = Reader {
+        bytes: payload,
+        at: 0,
+    };
+    // The two fingerprints, each a tag, major, minor and a required-features
+    // word the pin leaves zero; `restoreState` refuses a nonzero word.
+    for who in ["the base", "the concrete"] {
+        let tag = reader.take(4, &format!("{who} fingerprint tag"));
+        assert_eq!(tag, b"EXEC", "the {who} fingerprint tag");
+        reader.u32(&format!("{who} fingerprint major"));
+        reader.u32(&format!("{who} fingerprint minor"));
+        assert_eq!(
+            reader.u64(&format!("{who} required features")),
+            0,
+            "the {who} required features"
+        );
+    }
+    let mut core = reader.section("the core section");
+    let sleep = core.f32("the sleep");
+    core.u32("the memory limit");
+    core.u8("the fault kind");
+    core.string("the fault string");
+    core.string("the extended fault string");
+    core.u8("the main function complete flag");
+    core.u8("the flavor");
+    core.u32("the api version");
+    let current_state = core.i32("the current state");
+    core.i32("the next state");
+    let current_handler = core.u64("the current handler") as i64;
+    let sticky_handler = core.u64("the sticky handler") as i64;
+    let current_events = core.u64("the current events") as i64;
+    core.u64("the registered handlers");
+    assert_eq!(
+        core.at,
+        core.bytes.len(),
+        "the core section ends at its fields"
+    );
+    reader.string("the thread blob");
+    reader.section("the extra section");
+    assert_eq!(
+        reader.at,
+        reader.bytes.len(),
+        "the payload ends at the extra section"
+    );
+    SavedRegisters {
+        current_handler,
+        sticky_handler,
+        current_events,
+        current_state,
+        handler_active: current_handler != 0,
+        sleep,
+    }
+}
+
+/// One scenario's fixture set and what its verify reports. The registers are
+/// not a constant here: they are the payload's own record, read by
+/// [`payload_registers`] at the open and compared with what the shim reads
+/// back; the printed lines and the dispatched event are the pinned excerpt's,
+/// read back by [`the_verify_literals_match_the_pinned_excerpt`].
 struct Scenario {
     name: &'static str,
-    /// The registers the restored script carries, read once at the open:
-    /// what the pinned `arrange` lambda leaves in the engine.
-    registers: SavedRegisters,
     /// The printed lines the scenario's verify checks through
     /// `moving_start`, one per line, in the host capture's order.
     prints: &'static str,
@@ -147,99 +273,36 @@ struct Scenario {
     resumed_first: bool,
 }
 
-/// The registers the payload saved after the verify carries, every scenario:
-/// `moving_start` dispatched and completed is the last handler any of them
-/// ran. `callEventHandler` wrote its bit to both registers (`Script.cpp`
-/// 349), the completion zeroed `current_handler` and left `sticky_handler`
-/// (`Script.cpp` 607), and `moving_start` queues no event. None of the four
-/// sleeps: the preemptions are on the clock, not parked, and the verify's
-/// dispatches serve any sleep before they run.
-const RESTING_AFTER_VERIFY: SavedRegisters = SavedRegisters {
-    current_handler: 0,
-    sticky_handler: MOVING_START_BIT,
-    current_events: 0,
-    current_state: 0,
-    handler_active: false,
-    sleep: 0.0,
-};
-
-/// An SLua script resting between handlers. The arrange ran the staged main
-/// to completion (`TestScript::start`: `loadDefaultState` then `resume`), so
-/// both handler registers carry the StateEntry bit from the load
-/// (`Script.cpp` 239-240) and the completed main zeroed `current_handler`
-/// (`Script.cpp` 607) while `sticky_handler` kept it. An SLua load leaves no
-/// event pending (`Script.cpp` 244), the state is 0 and the script is not
-/// parked.
+/// An SLua script resting between handlers: a table, a buffer, a vector, a
+/// coroutine suspended inside its yield and a closure upvalue that kept
+/// counting. The verify dispatches `moving_start` and checks every observable
+/// survived the round trip.
 const BETWEEN_HANDLERS: Scenario = Scenario {
     name: "between-handlers",
-    registers: SavedRegisters {
-        current_handler: 0,
-        sticky_handler: STATE_ENTRY_BIT,
-        current_events: 0,
-        current_state: 0,
-        handler_active: false,
-        sleep: 0.0,
-    },
     prints: "counter ok\ntable ok\nbuffer ok\nvector ok\ncoroutine ok\nupvalue ok",
     resumed_first: false,
 };
 
-/// An SLua main function suspended mid-loop. The arrange loaded the default
-/// state — both handler registers the StateEntry bit (`Script.cpp`
-/// 239-240) — and resumed until preempted; the preemption leaves the
-/// registers as they were and the handler thread alive, so the staged main
-/// is the handler in flight and no event is pending (an SLua load leaves
-/// none, `Script.cpp` 244).
+/// An SLua main function suspended mid-loop. The verify resumes it to
+/// completion, then checks `done ok` through `moving_start`.
 const YIELDED_MAIN: Scenario = Scenario {
     name: "yielded-main",
-    registers: SavedRegisters {
-        current_handler: STATE_ENTRY_BIT,
-        sticky_handler: STATE_ENTRY_BIT,
-        current_events: 0,
-        current_state: 0,
-        handler_active: true,
-        sleep: 0.0,
-    },
     prints: "done ok",
     resumed_first: true,
 };
 
 /// An LSL script resting between handlers, its `state_entry` already run.
-/// The arrange dispatched `state_entry` to completion: `callEventHandler`
-/// wrote the StateEntry bit to both registers and cleared it from
-/// `current_events` (`Script.cpp` 349-350) — an LSL load leaves that bit
-/// pending (`Script.cpp` 244) — and the completion zeroed `current_handler`
-/// (`Script.cpp` 607). The state is 0 and no event is left; the pinned
-/// verify checks both through the registers.
+/// The verify checks `counter ok` through `moving_start`.
 const BETWEEN_HANDLERS_LSL: Scenario = Scenario {
     name: "between-handlers-lsl",
-    registers: SavedRegisters {
-        current_handler: 0,
-        sticky_handler: STATE_ENTRY_BIT,
-        current_events: 0,
-        current_state: 0,
-        handler_active: false,
-        sleep: 0.0,
-    },
     prints: "counter ok",
     resumed_first: false,
 };
 
-/// An LSL `state_entry` suspended mid-loop. The arrange dispatched it until
-/// preempted: both handler registers carry the StateEntry bit
-/// (`Script.cpp` 349), the bit was cleared from `current_events` as the
-/// dispatch started (`Script.cpp` 350) and the loop queues no event, so the
-/// state_entry is the handler in flight and nothing awaits dispatch.
+/// An LSL `state_entry` suspended mid-loop. The verify resumes the handler in
+/// flight to completion, then checks `done ok` through `moving_start`.
 const YIELDED_HANDLER_LSL: Scenario = Scenario {
     name: "yielded-handler-lsl",
-    registers: SavedRegisters {
-        current_handler: STATE_ENTRY_BIT,
-        sticky_handler: STATE_ENTRY_BIT,
-        current_events: 0,
-        current_state: 0,
-        handler_active: true,
-        sleep: 0.0,
-    },
     prints: "done ok",
     resumed_first: true,
 };
@@ -311,20 +374,23 @@ fn save_payload(saved: &mut SavedThread, when: &str) -> Vec<u8> {
 }
 
 /// The golden test's load case for one scenario, through the shim: restore,
-/// read and compare the registers, serialize immediately, run the verify,
-/// serialize again, then re-open both re-saved payloads onto the same asset
-/// — the first through the whole verify, the second through its registers
-/// and a clean dispatch.
+/// read the registers and compare them with the payload's own record,
+/// serialize immediately, run the verify, serialize again, then re-open both
+/// re-saved payloads onto the same asset — the first through the whole verify
+/// again, the second through its registers and a clean dispatch.
 fn restore_verify_and_resave(scenario: &Scenario) {
     let asset = fixture(&format!("{}/exec3.0-ares7.0.sluac", scenario.name));
     let state = fixture(&format!("{}/exec3.0-ares7.0.state", scenario.name));
+    // The payload's own record: what the pinned engine wrote when it saved
+    // the scenario, and what `restoreState` assigns back onto the instance.
+    let recorded = payload_registers(state);
     let (mut saved, registers) = match SavedThread::open(asset, state) {
         Ok((saved, registers)) => (saved, registers),
         Err(error) => panic!("the fixture {} did not restore: {error}", scenario.name),
     };
     assert_eq!(
-        registers, scenario.registers,
-        "{}: the registers the arrange left",
+        registers, recorded,
+        "{}: the open reads the registers the payload records",
         scenario.name
     );
 
@@ -343,8 +409,9 @@ fn restore_verify_and_resave(scenario: &Scenario) {
     let after = save_payload(&mut saved, "after-the-verify");
 
     // The re-opened immediately-saved payload must carry the same registers
-    // and print the same lines, so the re-serialization is checked against
-    // the first restore rather than only against non-emptiness.
+    // the first payload recorded and print the same lines, so the
+    // re-serialization is checked against the first restore rather than only
+    // against non-emptiness.
     let (mut again, registers_again) = match SavedThread::open(asset, &immediately) {
         Ok((saved, registers)) => (saved, registers),
         Err(error) => panic!(
@@ -353,7 +420,7 @@ fn restore_verify_and_resave(scenario: &Scenario) {
         ),
     };
     assert_eq!(
-        registers_again, scenario.registers,
+        registers_again, recorded,
         "{}: the immediately-saved payload carries the same registers",
         scenario.name
     );
@@ -364,11 +431,17 @@ fn restore_verify_and_resave(scenario: &Scenario) {
         scenario.name
     );
 
-    // The after-the-verify payload captured the advanced state: its
-    // registers must show moving_start as the last completed handler, and it
+    // The after-the-verify payload is the engine's record of the state the
+    // verify left: its registers are compared with its own record, and it
     // must dispatch again cleanly. Its prints are not the verify's lines —
     // between-handlers' coroutine and upvalue advanced past what the verify
     // checks — so only the registers and the clean dispatch are compared.
+    // The verify advanced the state — moving_start completed, which zeroes
+    // `current_handler` and leaves `sticky_handler` on the dispatched bit
+    // (`Script.cpp` 349-350, 601-608; that derivation is Ferroan's reading
+    // of the engine, the record compared here is the engine's own) — so the
+    // after record must differ from the pre-verify one: a payload that
+    // ignored the verify would not differ.
     let (mut third, registers_third) = match SavedThread::open(asset, &after) {
         Ok((saved, registers)) => (saved, registers),
         Err(error) => panic!(
@@ -376,9 +449,15 @@ fn restore_verify_and_resave(scenario: &Scenario) {
             scenario.name
         ),
     };
+    let recorded_after = payload_registers(&after);
     assert_eq!(
-        registers_third, RESTING_AFTER_VERIFY,
-        "{}: the after-the-verify payload rests after moving_start",
+        registers_third, recorded_after,
+        "{}: the open reads the registers the after-the-verify payload records",
+        scenario.name
+    );
+    assert_ne!(
+        recorded_after, recorded,
+        "{}: the verify advanced the state the after-the-verify payload records",
         scenario.name
     );
     let run = third

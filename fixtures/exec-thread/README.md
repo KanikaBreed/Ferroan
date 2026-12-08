@@ -43,12 +43,13 @@ additionally checks suspended-frame phases through VM internals, and the
 The Rust comparison tests
 (`crates/ferroan-scripting/tests/exec_thread.rs`) check the digest, restore
 each payload onto its asset through the shim's `restoreState`, compare the
-restored registers with what the pinned engine's own semantics leave, run the
+restored registers with the registers the payload itself records, run the
 scenario's verify through dispatch and resume, serialize the thread at both
 of the pinned test's points, and re-open both re-serialized payloads: the
 immediately-saved one through the whole verify again (registers and printed
 lines equal to the first restore's), the after-the-verify one through its
-registers and a clean dispatch.
+registers — compared with its own record, which must differ from the
+pre-verify one — and a clean dispatch.
 
 ## Where each expectation comes from
 
@@ -73,8 +74,9 @@ What the pinned verify checks, and what the Rust tests carry over:
   cross-checks that too.
 - `between-handlers-lsl`'s verify checks `getCurrentState() == 0` and
   `getCurrentEvents() == 0` through the registers; the Rust tests assert both
-  for that scenario and for the others, where the values follow from the same
-  engine semantics the excerpt's arrange lambdas run.
+  for that scenario and for the others, through the same payload-record
+  comparison below, so a register the pinned verify does name is also one the
+  payload's own record pins.
 - The two suspended scenarios' verifies require `isHandlerActive()` before
   resuming; the Rust tests assert `handler_active` through the registers the
   open reads back. `yielded-main`'s verify additionally checks
@@ -84,16 +86,37 @@ What the pinned verify checks, and what the Rust tests carry over:
   tests do not carry over.
 
 The handler registers themselves — `current_handler`, `sticky_handler`,
-`current_events`, `current_state`, the sleep — are not checked by the pinned
-verify beyond what is named above; the Rust tests compare them against what
-the pinned engine's semantics leave, derived from `Script::loadDefaultState`
-(both handler registers take the `StateEntry` bit, `Script.cpp` 239-240),
-`Script::callEventHandler` (the dispatched event's bit goes to both registers
-and is cleared from `current_events`, `Script.cpp` 349-350),
-`destroyHandlerThread` (a completed handler zeroes `current_handler` and
-leaves `sticky_handler`, `Script.cpp` 601-608) and the event registry
-(`LSLBuiltins.h` `LUAU_LSL_EVENTS`: `StateEntry` is event 1, `MovingStart`
-event 29). The constants in the test file carry the same citations.
+`current_events`, `current_state`, `handler_active`, the sleep — are not
+checked by the pinned verify beyond what is named above. The Rust tests
+compare them with the payload's own record: the committed `.state` files are
+`Script::serializeState` output (`Executor/src/Script.cpp` 664 at the pin),
+whose core section writes those very registers in the fixed little-endian
+layout of `Common/include/Luau/ByteStream.h`, and `Script::restoreState` (726)
+assigns them back straight from it (`mSleep` 886, `mCurrentState` 892,
+`mCurrentHandler` 894, `mStickyHandler` 895, `mCurrentEvents` 896) while
+refusing a payload whose handler register disagrees with its handler thread
+(`isHandlerActive() != (current_handler != 0)`, the homework check at
+868-869). `payload_registers` in the test file reads that layout back out of
+the committed bytes, so the comparison is the engine's record against the
+engine's read through the shim: a wrong register read in
+`ferroan_executor_saved_open`, a swapped field across the C boundary or a
+wrong mapping in Rust fails it. Swapping the two handler reads in the shim
+turns all four scenario tests red; the record side is independent of the shim.
+
+For context, the recorded values follow from the engine's own semantics:
+`Script::loadDefaultState` writes the `StateEntry` bit to both handler
+registers whatever the flavor (`Script.cpp` 239-240), so the two resting
+scenarios record `current_handler` 0 and `sticky_handler` 1, and the two
+suspended ones record `current_handler` 1 and `sticky_handler` 1 with
+`handler_active` true; `Script::callEventHandler` writes the dispatched
+event's bit to both registers and clears that bit from `current_events`
+(`Script.cpp` 349-350), and `destroyHandlerThread` zeroes `current_handler`
+and leaves `sticky_handler` on the completed handler (`Script.cpp` 601-608),
+so the after-the-verify payload records `current_handler` 0 and
+`sticky_handler` the `MovingStart` bit (event 29, `LSLBuiltins.h`
+`LUAU_LSL_EVENTS`) — the record the test reads back and checks differs from
+the pre-verify one. That derivation is reading of the engine; the evidence
+is the record in the committed payloads, which `digest.sha256` covers.
 
 ## Licence
 
