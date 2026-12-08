@@ -22,18 +22,19 @@
 //!
 //! The acceptance check itself — the same source run on Ferroan's bound
 //! engine, with the run compared to this file, the denial text included
-//! (the Phase 4 plan's section 4) — is pending for Q246 (P4.12), the row
-//! that implements the grants. `llGetPermissions`, `llTakeControls` and
-//! `llRequestPermissions` are not implemented in Ferroan's engine
-//! environment yet, so today's run of `permissions.lsl` faults in the
-//! engine. The test `the_permission_script_run_waits_for_q246` runs the
-//! script and pins that fault, so the gap stays visible and no reader takes
-//! the recording-side match above for the run compare.
+//! (the Phase 4 plan's section 4) — is the pass of Q246 (P4.12), the row
+//! that implements the grants: P4.12's row makes the match against this
+//! recording its pass, and the queue places Q246 after this row and after
+//! Q245 (P4.11), whose reset ends a grant. `llGetPermissions`,
+//! `llTakeControls` and `llRequestPermissions` are not implemented in
+//! Ferroan's engine environment, so `permissions.lsl` has no run to compare
+//! until Q246 lands, and this row's Rust side is the recording-side match
+//! below. Q246 adds the run compare against this file; its expected values
+//! are the recording, not the C# lines the plan cites.
 
 #![cfg(test)]
 
 mod tests {
-    use crate::{ExecError, ScriptThread};
     fn sha256(bytes: &[u8]) -> String {
         use sha2::{Digest, Sha256};
         Sha256::digest(bytes)
@@ -184,34 +185,5 @@ mod tests {
         assert_eq!(controls, Some((268435456, 1, 0)));
 
         assert_eq!(queue, Some("0"), "the script's queue is not empty");
-    }
-
-    /// The run-side half of the acceptance, pending for Q246 (P4.12): that
-    /// row implements the permission grants, and its pass is the match of
-    /// this script's run on the bound engine against the recording, the
-    /// denial text included. The three functions the script gates on a grant
-    /// — `llGetPermissions`, `llTakeControls` and `llRequestPermissions` —
-    /// are not implemented in Ferroan's engine environment, so the run
-    /// faults in the engine. The shim surfaces the pinned engine's generic
-    /// runtime-fault text for any runtime fault, which is what this pins.
-    /// When Q246 lands, the run proceeds, this test fails, and it is
-    /// replaced by the compare against the recording: the denial on
-    /// DEBUG_CHANNEL, the question and answer, and the Control record the
-    /// proceeded call writes.
-    #[test]
-    fn the_permission_script_run_waits_for_q246() {
-        let script = include_bytes!("../../../fixtures/script-oracle/permissions.lsl");
-        let mut thread = ScriptThread::start().unwrap();
-        let run = thread.run_script(script, true);
-        thread.stop().unwrap();
-        match run {
-            Err(ExecError::Engine(message)) => assert_eq!(
-                message, "runtime error",
-                "the engine fault text changed while the grants are still unimplemented"
-            ),
-            other => {
-                panic!("the permission script's run is not the pending engine fault: {other:?}")
-            }
-        }
     }
 }
