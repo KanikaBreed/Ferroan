@@ -25,7 +25,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
+use ferroan_diag::SCRIPT_CONFORMANCE_RESULT;
 use ferroan_scripting::ScriptThread;
 use sha2::{Digest, Sha256};
 
@@ -92,6 +94,30 @@ fn runs_ok(name: &str) {
     worker.stop().unwrap();
 }
 
+/// The refusal count for one limit id in the process-wide ferroan-diag
+/// readout: the `ferroan_limit_hits_total` row `ferroan_diag::refuse`
+/// increments for the id, the same reading the other crates' refusal tests
+/// take. Zero when this process has not refused that id yet.
+fn refuse_hits(id: &str) -> u64 {
+    let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&needle))
+        .and_then(|rest| rest.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Serializes the conformance-result readout windows in this file. The
+/// counter is process-wide, so every test that triggers a
+/// `script.conformance-result` refusal holds this guard across its own
+/// `before`/`after` reads: no other test's increment can land between them,
+/// and the delta a test asserts belongs to its call alone. Poison is not
+/// carried forward, so one failed test does not blind the next window.
+fn refusal_series() -> &'static Mutex<()> {
+    static SERIES: OnceLock<Mutex<()>> = OnceLock::new();
+    SERIES.get_or_init(|| Mutex::new(()))
+}
+
 #[test]
 fn uuid_table_keys_passes_with_ok() {
     runs_ok("uuid_table_keys.lua");
@@ -138,16 +164,32 @@ fn the_record_is_the_last_returned_value() {
 
 /// The result cap is enforced before the host copy: an overlong last value
 /// is refused through `script.conformance-result`, not copied and not cut.
+/// The readout is part of the proof, not only the error text: the refusal
+/// counter for the id moves by exactly one across this call's own refusal,
+/// read under the series guard so no other test's refusal of the same id can
+/// interleave. Removing the `refuse` in `run_conformance`, or reporting the
+/// cap under another id, leaves the delta at zero and fails this test.
 #[test]
 fn an_overlong_result_is_refused_before_the_copy() {
+    let _series = refusal_series()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let mut worker = ScriptThread::start().unwrap();
     let error = worker
         .run_conformance(b"return string.rep(\"x\", 5000)\n")
         .expect_err("the 5,000-byte result is past the 4,096-byte cap");
+    let after = refuse_hits(SCRIPT_CONFORMANCE_RESULT);
     let text = error.to_string();
     assert!(
         text.contains("record cap"),
         "the refusal names the cap: {text}"
+    );
+    assert_eq!(
+        after,
+        before + 1,
+        "this call's own refusal left exactly one readout on {SCRIPT_CONFORMANCE_RESULT}: \
+         {before} -> {after}"
     );
     worker.stop().unwrap();
 }
