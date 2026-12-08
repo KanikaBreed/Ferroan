@@ -572,12 +572,12 @@ mod tests {
     /// A `run_time_permissions` that faults returns the engine's fault text,
     /// and the fault does not seal: the engine destroys and resets the
     /// handler thread on every fault return (Script.cpp `destroyHandlerThread`
-    /// - `lua_resetthread`, the handler no longer active), so nothing carries
-    /// a half-run handler into a later dispatch. The spent question - not the
-    /// seal - is what refuses the next answer: a sealed session would answer
-    /// with the seal's own text. The faulting call is an unregistered
-    /// builtin, which the session environment faults on with its generic
-    /// runtime-error text.
+    /// runs `lua_resetthread`, and the handler is no longer active), so
+    /// nothing carries a half-run handler into a later dispatch. The spent
+    /// question, not any seal, is what refuses the next answer: a sealed
+    /// session would answer with the seal's own text. The faulting call is an
+    /// unregistered builtin, which the session environment faults on with its
+    /// generic runtime-error text.
     #[test]
     fn a_faulted_run_time_permissions_spends_the_question_without_sealing() {
         let script = b"default {
