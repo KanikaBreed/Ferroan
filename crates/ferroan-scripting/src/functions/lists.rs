@@ -1472,4 +1472,47 @@ mod tests {
             );
         }
     }
+
+    /// `-0.0` and `0.0` are one element, the row's third equality and a rule
+    /// the round probed on .NET 10 against the package the pin binds:
+    /// `Single.GetHashCode` gives the pair the same hash code and
+    /// `Single.Equals` calls them equal (`docs/found/Q363.md`). `hash_key`
+    /// writes `-0.0` as `0.0` so the two land in one bucket, `Distinct` keeps
+    /// the first with its own bits, and the two calls that compare boxed
+    /// objects treat them as one. No recorded case carries a negative zero —
+    /// `80000000` appears nowhere in `listmatch.txt` — so the fold is pinned
+    /// here until the oracle grows a case for it.
+    #[test]
+    fn a_negative_zero_and_zero_are_one_element() {
+        let neg = LslValue::Float(f32::from_bits(0x8000_0000));
+        let pos = LslValue::Float(0.0);
+        // The two hash to one bucket, which is what lets `Distinct` collapse
+        // them: without the fold they are two keys and the pair survives.
+        assert_eq!(
+            hash_key(f32::from_bits(0x8000_0000)),
+            hash_key(0.0),
+            "`Single.GetHashCode` gives -0.0 and 0.0 the same code"
+        );
+        assert_eq!(
+            iw_list_remove_duplicates(&[neg.clone(), pos.clone()])
+                .expect("one element is inside the cap")
+                .value,
+            vec![neg.clone()],
+            "`Distinct` keeps the first of the pair, with its own bits"
+        );
+        // The same pair is one element to the two calls that compare boxed
+        // objects instead of hashing them.
+        assert_eq!(
+            iw_list_includes_elements(&[pos.clone()], &[neg.clone()], 1),
+            1,
+            "`object.Equals` calls -0.0 and 0.0 equal"
+        );
+        assert!(
+            iw_list_remove_elements(&[neg.clone(), pos.clone()], &[pos.clone()], 0, 1)
+                .expect("inside the cap")
+                .value
+                .is_empty(),
+            "mode 1 drops an element equal to the pattern"
+        );
+    }
 }
