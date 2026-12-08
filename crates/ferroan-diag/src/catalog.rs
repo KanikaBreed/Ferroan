@@ -246,6 +246,12 @@ pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 /// Handle slots in the shape table: the 24-bit handle format's slot space.
 pub const PHYSICS_SHAPE_SLOTS: &str = "physics.shape-slots";
 
+/// Step force providers one scene may attach: the box slots, the body cap
+/// less the terrain's. C#'s provider list does not cap
+/// (`JoltPhysicsBackend.StepProviders.cs` 57); Ferroan bounds it before it
+/// grows, at the cap a region's body count already stops at.
+pub const PHYSICS_STEP_PROVIDERS: &str = "physics.step-providers";
+
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
 

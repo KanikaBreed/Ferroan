@@ -29,6 +29,9 @@
 // It also writes scene-contacts.txt: the backend contact reports PushContact
 // builds for a watched drop, a quiet drop and a tilted spin onto one static
 // platform, driven on the backend itself (ContactsOracle.cs).
+// It also writes push-box.txt: the harness push-box scenario on the backend
+// itself - an impulse push, the same push as a force, a rotation-locked box
+// and a watched step-listener attach, wake and detach (ForcesOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -175,6 +178,7 @@ static partial class RecordOracle
         manifest.Append("camera-unlink").Append('\n');
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
+        manifest.Append("push-box").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -243,6 +247,9 @@ static partial class RecordOracle
         string sceneContacts = SceneContactsText();
         RejectMachinePaths(sceneContacts, reference);
         File.WriteAllText(Path.Combine(directory, "scene-contacts.txt"), sceneContacts);
+        string pushBox = PushBoxText();
+        RejectMachinePaths(pushBox, reference);
+        File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
     }
 
 
