@@ -8,7 +8,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (Initialize, ShouldCollide and the layer tables, the contact-procs table
 //    1284-1330, contact added 1425-1439, the continuing-contact gate
-//    1628-1635, CreateHeightFieldShape, SetTerrain, CreateBoxShape,
+//    1628-1635, CreateHeightFieldShape, SetTerrain, ReleaseShape 1997-2014,
+//    SetWaterHeight 4604-4609, CreateBoxShape,
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
 //    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799,
@@ -27,7 +28,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309, DrainPendingActivation 2752-2760,
-//    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445)
+//    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445,
+//    SetTerrain 3552-3615 and SetWaterLevel 3691-3695)
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // GPL-3.0-or-later work.
@@ -41,7 +43,8 @@
 //! here is the same single-precision native: the `double-precision` feature is
 //! not enabled. [`PhysicsSystem`] is the smallest system joltc can create.
 //! [`RegionScene`] is the harness drop and the harness rays: the region layer
-//! matrix, one padded heightfield, the analytic prims, `Update2`, `RayCast`,
+//! matrix, one padded heightfield that a live `SetTerrain` swap replaces, the
+//! water height, the analytic prims, `Update2`, `RayCast`,
 //! `RayCastAll` and `RayCastLimited`. [`FlagWorld`] is the same ten-layer matrix, used by the
 //! create-time body step.
 //!
@@ -1159,6 +1162,9 @@ pub(crate) struct RegionScene {
     terrain_shape: *mut JPH_Shape,
     terrain_inner: *mut JPH_Shape,
     terrain_body: JPH_BodyID,
+    /// The backend's `_waterHeight`: the region water plane in metres, stored by
+    /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
+    water_height: f32,
     /// Boxes added beside the drop's single box. The drop leaves this empty.
     more_shapes: Vec<*mut JPH_Shape>,
     more_bodies: Vec<HeldBody>,
@@ -1202,6 +1208,7 @@ impl RegionScene {
             terrain_shape: std::ptr::null_mut(),
             terrain_inner: std::ptr::null_mut(),
             terrain_body: INVALID_BODY,
+            water_height: 0.0,
             more_shapes: Vec::new(),
             more_bodies: Vec::new(),
             prims: std::collections::BTreeMap::new(),
@@ -1233,11 +1240,17 @@ impl RegionScene {
         }
     }
 
-    /// `SetTerrain` for a 256 m map. The pad is the one `pad_heightfield` stores.
+    /// `SetTerrain` for a 256 m map: pad, cook and swap the terrain body in.
+    /// Pin9 `JoltScene.SetTerrain` (`JoltScene.cs` 3552-3615) with the backend's
+    /// `SetTerrain` (`JoltPhysicsBackend.cs` 4542-4602): the backend removes the
+    /// held terrain body before it creates the next one, and the scene releases
+    /// the previous shape handle once the new body holds the new shape
+    /// (`ReleaseShape` 1997-2014). A cook that fails leaves the held terrain in
+    /// place, as the C# cook throws before the body swap. A body the engine
+    /// refuses leaves no terrain and is reported; the refusal of a swap that
+    /// cannot allocate is `physics.max-bodies` (P3.63). The pad is the one
+    /// `pad_heightfield` stores.
     pub(crate) fn set_height_map(&mut self, samples: &[f32]) -> Result<(), NativeError> {
-        if self.terrain_body != INVALID_BODY {
-            return Err(NativeError::Bounds);
-        }
         let field = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, samples)
             .ok_or(NativeError::Bounds)?;
         let n = REGION_METRES + 1;
@@ -1245,15 +1258,34 @@ impl RegionScene {
             return Err(NativeError::Bounds);
         }
         let _guard = system_lock();
-        // SAFETY: `field` is the padded square `SetTerrain` cooks. `n` is 257,
-        // which is >= 3 and matches the buffer length. The copies below stay
-        // inside that buffer. The physics thread holds `system_lock`. The
-        // cooked pointers are stored on this scene and destroyed in `Drop`.
+        // SAFETY:
+        // Ownership: `field` is the padded square `SetTerrain` cooks, and
+        // `cook_heightfield` returns its wrapper and inner shapes with one owner
+        // ref each. A held terrain body and its two shapes are removed and
+        // destroyed here once the new body is created; the new shapes are stored
+        // on this scene until the next swap or `Drop`. On a failed cook nothing
+        // is touched; on a refused body both new shapes are destroyed here.
+        // Lifetime: the old body is removed before its shapes are destroyed, so
+        // no step or query reaches either afterwards.
+        // Threading: the physics thread holds `system_lock`, so no `Update2`,
+        // create or destroy runs during the call, as the backend's lock does.
+        // Bounds: `n` is 257, which is >= 3 and matches the buffer length; the
+        // copies stay inside that buffer. The calls take those pointers and one
+        // body id from this system. They do not index a layer.
         unsafe {
             let (wrapper, inner) = cook_heightfield(&field, n)?;
-            self.terrain_shape = wrapper;
-            self.terrain_inner = inner;
-            self.terrain_body = add_static_body(
+            let old_body = std::mem::replace(&mut self.terrain_body, INVALID_BODY);
+            let old_shape = std::mem::replace(&mut self.terrain_shape, std::ptr::null_mut());
+            let old_inner = std::mem::replace(&mut self.terrain_inner, std::ptr::null_mut());
+            // The backend's `SetTerrain`: remove the held terrain body, then
+            // create the new one with DontActivate. The released handle's slot
+            // goes to the new body at the next generation, as the handle table
+            // reuses it.
+            if old_body != INVALID_BODY {
+                JPH_BodyInterface_RemoveAndDestroyBody(self.bodies, old_body);
+                self.release_handle(old_body);
+            }
+            match add_static_body(
                 self.bodies,
                 wrapper,
                 JPH_Vec3 {
@@ -1264,9 +1296,29 @@ impl RegionScene {
                 TERRAIN_FRICTION,
                 TERRAIN_RESTITUTION,
                 LAYER_TERRAIN,
-            )?;
+            ) {
+                Ok(id) => {
+                    // The old handle is released after the body swap, as
+                    // `JoltScene.SetTerrain` releases `_terrainShape` once
+                    // `backend.SetTerrain` replaced its body.
+                    if !old_shape.is_null() {
+                        JPH_Shape_Destroy(old_shape);
+                    }
+                    if !old_inner.is_null() {
+                        JPH_Shape_Destroy(old_inner);
+                    }
+                    self.terrain_body = id;
+                    self.terrain_shape = wrapper;
+                    self.terrain_inner = inner;
+                    self.register_handle(id);
+                }
+                Err(error) => {
+                    JPH_Shape_Destroy(wrapper);
+                    JPH_Shape_Destroy(inner);
+                    return Err(error);
+                }
+            }
         }
-        self.register_handle(self.terrain_body);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -1280,6 +1332,24 @@ impl RegionScene {
             turn.w.to_bits()
         ));
         Ok(())
+    }
+
+    /// The backend's `SetWaterHeight` (`JoltPhysicsBackend.cs` 4604-4609): the
+    /// region water plane in metres, stored for buoyancy and queries. A non-finite
+    /// height is refused and the stored value stays, as C# counts the refusal and
+    /// returns. The scene-level `SetWaterLevel` (`JoltScene.cs` 3691-3695) stores
+    /// `WaterLevel` before the backend call; that copy is the frame's water height.
+    pub(crate) fn set_water_height(&mut self, height: f32) -> Result<(), NativeError> {
+        if !height.is_finite() {
+            return Err(NativeError::Bounds);
+        }
+        self.water_height = height;
+        Ok(())
+    }
+
+    /// The stored `_waterHeight`: the water plane in metres.
+    pub(crate) fn water_height(&self) -> f32 {
+        self.water_height
     }
 
     pub(crate) fn advance(
@@ -5909,6 +5979,408 @@ mod tests {
                     state.velocity[axis]
                 );
             }
+        }
+    }
+
+    /// P3.2e (Q114): the live field swap while the resting box exists, the water
+    /// value as its own input, and the new field active after the old handle is
+    /// released (`terrain-swap.txt`, Pin9). The box is the rest-ground box,
+    /// asleep on the flat 25 m field. At the recorded beat `SetTerrain`
+    /// (`JoltScene.cs` 3552-3615, backend 4542-4602) cooks the flat 22 m field,
+    /// removes the held terrain body, creates the new body at the released
+    /// handle's slot one generation up and destroys the old shapes, all before
+    /// the next step touches the box. The box stays asleep above the new
+    /// surface, the ray hits the new height at the new handle, the stored field
+    /// is the padded new one and `TerrainHeightAt` reads the new height, and the
+    /// water reads back at 21.5 m; a non-finite water is refused and the stored
+    /// level stays.
+    #[test]
+    fn the_field_swap_replaces_the_terrain_under_a_resting_box() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/terrain-swap.txt");
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex");
+        let words3 = |text: &str, key: &str| -> [u32; 3] {
+            let mut words = fixture_word(text, key).split_whitespace();
+            std::array::from_fn(|_| hex(words.next().expect("word")))
+        };
+        let swap_beat: usize = fixture_word(recording, "swap_beat")
+            .parse()
+            .expect("swap beat");
+        let sleep_index: usize = fixture_word(recording, "sleep_index")
+            .parse()
+            .expect("sleep");
+        assert!(
+            fixture_word(recording, "margin_beats")
+                .parse::<usize>()
+                .expect("margin")
+                >= 11,
+            "the box slept less than a second before the swap"
+        );
+        assert_eq!(fixture_word(recording, "sleeps_at_swap"), "1");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        let new_ground = hex_f32(fixture_word(recording, "new_ground"));
+        let water = hex_f32(fixture_word(recording, "water_value"));
+        let old_ground = hex_f32(fixture_word(recording, "height_before"));
+        let rest_pos = words3(recording, "rest_pos");
+        let rest_vel = words3(recording, "rest_vel");
+        let mut rest_quat_words = fixture_word(recording, "rest_quat").split_whitespace();
+        let rest_quat: [u32; 4] =
+            std::array::from_fn(|_| hex(rest_quat_words.next().expect("word")));
+        let rest_awake: usize = fixture_word(recording, "rest_awake")
+            .parse()
+            .expect("rest awake");
+        let body_before = hex(fixture_word(recording, "terrain_body_before"));
+        let body_after = hex(fixture_word(recording, "terrain_body_after"));
+        let height_before = hex(fixture_word(recording, "height_before"));
+        let height_after = hex(fixture_word(recording, "height_after"));
+        let field_edge: usize = fixture_word(recording, "field_edge").parse().expect("edge");
+        let field_sha = fixture_word(recording, "field_sha").to_owned();
+        let water_backend = hex(fixture_word(recording, "water_backend"));
+        let water_nan_backend = hex(fixture_word(recording, "water_nan_backend"));
+        assert_eq!(fixture_word(recording, "field_exact"), "1");
+        assert_eq!(fixture_word(recording, "missing_before"), "false");
+        assert_eq!(fixture_word(recording, "missing_after"), "false");
+        assert_eq!(fixture_word(recording, "body_slot_reused"), "1");
+        assert_eq!(field_edge, REGION_METRES + 1);
+        assert_eq!(
+            fixture_word(recording, "field_samples")
+                .parse::<usize>()
+                .expect("samples"),
+            field_edge * field_edge
+        );
+        // The new terrain body takes the slot the released handle freed, one
+        // generation up, as the handle table reuses it.
+        assert_eq!(
+            body_after,
+            (body_before & 0x00FF_FFFF) | (((body_before >> 24) + 1) << 24)
+        );
+        let ray = |key: &str| -> (u32, u64, [u32; 3], [u32; 3], u32) {
+            let mut words = fixture_word(recording, key).split_whitespace();
+            assert_eq!(words.next(), Some("hit"));
+            let body = hex(words.next().expect("body"));
+            let user: u64 = words.next().expect("user").parse().expect("user");
+            let mut point = [0; 3];
+            let mut normal = [0; 3];
+            for slot in &mut point {
+                *slot = hex(words.next().expect("point"));
+            }
+            for slot in &mut normal {
+                *slot = hex(words.next().expect("normal"));
+            }
+            let distance = hex(words.next().expect("distance"));
+            assert!(words.next().is_none());
+            (body, user, point, normal, distance)
+        };
+        let ray_before = ray("ray_before");
+        let ray_after = ray("ray_after");
+        // One line per post-swap heartbeat: `beat <k> pos <3> vel <3> quat <4> awake <n>`.
+        type Beat = (usize, [u32; 3], [u32; 3], [u32; 4], usize);
+        let beats: Vec<Beat> = recording
+            .lines()
+            .filter_map(|line| line.strip_prefix("beat "))
+            .map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                assert_eq!(words.len(), 16, "{line}");
+                assert_eq!(words[1], "pos");
+                assert_eq!(words[5], "vel");
+                assert_eq!(words[9], "quat");
+                assert_eq!(words[14], "awake");
+                let group = |from: usize, count: usize| -> Vec<u32> {
+                    words[from..from + count]
+                        .iter()
+                        .map(|word| hex(word))
+                        .collect()
+                };
+                let pos = group(2, 3);
+                let vel = group(6, 3);
+                let quat = group(10, 4);
+                (
+                    words[0].parse().expect("beat index"),
+                    [pos[0], pos[1], pos[2]],
+                    [vel[0], vel[1], vel[2]],
+                    [quat[0], quat[1], quat[2], quat[3]],
+                    words[15].parse().expect("awake"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            beats.len(),
+            fixture_word(recording, "beats")
+                .parse::<usize>()
+                .expect("beats")
+        );
+        assert_eq!(beats.first().expect("first beat").0, swap_beat);
+        assert!(beats.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+        let beat_count = beats.len();
+
+        let (rest, rest_active, sleep_sample, ray_run_before, ray_run_after, water_stored, post) =
+            run_scene(move |scene| {
+                scene.set_height_map(&level_map(old_ground))?;
+                scene.update(heartbeat, 6)?;
+                // The rest-ground box (`ContactScenarios.cs` 68-81 and 103-106):
+                // the 0.5 m wood box 1 m above the ground at (128, 128).
+                scene.add_wood_box(
+                    [0.25, 0.25, 0.25],
+                    [128.0, 128.0, old_ground + 1.25],
+                    true,
+                    1.0,
+                )?;
+                // The harness sleep watch: the first heartbeat at which the body
+                // is asleep after it has been awake.
+                let mut was_awake = false;
+                let mut sleep_sample = None;
+                let mut rest = None;
+                for index in 0..swap_beat {
+                    scene.activate_more();
+                    scene.update(heartbeat, 6)?;
+                    let (state, active) = scene.read_more()?[0];
+                    if active {
+                        was_awake = true;
+                    }
+                    if !active && was_awake && sleep_sample.is_none() {
+                        sleep_sample = Some(index);
+                    }
+                    if index + 1 == swap_beat {
+                        rest = Some((state, active));
+                    }
+                }
+                let (rest, rest_active) = rest.expect("the box existed");
+                // The old surface at the old handle, before the swap.
+                let ray_run_before = scene
+                    .ray_cast(
+                        [128.0, 128.0, 5000.0],
+                        [0.0, 0.0, -1.0],
+                        10000.0,
+                        QUERY_TERRAIN,
+                    )?
+                    .expect("the terrain ray hit");
+                // The swap: the new field under the resting box, and the water
+                // value as its own input.
+                scene.set_height_map(&level_map(new_ground))?;
+                scene.set_water_height(water)?;
+                let ray_run_after = scene
+                    .ray_cast(
+                        [128.0, 128.0, 5000.0],
+                        [0.0, 0.0, -1.0],
+                        10000.0,
+                        QUERY_TERRAIN,
+                    )?
+                    .expect("the terrain ray hit");
+                // A non-finite water is refused and the stored level stays.
+                assert!(scene.set_water_height(f32::NAN).is_err());
+                let water_stored = scene.water_height();
+                let mut post = Vec::with_capacity(beat_count);
+                for _ in 0..beat_count {
+                    scene.activate_more();
+                    scene.update(heartbeat, 6)?;
+                    post.push(scene.read_more()?[0]);
+                }
+                Ok((
+                    rest,
+                    rest_active,
+                    sleep_sample,
+                    ray_run_before,
+                    ray_run_after,
+                    water_stored,
+                    post,
+                ))
+            });
+
+        // The sleep and the rest pose: the box slept on the sample before the
+        // swap heartbeat, as the recording watched it.
+        assert_eq!(sleep_sample, Some(sleep_index - 1));
+        assert!(swap_beat - sleep_sample.expect("slept") >= 11);
+        assert_eq!(
+            [
+                rest.position[0].to_bits(),
+                rest.position[1].to_bits(),
+                rest.position[2].to_bits()
+            ],
+            rest_pos,
+            "rest position"
+        );
+        assert_eq!(
+            [
+                rest.velocity[0].to_bits(),
+                rest.velocity[1].to_bits(),
+                rest.velocity[2].to_bits()
+            ],
+            rest_vel,
+            "rest velocity"
+        );
+        // The rest rotation carries the landing's contact-law residual, whose
+        // platform logarithm D150 pins on linux-x64 only (`assert_poses`). The
+        // sleep pose's position and velocity are exact on every host, as
+        // `compare_sleep` compares them.
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(
+                [
+                    rest.rotation[0].to_bits(),
+                    rest.rotation[1].to_bits(),
+                    rest.rotation[2].to_bits(),
+                    rest.rotation[3].to_bits()
+                ],
+                rest_quat,
+                "rest rotation"
+            );
+        }
+        assert_eq!(rest_active as usize, rest_awake, "rest awake count");
+        // The rays: the old surface at the old handle, then the new surface at
+        // the new handle. The new field is active after the old handle released.
+        for (run, want, label) in [
+            (&ray_run_before, ray_before, "before"),
+            (&ray_run_after, ray_after, "after"),
+        ] {
+            assert_eq!(run.body, want.0, "{label} ray body handle");
+            assert_eq!(run.user_data, want.1, "{label} ray user data");
+            assert_eq!(
+                [
+                    run.point[0].to_bits(),
+                    run.point[1].to_bits(),
+                    run.point[2].to_bits()
+                ],
+                want.2,
+                "{label} ray point"
+            );
+            assert_eq!(
+                [
+                    run.normal[0].to_bits(),
+                    run.normal[1].to_bits(),
+                    run.normal[2].to_bits()
+                ],
+                want.3,
+                "{label} ray normal"
+            );
+            assert_eq!(run.distance.to_bits(), want.4, "{label} ray distance");
+        }
+        assert_eq!(
+            ray_run_before.body, body_before,
+            "the old handle is the old body"
+        );
+        assert_eq!(
+            ray_run_after.body, body_after,
+            "the new handle is the new body"
+        );
+        // The stored field is the padded new one, and `TerrainHeightAt` reads it.
+        let padded = crate::pad_heightfield(
+            REGION_METRES as i32,
+            REGION_METRES as i32,
+            &level_map(new_ground),
+        )
+        .expect("pad");
+        let mut hasher = sha2::Sha256::new();
+        for sample in &padded {
+            hasher.update(sample.to_le_bytes());
+        }
+        use sha2::Digest;
+        let sha: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        assert_eq!(sha, field_sha, "the stored field is the padded new map");
+        let old_span = crate::terrain::GroundSpan::from_heightmap(256, 256, &level_map(old_ground))
+            .expect("old span");
+        let new_span = crate::terrain::GroundSpan::from_heightmap(256, 256, &level_map(new_ground))
+            .expect("new span");
+        assert_eq!(
+            old_span.height_at(128.0, 128.0, 0.0).to_bits(),
+            height_before,
+            "TerrainHeightAt before the swap"
+        );
+        assert_eq!(
+            new_span.height_at(128.0, 128.0, 0.0).to_bits(),
+            height_after,
+            "TerrainHeightAt after the swap"
+        );
+        // The water: the stored level reads back at the value set, and the
+        // refused non-finite value left it there.
+        assert_eq!(water_stored.to_bits(), water.to_bits(), "the stored water");
+        assert_eq!(
+            water_stored.to_bits(),
+            water_backend,
+            "the recorded backend level"
+        );
+        assert_eq!(
+            water_nan_backend, water_backend,
+            "the refused value kept the level"
+        );
+        // The post-swap heartbeats. A box the swap never woke is not integrated,
+        // so its frozen sleep pose reads the same on every host; the rotation
+        // residual rides the platform logarithm and stays a linux-x64 claim. A
+        // box that woke goes through the contact solver, which D150 pins on
+        // linux-x64 only, and the other hosts take the drop's envelope.
+        let woke = fixture_word(recording, "woke_after");
+        let exact_rotation = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+        for (index, want) in beats.iter().enumerate() {
+            let (state, active) = &post[index];
+            let beat = swap_beat + index;
+            assert_eq!(beat, want.0, "beat index");
+            if woke == "none" || exact_rotation {
+                assert_eq!(
+                    [
+                        state.position[0].to_bits(),
+                        state.position[1].to_bits(),
+                        state.position[2].to_bits()
+                    ],
+                    want.1,
+                    "beat {beat} position"
+                );
+                assert_eq!(
+                    [
+                        state.velocity[0].to_bits(),
+                        state.velocity[1].to_bits(),
+                        state.velocity[2].to_bits()
+                    ],
+                    want.2,
+                    "beat {beat} velocity"
+                );
+                if exact_rotation {
+                    assert_eq!(
+                        [
+                            state.rotation[0].to_bits(),
+                            state.rotation[1].to_bits(),
+                            state.rotation[2].to_bits(),
+                            state.rotation[3].to_bits()
+                        ],
+                        want.3,
+                        "beat {beat} rotation"
+                    );
+                }
+                assert_eq!(*active as usize, want.4, "beat {beat} awake count");
+            } else {
+                for axis in 0..3 {
+                    assert!(
+                        (state.position[axis] - f32::from_bits(want.1[axis])).abs() <= 0.001,
+                        "beat {beat} position {axis} was {}",
+                        state.position[axis]
+                    );
+                    assert!(
+                        (state.velocity[axis] - f32::from_bits(want.2[axis])).abs() <= 0.01,
+                        "beat {beat} velocity {axis} was {}",
+                        state.velocity[axis]
+                    );
+                }
+            }
+        }
+        if woke == "none" {
+            assert!(post.iter().all(|(_, active)| !*active));
+        } else if exact_rotation {
+            let index: usize = woke.parse().expect("wake index");
+            let first = post
+                .iter()
+                .position(|(_, active)| *active)
+                .expect("the box woke");
+            // C# watches the wake on the input after the step, so the
+            // recorded heartbeat is the first awake beat plus one.
+            assert_eq!(
+                index,
+                swap_beat + first + 1,
+                "the box woke on the recorded heartbeat"
+            );
         }
     }
 

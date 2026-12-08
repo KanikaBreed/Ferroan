@@ -289,6 +289,49 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(mesh.contains("case unreadable\n"));
     assert!(mesh.contains("case tiny\n"));
     assert!(mesh.contains("case no-mesher\n"));
+    assert!(manifest.lines().any(|line| line == "terrain-swap"));
+    let swap = std::fs::read_to_string(root.join("terrain-swap.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!swap.contains(banned), "{banned}");
+    }
+    assert!(swap.len() < 65_536);
+    assert_eq!(value(&swap, "format "), "1");
+    assert_eq!(value(&swap, "channel "), "harness");
+    assert_eq!(value(&swap, "scenario "), "terrain-swap");
+    assert_eq!(value(&swap, "baseline "), "det-886e0886-linux-x64");
+    assert_eq!(value(&swap, "reads "), "2");
+    assert_eq!(value(&swap, "rate_hz "), "11");
+    assert_eq!(value(&swap, "physics_rate_hz "), "0");
+    assert_eq!(value(&swap, "sleeps_at_swap "), "1");
+    assert_eq!(value(&swap, "body_slot_reused "), "1");
+    assert_eq!(value(&swap, "field_exact "), "1");
+    assert_eq!(value(&swap, "missing_before "), "false");
+    assert_eq!(value(&swap, "missing_after "), "false");
+    assert_eq!(value(&swap, "rest_awake "), "0");
+    assert_eq!(value(&swap, "field_edge "), "257");
+    assert_eq!(value(&swap, "field_samples "), "66049");
+    assert_eq!(value(&swap, "field_sha ").len(), 64);
+    assert!(
+        value(&swap, "field_sha ")
+            .chars()
+            .all(|ch| ch.is_ascii_hexdigit())
+    );
+    assert!(swap.contains("ray_before hit "));
+    assert!(swap.contains("ray_after hit "));
+    let swap_beat: usize = value(&swap, "swap_beat ").parse().unwrap();
+    let beats: usize = value(&swap, "beats ").parse().unwrap();
+    assert!(swap_beat > 0 && beats > 0);
+    let beat_lines: Vec<&str> = swap
+        .lines()
+        .filter(|line| line.starts_with("beat "))
+        .collect();
+    assert_eq!(beat_lines.len(), beats);
+    for (offset, line) in beat_lines.iter().enumerate() {
+        assert!(
+            line.starts_with(&format!("beat {}", swap_beat + offset)),
+            "{line}"
+        );
+    }
     let targets = std::fs::read_to_string(root.join("targets.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!targets.contains(banned), "{banned}");
