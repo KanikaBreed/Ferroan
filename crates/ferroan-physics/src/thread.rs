@@ -746,12 +746,16 @@ impl Physics {
 
     /// Give placed prims a new friction and restitution in place, keeping
     /// each body's pose and velocity. Each entry is a part's local id, its
-    /// friction and its restitution. Returns how many had a body.
+    /// friction and its restitution. Returns how many had a body. A batch
+    /// past `physics.material-batch`, the scene's box slots, is refused
+    /// before any setter runs — a non-physical part's entry runs the
+    /// `WakeWhatRestsOn` collide query, as the five setter batches' do.
     pub fn set_scene_prim_materials(
         &self,
         materials: Vec<(u32, f32, f32)>,
     ) -> Result<usize, NativeError> {
         self.with_scene(move |scene| {
+            scene.admit_batch(materials.len())?;
             Ok(materials
                 .iter()
                 .filter(|(local, friction, restitution)| {

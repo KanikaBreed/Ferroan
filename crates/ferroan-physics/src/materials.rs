@@ -808,7 +808,9 @@ mod replay {
     /// would run the `WakeWhatRestsOn` collide query — and nothing is stored;
     /// a batch at the cap runs and counts every entry. C# has no batch API
     /// (the setters are per-prim properties, `JoltPrim.cs` 1292–1447), so
-    /// this is Ferroan's own worker bound.
+    /// this is Ferroan's own worker bound. All six batch APIs carry it: the
+    /// pair batch the frame and the camera rays use, and the five setter
+    /// batches, which share the same per-entry wake-rests query.
     #[test]
     fn the_material_batches_stop_at_the_scene_box_slots() {
         // `MaxBodies = 4`: terrain holds one slot, so the box slots are 3.
@@ -845,13 +847,17 @@ mod replay {
         );
         let slots = 3usize;
 
-        // One entry past the cap: all five batch APIs refuse, and neither
-        // part's stored fields move. The friction batch names the static
-        // part, the entry whose refusal must precede its collide query.
+        // One entry past the cap: all six batch APIs refuse, and neither
+        // part's stored fields move. The friction and pair batches name the
+        // static part, the entry whose refusal must precede its collide
+        // query.
         let refused = [
             physics
                 .set_scene_prim_friction(vec![(7002u32, 0.9f32); slots + 1])
                 .expect_err("oversized friction batch"),
+            physics
+                .set_scene_prim_materials(vec![(7002u32, 0.9f32, 0.3f32); slots + 1])
+                .expect_err("oversized materials batch"),
             physics
                 .set_scene_prim_restitution(vec![(7001u32, 0.9f32); slots + 1])
                 .expect_err("oversized restitution batch"),
@@ -893,6 +899,82 @@ mod replay {
         );
         let read = physics.scene_prim_reads(&[7001]).expect("reads");
         assert_eq!(read[0].as_ref().expect("read").friction, 0.9);
+    }
+
+    /// The scene's preset table follows the `[Jolt] BasicForcesBehaviour`
+    /// the worker starts with, as C# reads its config field on every
+    /// `SetMaterial` (`JoltConfig.cs` 32, `MaterialTableFor`,
+    /// `JoltPrim.cs` 113–114): a SecondLife config stores SecondLife's
+    /// stone row through the preset setter with no runtime behaviour
+    /// change, and the pair differs from the InWorldz row a build that
+    /// never read the config key would store. The replay drives the runtime
+    /// setter; this drives the config wiring into the scene.
+    #[test]
+    fn the_configured_basic_forces_table_is_the_preset_one() {
+        let text = include_str!("../../../fixtures/jolt-record/materials.txt");
+        let row = |prefix: &str| -> (u32, u32) {
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or_else(|| panic!("{prefix}"));
+            let t: Vec<&str> = line.split(' ').collect();
+            (
+                u32::from_str_radix(t[3], 16).expect("friction bits"),
+                u32::from_str_radix(t[4], 16).expect("restitution bits"),
+            )
+        };
+        let secondlife = row("preset secondlife 0 ");
+        let inworldz = row("preset inworldz 0 ");
+        assert_ne!(secondlife, inworldz, "the two tables must differ");
+
+        let physics = unbudgeted(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\
+             BasicForcesBehaviour = SecondLife\n",
+        );
+        let prim = crate::ScenePrim {
+            local: 7001,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.5, 0.5, 0.5],
+            }),
+            position: [10.0, 40.0, 30.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: 7001,
+            friction: 0.7,
+            restitution: 0.3,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![prim])
+                .expect("sync"),
+            1
+        );
+        assert_eq!(
+            physics
+                .set_scene_prim_presets(vec![(7001u32, 0i32)])
+                .expect("presets"),
+            1
+        );
+        let read = physics.scene_prim_reads(&[7001]).expect("reads");
+        let read = read[0].as_ref().expect("read");
+        assert_eq!(
+            (read.friction.to_bits(), read.restitution.to_bits()),
+            secondlife,
+            "the config's table, as the recording's SecondLife stone row"
+        );
+        assert_ne!(
+            (read.friction.to_bits(), read.restitution.to_bits()),
+            inworldz,
+            "a build that never read the config key starts InWorldz"
+        );
     }
 
     /// The frame's physics with no ray budget, as the camera replays run it.

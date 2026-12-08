@@ -1307,6 +1307,11 @@ pub(crate) struct RegionScene {
     /// 2743–2746), in mark order. [`Self::advance`] drains them
     /// (`DrainDirtyLinksets`, 2768–2783) before it activates pending bodies.
     dirty_roots: Vec<u32>,
+    /// The same roots for the O(1) duplicate check, as C#'s
+    /// `HashSet<JoltPrim>` gives `MarkLinksetDirty`: a linear scan of the
+    /// order-keeping vector would make one density batch over distinct roots
+    /// quadratic on the physics thread. Drained with `dirty_roots`.
+    dirty_seen: std::collections::BTreeSet<u32>,
     /// The body handle table the query hits report.
     slots: HandleSlots,
     settings: SceneSettings,
@@ -1347,6 +1352,7 @@ impl RegionScene {
             prims: std::collections::BTreeMap::new(),
             linked_to: std::collections::BTreeMap::new(),
             dirty_roots: Vec::new(),
+            dirty_seen: std::collections::BTreeSet::new(),
             slots: HandleSlots::default(),
             settings,
             deterministic: created.deterministic,
@@ -1445,6 +1451,7 @@ impl RegionScene {
             return;
         }
         let roots = std::mem::take(&mut self.dirty_roots);
+        self.dirty_seen.clear();
         for root in roots {
             self.rebuild(root, &[]);
         }
@@ -2233,8 +2240,9 @@ impl RegionScene {
         }
         if let Some(root) = dirty_root {
             // `MarkLinksetDirty`: the rebuild runs at the top of the next
-            // simulate, not here (`JoltScene.cs` 2796–2801).
-            if !self.dirty_roots.contains(&root) {
+            // simulate, not here (`JoltScene.cs` 2796–2801). C#'s set makes
+            // the duplicate check O(1); `dirty_roots` keeps the mark order.
+            if self.dirty_seen.insert(root) {
                 self.dirty_roots.push(root);
             }
             self.note(format!("MarkLinksetDirty root={root:X} user={local:X}"));
@@ -7371,5 +7379,66 @@ mod tests {
                 (7302, 0x0300_0000)
             ]
         );
+    }
+
+    /// C#'s `MarkLinksetDirty` dedupes through its `HashSet<JoltPrim>`
+    /// (`JoltScene.cs` 2499, 2743–2746): however many entries one simulate
+    /// marks, the drain rebuilds each root once. Ferroan keeps the mark
+    /// order in a vector and does the O(1) duplicate check with a set
+    /// mirror, so a density batch over distinct roots stays linear on the
+    /// physics thread instead of scanning the growing list per entry.
+    #[test]
+    fn a_root_marked_twice_rebuilds_once_at_the_drain() {
+        let _hold = hold_jolt();
+        let (marks, rebuilds, mass) = run_scene(|scene| {
+            // A welded pair: a dynamic 1 m root and a 0.5 m child beside it,
+            // as the materials recording places them. The sync's own weld
+            // rebuild notes once.
+            let prim = |local: u32, root: u32, half: [f32; 3], pos: [f32; 3]| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half }),
+                position: pos,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: root,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    prim(9101, 9101, [0.5; 3], [128.0, 128.0, 40.0]),
+                    prim(9102, 9101, [0.25; 3], [129.0, 128.0, 40.0]),
+                ],
+            );
+            assert_eq!(placed, 2);
+            // Density on the child and on the compound root: both mark root
+            // 9101, and the second mark must not grow the order list.
+            assert_eq!(scene.set_prim_density(9102, 1500.0), PrimSet::Applied);
+            assert_eq!(scene.set_prim_density(9101, 2000.0), PrimSet::Applied);
+            let marks = (scene.dirty_roots.len(), scene.dirty_seen.len());
+            // The drain at the top of the next simulate rebuilds the root.
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let rebuilds = scene
+                .calls
+                .iter()
+                .filter(|call| call.starts_with("RebuildCompound"))
+                .count();
+            let mass = scene.prim_read(9101).expect("read").mass;
+            Ok((marks, rebuilds, mass))
+        });
+        assert_eq!(marks, (1, 1), "one root, marked twice");
+        assert_eq!(rebuilds, 2, "the sync's weld plus the drain's one rebuild");
+        // `LinksetMass`: the root's 1 m³ at 20.0 kg/m³ plus the child's
+        // 0.125 m³ at 15.0, both exact in f32.
+        assert_eq!(mass, Some(21.875));
     }
 }
