@@ -6823,7 +6823,30 @@ mod tests {
         let collision_steps: i32 = fixture_word(recording, "collision_steps")
             .parse()
             .expect("collision steps");
-        assert_eq!(collision_steps, 6);
+        // The slice count the recording's backend stepped with: the oracle
+        // drives the backend directly, one step per heartbeat, with the
+        // config's own count (`ContactsOracle.cs` sets `CollisionSteps = 6`,
+        // the shipped config's) — the scenario a `PhysicsStepRate = 0` region
+        // runs, whose worker passes `collision_steps_at` the rate-0 branch's
+        // configured count (`Engine::from_load`, thread.rs). The default
+        // region's rate-45 worker computes a different count and the
+        // recording does not reproduce it, so the tie is through the
+        // production computation at rate 0: a change to the config's count
+        // or to that branch fails here before any bit compares.
+        let loaded = crate::jolt_config::load(
+            &ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n")
+                .expect("the startup config parses"),
+            heartbeat,
+        );
+        assert_eq!(
+            collision_steps,
+            collision_steps_at(
+                0.0,
+                loaded.config.collision_steps,
+                loaded.config.physics_step_collision_steps
+            ),
+            "the fixture's slice count is not the rate-0 region's worker count"
+        );
         // The solver inputs the recording names are the scene's own constants,
         // so a change on either side fails here before any bit compares.
         assert_eq!(
