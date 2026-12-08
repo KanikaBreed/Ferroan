@@ -2111,10 +2111,19 @@ mod tests {
         // `iwReverseString` reverses the units (15788-15792). The probe the
         // review ran through `region_start` faulted with "runtime error"
         // before the registration; a wrong body would say 1 or fault.
+        // The third say is a lone high surrogate, and the outbox carries
+        // the pin's bytes for it: `iwInt2Char(55296)` leaves the engine as
+        // the three-byte lone-surrogate encoding, and the say record
+        // converts it to the one U+FFFD .NET's UTF-8 encoder writes — the
+        // byte the strings recording's `i2c.surro` say pins. Without the
+        // conversion the consumer's lossy read would expand the encoding
+        // into three U+FFFDs, and the scene chat would carry them where
+        // the pin carries one.
         const REGION_START_STRINGS: &[u8] = b"default {\
             state_entry() {\
                 llSay(0, (string)llStringLength(\"\xF0\x9F\x98\x80\"));\
                 llSay(0, iwReverseString(\"ab\"));\
+                llSay(0, iwInt2Char(55296));\
             }\
         }";
         let start = thread
@@ -2137,6 +2146,10 @@ mod tests {
                 HostSay {
                     channel: 0,
                     message: b"ba".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"\xEF\xBF\xBD".to_vec(),
                 },
             ],
             "the region-start script called the string bindings"
