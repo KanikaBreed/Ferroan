@@ -26,3 +26,5 @@ camera-linkset
 camera-bounce
 camera-tip
 camera-unlink
+avatar-stand
+avatar-walk

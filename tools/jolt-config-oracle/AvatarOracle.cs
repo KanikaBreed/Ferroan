@@ -1,0 +1,311 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Q394 (P3.3h): the avatar-stand and avatar-walk recordings. Both run the
+// harness scenario of the same name (Harness.cs: avatar-stand stands 10 s on
+// the slope course's first slope; avatar-walk walks the scene's walk speed
+// 4.096 m/s east for 5 s on level ground) at physics rate 0, one step per
+// 1/11 s heartbeat, on the deterministic linux-x64 joltc the pin records
+// (origin Rebuilt, joltc 886e0886, Jolt e77f1755).
+//
+// Each recording stores:
+//   - the provenance of the run (anchor, revision, baseline, options);
+//   - the terrain: the course formula, its 256 row heights and a digest of
+//     the 256 x 256 map, so a Rust replay can prove its own heightfield and
+//     spawn seat before it blames the character bits;
+//   - the character as CreateCharacter received it (the descriptor fields,
+//     the capsule, the mass, the user data) and as the backend recorded it
+//     (the record's tuning fields, the query marker's body id, handle, layer
+//     and user data, the character handle);
+//   - one state line per heartbeat: the post-step CharacterVirtual position
+//     and reported (MovedVelocity) and asked (StepVelocity) velocities, the
+//     ground state, support, slide, ground body handle, ground-is-terrain
+//     flag, ground normal, the query marker's position after its sync, the
+//     engine's awake-body count and the Placed flag. State 0 is the state at
+//     creation, before the first heartbeat; state k is the state after
+//     heartbeat k-1;
+//   - one sample line per heartbeat, the harness's own read after the drain
+//     (position, velocity, touching, awake count), which closes the series
+//     the state lines leave at heartbeat N-2.
+//
+// The contact reporting, the sensor sweep and the strike paths inside
+// StepCharacter are not part of these recordings: the scenarios have no
+// dynamic body, no sensor and no fast body, so those branches cannot move a
+// bit here. They belong to the contact, sensor and push rows.
+// Two reads must match. The pinned checkout is not modified.
+
+using System.Globalization;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using OpenMetaverse;
+using OpenSim.Framework;
+using OpenSim.Region.PhysicsModules.Jolt;
+using OpenSim.Region.PhysicsModules.Jolt.Backend;
+using OpenSim.Region.PhysicsModules.Jolt.Harness;
+using OpenSim.Region.PhysicsModules.SharedBase;
+using Num = System.Numerics;
+
+namespace Ferroan.JoltConfigOracle;
+
+static partial class RecordOracle
+{
+    static string AvatarStandText()
+    {
+        string first = CaptureAvatar("avatar-stand");
+        string second = CaptureAvatar("avatar-stand");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-stand recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarWalkText()
+    {
+        string first = CaptureAvatar("avatar-walk");
+        string second = CaptureAvatar("avatar-walk");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-walk recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureAvatar(string scenarioName)
+    {
+        NativeIdentity native = RequireAnchor();
+        var capture = new AvatarCapture();
+        Scenario source = Harness.Find(scenarioName);
+        var scenario = new Scenario
+        {
+            Name = source.Name,
+            Description = source.Description,
+            Slopes = source.Slopes,
+            UsesSlope = source.UsesSlope,
+            DefaultDuration = source.DefaultDuration,
+            DefaultHold = source.DefaultHold,
+            World = source.World,
+            Setup = run =>
+            {
+                source.Setup(run);
+                capture.Attach(scenarioName, run);
+            },
+            Input = run =>
+            {
+                source.Input(run);
+                capture.BeforeHeartbeat();
+            },
+            Steady = source.Steady,
+            SteadyFromPath = source.SteadyFromPath,
+            Gap = source.Gap,
+            PassedThrough = source.PassedThrough,
+            UsesShot = source.UsesShot,
+            AllowsTerrainFile = source.AllowsTerrainFile,
+        };
+        RunResult result = Harness.Run(scenario, new HarnessOptions { PhysicsRateHz = 0 });
+        ConfirmLoaded(native);
+        capture.Finish(scenarioName, result);
+        return capture.Text(scenarioName, result, native);
+    }
+
+    /// <summary>The run's avatar: its backend, its handle and the state lines.</summary>
+    sealed class AvatarCapture
+    {
+        internal IPhysicsBackend Backend;
+        internal uint CharHandle;
+        internal uint MarkerHandle;
+        internal readonly List<string> States = new();
+        internal int Captured;
+
+        /// <summary>The descriptor and intent block, read while the run is alive.</summary>
+        internal string CharacterBlock;
+
+        internal void Attach(string scenarioName, Run run)
+        {
+            if (run.PhysicsScene is not JoltScene scene)
+                throw new InvalidOperationException(scenarioName + " scene was not Jolt");
+            Backend = Member(scene, "_backend") as IPhysicsBackend
+                ?? throw new InvalidOperationException(scenarioName + " backend is missing");
+            object character = Member(run.Actor, "_character");
+            object value = Member(character, "Value");
+            if (value is not uint handle)
+                throw new InvalidOperationException(scenarioName + " character handle is not a uint");
+            CharHandle = handle;
+            object record = CharacterRecord();
+            object markerRecord = Member(record, "MarkerRecord")
+                ?? throw new InvalidOperationException(scenarioName + " character has no query marker");
+            object markerHandle = Member(markerRecord, "Handle");
+            if (markerHandle is not uint marker)
+                throw new InvalidOperationException(scenarioName + " marker handle is not a uint");
+            MarkerHandle = marker;
+            if (!Backend.TryGetBodyState(new BodyId(MarkerHandle), out _))
+                throw new InvalidOperationException(scenarioName + " marker body state is missing");
+            // The backend tears the character records down when the run ends, so
+            // everything the text reads from the record is taken here.
+            CharacterBlock = CharacterText(record, markerRecord);
+        }
+
+        // The harness calls Input before every heartbeat, so the capture taken here is the state the coming
+        // step will read: state 0 is the state at creation, state k the state after heartbeat k-1.
+        internal void BeforeHeartbeat() => Capture();
+
+        private object CharacterRecord()
+        {
+            object table = Member(Backend!, "_characters");
+            MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+                ?? throw new InvalidOperationException("character TryGet is missing");
+            object[] args = { CharHandle, null };
+            if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+                throw new InvalidOperationException("character record is missing");
+            return args[1];
+        }
+
+        private void Capture()
+        {
+            IPhysicsBackend backend = Backend
+                ?? throw new InvalidOperationException("avatar backend was never attached");
+            if (!backend.TryGetCharacterState(new CharacterId(CharHandle), out CharacterState state))
+                throw new InvalidOperationException("character state is missing");
+            object record = CharacterRecord();
+            Num.Vector3 asked = (Num.Vector3)Member(record, "StepVelocity");
+            bool placed = (bool)Member(record, "Placed");
+            uint markerBodyId = (uint)Member(record, "MarkerBodyId");
+            object controller = Member(record, "Character")
+                ?? throw new InvalidOperationException("character controller is missing");
+            object groundState = Member(controller, "GroundState");
+            if (!backend.TryGetBodyState(new BodyId(MarkerHandle), out BodyState marker))
+                throw new InvalidOperationException("marker body state is missing");
+            int active = backend.GetCapacityStats().ActiveBodyCount;
+            States.Add(string.Join(' ',
+                "state", Captured.ToString(CultureInfo.InvariantCulture),
+                "px", F(state.Position.X), "py", F(state.Position.Y), "pz", F(state.Position.Z),
+                "vx", F(state.LinearVelocity.X), "vy", F(state.LinearVelocity.Y), "vz", F(state.LinearVelocity.Z),
+                "ax", F(asked.X), "ay", F(asked.Y), "az", F(asked.Z),
+                "ground", state.GroundBody.IsValid ? state.GroundBody.Value.ToString(CultureInfo.InvariantCulture) : "none",
+                "terrain", Bit(state.GroundIsTerrain),
+                "supported", Bit(state.IsSupported),
+                "sliding", Bit(state.IsSliding),
+                "nx", F(state.GroundNormal.X), "ny", F(state.GroundNormal.Y), "nz", F(state.GroundNormal.Z),
+                "gstate", groundState.ToString(),
+                "marker", F(marker.Position.X), F(marker.Position.Y), F(marker.Position.Z),
+                "marker_body", markerBodyId.ToString("X8"),
+                "active", active.ToString(CultureInfo.InvariantCulture),
+                "placed", Bit(placed)));
+            Captured++;
+        }
+
+        internal void Finish(string scenarioName, RunResult result)
+        {
+            int frames = result.Samples.Count;
+            if (States.Count != frames)
+                throw new InvalidOperationException(
+                    scenarioName + " captured " + States.Count.ToString(CultureInfo.InvariantCulture)
+                    + " states for " + frames.ToString(CultureInfo.InvariantCulture) + " frames");
+            if (frames < 2)
+                throw new InvalidOperationException(scenarioName + " produced too few samples");
+        }
+
+        internal string Text(string scenarioName, RunResult result, NativeIdentity native)
+        {
+            float slope = (float)result.SlopeDeg;
+            var text = new StringBuilder();
+            text.Append(FormatLine).Append('\n');
+            text.Append("channel harness\n");
+            text.Append("scenario ").Append(scenarioName).Append('\n');
+            text.Append("slope ").Append(F(slope)).Append('\n');
+            text.Append("rate_hz ").Append(result.RateHz.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("physics_rate_hz ").Append(result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("duration ").Append((result.Samples.Count / result.RateHz)
+                .ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("frames ").Append(result.Samples.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("reads 2\n");
+            text.Append("baseline ").Append(Baseline).Append('\n');
+            text.Append("heartbeat 1/11\n");
+            text.Append("native_file ").Append(native.File).Append('\n');
+            text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+            text.Append("native_rid ").Append(native.Rid).Append('\n');
+            text.Append("native_origin ").Append(native.Origin).Append('\n');
+            text.Append("package ").Append(JoltNative.PackageId).Append('\n');
+            text.Append("package_version ").Append(JoltNative.PackageVersion).Append('\n');
+            AppendTerrain(text, slope);
+            text.Append(CharacterBlock);
+            foreach (string line in States)
+                text.Append(line).Append('\n');
+            foreach (Sample sample in result.Samples)
+            {
+                text.Append("sample ")
+                    .Append(F(sample.Position.X)).Append(' ').Append(F(sample.Position.Y)).Append(' ').Append(F(sample.Position.Z))
+                    .Append(' ').Append(F(sample.Velocity.X)).Append(' ').Append(F(sample.Velocity.Y)).Append(' ').Append(F(sample.Velocity.Z))
+                    .Append(" touching ").Append(sample.Touching ? "1" : "0")
+                    .Append(" active ").Append(sample.Active.ToString(CultureInfo.InvariantCulture))
+                    .Append('\n');
+            }
+            return text.ToString();
+        }
+
+        // The descriptor and intent block, taken in Attach while the record is
+        // alive. The creation position is the first state line's px py pz.
+        private string CharacterText(object record, object markerRecord)
+        {
+            var text = new StringBuilder();
+            text.Append("desc_half_height ").Append(F((float)Member(record, "CapsuleHalfHeight"))).Append('\n');
+            text.Append("desc_radius ").Append(F((float)Member(record, "CapsuleRadius"))).Append('\n');
+            text.Append("desc_support_radius ").Append(F((float)Member(record, "SupportRadius"))).Append('\n');
+            text.Append("desc_mass ").Append(F((float)Member(record, "Mass"))).Append('\n');
+            text.Append("desc_max_slope ").Append(F((float)Member(record, "MaxSlopeAngle"))).Append('\n');
+            text.Append("desc_step_height ").Append(F((float)Member(record, "StepHeight"))).Append('\n');
+            text.Append("desc_push_strength ").Append(F((float)Member(record, "PushStrength"))).Append('\n');
+            text.Append("desc_jump_speed ").Append(F((float)Member(record, "JumpSpeed"))).Append('\n');
+            text.Append("desc_user_data ").Append(((uint)Member(record, "UserData")).ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("desc_wants_contact_events ").Append(Bit((bool)Member(record, "WantsContactEvents"))).Append('\n');
+            Num.Vector3 desired = (Num.Vector3)Member(record, "DesiredVelocity");
+            text.Append("intent_desired ")
+                .Append(F(desired.X)).Append(' ').Append(F(desired.Y)).Append(' ').Append(F(desired.Z)).Append('\n');
+            text.Append("intent_jump ").Append(Bit((bool)Member(record, "JumpRequested"))).Append('\n');
+            text.Append("intent_flying ").Append(Bit((bool)Member(record, "Flying"))).Append('\n');
+            Num.Vector3 carry = (Num.Vector3)Member(record, "Carry");
+            text.Append("carry ").Append(F(carry.X)).Append(' ').Append(F(carry.Y)).Append(' ').Append(F(carry.Z)).Append('\n');
+            Num.Vector3 push = (Num.Vector3)Member(record, "Push");
+            text.Append("push ").Append(F(push.X)).Append(' ').Append(F(push.Y)).Append(' ').Append(F(push.Z)).Append('\n');
+            text.Append("character_handle ").Append(CharHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("marker_handle ").Append(MarkerHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("marker_layer ").Append(Member(markerRecord, "Layer").ToString()).Append('\n');
+            text.Append("marker_motion ").Append(Member(markerRecord, "MotionType").ToString()).Append('\n');
+            text.Append("marker_user_data ").Append(((uint)Member(markerRecord, "UserData")).ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("marker_wants_contact_events ").Append(Bit((bool)Member(markerRecord, "WantsContactEvents"))).Append('\n');
+            return text.ToString();
+        }
+
+        internal static string Bit(bool value) => value ? "1" : "0";
+    }
+
+    static void AppendTerrain(StringBuilder text, float slope)
+    {
+        // Course.Heightmap: rows constant in x, z = HeightAt(y, slope).
+        var map = new float[Course.Size * Course.Size];
+        for (int y = 0; y < Course.Size; y++)
+        {
+            float z = Course.HeightAt(y, slope);
+            for (int x = 0; x < Course.Size; x++)
+                map[y * Course.Size + x] = z;
+        }
+        text.Append("terrain course 256\n");
+        text.Append("terrain_formula z = y <= 40 ? 25 : 25 + (min(y, 100) - 40) * tan(slope * PI / 180)\n");
+        text.Append("terrain_rows ").Append(Course.Size.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        for (int y = 0; y < Course.Size; y++)
+            text.Append("row ").Append(y.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(F(Course.HeightAt(y, slope))).Append('\n');
+        text.Append("terrain_sha256 ").Append(FloatMapSha256(map)).Append('\n');
+    }
+
+    static string FloatMapSha256(float[] map)
+    {
+        var bytes = new byte[map.Length * sizeof(float)];
+        for (int i = 0; i < map.Length; i++)
+        {
+            byte[] le = BitConverter.GetBytes(map[i]);
+            if (!BitConverter.IsLittleEndian)
+                Array.Reverse(le);
+            Buffer.BlockCopy(le, 0, bytes, i * sizeof(float), sizeof(float));
+        }
+        return Convert.ToHexString(SHA256.HashData(bytes));
+    }
+}
