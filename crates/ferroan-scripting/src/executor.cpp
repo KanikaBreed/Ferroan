@@ -2129,9 +2129,12 @@ extern "C" void ferroan_executor_quanta_close(FerroanQuanta *handle) {
 // llGetPermissions reads the mask the item carries (3411-3418), llTakeControls
 // refuses with the pin's text on DEBUG_CHANNEL while the take-controls bit is
 // missing (3420-3429, ShoutError 658-663) and writes the Control record when
-// the bit is set (3439-3440), and llRequestPermissions asks the host for the
-// bit (3324-3403). The host's answer applies as handleScriptAnswer applies it
-// (3301-3322): the grant is the answer masked to what was asked, PermsChange
+// the bit is set (3439-3440), llRequestPermissions asks the host for the bit
+// (3324-3403) and revokes take-controls at request time when the granter is
+// another agent or the mask lacks the bit (3354-3357), and a zero agent or a
+// zero mask asks nothing (3345-3352, whose lifecycle half is the region's).
+// The host's answer applies as handleScriptAnswer applies it (3301-3322):
+// the grant is the answer masked to what was asked, PermsChange
 // notes the granter and the mask (3201-3221), NoteItemGrant notes the grant in
 // the script's state (1285-1296), and run_time_permissions runs with the
 // granted mask (3318-3320). The scene-side checks the pin makes around them -
@@ -2433,6 +2436,35 @@ bool is_zero_uuid(const uint8_t bytes[kUuidBytes]) {
     return true;
 }
 
+// The pin's request-time granter comparison (LSLSystemAPI.cs 3356:
+// item.PermsGranter != agentID), as UUID values. The session's granter is
+// the key text the host noted for the answer, already bounded and
+// printable; a session that noted no granter is the pin's UUID.Zero,
+// which no agent can be here - the zero branch returned above - so an
+// empty or unparseable granter text is a different agent, and the pin's
+// comparison calls it different the same way.
+bool granter_is_agent(const std::string &granter, const uint8_t agent[kUuidBytes]) {
+    uint8_t bytes[kUuidBytes];
+    return uuid_parses(granter.c_str(), granter.size(), bytes) &&
+           memcmp(bytes, agent, kUuidBytes) == 0;
+}
+
+// The pin's revoke at request time (LSLSystemAPI.cs 3354-3357): a request
+// whose granter is not the asking agent, or whose mask carries no
+// take-controls bit, ends that permission before any question goes out.
+// EndPermissions (3472-3501) forgets the Control record (3479-3485),
+// strips the revoked bit from the mask (3498) and clears the noted
+// granter when nothing is left (3499). The controls' release on the
+// avatar and the parcel check are the region's; the session's record is
+// the record.
+void revoke_take_controls(PermsRecord &record) {
+    record.has_control = false;
+    record.mask &= ~record.take_controls_bit;
+    if (record.mask == 0) {
+        record.granter.clear();
+    }
+}
+
 // llRequestPermissions (LSLSystemAPI.cs 3324-3403): the engine's half is the
 // question. The pin validates the agent, hooks the agent's client and sends
 // the question with the prim's id and the mask asked; the answer path
@@ -2441,7 +2473,9 @@ bool is_zero_uuid(const uint8_t bytes[kUuidBytes]) {
 // || perm == 0, 3345-3352) ends every permission and posts
 // run_time_permissions 0 without asking, and that lifecycle branch belongs
 // to the region wiring row that carries the dialog packet; the recording
-// does not exercise it.
+// does not exercise it. A request from another agent, or one without the
+// take-controls bit, revokes that permission at request time (3354-3357),
+// before the question goes out.
 int ll_request_permissions(lua_State *L) {
     PermsRecord *record = perms_record(L);
     if (record == nullptr) {
@@ -2456,6 +2490,10 @@ int ll_request_permissions(lua_State *L) {
     uint8_t agent[kUuidBytes];
     if (!agent_parses(L, agent) || mask == 0 || is_zero_uuid(agent)) {
         return 0;
+    }
+    if (!granter_is_agent(record->granter, agent) ||
+        (mask & record->take_controls_bit) == 0) {
+        revoke_take_controls(*record);
     }
     // A second request replaces the first, as the pin re-hooks the client
     // (ClearWaitingForScriptAnswer at 3392-3399) and keeps the new mask.

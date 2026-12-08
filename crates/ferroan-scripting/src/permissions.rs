@@ -29,7 +29,8 @@
 //! and P4.12). Q246 lands that check: the engine session in
 //! `executor.rs` and `executor.cpp` implements `llGetPermissions`,
 //! `llTakeControls` and `llRequestPermissions` (beside `llGetOwner` and the
-//! session's say) against the pin's grant flow, and
+//! session's say) against the pin's grant flow, the request-time revoke of
+//! take-controls included (3354-3357), and
 //! `the_permission_run_matches_the_p4_19h_recording` below runs
 //! `permissions.lsl` on that session through the real script thread and
 //! compares the run with this file field for field. The expected values are
@@ -874,6 +875,105 @@ mod tests {
             assert!(err.contains("no question is pending"), "{err}");
             thread.close_permissions(id).unwrap();
         }
+        thread.stop().unwrap();
+    }
+
+    /// A new request does not revoke take-controls in the session: the pin's
+    /// request-time revoke (`llRequestPermissions`, LSLSystemAPI.cs
+    /// 3354-3357 — after the zero branch, `item.PermsGranter != agentID ||
+    /// (perm & PERMISSION_TAKE_CONTROLS) == 0` ends the permission before any
+    /// question goes out; `EndPermissions` 3472-3501 strips the bit, forgets
+    /// the Control record and clears the granter when nothing is left). The
+    /// review's reachable session runs here: a script holding the grant with
+    /// the bit takes the controls, then asks again from
+    /// `run_time_permissions`; the pin's `llGetPermissions` drops to the mask
+    /// without the bit and `llTakeControls` then shouts the denial. Both
+    /// conjuncts run: the same agent asking a mask without the bit
+    /// (PERMISSION_ATTACH, 32, SlConst.cs 211), and another agent asking the
+    /// bit itself — in the 32-hex form, so the text-parsed agent value is
+    /// compared against the compressed granter's bytes. That a request from
+    /// the same agent with the bit keeps the grant is the existing
+    /// masked-answer test's re-request, whose Control record must survive.
+    #[test]
+    fn a_new_request_revokes_take_controls_at_request_time() {
+        let same_agent = b"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) {
+        llSay(0, (string)mask);
+        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);
+        llRequestPermissions(llGetOwner(), PERMISSION_ATTACH);
+        llSay(0, (string)llGetPermissions());
+        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);
+    }
+}";
+        let other_agent = br#"default {
+    state_entry() { llRequestPermissions(llGetOwner(), PERMISSION_TAKE_CONTROLS); }
+    run_time_permissions(integer mask) {
+        llTakeControls(CONTROL_LBUTTON, TRUE, FALSE);
+        llRequestPermissions("00000000000000000000000000003333", PERMISSION_TAKE_CONTROLS);
+        llSay(0, (string)llGetPermissions());
+    }
+}"#;
+        let mut thread = ScriptThread::start().unwrap();
+
+        // The same agent, a mask without the bit: the grant ran and the
+        // controls were taken, then the ask revoked both - the script reads
+        // the empty mask back and the controls are refused again, and the
+        // session's own record agrees.
+        let run = thread
+            .open_permissions(19, same_agent, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        assert_eq!(run.question, Some((TEST_TASK.to_owned(), 4)));
+        let run = thread.answer_permissions(19, TEST_OWNER, 4).unwrap();
+        assert_eq!(
+            run.says.len(),
+            3,
+            "the revoke run did not say exactly three times"
+        );
+        assert_eq!(run.says[0].channel, 0);
+        assert_eq!(run.says[0].message, "4".as_bytes());
+        assert_eq!(
+            run.says[1].channel, 0,
+            "the mask read after the revoke is not the script's"
+        );
+        assert_eq!(
+            run.says[1].message, "0".as_bytes(),
+            "the revoke did not drop the mask"
+        );
+        assert_eq!(
+            run.says[2].channel, 2147483647,
+            "the second refusal is not the pin's denial channel"
+        );
+        assert_eq!(
+            run.says[2].message,
+            "Script error: llTakeControls: PERMISSION_TAKE_CONTROLS not granted.".as_bytes()
+        );
+        assert_eq!(run.mask, 0, "the session's mask kept the revoked bit");
+        assert_eq!(run.controls, None, "the Control record survived the revoke");
+        assert_eq!(run.granter, None, "the granter survived an empty mask");
+        assert_eq!(
+            run.question,
+            Some((TEST_TASK.to_owned(), 32)),
+            "the second question is not the mask asked"
+        );
+        assert!(thread.close_permissions(19).unwrap());
+
+        // Another agent, the bit itself: the granter comparison alone
+        // revokes, and the session's record agrees.
+        let run = thread
+            .open_permissions(20, other_agent, TEST_TASK, TEST_OWNER)
+            .unwrap();
+        let run = thread.answer_permissions(20, TEST_OWNER, 4).unwrap();
+        assert_eq!(run.says.len(), 1);
+        assert_eq!(
+            run.says[0].message, "0".as_bytes(),
+            "another agent's request did not revoke"
+        );
+        assert_eq!(run.mask, 0);
+        assert_eq!(run.controls, None);
+        assert_eq!(run.granter, None);
+        assert_eq!(run.question, Some((TEST_TASK.to_owned(), 4)));
+        assert!(thread.close_permissions(20).unwrap());
         thread.stop().unwrap();
     }
 
