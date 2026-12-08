@@ -772,6 +772,22 @@ mod tests {
         }
     }
 
+    /// Opens every gate it holds on drop. A replay declares its guard *after*
+    /// the script thread, so on a failure that unwinds while a gate is still
+    /// closed the guard drops first and opens the gates; the thread's stop then
+    /// joins workers that are no longer blocked, and the test fails cleanly
+    /// instead of hanging on a join. On the passing path the gates are already
+    /// open when the replay stops the thread, so the guard's drop is a no-op.
+    struct GateGuard(Vec<Arc<LaneGate>>);
+
+    impl Drop for GateGuard {
+        fn drop(&mut self) {
+            for gate in &self.0 {
+                gate.open();
+            }
+        }
+    }
+
     /// A sink that collects every say's text and every fault, for the match test.
     fn lane_note_sink() -> (RegionSink, Arc<Mutex<Vec<String>>>) {
         let notes = Arc::new(Mutex::new(Vec::new()));
@@ -875,6 +891,7 @@ mod tests {
         })
         .expect("the script thread starts");
         let gate = LaneGate::new();
+        let _gate_guard = GateGuard(vec![Arc::clone(&gate)]);
         let body_gate = Arc::clone(&gate);
         thread
             .lane_register(
@@ -1027,6 +1044,7 @@ mod tests {
         .expect("the script thread starts");
         let first_gate = LaneGate::new();
         let second_gate = LaneGate::new();
+        let _gate_guard = GateGuard(vec![Arc::clone(&first_gate), Arc::clone(&second_gate)]);
         let body_first = Arc::clone(&first_gate);
         let body_second = Arc::clone(&second_gate);
         thread
@@ -1180,6 +1198,7 @@ mod tests {
 
         let mut thread = ScriptThread::start().expect("the script thread starts");
         let gate = LaneGate::new();
+        let _gate_guard = GateGuard(vec![Arc::clone(&gate)]);
         let body_gate = Arc::clone(&gate);
         thread
             .lane_register(
