@@ -217,6 +217,19 @@ pub fn to_lower(text: &str) -> String {
         .collect()
 }
 
+/// Whether `text` equals the already-lowercase `target` under the invariant
+/// `ToLower`, without building the lowered copy. The mapping is the simple
+/// per-code-point one ([`CASE_LO`]), so comparing the mapped code points is
+/// exactly comparing the lowered strings.
+pub fn to_lower_is(text: &str, target: &str) -> bool {
+    text.chars()
+        .map(|c| match char::from_u32(case_map(CASE_LO, c as u32)) {
+            Some(mapped) => mapped as u32,
+            None => c as u32,
+        })
+        .eq(target.chars().map(|c| c as u32))
+}
+
 /// `Encoding.Fixed(f, "F6")` (128-138) and its callers
 /// `FloatToStringWith6FractionalDigits` (162), `Vector3ToStringWith6FractionalDigits`
 /// (151) and `QuaternionToStringWith6FractionalDigits` (156) use for one
@@ -989,5 +1002,49 @@ mod tests {
         assert_eq!(float_to_integer(-5.7), -5);
         assert_eq!(float_to_integer(0.0), 0);
         assert_eq!(float_to_integer(2147483520.0), 2147483520);
+    }
+
+    /// The args-name comparison must agree with building the lowered string,
+    /// including at the culture-sensitive points the tables hold and at the
+    /// invariant identity points (U+0130, U+0131, sharp s).
+    #[test]
+    fn the_lowered_name_comparison_agrees_with_the_lowered_string() {
+        for text in [
+            "keepnulls",
+            "KEEPNULLS",
+            "KeepNulls",
+            "keepnulls ",
+            "keepnull",
+            "",
+            "\u{3a3}",
+            "\u{3a3}\u{3a3}",
+            "\u{3c3}",
+            "\u{3c2}",
+            "\u{130}",
+            "\u{131}",
+            "\u{130}stanbul",
+            "\u{df}",
+            "STRASSE",
+            "\u{1e9e}",
+            "a\u{301}b",
+        ] {
+            for target in [
+                "keepnulls",
+                "trimstrings",
+                "maxsplits",
+                "capitalize",
+                "autocast",
+                "\u{3c3}",
+                "\u{130}",
+                "\u{df}",
+                "a\u{301}b",
+            ] {
+                assert_eq!(
+                    to_lower_is(text, target),
+                    to_lower(text) == target,
+                    "{text:?} against {target:?}"
+                );
+            }
+        }
     }
 }

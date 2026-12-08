@@ -242,8 +242,8 @@ pub fn iw_parse_string2_list(
     // reads as 0.
     let mut index = 0;
     while index < args.len() {
-        let name = match args.get(index) {
-            Some(LslValue::Str(text)) => text.clone(),
+        let text = match args.get(index) {
+            Some(LslValue::Str(text)) => text,
             _ => {
                 index += 2;
                 continue;
@@ -252,40 +252,38 @@ pub fn iw_parse_string2_list(
         // 16472: ToLower() under the current culture — the invariant
         // culture's simple per-code-point mapping (net.rs's probed table):
         // the two culture-sensitive points stay themselves under invariant
-        // and map under en-US (docs/found/Q362.md).
-        let arg_name = net::to_lower(&name);
+        // and map under en-US (docs/found/Q362.md). The comparison reads
+        // the element's mapped code points against each already-lowercase
+        // name, so a long args string is never copied only to be dropped;
+        // the C# ToLower's transient allocation stores nothing on either
+        // side.
         let value = args.get(index + 1);
-        match arg_name.as_str() {
-            "keepnulls" => keep_nulls = lsl_integer_item(value)? == 1,
-            "trimstrings" => {
-                let mut mode = lsl_integer_item(value)?;
-                if !(0..=3).contains(&mode) {
-                    mode = 0;
-                }
-                trim_string = mode;
+        if net::to_lower_is(text, "keepnulls") {
+            keep_nulls = lsl_integer_item(value)? == 1;
+        } else if net::to_lower_is(text, "trimstrings") {
+            let mut mode = lsl_integer_item(value)?;
+            if !(0..=3).contains(&mode) {
+                mode = 0;
             }
-            "maxsplits" => {
-                let mut splits = lsl_integer_item(value)?;
-                if splits < 0 {
-                    splits = 0;
-                }
-                max_splits = splits;
+            trim_string = mode;
+        } else if net::to_lower_is(text, "maxsplits") {
+            let mut splits = lsl_integer_item(value)?;
+            if splits < 0 {
+                splits = 0;
             }
-            "capitalize" => {
-                let mut mode = lsl_integer_item(value)?;
-                if !(0..=2).contains(&mode) {
-                    mode = 0;
-                }
-                do_capitalize = mode;
+            max_splits = splits;
+        } else if net::to_lower_is(text, "capitalize") {
+            let mut mode = lsl_integer_item(value)?;
+            if !(0..=2).contains(&mode) {
+                mode = 0;
             }
-            "autocast" => {
-                let mut mode = lsl_integer_item(value)?;
-                if !(1..=2).contains(&mode) {
-                    mode = 0;
-                }
-                auto_cast = mode;
+            do_capitalize = mode;
+        } else if net::to_lower_is(text, "autocast") {
+            let mut mode = lsl_integer_item(value)?;
+            if !(1..=2).contains(&mode) {
+                mode = 0;
             }
-            _ => {}
+            auto_cast = mode;
         }
         index += 2;
     }
