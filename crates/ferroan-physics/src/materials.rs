@@ -186,9 +186,17 @@ mod tests {
                 (0.6, 0.5),
             ]
         );
+        // Light is wood under InWorldz (`MaterialsTests.cs` 622–627): the
+        // bits the fixture's `preset inworldz 3 ` row recorded, so the
+        // expected value comes from the C# recording and not from the
+        // constant; the literal pin above fixes the wood row (index 7), so
+        // the two rows' equality follows.
         assert_eq!(
-            IN_WORLDZ_MATERIALS[3], IN_WORLDZ_MATERIALS[7],
-            "light is wood under InWorldz"
+            (
+                IN_WORLDZ_MATERIALS[3].0.to_bits(),
+                IN_WORLDZ_MATERIALS[3].1.to_bits()
+            ),
+            (0x3F19999A, 0x3F000000)
         );
         assert_eq!(
             material_table(BasicForces::SecondLife).as_slice(),
