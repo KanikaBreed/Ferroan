@@ -242,6 +242,15 @@ pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 
+/// UTF-16 code units in an `iwParseString2List` source.
+pub const SCRIPT_PARSE_SOURCE_UNITS: &str = "script.parse-source-units";
+/// Total entries in the three `iwParseString2List` list arguments.
+pub const SCRIPT_PARSE_LIST_ENTRIES: &str = "script.parse-list-entries";
+/// Running UTF-16 units of the delimiter texts built from those lists.
+pub const SCRIPT_PARSE_DELIMITER_UNITS: &str = "script.parse-delimiter-units";
+/// Entries in the `iwParseString2List` result list.
+pub const SCRIPT_PARSE_RESULT_ITEMS: &str = "script.parse-result-items";
+
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 

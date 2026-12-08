@@ -38,118 +38,182 @@
 //! accepts the words "nan" and "infinity": the same call under en-US rejects
 //! "Infinity" (probe1), and `AutoCastString` runs under the current culture.
 
-use std::cmp::Ordering;
+use super::dotnet_tables::{
+    CASE_LO, CASE_UP, IGNORABLE, REJECT_AFTER, case_map, decompose, in_ranges,
+};
 
-/// The completely ignorable characters of the culture-aware `IndexOf`, probed
-/// at Q362 (probe2, probe3): each code point below was placed between "a" and
-/// "b" and `"a{c}b".IndexOf("ab")` answered 0, so the pin's .NET 10 skips it
-/// on both sides of the comparison. The probe also answers -1 (not skipped)
-/// for U+0009, U+0020, U+08E3, U+101FD, U+1D164, U+2065, U+E0000 and U+E0002,
-/// which is why the tag block is not one range here. Code points the probe
-/// did not reach default to not ignorable; docs/found/Q362.md records the
-/// open question.
-const IGNORABLE: &[(u32, u32)] = &[
-    (0x00AD, 0x00AD),
-    (0x034F, 0x034F),
-    (0x0600, 0x0605),
-    (0x061C, 0x061C),
-    (0x06DD, 0x06DD),
-    (0x070F, 0x070F),
-    (0x0890, 0x0891),
-    (0x08E1, 0x08E2),
-    (0x17B4, 0x17B5),
-    (0x180B, 0x180E),
-    (0x200B, 0x200F),
-    (0x202A, 0x202E),
-    (0x2060, 0x2064),
-    (0x2066, 0x206B),
-    (0x206F, 0x206F),
-    (0xFE00, 0xFE01),
-    (0xFEFF, 0xFEFF),
-    (0x110BD, 0x110BD),
-    (0x110CD, 0x110CD),
-    (0x1BCA0, 0x1BCA0),
-    (0x1BCA3, 0x1BCA3),
-    (0x1D16D, 0x1D16D),
-    (0x1D173, 0x1D173),
-    (0xE0001, 0xE0001),
-    (0xE0020, 0xE0020),
-    (0xE0040, 0xE0040),
-    (0xE007F, 0xE007F),
-];
-
-fn is_ignorable(c: char) -> bool {
-    let u = c as u32;
-    // The predicate compares the element with the target: a range below u is
-    // Less, a range above u is Greater.
-    IGNORABLE
-        .binary_search_by(|&(lo, hi)| {
-            if hi < u {
-                Ordering::Less
-            } else if lo > u {
-                Ordering::Greater
-            } else {
-                Ordering::Equal
-            }
-        })
-        .is_ok()
+/// The code point at a unit offset, and the units it spans. An unpaired
+/// surrogate stands for itself: the runtime's search never matches one, the
+/// tables carry none, and the acceptance below treats it as a starter — as
+/// it treats the unpaired unit a mid-pair `Substring` cut can leave (the
+/// lone-surrogate shape docs/found/Q362.md records).
+fn decode_at(units: &[u16], at: usize) -> (u32, usize) {
+    let u = units[at];
+    if (0xD800..=0xDBFF).contains(&u)
+        && at + 1 < units.len()
+        && (0xDC00..=0xDFFF).contains(&units[at + 1])
+    {
+        let lo = units[at + 1];
+        (
+            0x10000 + ((u as u32 - 0xD800) << 10) + (lo as u32 - 0xDC00),
+            2,
+        )
+    } else {
+        (u as u32, 1)
+    }
 }
 
 /// The culture-aware `string.IndexOf(ds)` the delimiter search makes
-/// (`LSLSystemAPI.cs` 16530), as the pin's .NET 10 answers it: a completely
-/// ignorable character (the probed set) is skipped on either side, a match
-/// starts at a non-ignorable source character, and an all-ignorable `ds`
-/// matches vacuously at the first non-ignorable source position (probe2:
-/// `"axb".IndexOf("\u{200B}")` is 0). The search is case-sensitive (probe1).
+/// (`LSLSystemAPI.cs` 16530), as the pin's .NET 10 answers it on the
+/// invariant culture the oracle harness sets. Both arguments are UTF-16 code
+/// units, the C# string's own indexing, and the answer is a unit offset.
 ///
-/// The C# call indexes UTF-16 code units; this walks `char`s, which is one
-/// unit per character below the astral planes and two above them. Every case
-/// the recording carries is below the planes; docs/found/Q362.md records the
-/// difference. An empty `source` answers `Some(0)` for an all-ignorable `ds`
-/// and `None` otherwise, as C# answers 0 and -1 (the review probe); the walk
-/// reaches that call only mid-walk, when a previous delimiter consumed the
-/// source (16456 returns before an empty entry source), and the vacuous
-/// match then walks into the out-of-range Substring the walk surfaces as
+/// The probed rules (docs/found/Q362.md records every probe and its
+/// answers):
+///
+/// - The 962 ignorable code points ([`super::dotnet_tables::IGNORABLE`]) are
+///   skipped on both sides, and an all-ignorable `ds` matches vacuously at
+///   the first non-ignorable source code point (`"".IndexOf("\u{200B}")` is
+///   0, `"axb".IndexOf("\u{200B}")` is 0). A source of nothing but
+///   ignorables answers `None`, as the port answered before the UTF-16
+///   walk; only the walk's own `Substring` reaches that shape.
+/// - Every other code point is compared canonically decomposed
+///   ([`super::dotnet_tables::decompose`]): `"a\u{E9}z".IndexOf("e\u{301}")`
+///   is 1 and `"ae\u{301}z".IndexOf("\u{E9}")` is 1, while a reordered mark
+///   pair does not match itself and a ligature does not match its letters.
+/// - The comparison is case-sensitive and tertiary: `"aB".IndexOf("ab")` is
+///   None, and `"a\u{E9}z".IndexOf("e")` is None because the decomposed é
+///   runs past the plain target.
+/// - A match may not end with the last source code point's decomposition
+///   unconsumed, nor with one of the 1793 code points the
+///   [`REJECT_AFTER`](super::dotnet_tables::REJECT_AFTER) scan answers -1
+///   for following it: `"ae\u{301}z".IndexOf("e")` is None while
+///   `"ae\u{200B}z".IndexOf("e")` is 1, the ignorable not rejecting.
+///
+/// An empty `source` answers `Some(0)` for an all-ignorable `ds` and `None`
+/// otherwise, as C# answers 0 and -1; the walk reaches that call only
+/// mid-walk, when a previous delimiter consumed the source (16456 returns
+/// before an empty entry source), and the vacuous match then walks into the
+/// out-of-range Substring the walk surfaces as
 /// [`super::IwParseError::SubstringOutOfRange`].
-pub fn culture_index_of(source: &[char], ds: &[char]) -> Option<usize> {
-    if source.is_empty() {
-        // C# answers 0 for an all-ignorable ds on an empty source and -1 for
-        // any ds with a character it does not skip (probe). An empty ds never
-        // reaches this call (16529 skips it), and "" would answer 0 there too.
-        return ds.iter().all(|c| is_ignorable(*c)).then_some(0);
-    }
-    for (start, &c) in source.iter().enumerate() {
-        if is_ignorable(c) {
+pub fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
+    // The target: ignorables out, every code point canonically decomposed.
+    let mut target: Vec<u32> = Vec::new();
+    let mut buf: Vec<u32> = Vec::new();
+    let mut at = 0usize;
+    while at < ds.len() {
+        let (cp, width) = decode_at(ds, at);
+        at += width;
+        if in_ranges(IGNORABLE, cp) {
             continue;
         }
-        let mut j = 0;
-        let mut k = start;
-        let mut matched = true;
-        while j < ds.len() {
-            if is_ignorable(ds[j]) {
-                j += 1;
-                continue;
-            }
-            if k >= source.len() {
-                matched = false;
-                break;
-            }
-            if is_ignorable(source[k]) {
-                k += 1;
-                continue;
-            }
-            if source[k] != ds[j] {
-                matched = false;
-                break;
-            }
-            j += 1;
-            k += 1;
+        decompose(cp, &mut buf);
+        target.extend_from_slice(&buf);
+    }
+    if target.is_empty() {
+        if source.is_empty() {
+            return Some(0);
         }
-        if matched {
+        at = 0;
+        while at < source.len() {
+            let (cp, width) = decode_at(source, at);
+            if !in_ranges(IGNORABLE, cp) {
+                return Some(at);
+            }
+            at += width;
+        }
+        return None;
+    }
+
+    // The window state: `cur` holds the current code point's decomposition,
+    // `ci` its consumed prefix, `cursor` the next unit to read.
+    let mut cur: Vec<u32> = Vec::new();
+    let mut start_at = 0usize;
+    while start_at < source.len() {
+        let (start_cp, start_width) = decode_at(source, start_at);
+        if in_ranges(IGNORABLE, start_cp) {
+            start_at += start_width;
+            continue;
+        }
+        let start = start_at;
+        let mut ti = 0usize;
+        let mut cursor = start;
+        let mut ci = 0usize;
+        cur.clear();
+        let mut failed = false;
+        while ti < target.len() {
+            if ci >= cur.len() {
+                // Fetch the next non-ignorable code point's decomposition.
+                loop {
+                    if cursor >= source.len() {
+                        failed = true;
+                        break;
+                    }
+                    let (cp, width) = decode_at(source, cursor);
+                    cursor += width;
+                    if !in_ranges(IGNORABLE, cp) {
+                        decompose(cp, &mut cur);
+                        ci = 0;
+                        break;
+                    }
+                }
+                if failed {
+                    break;
+                }
+            }
+            if cur[ci] != target[ti] {
+                failed = true;
+                break;
+            }
+            ci += 1;
+            ti += 1;
+        }
+        if failed || ci < cur.len() {
+            // No match, or the target ended inside the code point's own
+            // decomposition ("a\u{E9}z".IndexOf("e") is None): the runtime
+            // keeps a combining mark with its base.
+            start_at += start_width;
+            continue;
+        }
+        // The target is consumed whole. A code point that rejects a match
+        // before it may not follow; ignorables do not reject.
+        let mut rejected = false;
+        while cursor < source.len() {
+            let (cp, width) = decode_at(source, cursor);
+            cursor += width;
+            if in_ranges(IGNORABLE, cp) {
+                continue;
+            }
+            rejected = in_ranges(REJECT_AFTER, cp);
+            break;
+        }
+        if !rejected {
             return Some(start);
         }
+        start_at += start_width;
     }
     None
+}
+
+/// `String.ToUpper()` under the invariant culture the recording carries
+/// (`ParseString2ListApply`, 16592): the probed per-code-point mapping in
+/// [`CASE_UP`](super::dotnet_tables::CASE_UP). The runtime's mapping is the
+/// simple one: ß stays ß, ﬁ stays ﬁ, and the two culture-sensitive points
+/// U+0130 and U+0131 stay themselves. Rust's full case mapping expands ß to
+/// "SS" and maps İ and ﬁ differently, which is why this is not
+/// `str::to_uppercase` (docs/found/Q362.md).
+pub fn to_upper(text: &str) -> String {
+    text.chars()
+        .map(|c| char::from_u32(case_map(CASE_UP, c as u32)).unwrap_or(c))
+        .collect()
+}
+
+/// `String.ToLower()` under the invariant culture: the [`CASE_LO`] mapping,
+/// with the same notes as [`to_upper`].
+pub fn to_lower(text: &str) -> String {
+    text.chars()
+        .map(|c| char::from_u32(case_map(CASE_LO, c as u32)).unwrap_or(c))
+        .collect()
 }
 
 /// `Encoding.Fixed(f, "F6")` (128-138) and its callers
@@ -518,15 +582,19 @@ pub fn float_to_integer(f: f32) -> i32 {
 mod tests {
     use super::*;
 
-    /// probe1 and the Q362 review probe, invariant and en-US alike: the
-    /// culture-aware IndexOf answers, including the delimiter shapes whose
-    /// ignorable characters run past the end of the source and the empty
-    /// source the walk reaches mid-walk.
+    /// The UTF-16 units of a string, as the C# string indexes them.
+    fn units(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    /// probe1, the review probe and fixprobe2 (docs/found/Q362.md): the
+    /// culture-aware IndexOf answers on the ignorable shapes — delimiters
+    /// whose ignorable characters run past the end of the source, the
+    /// vacuous all-ignorable match, the empty source the walk reaches
+    /// mid-walk, and the astral offsets the UTF-16 walk makes.
     #[test]
     fn the_index_of_probes_answer_the_same() {
-        let chars = |s: &str| s.chars().collect::<Vec<char>>();
         let cases: &[(&str, &str, Option<usize>)] = &[
-            ("a\u{200B}b", "ab", Some(0)),
             ("a\u{200B}b", "ab", Some(0)),
             ("xxa\u{200B}bxx", "ab", Some(2)),
             ("\u{200B}ab", "ab", Some(1)),
@@ -535,8 +603,8 @@ mod tests {
             ("a\u{200D}b", "ab", Some(0)),
             ("a\u{200C}b", "ab", Some(0)),
             ("a\u{FEFF}b", "ab", Some(0)),
+            ("a\u{0000}b", "ab", Some(0)),
             ("a\u{00A0}b", "ab", None),
-            ("a\u{0301}b", "ab", None),
             ("aB", "ab", None),
             ("AB", "ab", None),
             ("aXb", "ab", None),
@@ -559,52 +627,176 @@ mod tests {
             ("", "ab", None),
             ("", "a\u{200B}b", None),
             ("", "a\u{FEFF}b", None),
+            // The astral offsets, in units (fixprobe2 Part X measured the
+            // first; the review probe's case C walked the second through the
+            // Phlox engine).
+            ("\u{1F600}a", "a", Some(2)),
+            ("a\u{1F600}b", "\u{1F600}", Some(1)),
         ];
         for (src, ds, want) in cases {
             assert_eq!(
-                culture_index_of(&chars(src), &chars(ds)),
+                culture_index_of(&units(src), &units(ds)),
                 *want,
                 "src {src:?} ds {ds:?}"
             );
         }
     }
 
-    /// probe2/probe3: every probed ignorable code point is skipped between
-    /// "a" and "b", every probed non-ignorable one stops the match.
+    /// The canonical-decomposition model, every row measured on the pin's
+    /// .NET 10 under the invariant culture (review probe Part I, fixprobe2
+    /// Part X, verify probe Part Y2; docs/found/Q362.md): a precomposed
+    /// code point matches its decomposition and the reverse, a Hangul
+    /// syllable matches its jamo, a match may not end with an unconsumed
+    /// decomposition or with a rejecting code point after it, ignorables do
+    /// not reject, and case, ligatures, the micro sign and the compatibility
+    /// forms stay distinct.
+    #[test]
+    fn the_decomposed_comparison_answers_like_the_runtime() {
+        let cases: &[(&str, &str, Option<usize>)] = &[
+            // Part I: the decomposition equivalences and their near misses.
+            ("a\u{E9}z", "e\u{301}", Some(1)),
+            ("a\u{E9}z", "\u{E9}", Some(1)),
+            ("ae\u{301}z", "\u{E9}", Some(1)),
+            ("ae\u{301}z", "e\u{301}", Some(1)),
+            ("a\u{301}b", "ab", None),
+            ("a\u{FB01}b", "ab", None),
+            ("a\u{FB01}b", "\u{FB01}", Some(1)),
+            ("a\u{DF}b", "ss", None),
+            ("a\u{DF}b", "\u{DF}", Some(1)),
+            ("stra\u{DF}e", "strasse", None),
+            ("strasse", "stra\u{DF}e", None),
+            ("a\u{FF41}b", "ab", None),
+            ("a\u{E6}b", "aeb", None),
+            ("a\u{130}b", "ib", None),
+            ("a\u{130}b", "I\u{307}", Some(1)),
+            ("a\u{130}b", "\u{130}", Some(1)),
+            ("a\u{131}b", "ab", None),
+            ("a\u{301}", "\u{E9}", None),
+            ("a\u{301}e", "e\u{301}", None),
+            ("a\u{1E1B}b", "ae\u{323}\u{301}", None),
+            ("a\u{E9}z", "E\u{301}", None),
+            ("a\u{C9}z", "e\u{301}", None),
+            ("a\u{C9}z", "E\u{301}", Some(1)),
+            ("\u{216B}", "XII", None),
+            ("a\u{B5}b", "a\u{3BC}b", None),
+            ("a\u{127}b", "ab", None),
+            // The two private-use points are not ignorable (fixprobe2
+            // measured them -1); U+E0001 is, and the review's case B
+            // delimiter is the ignorable one.
+            ("a\u{E001}b", "ab", None),
+            ("abZY", "a\u{E0001}b", Some(0)),
+            // Part X: reordered marks do not match, Hangul matches its jamo
+            // in both directions, the tilde-below e does too, and an
+            // ignorable inside the delimiter's own span still matches.
+            ("a\u{301}\u{323}b", "a\u{323}\u{301}b", None),
+            ("a\u{AC00}b", "a\u{1100}\u{1161}b", Some(0)),
+            ("a\u{1100}\u{1161}b", "a\u{AC00}b", Some(0)),
+            ("a\u{B098}b", "a\u{1102}\u{1161}b", Some(0)),
+            ("a\u{1E1B}b", "ae\u{330}b", Some(0)),
+            ("ae\u{330}b", "a\u{1E1B}b", Some(0)),
+            ("a\u{E9}z", "e\u{301}\u{200B}", Some(1)),
+            ("a\u{E9}\u{200B}z", "e\u{301}", Some(1)),
+            ("a\u{FB01}b", "\u{FB01}", Some(1)),
+            // Part Y2: the acceptance edges — a match may not end with an
+            // unconsumed decomposition or with a rejecting code point after
+            // it, and an ignorable after the match does not reject.
+            ("ae\u{301}", "e", None),
+            ("ae\u{301}z", "e\u{301}", Some(1)),
+            ("e\u{301}", "e", None),
+            ("\u{301}ab", "ab", Some(1)),
+            ("a\u{200B}\u{301}b", "ab", None),
+            ("ae\u{200B}z", "e", Some(1)),
+            ("a\u{E9}", "e", None),
+            ("a\u{E9}", "\u{E9}", Some(1)),
+            ("a\u{AC00}", "a\u{AC01}", None),
+        ];
+        for (src, ds, want) in cases {
+            assert_eq!(
+                culture_index_of(&units(src), &units(ds)),
+                *want,
+                "src {src:?} ds {ds:?}"
+            );
+        }
+    }
+
+    /// fixprobe2 Part S: every code point of the earlier table's claims is
+    /// skipped between "a" and "b" and on the delimiter side, every probed
+    /// non-ignorable one stops the match. The full 962-code-point table's
+    /// shape is asserted in dotnet_tables.rs.
     #[test]
     fn the_probed_ignorable_set_is_the_one_implemented() {
-        // The binary search needs the ranges sorted and disjoint; 0x110BD is
-        // above 0x206F even though it reads shorter.
-        for pair in IGNORABLE.windows(2) {
-            assert!(pair[0].1 < pair[1].0, "the ranges are sorted and disjoint");
-        }
-        let chars = |s: String| s.chars().collect::<Vec<char>>();
         let ignorable: &[u32] = &[
-            0x00AD, 0x034F, 0x0600, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x061C, 0x06DD, 0x070F,
-            0x0890, 0x0891, 0x08E1, 0x08E2, 0x110BD, 0x110CD, 0x17B4, 0x17B5, 0x180B, 0x180C,
-            0x180D, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D,
-            0x202E, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0x206A,
-            0x206B, 0x206F, 0x1BCA0, 0x1BCA3, 0x1D16D, 0x1D173, 0xE0001, 0xE0020, 0xE0040, 0xE007F,
-            0xFE00, 0xFE01, 0xFEFF,
+            0x0000, 0x00AD, 0x034F, 0x0600, 0x0601, 0x0602, 0x0603, 0x0604, 0x0605, 0x061C, 0x06DD,
+            0x070F, 0x0890, 0x0891, 0x08E1, 0x08E2, 0x110BD, 0x110CD, 0x17B4, 0x17B5, 0x180B,
+            0x180C, 0x180D, 0x180E, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C,
+            0x202D, 0x202E, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069,
+            0x206A, 0x206B, 0x206F, 0x1BCA0, 0x1BCA3, 0x1D16D, 0x1D173, 0xE0001, 0xE0020, 0xE0040,
+            0xE007F, 0xFE00, 0xFE01, 0xFEFF,
         ];
         for &c in ignorable {
-            let src = chars(format!("a{}b", char::from_u32(c).expect("a code point")));
+            let src = units(&format!("a{}b", char::from_u32(c).expect("a code point")));
             assert_eq!(
-                culture_index_of(&src, &chars("ab".into())),
+                culture_index_of(&src, &units("ab")),
                 Some(0),
-                "U+{c:05X}"
+                "U+{c:05X} source side"
+            );
+            let ds = units(&format!("a{}b", char::from_u32(c).expect("a code point")));
+            assert_eq!(
+                culture_index_of(&units("ab"), &ds),
+                Some(0),
+                "U+{c:05X} delimiter side"
             );
         }
         let not: &[u32] = &[
-            0x0009, 0x0020, 0x08E3, 0x101FD, 0x1D164, 0x2065, 0xE0000, 0xE0002,
+            0x0009, 0x0020, 0x08E3, 0x101FD, 0x1D164, 0x2065, 0xE0000, 0xE001, 0xE0002,
         ];
         for &c in not {
-            let src = chars(format!("a{}b", char::from_u32(c).expect("a code point")));
-            assert_eq!(
-                culture_index_of(&src, &chars("ab".into())),
-                None,
-                "U+{c:05X}"
-            );
+            let src = units(&format!("a{}b", char::from_u32(c).expect("a code point")));
+            assert_eq!(culture_index_of(&src, &units("ab")), None, "U+{c:05X}");
+        }
+    }
+
+    /// Review probe Part C: the invariant ToUpper/ToLower of the probed
+    /// strings, in code units. ß, ﬁ, ﬀ, İ, ı, ŀ, ǰ, ΐ and ﬅ stay
+    /// themselves; ẞ lowercases to ß and ſ, ǅ, ǃ, ａ and ẛ uppercase as the
+    /// table holds; ς and Σ map as Greek does. The en-US column differs at
+    /// exactly U+0130 (ToLower gives "i") and U+0131 (ToUpper gives "I"),
+    /// and the recording keeps the invariant answers (docs/found/Q362.md).
+    #[test]
+    fn the_case_mapping_probes_answer_the_same() {
+        let cases: &[(&str, &str, &str)] = &[
+            // (input, invariant ToUpper, invariant ToLower)
+            ("stra\u{DF}e", "STRA\u{DF}E", "stra\u{DF}e"),
+            ("\u{130}stanbul", "\u{130}STANBUL", "\u{130}stanbul"),
+            ("\u{130}", "\u{130}", "\u{130}"),
+            ("\u{131}", "\u{131}", "\u{131}"),
+            ("\u{FB01}", "\u{FB01}", "\u{FB01}"),
+            ("\u{FB00}", "\u{FB00}", "\u{FB00}"),
+            ("\u{DF}", "\u{DF}", "\u{DF}"),
+            ("\u{1E9E}", "\u{1E9E}", "\u{DF}"),
+            ("\u{3C2}", "\u{3A3}", "\u{3C2}"),
+            ("\u{3A3}", "\u{3A3}", "\u{3C3}"),
+            ("\u{B5}", "\u{39C}", "\u{B5}"),
+            ("\u{149}", "\u{149}", "\u{149}"),
+            ("\u{1C5}", "\u{1C4}", "\u{1C6}"),
+            ("\u{1C6}", "\u{1C4}", "\u{1C6}"),
+            ("\u{1F0}", "\u{1F0}", "\u{1F0}"),
+            ("\u{390}", "\u{390}", "\u{390}"),
+            ("\u{FF41}", "\u{FF21}", "\u{FF41}"),
+            ("i\u{307}", "I\u{307}", "i\u{307}"),
+            ("\u{1F3}", "\u{1F1}", "\u{1F3}"),
+            ("\u{17F}", "S", "\u{17F}"),
+            ("\u{1D5}", "\u{1D5}", "\u{1D6}"),
+            ("\u{216B}", "\u{216B}", "\u{217B}"),
+            ("\u{212B}", "\u{212B}", "\u{E5}"),
+            ("\u{13A0}", "\u{13A0}", "\u{AB70}"),
+            ("\u{1E9B}", "\u{1E60}", "\u{1E9B}"),
+            ("\u{C5}", "\u{C5}", "\u{E5}"),
+            ("\u{FB05}", "\u{FB05}", "\u{FB05}"),
+        ];
+        for (input, up, lo) in cases {
+            assert_eq!(to_upper(input), *up, "ToUpper {input:?}");
+            assert_eq!(to_lower(input), *lo, "ToLower {input:?}");
         }
     }
 
