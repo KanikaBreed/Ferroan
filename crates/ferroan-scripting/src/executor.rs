@@ -28,8 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_START_SAYS,
-    drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_SNAPSHOT_BYTES,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -38,6 +38,14 @@ use ferroan_diag::{
 /// on that buffer. `FERROAN_EXECUTOR_CHUNK_BYTES` in `ferroan_executor.h` is
 /// the same number.
 pub const CHUNK_BYTES: u64 = 1_048_576;
+
+/// Bytes one snapshot parse may charge its element and entry counts against.
+///
+/// The shim's parsed values cost far more than the blob bytes that name them,
+/// so the shim charges every count against this budget before it allocates
+/// and reports the crossing charge on `script.snapshot-parse-bytes`.
+/// `SNAPSHOT_PARSE_BUDGET` in `src/executor.cpp` is the same number.
+pub(crate) const SNAPSHOT_PARSE_BUDGET: usize = 64 * 1024 * 1024;
 
 /// Refuse a source longer than [`CHUNK_BYTES`] and report it on
 /// `script.chunk-bytes`. A caller checks this before it copies the source.
@@ -278,20 +286,23 @@ pub(crate) fn run_snapshot_script(
     let mut channel = 0i32;
     let mut message = vec![0u8; 4096];
     let mut message_len = 0usize;
+    let mut parse_observed = 0usize;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call creates its own environment and frees it before
     // returning. It does not take the one-chunk `Executor`. `source` and
-    // `blob` are borrowed for the call. `message` and `err` are ours.
+    // `blob` are borrowed for the call. `message`, `parse_observed` and
+    // `err` are ours.
     // Lifetime: the shim does not keep `source`, `blob`, `message`,
-    // `channel`, `message_len` or `err`.
+    // `channel`, `message_len`, `parse_observed` or `err`.
     // Threading: the script thread is the caller. The environment stays on
     // this thread. A second call does not share it. The say callback runs
     // on this same thread, and the shim rejects a callback from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
     // `FERROAN_EXECUTOR_CHUNK_BYTES`, and `blob.len()` is at most
     // `SNAPSHOT_BYTES`, which is `FERROAN_EXECUTOR_SNAPSHOT_BYTES`.
-    // `message.len()` and `err.len()` are the capacities the shim writes.
+    // `message.len()`, `parse_observed`'s slot and `err.len()` are the
+    // capacities the shim writes.
     let code = unsafe {
         ferroan_executor_run_snapshot_script(
             source.as_ptr(),
@@ -304,10 +315,25 @@ pub(crate) fn run_snapshot_script(
             message.as_mut_ptr(),
             message.len(),
             &mut message_len,
+            &mut parse_observed,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
     };
+    if code == 3 {
+        // The shim's element budget refused the parse; the charge it would
+        // have taken is the readout's observed value.
+        let budget = u64::try_from(SNAPSHOT_PARSE_BUDGET).unwrap_or(u64::MAX);
+        let observed = u64::try_from(parse_observed).unwrap_or(u64::MAX);
+        refuse(
+            SCRIPT_SNAPSHOT_PARSE_BYTES,
+            Kind::Hard,
+            budget,
+            observed,
+            "script.snapshot",
+        );
+        return Err(ExecError::SnapshotParse);
+    }
     if code != 0 {
         return Err(ExecError::Engine(message_from(&err)));
     }
@@ -728,6 +754,10 @@ pub enum ExecError {
     Backlog,
     /// The globals blob is longer than [`crate::snapshot::SNAPSHOT_BYTES`].
     Snapshot,
+    /// The shim's element budget refused the parsed globals: their counts
+    /// would carry the parse past [`SNAPSHOT_PARSE_BUDGET`], reported on
+    /// `script.snapshot-parse-bytes`.
+    SnapshotParse,
 }
 
 impl fmt::Display for ExecError {
@@ -748,6 +778,11 @@ impl fmt::Display for ExecError {
                 formatter,
                 "snapshot globals are longer than {} bytes",
                 crate::snapshot::SNAPSHOT_BYTES
+            ),
+            Self::SnapshotParse => write!(
+                formatter,
+                "snapshot globals exceed the element budget of {} bytes",
+                SNAPSHOT_PARSE_BUDGET
             ),
         }
     }
@@ -1311,6 +1346,7 @@ unsafe extern "C" {
         message: *mut u8,
         message_cap: usize,
         message_len: *mut usize,
+        parse_observed: *mut usize,
         err: *mut c_char,
         err_cap: usize,
     ) -> c_int;

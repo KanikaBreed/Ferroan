@@ -490,6 +490,16 @@ void init_builtins() {
 // reads, and a list nests at most SNAPSHOT_DEPTH deep.
 constexpr size_t SNAPSHOT_DEPTH = 64;
 
+// Bytes one parse may charge its element and entry counts against. A parsed
+// value costs far more in memory than the blob bytes that name it — a null
+// list item is one blob byte and one ParsedValue of about 80 bytes — so the
+// one-byte-per-element count bound alone would let a blob at the
+// FERROAN_EXECUTOR_SNAPSHOT_BYTES cap drive several hundred megabytes of
+// allocation. Every count is charged against this budget before it is
+// allocated; the charge that would cross it refuses the parse. Keep this
+// equal to SNAPSHOT_PARSE_BUDGET in src/executor.rs.
+constexpr size_t SNAPSHOT_PARSE_BUDGET = 64 * 1024 * 1024;
+
 struct ParsedValue {
     uint8_t kind = 0; // 0 null, 1 int, 2 float, 3 string, 4 vector, 5 rotation, 6 list
     int32_t number = 0;
@@ -501,6 +511,27 @@ struct ParsedValue {
 struct ParsedGlobal {
     std::string name;
     ParsedValue value;
+};
+
+// The parse budget of one blob, threaded through the parse so nested lists
+// charge the same budget.
+struct SnapshotParse {
+    size_t budget = SNAPSHOT_PARSE_BUDGET;
+    bool crossed = false;
+    size_t crossed_charge = 0;
+
+    // Charge `count` values of `unit` bytes. The division keeps the product
+    // from overflowing on any target; the saturated charge is what the
+    // readout reports when the budget would have crossed.
+    bool charge(size_t count, size_t unit) {
+        if (count > budget / unit) {
+            crossed = true;
+            crossed_charge = count > SIZE_MAX / unit ? SIZE_MAX : count * unit;
+            return false;
+        }
+        budget -= count * unit;
+        return true;
+    }
 };
 
 // The blob is little-endian. Every read checks the bytes left, so a truncated
@@ -560,7 +591,7 @@ struct BlobCursor {
     }
 };
 
-bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth) {
+bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth, SnapshotParse &parse) {
     if (depth > SNAPSHOT_DEPTH) {
         return false;
     }
@@ -623,9 +654,15 @@ bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth) {
         if (static_cast<uint64_t>(count) > cursor.len - cursor.at) {
             return false;
         }
+        // The items are charged against the parse budget before they are
+        // allocated: the count bound above is one byte per item, but every
+        // ParsedValue costs far more than the byte that named it.
+        if (!parse.charge(count, sizeof(ParsedValue))) {
+            return false;
+        }
         out.items.resize(count);
         for (uint32_t i = 0; i < count; i++) {
-            if (!parse_value(cursor, out.items[i], depth + 1)) {
+            if (!parse_value(cursor, out.items[i], depth + 1, parse)) {
                 return false;
             }
         }
@@ -636,7 +673,8 @@ bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth) {
     }
 }
 
-bool parse_globals(const uint8_t *blob, size_t blob_len, std::vector<ParsedGlobal> &out) {
+bool parse_globals(
+    const uint8_t *blob, size_t blob_len, std::vector<ParsedGlobal> &out, SnapshotParse &parse) {
     BlobCursor cursor {blob, blob_len};
     uint32_t count = 0;
     if (!cursor.wide(count)) {
@@ -645,6 +683,11 @@ bool parse_globals(const uint8_t *blob, size_t blob_len, std::vector<ParsedGloba
     // Every entry is at least three bytes: the name length, one name byte and
     // one kind byte.
     if (static_cast<uint64_t>(count) > (cursor.len - cursor.at) / 3) {
+        return false;
+    }
+    // The entries are charged against the parse budget before they are
+    // allocated, like the list items.
+    if (!parse.charge(count, sizeof(ParsedGlobal))) {
         return false;
     }
     out.resize(count);
@@ -660,7 +703,7 @@ bool parse_globals(const uint8_t *blob, size_t blob_len, std::vector<ParsedGloba
         if (!cursor.text(name_len, global.name)) {
             return false;
         }
-        if (!parse_value(cursor, global.value, 0)) {
+        if (!parse_value(cursor, global.value, 0, parse)) {
             return false;
         }
     }
@@ -695,6 +738,8 @@ void push_parsed(lua_State *L, const ParsedValue &value) {
         luaSL_pushquaternion(L, value.parts[0], value.parts[1], value.parts[2], value.parts[3]);
         break;
     default: {
+        // The table holds the parsed items, so SNAPSHOT_PARSE_BUDGET bounds
+        // its size the same way it bounds the parse that built them.
         lua_createtable(L, static_cast<int>(value.items.size()), 0);
         for (size_t i = 0; i < value.items.size(); i++) {
             push_parsed(L, value.items[i]);
@@ -1759,7 +1804,8 @@ extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_
                                                     float time_dilation, const uint8_t *blob,
                                                     size_t blob_len, int32_t *channel,
                                                     uint8_t *message, size_t message_cap,
-                                                    size_t *message_len, char *err, size_t err_cap) {
+                                                    size_t *message_len, size_t *parse_observed,
+                                                    char *err, size_t err_cap) {
     if (channel == nullptr || message_len == nullptr) {
         write_cstr(err, err_cap, "missing say record");
         return 1;
@@ -1789,7 +1835,18 @@ extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_
         }
         std::vector<ParsedGlobal> globals;
         if (blob != nullptr && blob_len != 0) {
-            if (!parse_globals(blob, blob_len, globals)) {
+            SnapshotParse parse;
+            if (!parse_globals(blob, blob_len, globals, parse)) {
+                if (parse.crossed) {
+                    // The element budget refused the parse. Return code 3
+                    // tells the Rust side to report the crossing charge
+                    // through ferroan-diag; the message is the fallback.
+                    if (parse_observed != nullptr) {
+                        *parse_observed = parse.crossed_charge;
+                    }
+                    write_cstr(err, err_cap, "snapshot globals exceed the element budget");
+                    return 3;
+                }
                 write_cstr(err, err_cap, "snapshot globals blob is malformed");
                 return 1;
             }

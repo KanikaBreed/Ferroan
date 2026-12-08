@@ -188,11 +188,17 @@ int ferroan_executor_run_quanta(const uint8_t *source, size_t len, double clock_
  * bounded while it is parsed and a blob longer than
  * FERROAN_EXECUTOR_SNAPSHOT_BYTES is not read. The source is not read when
  * len is above FERROAN_EXECUTOR_CHUNK_BYTES.
+ *
+ * Returns 0 on success, 1 on a refusal (the message in err), 2 when the say
+ * record exceeds the buffer, and 3 when the parse element budget refused the
+ * blob: parse_observed then receives the charge the parse would have taken,
+ * and the Rust side reports it as script.snapshot-parse-bytes.
  */
 int ferroan_executor_run_snapshot_script(const uint8_t *source, size_t len, float sim_fps,
                                          float time_dilation, const uint8_t *blob, size_t blob_len,
                                          int32_t *channel, uint8_t *message, size_t message_cap,
-                                         size_t *message_len, char *err, size_t err_cap);
+                                         size_t *message_len, size_t *parse_observed, char *err,
+                                         size_t err_cap);
 
 typedef struct FerroanQuanta FerroanQuanta;
 

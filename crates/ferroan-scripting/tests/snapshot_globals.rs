@@ -704,3 +704,58 @@ fn the_snapshot_byte_cap_holds_at_the_cap_and_one_past_it() {
         "the inlined refusal should be reported as script.snapshot-bytes"
     );
 }
+
+/// The shim's element budget, on both charge sites: a list whose 900,000 null
+/// items charge 900,000 x sizeof(ParsedValue), and a blob of 600,000 entries
+/// charging 600,000 x sizeof(ParsedGlobal), each past the 64 MiB budget while
+/// the blob itself stays small. Each refusal is reported on
+/// script.snapshot-parse-bytes with the charge the parse would have taken.
+#[test]
+fn the_shim_refuses_element_counts_that_would_cross_the_parse_budget() {
+    let source = b"default {\n    state_entry() {\n        llSay(0, \"loaded\");\n    }\n}\n";
+    let thread = ScriptThread::start().unwrap();
+
+    // A list: 900,000 null items are one byte each in the blob but a whole
+    // ParsedValue each in memory.
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&1u32.to_le_bytes());
+    blob.extend_from_slice(&3u16.to_le_bytes());
+    blob.extend_from_slice(b"_gd");
+    blob.push(6); // kind list
+    blob.extend_from_slice(&900_000u32.to_le_bytes());
+    blob.extend_from_slice(&vec![0u8; 900_000]); // 900,000 null items
+    assert!(blob.len() < 1024 * 1024, "the blob stays small");
+    let before = refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_PARSE_BYTES);
+    let error = thread.run_snapshot_script(source, &blob).unwrap_err();
+    assert!(
+        matches!(error, ExecError::SnapshotParse),
+        "the budget should refuse the list, got {error}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_PARSE_BYTES),
+        before + 1,
+        "the refusal should be reported as script.snapshot-parse-bytes"
+    );
+
+    // An entry count: 600,000 null entries of four bytes each stay well under
+    // the byte cap, but the entries alone charge past the budget.
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&600_000u32.to_le_bytes());
+    for _ in 0..600_000 {
+        blob.extend_from_slice(&1u16.to_le_bytes());
+        blob.push(b'a');
+        blob.push(0); // kind null
+    }
+    assert!(blob.len() < 4 * 1024 * 1024, "the blob stays small");
+    let before = refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_PARSE_BYTES);
+    let error = thread.run_snapshot_script(source, &blob).unwrap_err();
+    assert!(
+        matches!(error, ExecError::SnapshotParse),
+        "the budget should refuse the entry count, got {error}"
+    );
+    assert_eq!(
+        refuse_hits(ferroan_diag::SCRIPT_SNAPSHOT_PARSE_BYTES),
+        before + 1,
+        "the refusal should be reported as script.snapshot-parse-bytes"
+    );
+}
