@@ -87,6 +87,10 @@ const MAX_SLOTS: usize = 1 << INDEX_BITS;
 /// is the observable: a test reads this before and after the release, the
 /// refusal or the drain whose give-up it asserts, and the count proves the
 /// reference was given up exactly once. Production builds carry no counter.
+/// Each site's count line sits above the block's SAFETY comment: clippy's
+/// undocumented-unsafe-blocks reads the source line directly before the
+/// `unsafe` in both builds, so a line between the comment and the block —
+/// even a `#[cfg(test)]` one stripped from production — fails the lint.
 #[cfg(test)]
 static DESTROYS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -692,6 +696,8 @@ impl ShapeStore {
         // reference, and the entry leaves the table in the same step, as
         // C#'s `Dispose` plus `Remove` do under the table's gate.
         if let Some(record) = self.slots[index].take() {
+            #[cfg(test)]
+            DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             // SAFETY:
             // Ownership: the record owned the one native reference this
             // store held; a compound or body that AddRef'd the native at
@@ -702,8 +708,6 @@ impl ShapeStore {
             // Threading: the physics thread owns the store; no step runs
             // against a shape this release just gave up.
             // Bounds: the call takes that one pointer.
-            #[cfg(test)]
-            DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
         }
         self.remove_at(index);
@@ -754,6 +758,8 @@ impl ShapeStore {
             Some(slot) => slot,
             None => {
                 if self.high_water >= self.max_slots {
+                    #[cfg(test)]
+                    DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     // SAFETY:
                     // Ownership: the record owns the store's one reference
                     // to the freshly cooked native shape; this call releases
@@ -766,8 +772,6 @@ impl ShapeStore {
                     // store is neither `Send` nor `Sync`, so no other
                     // thread holds it.
                     // Bounds: the call takes that one pointer.
-                    #[cfg(test)]
-                    DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
                     refuse(
                         PHYSICS_SHAPE_SLOTS,
@@ -850,6 +854,8 @@ impl Drop for ShapeStore {
     fn drop(&mut self) {
         for slot in &mut self.slots {
             if let Some(record) = slot.take() {
+                #[cfg(test)]
+                DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // SAFETY:
                 // Ownership: the record owns the store's one reference to the
                 // native shape; this call releases it exactly once. A body or
@@ -863,8 +869,6 @@ impl Drop for ShapeStore {
                 // neither `Send` nor `Sync`, so no other thread holds it
                 // while it drops.
                 // Bounds: the call takes that one pointer.
-                #[cfg(test)]
-                DESTROYS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 unsafe { JPH_Shape_Destroy(record.shape.as_ptr()) }
             }
         }
