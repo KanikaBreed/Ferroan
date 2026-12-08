@@ -711,6 +711,13 @@ bool parse_globals(
         if (!cursor.text(name_len, global.name)) {
             return false;
         }
+        // lua_setglobal takes a C string, so a name with an embedded NUL
+        // would silently write a different global than the one this entry
+        // names, and the script would read a stale or nil global with no
+        // error. Luau has no length-explicit setglobal; refuse the blob.
+        if (global.name.find('\0') != std::string::npos) {
+            return false;
+        }
         if (!parse_value(cursor, global.value, 0, parse)) {
             return false;
         }

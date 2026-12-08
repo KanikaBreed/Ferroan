@@ -513,6 +513,28 @@ fn a_count_past_the_bytes_is_refused() {
     );
 }
 
+/// A name carrying an embedded NUL: `lua_setglobal` takes a C string, so the
+/// global would be written under the name up to the NUL — a different global
+/// than the blob names — and the script would read a stale or nil value with
+/// no error. The parse refuses the blob instead. A header name is
+/// length-prefixed and UTF-8 checked, so a crafted object file's global names
+/// can carry the NUL through the slot map to the encoder's verbatim copy.
+#[test]
+fn a_nul_in_a_global_name_is_refused() {
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&1u32.to_le_bytes()); // one entry
+    blob.extend_from_slice(&5u16.to_le_bytes()); // name length
+    blob.extend_from_slice(b"_gg\0x"); // the name, NUL and all
+    blob.push(1); // kind integer
+    blob.extend_from_slice(&(-5i32).to_le_bytes());
+    let thread = ScriptThread::start().unwrap();
+    let error = thread.run_snapshot_script(HAND_SOURCE, &blob).unwrap_err();
+    assert!(
+        error.to_string().contains("malformed"),
+        "a NUL name should be refused, got {error}"
+    );
+}
+
 /// The refusal readouts of one limit id, counted from the diag metrics.
 fn refuse_hits(id: &str) -> u64 {
     let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
