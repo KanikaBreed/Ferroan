@@ -394,10 +394,12 @@ fn contained(section: &HashMap<String, String>, key: &str, base: &Path) -> Optio
 }
 
 /// Read a folders or items file named by the control file. A missing file
-/// contributes no section, and a file the pin's reader would refuse is logged
-/// and skipped beside the files that load: `LibraryService.LoadFromFile` is
-/// called once per file (LibraryService.cs:156-160) and one file's parse
-/// error drops only that file.
+/// contributes no section, and a file the pin's reader would refuse is
+/// reported through ferroan-diag with its path and skipped beside the files
+/// that load: `LibraryService.LoadFromFile` is called once per file
+/// (LibraryService.cs:156-160), one file's parse error drops only that file,
+/// and the pin's log line names the refused file (LibraryService.cs:257-259,
+/// `m_log.LogError` with the path).
 fn nested_sections(
     path: &Path,
     files: &mut usize,
@@ -407,11 +409,32 @@ fn nested_sections(
         Ok(sections) => Ok(sections),
         Err(LibraryError::Missing) => Ok(Vec::new()),
         Err(LibraryError::Malformed) => {
-            eprintln!("ferroan-region: {}", LibraryError::Malformed);
+            // The error value stays path-less; the report carries the path
+            // that identifies the skipped file. The file name comes from the
+            // control file's attribute values, which may carry control
+            // characters, and the diagnostic ring keeps one line per record.
+            ferroan_diag::log_boundary(
+                "library",
+                &format!(
+                    "{} was refused and skipped: {}",
+                    one_line_path(path),
+                    LibraryError::Malformed
+                ),
+            );
             Ok(Vec::new())
         }
         Err(error) => Err(error),
     }
+}
+
+/// The path as one report line: control characters become spaces, as the
+/// diagnostic ring's own route field does.
+fn one_line_path(path: &Path) -> String {
+    path.display()
+        .to_string()
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
 }
 
 fn read_sections(
@@ -2399,7 +2422,9 @@ mod tests {
 
     /// A refused nested file drops only its own sections: the control file
     /// names it once per file (LibraryService.cs:156-160) and one file's
-    /// parse error leaves the files beside it loaded.
+    /// parse error leaves the files beside it loaded. The skip is reported
+    /// through ferroan-diag with the refused file's path, as the pin's log
+    /// line names it (LibraryService.cs:257-259).
     #[test]
     fn a_malformed_nested_file_is_skipped_beside_its_siblings() {
         let dir = temp_dir("nested");
@@ -2445,6 +2470,11 @@ mod tests {
             .item(Uuid::parse_str("00000000-0000-2222-4444-100000001000").unwrap())
             .unwrap();
         assert_eq!(item.name, "4-tile2");
+        let readout = ferroan_diag::render();
+        assert!(
+            readout.contains(&dir.join("broken.xml").display().to_string()),
+            "the readout does not name the skipped file: {readout}"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
