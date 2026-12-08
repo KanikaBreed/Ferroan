@@ -7613,4 +7613,103 @@ mod tests {
         assert!(states[1].asked_velocity[2] < 0.0, "the walker falls");
         assert!(states[1].position[2] < 30.0);
     }
+
+    /// The removed-ground guard (4112-4114): the body an avatar stands on
+    /// left the scene since its last step. C#'s `RemoveBody` notes the id
+    /// (2244) and `StepCharacter` runs the ground search again, as after a
+    /// teleport (4108-4111). Without the refresh the avatar keeps the
+    /// destroyed body as its ground: held by it, it takes no gravity in this
+    /// step and hangs where the box was. With it, the search runs again over
+    /// the terrain 3 m below — out of its reach — finds no ground, and the
+    /// avatar falls this step, so the state line no longer holds the body
+    /// that left. The removal leaves through `remove_prim`, the note the
+    /// rebuild and weld paths share; a replacement at the same pose is not
+    /// an observable here because Jolt reissues the freed body id, which
+    /// makes the stale ground resolve to the new body's handle either way.
+    #[test]
+    fn a_removed_ground_body_no_longer_holds_the_avatar() {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics
+            .set_scene_terrain(&level_map(25.0))
+            .expect("terrain");
+        // A fixed 2 x 2 x 3 m box standing on the level field, its top 3 m
+        // up, so the terrain stays out of the refresh's reach after it goes.
+        let box_prim = ScenePrim {
+            local: 42,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [1.0, 1.0, 1.5],
+            }),
+            position: [170.0, 60.0, 26.5],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            dynamics: None,
+            link_root: 42,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![box_prim])
+                .expect("sync"),
+            1
+        );
+        let descriptor = |position: [f32; 3]| crate::MarkerDesc {
+            position,
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.825,
+            radius: 0.225,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 0.87,
+            step_height: 0.45,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 7,
+        };
+        // The avatar arrives on the box's top with a centimetre of air, as
+        // the harness spawn seat does.
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        physics
+            .add_scene_character(descriptor([170.0, 60.0, 28.0 + stand_half + 0.01]))
+            .expect("character");
+        for _ in 0..20 {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1);
+        assert!(states[0].supported, "settled on the box");
+        assert_eq!(states[0].ground_state, 0);
+        assert_ne!(states[0].ground, 0);
+        assert!(!states[0].ground_is_terrain, "the box is its ground");
+        let height = states[0].position[2];
+        // The box leaves through the scene's removal path, which notes its
+        // body id for the guard.
+        assert_eq!(
+            physics
+                .sync_scene_prims(vec![42], Vec::new())
+                .expect("sync"),
+            0
+        );
+        physics.heartbeat(f64::from(dt)).expect("beat");
+        let states = physics.scene_character_states().expect("states");
+        let state = &states[0];
+        assert_eq!(state.ground, 0, "the removed body is not its ground");
+        assert!(!state.supported, "the body that left does not hold it");
+        assert_ne!(state.ground_state, 0, "it is no longer on the ground");
+        assert!(
+            state.linear_velocity[2] < 0.0,
+            "it falls this step: {:?}",
+            state.linear_velocity
+        );
+        assert!(state.position[2] < height - 0.01, "it fell from {height}");
+    }
 }
