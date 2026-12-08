@@ -2076,7 +2076,10 @@ mod tests {
     /// (the review's fault: a scheduled call to `iw.SubStringIndex`
     /// faulted because the quanta environment omitted the registration the
     /// default script's run carries). Both scheduled entries reach them —
-    /// the one-shot run and the kept session.
+    /// the one-shot run and the kept session — and so does the region
+    /// start, the production path for a loaded prim's scripts (the second
+    /// review's fault: `populate_start` omitted the registration, and a
+    /// region start calling the bindings faulted with "runtime error").
     #[test]
     fn a_scheduled_script_calls_the_string_bindings() {
         // The capture takes strings only, so every result is tostring'ed:
@@ -2101,6 +2104,43 @@ mod tests {
         }
         assert_eq!(slice.status, 0, "{}", slice.printed);
         assert_eq!(slice.printed, want, "the kept scheduled session");
+        // The region-start environment carries the same bindings, and the
+        // values are the pin's: `llStringLength` counts UTF-16 code units
+        // (`LSLSystemAPI.cs` 15568, `str?.Length`), so the astral character
+        // is 2 — the engine's own table counts code points — and
+        // `iwReverseString` reverses the units (15788-15792). The probe the
+        // review ran through `region_start` faulted with "runtime error"
+        // before the registration; a wrong body would say 1 or fault.
+        const REGION_START_STRINGS: &[u8] = b"default {\
+            state_entry() {\
+                llSay(0, (string)llStringLength(\"\xF0\x9F\x98\x80\"));\
+                llSay(0, iwReverseString(\"ab\"));\
+            }\
+        }";
+        let start = thread
+            .region_start(
+                item(341),
+                REGION_START_STRINGS,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+            )
+            .unwrap();
+        assert!(start.finished, "the region start ran to its end");
+        assert_eq!(
+            start.says,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"2".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"ba".to_vec(),
+                },
+            ],
+            "the region-start script called the string bindings"
+        );
         thread.stop().unwrap();
     }
 

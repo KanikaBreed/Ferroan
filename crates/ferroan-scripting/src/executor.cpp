@@ -1190,12 +1190,20 @@ void register_start_say(lua_State *L, const char *table) {
 }
 
 // A region-start script sees the say pair, the sleep binding, the memory
-// functions and the region clock pair, the same bindings the default-script
-// run installs beside the sleep.
+// functions, the region clock pair and the P4.F1.7 string bindings — the
+// same bindings the default-script run installs beside the sleep. The
+// region start is the production path for a loaded prim's scripts
+// (ferroan_executor_region_open), and a script there calls the same
+// functions the default run does: the review's fault was a region start
+// calling llStringLength or iwReverseString faulting with "runtime error"
+// where the default run returned the pin's values, because this
+// environment omitted the registrations the other two carry.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    register_pure(L, "ll");
+    register_iw(L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
