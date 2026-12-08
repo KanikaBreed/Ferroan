@@ -2875,6 +2875,37 @@ mod tests {
         }
     }
 
+    /// Q255 first-pass review fix: the boundary operation enforces the
+    /// request itself. The public entry refuses an oversize request before a
+    /// slot or a copy, so this test puts the request on the command path
+    /// directly — the way [`Command::Grow`] carries it — and requires the
+    /// boundary operation to refuse it on the script thread, before the
+    /// native call. The `ExecError::Memory` variant is produced only by
+    /// `admit_memory_grow`, so if the boundary operation dropped its
+    /// admission check the pin's probe would run and reply `Ok`, failing
+    /// this test. The grow source is the pin's resize probe from
+    /// `fixtures/script-memory`, written by `tools/memory-oracle` at the pin;
+    /// the refusal itself is the boundary this row adds, with no C#
+    /// counterpart.
+    #[test]
+    fn the_boundary_operation_refuses_an_oversize_request_that_skipped_the_entry() {
+        let mut thread = ScriptThread::start().unwrap();
+        let grow_src = include_bytes!("../../../fixtures/script-memory/grow.lua");
+        // Bypass `ScriptThread::memory_grow`'s entry refusal and send the
+        // oversize request the way the command path carries it.
+        let error = thread
+            .submit_source(grow_src, |source, reply| Command::Grow {
+                requested: u64::MAX,
+                source,
+                reply,
+            })
+            .unwrap_err();
+        assert!(matches!(error, ExecError::Memory), "{error}");
+        // The refusal happened on the script thread, at the boundary.
+        assert_eq!(thread.ran_on(), thread.id());
+        thread.stop().unwrap();
+    }
+
     #[test]
     fn the_memory_account_runs_beside_a_parked_script() {
         let mut thread = ScriptThread::start().unwrap();
