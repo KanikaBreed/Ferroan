@@ -850,7 +850,11 @@ mod tests {
         // and the recording has one viewer hearing the say once.
         for (which, _, _) in &recording.viewers {
             let calls = recording.chat.iter().filter(|(to, _)| to == which).count();
-            let sent = recording.packets.iter().filter(|(to, _)| to == which).count();
+            let sent = recording
+                .packets
+                .iter()
+                .filter(|(to, _)| to == which)
+                .count();
             assert_eq!(calls, sent, "viewer {which}");
         }
         assert_eq!(recording.chat.len(), 1);
