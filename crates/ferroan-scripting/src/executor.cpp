@@ -690,8 +690,10 @@ struct DriveOutcome {
 };
 
 // The slices one drive runs. A drive is one scheduler pass's work for this
-// script; the run queue and the sleep heap own what is left.
-constexpr int kRegionStartSlices = 8;
+// script; the run queue and the sleep heap own what is left. The script
+// thread reports a drive that stops here as the script.region-start-slices
+// delay (docs/LIMITS.md).
+constexpr int kRegionStartSlices = FERROAN_EXECUTOR_REGION_START_SLICES;
 
 // One slice's window, in the engine's quanta clock seconds. The pin's
 // scheduler gives each script SCRIPT_TIMESLICE (8) interpreter ticks a pass

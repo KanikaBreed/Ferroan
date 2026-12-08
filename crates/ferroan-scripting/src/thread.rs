@@ -107,15 +107,16 @@ use std::thread::{JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_THREAD_MAILBOX, refuse,
+    Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
+    SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
-    MemoryPair, QuantaRun, QuantaSlice, RegionSession, RegionStart, admit_source_len, memory_fault,
-    memory_grow, memory_host, memory_pair, run_script,
+    MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
+    admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
 };
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
@@ -650,7 +651,9 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 /// off both lists once its start finished. A paused session is never put on
 /// either. The region sessions' lists hold at most [`REGION_HELD`] entries,
 /// which fits both caps, so a refusal here is not reachable; it is reported
-/// by the list itself, and the session then waits on the run queue.
+/// by the list itself, and the session then waits on the run queue. A drive
+/// that left work without sleeping stopped at [`REGION_START_SLICES`]; that
+/// delay is reported once per drive as `script.region-start-slices`.
 fn schedule_held(host: &mut Host, held_id: u64, paused: bool, state: &RegionStart, now: u64) {
     if paused {
         host.forget(held_id);
@@ -662,8 +665,25 @@ fn schedule_held(host: &mut Host, held_id: u64, paused: bool, state: &RegionStar
     } else if state.finished {
         host.forget(held_id);
     } else {
+        report_slice_cap();
         let _ = host.enqueue(held_id);
     }
+}
+
+/// The `script.region-start-slices` readout: a drive used every slice it
+/// had and the rest of the start waits for the next pass. The observed
+/// value is the slice the drive would have needed next.
+fn report_slice_cap() {
+    let configured = u64::from(REGION_START_SLICES);
+    hit(&Hit {
+        id: SCRIPT_REGION_START_SLICES,
+        kind: Kind::Hard,
+        configured,
+        observed: configured.saturating_add(1),
+        action: Action::Delay,
+        route: "script region start",
+        agent_id: None,
+    });
 }
 
 /// One drive of the held session `held_id`, the scheduler's timeslice. A
@@ -2359,6 +2379,11 @@ mod tests {
         assert!(driven.ran_state_entry);
         assert!(driven.ran_changed);
         assert_quiet(&notes);
+        // A drive that stopped at the slice cap left the delay readout.
+        assert!(
+            ferroan_diag::metrics().contains("script.region-start-slices"),
+            "the slice cap left no readout"
+        );
         thread.stop().unwrap();
     }
 
@@ -2494,7 +2519,9 @@ mod tests {
             )
             .unwrap();
         assert!(start.says_truncated);
-        assert_eq!(start.says.len(), executor::START_SAYS);
+        // The literal pins the 64 docs/LIMITS.md states for
+        // `script.start-says`, not whatever the constant says.
+        assert_eq!(start.says.len(), 64);
         assert!(start.ran_state_entry);
         assert!(start.finished);
         thread.stop().unwrap();

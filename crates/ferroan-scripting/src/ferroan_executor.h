@@ -29,6 +29,11 @@ extern "C" {
 #define FERROAN_EXECUTOR_START_SAYS 64
 #define FERROAN_EXECUTOR_START_SAY_BYTES 65536
 
+/* Slices one region-start drive runs before the rest of the start goes back
+ * to the run queue. Keep this equal to REGION_START_SLICES in
+ * src/executor.rs. */
+#define FERROAN_EXECUTOR_REGION_START_SLICES 8
+
 typedef struct FerroanExecutor FerroanExecutor;
 
 /* One environment. Null if the engine did not start. */

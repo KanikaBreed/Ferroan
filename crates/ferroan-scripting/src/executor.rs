@@ -68,6 +68,15 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
 pub const START_SAYS: usize = 64;
 pub const START_SAY_BYTES: usize = 65_536;
 
+/// Slices one drive of a held region-start session runs, each a 2.5 ms
+/// engine window, before the rest of the start goes back to the run queue.
+/// The pin's scheduler gives each script `SCRIPT_TIMESLICE` (8) interpreter
+/// ticks a pass (`PhloxExecutionScheduler.cs` 66-68, `DoTimeslices`); the
+/// SLua engine's windows are timed instead. A drive that stops here is
+/// reported as the `script.region-start-slices` delay. The same count is
+/// `FERROAN_EXECUTOR_REGION_START_SLICES` in `ferroan_executor.h`.
+pub const REGION_START_SLICES: u32 = 8;
+
 /// The `changed()` bit a fresh region start posts. Phlox `ArrivalChange`
 /// returns `CHANGED_REGION_START` (`0x400`) for `StateSource.RegionStart`,
 /// and the post happens only when the state has `changed()`. The fixture
