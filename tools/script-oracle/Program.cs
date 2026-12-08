@@ -1753,7 +1753,7 @@ internal static class Program
         RequireTimer(negHandles == 0, "the negative request left " + negHandles + " timer handles");
         RequireTimer(negWake == null, "the negative request left a wake armed: " + WakeText(negWake));
 
-        now += 500;   // past the wake a raised floor would have armed at 1600
+        now += 1000;  // past the wakes a raised floor (1100) or the ignored live timer (1500) would have armed
         tap.PumpFor(TimeSpan.FromMilliseconds(300));
         RequireTimer(CountSaid(h, "tick") == 0, "the stopped timer ticked after the negative request");
         RequireTimer(TimerHandles(exe) == 0, "the stopped timer re-armed itself after the negative request");
