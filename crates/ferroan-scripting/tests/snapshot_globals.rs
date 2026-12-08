@@ -504,6 +504,52 @@ fn a_hand_built_blob_reaches_the_globals() {
     );
 }
 
+/// The pinned engine accepts arbitrary text as a key in LSL mode:
+/// `luaSL_pushuuidlstring` parses the text as a UUID and, when it is not one,
+/// pushes it as an uncompressed key (`llsl.cpp` 1231-1253 at SLua a02d459a —
+/// "LSL mode: allow arbitrary strings as keys (uncompressed)"), and the
+/// engine's own `(key)str` cast goes through the same function (`llsl.cpp`
+/// 410-412). A pin snapshot can therefore legitimately carry key text that is
+/// not a canonical UUID, and the load must keep it. This pins what the engine
+/// does with such a key once loaded: `(string)gOdd` reads the stored text back
+/// verbatim (`lsl_cast_value`'s key-to-string uncompressed branch, `llsl.cpp`
+/// 480-500), `if (gOdd)` is falsy (`lsl.is_key_truthy` validates the UUID
+/// shape, `llsl.cpp` 909-925), and two globals loaded with the same text are
+/// equal by identity through the interning (`push_uuid_common` 1142-1196
+/// interns by bytes in the uncompressed weak table). A load that replaced a
+/// key global with a plain string ends this run in an engine type error at
+/// `if (gOdd)`.
+#[test]
+fn a_non_uuid_string_loads_into_a_key_global_as_the_engine_keeps_it() {
+    let source = b"key gOdd;\n\
+key gOdd2;\n\
+default {\n\
+    state_entry() {\n\
+        string truthy = \"f\";\n\
+        if (gOdd) truthy = \"t\";\n\
+        llSay(0, \"odd=\" + (string)gOdd\n\
+              + \";truthy=\" + truthy\n\
+              + \";same=\" + (string)(gOdd == gOdd2));\n\
+    }\n\
+}\n";
+    let mut blob = Vec::new();
+    blob.extend_from_slice(&2u32.to_le_bytes());
+    for name in ["_ggOdd", "_ggOdd2"] {
+        entry(&mut blob, name, 3, |out| {
+            let text = b"not-a-uuid";
+            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            out.extend_from_slice(text);
+        });
+    }
+    let thread = ScriptThread::start().unwrap();
+    let (say, _) = thread.run_snapshot_script(source, &blob).unwrap();
+    assert_eq!(say.channel, 0);
+    assert_eq!(
+        String::from_utf8_lossy(&say.message),
+        "odd=not-a-uuid;truthy=f;same=1"
+    );
+}
+
 #[test]
 fn a_truncated_blob_is_refused() {
     let blob = hand_blob();
