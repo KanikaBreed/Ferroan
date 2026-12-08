@@ -937,7 +937,8 @@ mod tests {
             "the mask read after the revoke is not the script's"
         );
         assert_eq!(
-            run.says[1].message, "0".as_bytes(),
+            run.says[1].message,
+            "0".as_bytes(),
             "the revoke did not drop the mask"
         );
         assert_eq!(
@@ -966,7 +967,8 @@ mod tests {
         let run = thread.answer_permissions(20, TEST_OWNER, 4).unwrap();
         assert_eq!(run.says.len(), 1);
         assert_eq!(
-            run.says[0].message, "0".as_bytes(),
+            run.says[0].message,
+            "0".as_bytes(),
             "another agent's request did not revoke"
         );
         assert_eq!(run.mask, 0);

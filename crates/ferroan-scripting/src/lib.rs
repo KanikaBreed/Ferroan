@@ -124,8 +124,8 @@ pub use stats::{
 };
 pub use thread::{
     DEBUG_CHANNEL, PERMS_SESSIONS, REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink,
-    RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError,
-    THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
+    RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME,
+    TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,
