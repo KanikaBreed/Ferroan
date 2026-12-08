@@ -49,9 +49,13 @@
 //! [REFERENCES.md](../../../docs/REFERENCES.md). Phlox strings are .NET
 //! strings, so a length, an index and a substring all count UTF-16 code
 //! units; the bodies here decode the engine's UTF-8 bytes to UTF-16 units,
-//! apply the body, and encode back. An unpaired surrogate encodes as U+FFFD,
-//! the byte .NET's UTF-8 encoder writes for one, so a string the pin can only
-//! hold in UTF-16 leaves the same bytes it leaves the pin's chat path.
+//! apply the body, and encode back. An unpaired surrogate survives the round
+//! trip through two function calls: it leaves as its three-byte UTF-8-style
+//! encoding, which the next decode reads back as the same unit, the way the
+//! pin's .NET string holds it. The conversion to U+FFFD — the byte .NET's
+//! UTF-8 encoder writes for one — happens only at the strict-UTF-8
+//! interfaces, the say and print path in the shim, so those carry the same
+//! bytes the pin's chat path does.
 //!
 //! The LSL integer arithmetic wraps like C# `unchecked`: a negative index has
 //! the length added once, and an index that wraps stays wrapped.
@@ -374,8 +378,9 @@ pub(crate) fn char_to_int(src: &[u8], index: i32) -> i32 {
 }
 
 /// `iwInt2Char` (15801-15804): `""` outside `0 .. 0xFFFF`. `0xD800` is one
-/// lone surrogate, which leaves as the U+FFFD bytes .NET's UTF-8 encoder
-/// writes for it.
+/// lone surrogate, which leaves as its three-byte UTF-8-style encoding and
+/// reads back as `0xD800` through `iwChar2Int`, the way the pin's .NET
+/// string holds it between two calls.
 pub(crate) fn int_to_char(num: i32) -> Vec<u8> {
     if !(0..=0xFFFF).contains(&num) {
         return Vec::new();
@@ -731,22 +736,69 @@ fn mapped(src: &[u8], upper: bool) -> Vec<u8> {
     bytes(&out)
 }
 
-/// UTF-8 bytes to UTF-16 code units. A byte sequence the pin could not have
-/// built decodes with U+FFFD for each invalid sequence, the replacement .NET
-/// `Encoding.UTF8` uses; an LSL string arrives as valid UTF-8.
+/// The engine's bytes to UTF-16 code units. The bytes are UTF-8, except
+/// that an unpaired surrogate — which the pin's .NET string holds for the
+/// next call to read, and a previous pure result can carry — arrives as
+/// its three-byte UTF-8-style encoding, and [`bytes`] writes back the same
+/// way. The runs between those encodings decode with U+FFFD for each
+/// invalid sequence, the replacement .NET `Encoding.UTF8` uses; an LSL
+/// string arrives as valid UTF-8.
 fn units(src: &[u8]) -> Vec<u16> {
-    let text = String::from_utf8_lossy(src);
-    let mut out = Vec::with_capacity(text.len());
-    for c in text.chars() {
-        let mut buf = [0u16; 2];
-        out.extend(c.encode_utf16(&mut buf).iter().copied());
+    let mut out = Vec::with_capacity(src.len());
+    let mut run_start = 0usize;
+    let mut i = 0usize;
+    while i < src.len() {
+        if let Some(unit) = surrogate_at(src, i) {
+            if i > run_start {
+                push_text_units(&mut out, &src[run_start..i]);
+            }
+            out.push(unit);
+            i += 3;
+            run_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if run_start < src.len() {
+        push_text_units(&mut out, &src[run_start..]);
     }
     out
 }
 
-/// UTF-16 code units to UTF-8 bytes. A surrogate pair becomes its character;
-/// an unpaired surrogate becomes U+FFFD, the byte .NET's UTF-8 encoder writes
-/// for one, so the recorded chat bytes of a swapped pair match.
+/// The unit a three-byte UTF-8-style surrogate encoding at `at` carries:
+/// `ED [A0-BF] [80-BF]`, the form [`bytes`] writes for an unpaired
+/// surrogate and the only non-UTF-8 sequence a Ferroan string holds.
+fn surrogate_at(src: &[u8], at: usize) -> Option<u16> {
+    if at + 3 > src.len() {
+        return None;
+    }
+    let (b0, b1, b2) = (src[at], src[at + 1], src[at + 2]);
+    if b0 == 0xED && (0xA0..=0xBF).contains(&b1) && (0x80..=0xBF).contains(&b2) {
+        Some(0xD000 | (((b1 as u16) & 0x3F) << 6) | ((b2 as u16) & 0x3F))
+    } else {
+        None
+    }
+}
+
+/// One run of bytes between surrogate encodings, decoded the way it
+/// decoded before: U+FFFD per invalid sequence, the replacement .NET
+/// `Encoding.UTF8` uses.
+fn push_text_units(out: &mut Vec<u16>, run: &[u8]) {
+    let text = String::from_utf8_lossy(run);
+    for c in text.chars() {
+        let mut buf = [0u16; 2];
+        out.extend(c.encode_utf16(&mut buf).iter().copied());
+    }
+}
+
+/// UTF-16 code units to the engine's bytes. A surrogate pair becomes its
+/// character; an unpaired surrogate becomes its three-byte UTF-8-style
+/// encoding, which [`units`] decodes back to the same unit, so the pin's
+/// chain — `iwInt2Char(0xD800)` read by `iwChar2Int` — keeps the unit the
+/// way the pin's .NET string does. The lossy conversion to U+FFFD, the
+/// byte .NET's UTF-8 encoder writes for an unpaired surrogate, happens
+/// only where strict UTF-8 is required: the say and print path in the
+/// shim, which is where the pin's chat bytes come from too.
 fn bytes(units: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0usize;
@@ -766,7 +818,12 @@ fn bytes(units: &[u16]) -> Vec<u8> {
                 let mut buf = [0u8; 4];
                 out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
             }
-            None => out.extend_from_slice(b"\xEF\xBF\xBD"),
+            None => {
+                let unit = units[i] as u32;
+                out.push(0xE0 | ((unit >> 12) & 0x0F) as u8);
+                out.push(0x80 | ((unit >> 6) & 0x3F) as u8);
+                out.push(0x80 | (unit & 0x3F) as u8);
+            }
         }
         i += 1;
     }
@@ -838,10 +895,10 @@ mod tests {
         assert_eq!(get_sub_string(b"abcde", 10, 2), b"abc");
         assert_eq!(get_sub_string(b"abcde", -10, 2), b"abc");
         // Cutting an astral character in half leaves one lone surrogate,
-        // which encodes as U+FFFD.
+        // which holds as its three-byte UTF-8-style encoding.
         assert_eq!(
             get_sub_string("\u{1F600}a".as_bytes(), 0, 0),
-            b"\xEF\xBF\xBD"
+            b"\xED\xA0\xBD"
         );
     }
 
@@ -1080,11 +1137,11 @@ mod tests {
         assert_eq!(reverse_string(b"abc"), b"cba");
         assert_eq!(reverse_string(b""), b"");
         assert_eq!(reverse_string(b"a"), b"a");
-        // The pair swaps halves, and the swapped units leave as the U+FFFD
-        // bytes .NET's UTF-8 encoder writes for unpaired surrogates.
+        // The pair swaps halves, and the swapped units leave as their
+        // three-byte UTF-8-style encodings, each still one unit.
         assert_eq!(
             reverse_string("\u{1F600}a".as_bytes()),
-            b"a\xEF\xBF\xBD\xEF\xBF\xBD"
+            b"a\xED\xB8\x80\xED\xA0\xBD"
         );
     }
 
@@ -1100,8 +1157,21 @@ mod tests {
         assert_eq!(int_to_char(0x10000), b"");
         assert_eq!(int_to_char(65), b"A");
         assert_eq!(int_to_char(0), b"\0");
-        // One lone surrogate leaves as U+FFFD, the byte .NET writes for it.
-        assert_eq!(int_to_char(0xD800), b"\xEF\xBF\xBD");
+        // One lone surrogate leaves as its three-byte UTF-8-style encoding.
+        assert_eq!(int_to_char(0xD800), b"\xED\xA0\x80");
+    }
+
+    #[test]
+    fn a_lone_surrogate_survives_the_round_trip() {
+        // The review's fault: a string that leaves one unpaired unit must
+        // hand that unit to the next call unchanged, the way the pin's .NET
+        // string holds it. `iwInt2Char(0xD800)` then `iwChar2Int` reads back
+        // the same unit.
+        assert_eq!(char_to_int(&int_to_char(0xD800), 0), 0xD800);
+        assert_eq!(char_to_int(&int_to_char(0xDC3F), 0), 0xDC3F);
+        // The byte form is the three-byte UTF-8-style encoding, not U+FFFD;
+        // the lossy conversion happens only at the strict-UTF-8 interfaces.
+        assert_eq!(int_to_char(0xD800), b"\xED\xA0\x80");
     }
 
     #[test]
@@ -1109,7 +1179,12 @@ mod tests {
         assert_eq!(units(b"abc"), vec![b'a' as u16, b'b' as u16, b'c' as u16]);
         assert_eq!(units("\u{1F600}".as_bytes()), vec![0xD83D, 0xDE00]);
         assert_eq!(bytes(&[0xD83D, 0xDE00]), "\u{1F600}".as_bytes());
-        assert_eq!(bytes(&[0xDE00, 0xD83D]), b"\xEF\xBF\xBD\xEF\xBF\xBD");
+        assert_eq!(bytes(&[0xDE00, 0xD83D]), b"\xED\xB8\x80\xED\xA0\xBD");
+        // The swapped pair leaves as two three-byte surrogate encodings and
+        // decodes back to the same two units.
+        let mut swapped = bytes(&[0xDE00]);
+        swapped.extend_from_slice(&bytes(&[0xD83D]));
+        assert_eq!(units(&swapped), vec![0xDE00, 0xD83D]);
         // Invalid bytes decode with U+FFFD, as .NET's UTF-8 decoder does.
         assert_eq!(units(&[0xFF, b'a']), vec![0xFFFD, u16::from(b'a')]);
     }

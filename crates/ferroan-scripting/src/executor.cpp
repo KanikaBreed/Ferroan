@@ -352,6 +352,32 @@ struct SayRecord {
     std::vector<PureSay> says;
 };
 
+// The pure string functions hand a lone unpaired UTF-16 unit on to the next
+// call as its three-byte UTF-8-style encoding (ED [A0-BF] [80-BF]), the way
+// the pin's .NET string holds it. The strict-UTF-8 interfaces — the say and
+// print records below — must not carry it: each such encoding becomes U+FFFD,
+// the byte .NET's UTF-8 encoder writes for a lone surrogate, so the recorded
+// chat and print bytes match the pin's. The conversion is in place and
+// length-preserving (three bytes to three), so the caps above are unchanged.
+std::string strict_utf8_text(const char *text, size_t len) {
+    std::string out(text, len);
+    for (size_t i = 0; i + 2 < out.size(); ++i) {
+        auto b0 = static_cast<unsigned char>(out[i]);
+        if (b0 != 0xED) {
+            continue;
+        }
+        auto b1 = static_cast<unsigned char>(out[i + 1]);
+        auto b2 = static_cast<unsigned char>(out[i + 2]);
+        if (b1 >= 0xA0 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF) {
+            out[i] = '\xEF';
+            out[i + 1] = '\xBF';
+            out[i + 2] = '\xBD';
+            i += 2;
+        }
+    }
+    return out;
+}
+
 // Appends one say in list mode. The caps come from the Rust side; a say past
 // a cap sets `say_over` to that cap — 1 the line cap, 2 the byte cap — with
 // the value that crossed it, which the entry reports as the say-list limit.
@@ -385,11 +411,11 @@ void say_list_append(SayRecord *record, lua_State *L) {
         record->say_over_observed = static_cast<uint64_t>(record->say_bytes) + text_len;
         return;
     }
-    record->says.push_back(PureSay{channel, std::string(text, text_len)});
+    record->says.push_back(PureSay{channel, strict_utf8_text(text, text_len)});
     record->say_bytes += text_len;
     if (!record->have) {
         record->channel = channel;
-        record->message.assign(text, text_len);
+        record->message = strict_utf8_text(text, text_len);
         record->have = true;
     }
 }
@@ -434,7 +460,7 @@ int ll_say(lua_State *L) {
         return 0;
     }
     record->channel = static_cast<int32_t>(channel);
-    record->message.assign(text, text_len);
+    record->message = strict_utf8_text(text, text_len);
     record->have = true;
     return 0;
 }
@@ -2251,7 +2277,9 @@ int capture_print(lua_State *L) {
     if (extra != 0) {
         record->text.push_back('\n');
     }
-    record->text.append(text, text_len);
+    // The print record is read back as strict UTF-8, so a lone surrogate a
+    // pure function handed here becomes U+FFFD, the byte the pin writes.
+    record->text.append(strict_utf8_text(text, text_len));
     return 0;
 }
 
