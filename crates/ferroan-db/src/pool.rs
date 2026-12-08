@@ -27,8 +27,8 @@ use crate::expected::expected_version;
 use ferroan_diag::{self, DB_POOL};
 
 use crate::limits::{
-    ACQUIRE_TIMEOUT, CLOSE_WAIT, MAX_POOL_CONNECTIONS, MAX_STORES_PER_OPEN, MIGRATIONS_STORE,
-    MIGRATIONS_VERSION,
+    ACQUIRE_TIMEOUT, CLOSE_STEP, CLOSE_WAIT, CLOSE_YIELDS, MAX_POOL_CONNECTIONS,
+    MAX_STORES_PER_OPEN, MIGRATIONS_STORE, MIGRATIONS_VERSION,
 };
 
 #[derive(Clone)]
@@ -363,10 +363,17 @@ impl PoolCloser {
 /// yields to the runtime until the count is zero, so the return and close
 /// tasks can finish; on Windows an open SQLite file cannot be removed.
 /// Once a close has returned no connection can be checked out again, so the
-/// count only falls. [`CLOSE_WAIT`] bounds the wait for a connection a caller
-/// still holds, and the close warns when it runs out.
+/// count only falls. [`CLOSE_WAIT`] bounds the passes after a close has
+/// returned with the count still above zero, and the close warns when it
+/// runs out. It does not bound a connection a caller still holds: sqlx's own
+/// close waits for every connection to come back before it returns, without
+/// a deadline, as it did before this helper. The first [`CLOSE_YIELDS`]
+/// passes only yield, which is enough for the return tasks; later passes
+/// wait [`CLOSE_STEP`] on the blocking pool, so a return task that does not
+/// finish does not keep a core busy for the whole wait.
 pub async fn close_sqlx_pool<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) {
     let deadline = Instant::now() + CLOSE_WAIT;
+    let mut passes = 0;
     loop {
         pool.close().await;
         if pool.size() == 0 {
@@ -380,9 +387,16 @@ pub async fn close_sqlx_pool<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) {
             );
             return;
         }
-        // `yield_now`, not a timer: the runtime that runs the return tasks may
-        // have no time driver.
-        tokio::task::yield_now().await;
+        // `yield_now` and the blocking pool, not a timer: the runtime that
+        // runs the return tasks may have no time driver.
+        if passes < CLOSE_YIELDS {
+            passes += 1;
+            tokio::task::yield_now().await;
+        } else {
+            // A join error means the runtime is shutting down; the next pass
+            // reads the count again and the deadline still ends the loop.
+            let _ = tokio::task::spawn_blocking(|| std::thread::sleep(CLOSE_STEP)).await;
+        }
     }
 }
 

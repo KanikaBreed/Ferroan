@@ -8,10 +8,19 @@ use std::time::Duration;
 /// Maximum connections in one pool. Tranquillity's `Maximum Pool Size` is not honoured.
 pub const MAX_POOL_CONNECTIONS: u32 = 8;
 
-/// How long [`crate::close_sqlx_pool`] waits for a pool's connections to
-/// close before it warns and returns. The return and close tasks finish in
-/// milliseconds; the bound covers a connection a caller never hands back.
+/// How long [`crate::close_sqlx_pool`] keeps closing again after sqlx's close
+/// has returned with a connection still counted, before it warns and
+/// returns. The return and close tasks finish in milliseconds. A connection a
+/// caller still holds is not covered: sqlx's close itself waits for it.
 pub const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// Passes of [`crate::close_sqlx_pool`] that only yield to the runtime before
+/// it starts waiting [`CLOSE_STEP`] between passes.
+pub const CLOSE_YIELDS: u32 = 64;
+
+/// How long one later pass of [`crate::close_sqlx_pool`] waits, on the
+/// blocking pool, so a stuck return task does not keep a core busy.
+pub const CLOSE_STEP: Duration = Duration::from_millis(1);
 
 /// Bytes in one PostgreSQL zone value (`db.timezone`).
 ///
