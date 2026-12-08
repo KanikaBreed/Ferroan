@@ -64,40 +64,14 @@ fn decode_at(units: &[u16], at: usize) -> (u32, usize) {
     }
 }
 
-/// The culture-aware `string.IndexOf(ds)` the delimiter search makes
-/// (`LSLSystemAPI.cs` 16530), as the pin's .NET 10 answers it on the
-/// invariant culture the oracle harness sets. Both arguments are UTF-16 code
-/// units, the C# string's own indexing, and the answer is a unit offset.
-///
-/// The probed rules (docs/found/Q362.md records every probe and its
-/// answers):
-///
-/// - The 962 ignorable code points ([`super::dotnet_tables::IGNORABLE`]) are
-///   skipped on both sides, and an all-ignorable `ds` matches vacuously at
-///   the first non-ignorable source code point (`"".IndexOf("\u{200B}")` is
-///   0, `"axb".IndexOf("\u{200B}")` is 0). A source of nothing but
-///   ignorables answers `None`, as the port answered before the UTF-16
-///   walk; only the walk's own `Substring` reaches that shape.
-/// - Every other code point is compared canonically decomposed
-///   ([`super::dotnet_tables::decompose`]): `"a\u{E9}z".IndexOf("e\u{301}")`
-///   is 1 and `"ae\u{301}z".IndexOf("\u{E9}")` is 1, while a reordered mark
-///   pair does not match itself and a ligature does not match its letters.
-/// - The comparison is case-sensitive and tertiary: `"aB".IndexOf("ab")` is
-///   None, and `"a\u{E9}z".IndexOf("e")` is None because the decomposed é
-///   runs past the plain target.
-/// - A match may not end with the last source code point's decomposition
-///   unconsumed, nor with one of the 1793 code points the
-///   [`REJECT_AFTER`](super::dotnet_tables::REJECT_AFTER) scan answers -1
-///   for following it: `"ae\u{301}z".IndexOf("e")` is None while
-///   `"ae\u{200B}z".IndexOf("e")` is 1, the ignorable not rejecting.
-///
-/// An empty `source` answers `Some(0)` for an all-ignorable `ds` and `None`
-/// otherwise, as C# answers 0 and -1; the walk reaches that call only
-/// mid-walk, when a previous delimiter consumed the source (16456 returns
-/// before an empty entry source), and the vacuous match then walks into the
-/// out-of-range Substring the walk surfaces as
-/// [`super::IwParseError::SubstringOutOfRange`].
-pub fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
+/// One delimiter entry's search target: its code points decoded, the
+/// completely ignorable ones dropped, and every other one canonically
+/// decomposed ([`decompose`]). The walk builds each entry's target once,
+/// before the walk, as the C# builds the delimiter array once (16516-16518)
+/// and searches the strings in place; the per-pass cost of an entry is then
+/// the scan alone, and the build is bounded by `script.parse-delimiter-units`,
+/// the bound that capped the texts.
+pub fn culture_target(ds: &[u16]) -> Vec<u32> {
     // The target: ignorables out, every code point canonically decomposed.
     let mut target: Vec<u32> = Vec::new();
     let mut buf: Vec<u32> = Vec::new();
@@ -111,13 +85,71 @@ pub fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
         decompose(cp, &mut buf);
         target.extend_from_slice(&buf);
     }
+    target
+}
+
+/// The scan half of the culture-aware `string.IndexOf` the delimiter search
+/// makes (`LSLSystemAPI.cs` 16530), as the pin's .NET 10 answers it on the
+/// invariant culture the oracle harness sets: the unit offset at which
+/// `target` — one entry's decoded, ignorable-free, canonically decomposed
+/// code points — first matches `source`, or `None`. Both arguments are UTF-16
+/// code units, the C# string's own indexing, and the answer is a unit offset.
+///
+/// The probed rules (docs/found/Q362.md records every probe and its
+/// answers):
+///
+/// - The 962 ignorable code points ([`super::dotnet_tables::IGNORABLE`]) are
+///   skipped on both sides — [`culture_target`] drops them from the entry's
+///   code points, and the scan skips them in the source — and an
+///   all-ignorable `target` matches vacuously at the first non-ignorable
+///   source code point (`"".IndexOf("\u{200B}")` is 0,
+///   `"axb".IndexOf("\u{200B}")` is 0). A source of nothing but ignorables
+///   answers `None`, as the port answered before the UTF-16 walk; only the
+///   walk's own `Substring` reaches that shape.
+/// - Every other code point is compared canonically decomposed
+///   ([`super::dotnet_tables::decompose`]): `"a\u{E9}z".IndexOf("e\u{301}")`
+///   is 1 and `"ae\u{301}z".IndexOf("\u{E9}")` is 1, while a reordered mark
+///   pair does not match itself and a ligature does not match its letters.
+/// - The comparison is case-sensitive and tertiary: `"aB".IndexOf("ab")` is
+///   None, and `"a\u{E9}z".IndexOf("e")` is None because the decomposed é
+///   runs past the plain target.
+/// - A match may not end with the last source code point's decomposition
+///   unconsumed, nor with one of the 1793 code points the
+///   [`REJECT_AFTER`](super::dotnet_tables::REJECT_AFTER) scan answers -1
+///   for following it: `"ae\u{301}z".IndexOf("e")` is None while
+///   `"ae\u{200B}z".IndexOf("e")` is 1, the ignorable not rejecting.
+///
+/// An empty `source` answers `Some(0)` for an all-ignorable `target` and
+/// `None` otherwise, as C# answers 0 and -1; the walk reaches that shape
+/// only mid-walk, when a previous delimiter consumed the source (16456
+/// returns before an empty entry source), and the vacuous match then walks
+/// into the out-of-range Substring the walk surfaces as
+/// [`super::IwParseError::SubstringOutOfRange`].
+///
+/// `steps` is the running work total one parse walk shares across every
+/// delimiter and every pass: every step the scan takes — each source position
+/// examined, each comparison, each refetch of a code point's decomposition,
+/// each ignorable the vacuous or trailing scan skips — adds one. When `cap`
+/// is finite the scan stops the moment the total passes it and answers
+/// `None`, the same answer as "no match", so a caller that passes a finite
+/// cap must read `*steps` after the call and treat `*steps > cap` as the
+/// `script.parse-search-steps` bound being hit; the walk does exactly that.
+/// A `u64::MAX` cap cannot be reached: every counted step is one loop
+/// iteration whose cursors are monotone within an attempt, so a scan counts
+/// at most a few times `source.len()` squared steps, far below `u64::MAX`
+/// for any input that fits in memory.
+pub fn culture_search(source: &[u16], target: &[u32], steps: &mut u64, cap: u64) -> Option<usize> {
     if target.is_empty() {
         if source.is_empty() {
             return Some(0);
         }
-        at = 0;
+        let mut at = 0usize;
         while at < source.len() {
             let (cp, width) = decode_at(source, at);
+            *steps += 1;
+            if *steps > cap {
+                return None;
+            }
             if !in_ranges(IGNORABLE, cp) {
                 return Some(at);
             }
@@ -132,6 +164,10 @@ pub fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
     let mut start_at = 0usize;
     while start_at < source.len() {
         let (start_cp, start_width) = decode_at(source, start_at);
+        *steps += 1;
+        if *steps > cap {
+            return None;
+        }
         if in_ranges(IGNORABLE, start_cp) {
             start_at += start_width;
             continue;
@@ -143,6 +179,10 @@ pub fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
         cur.clear();
         let mut failed = false;
         while ti < target.len() {
+            *steps += 1;
+            if *steps > cap {
+                return None;
+            }
             if ci >= cur.len() {
                 // Fetch the next non-ignorable code point's decomposition.
                 loop {
@@ -152,6 +192,10 @@ pub fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
                     }
                     let (cp, width) = decode_at(source, cursor);
                     cursor += width;
+                    *steps += 1;
+                    if *steps > cap {
+                        return None;
+                    }
                     if !in_ranges(IGNORABLE, cp) {
                         decompose(cp, &mut cur);
                         ci = 0;
@@ -182,6 +226,10 @@ pub fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
         while cursor < source.len() {
             let (cp, width) = decode_at(source, cursor);
             cursor += width;
+            *steps += 1;
+            if *steps > cap {
+                return None;
+            }
             if in_ranges(IGNORABLE, cp) {
                 continue;
             }
@@ -599,6 +647,57 @@ mod tests {
     /// The UTF-16 units of a string, as the C# string indexes them.
     fn units(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    /// The two halves as one call, the shape the probe tables and the earlier
+    /// review rounds measured: the target built per call, the scan unbounded.
+    /// The walk itself builds each target once and shares one bounded total
+    /// across the scans.
+    fn culture_index_of(source: &[u16], ds: &[u16]) -> Option<usize> {
+        let target = culture_target(ds);
+        let mut steps = 0u64;
+        culture_search(source, &target, &mut steps, u64::MAX)
+    }
+
+    /// The work bound's contract (`script.parse-search-steps`): the scan
+    /// stops the moment the running total passes the cap and answers `None`,
+    /// the same answer as "no match", so the caller reads the counter to tell
+    /// the two apart; the step past the cap is the last one counted. Under a
+    /// cap no input can reach the scan runs to its answer, and the wrapper
+    /// over [`culture_target`] and [`culture_search`] answers the positions
+    /// the probe tables measure.
+    #[test]
+    fn the_search_bound_stops_the_scan_and_the_counter_tells() {
+        // The review's shape in miniature: a run of 'a' against a longer run
+        // of 'a' ending in 'b' never matches, and a cap of 8 stops inside the
+        // first start position — the outer step, then an inner step and a
+        // refetch step per compared code point.
+        let src = units(&"a".repeat(64));
+        let target = culture_target(&units(&format!("{}b", "a".repeat(64))));
+        let mut steps = 0u64;
+        let stopped = culture_search(&src, &target, &mut steps, 8);
+        assert_eq!(stopped, None);
+        assert_eq!(steps, 9, "the scan stops at the step past the cap");
+        // The same scan under the unbounded cap runs to its answer.
+        let mut steps = 0u64;
+        let found = culture_search(&src, &target, &mut steps, u64::MAX);
+        assert_eq!(found, None);
+        assert!(steps > 9, "the unbounded scan does more work: {steps}");
+        // A cap the input stays inside answers the position.
+        let mut steps = 0u64;
+        let found = culture_search(
+            &units("aaabaaa"),
+            &culture_target(&units("ba")),
+            &mut steps,
+            1000,
+        );
+        assert_eq!(found, Some(3));
+        assert!(steps < 1000);
+        // The wrapper answers the same the probe tables carry.
+        assert_eq!(
+            culture_index_of(&units("a\u{200B}b"), &units("ab")),
+            Some(0)
+        );
     }
 
     /// probe1, the review probe and fixprobe2 (docs/found/Q362.md): the

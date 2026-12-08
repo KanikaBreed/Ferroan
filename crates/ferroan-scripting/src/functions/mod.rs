@@ -61,23 +61,28 @@
 //! the row names are reproduced as written: both delimiter lists empty
 //! returns the empty list even for a non-empty source (16511-16513), and the
 //! `maxsplits` break at 16558 leaves the delimiter in the tail. The
-//! culture-sensitive calls those lines make are [`net::culture_index_of`],
-//! [`net::try_parse_integer`], [`net::try_parse_float`] and the OpenMetaverse
-//! parsers in [`omv`], each recording what the pin's .NET 10 does.
+//! culture-sensitive calls those lines make are [`net::culture_search`] over
+//! [`net::culture_target`], [`net::try_parse_integer`], [`net::try_parse_float`]
+//! and the OpenMetaverse parsers in [`omv`], each recording what the pin's
+//! .NET 10 does.
 //!
 //! The walk indexes UTF-16 code units, as the C# walk does: the match offset
 //! and the `Substring` advance are unit counts, and the search
-//! ([`net::culture_index_of`]) compares code points canonically decomposed
-//! against the 962 probed ignorable ones. A decomposed match can consume
-//! fewer units than its delimiter spans, so the advance can land inside a
-//! surrogate pair; C# keeps the orphaned unit in the tail, and a Rust string
-//! has no orphan, so it reads back as U+FFFD (docs/found/Q362.md records the
-//! probe and the divergence).
+//! ([`net::culture_target`] and [`net::culture_search`]) compares code
+//! points canonically decomposed against the 962 probed ignorable ones. A
+//! decomposed match can consume fewer units than its delimiter spans, so the
+//! advance can land inside a surrogate pair; C# keeps the orphaned unit in
+//! the tail, and a Rust string has no orphan, so it reads back as U+FFFD
+//! (docs/found/Q362.md records the probe and the divergence).
 //!
-//! The four bounds the row needs (docs/LIMITS.md, `script.parse-*`) are
-//! Ferroan refusals: Phlox has no cap here and would exhaust the 1024 KiB
-//! script heap, so the port stops at the bounds before it allocates and
-//! reports through ferroan-diag with [`IwParseError::OverBudget`].
+//! The five bounds the row needs (docs/LIMITS.md, `script.parse-*`) are
+//! Ferroan refusals: Phlox has no cap here, the four heap-derived bounds stop
+//! the port before it allocates what the 1024 KiB script heap could not hold,
+//! and `script.parse-search-steps` stops the delimiter search's work — the
+//! scan the memory bounds leave open, which is about 2.7e11 comparisons for a
+//! 524,288-unit source against a 524,287-unit delimiter — before it stalls
+//! the script thread, which cannot preempt the synchronous function. Every
+//! refusal reports through ferroan-diag with [`IwParseError::OverBudget`].
 //!
 //! The recording is `fixtures/script-oracle/parsestring2list.txt`, written by
 //! `tools/script-oracle` on the real Phlox engine at the pin
@@ -93,19 +98,29 @@ use std::collections::HashSet;
 
 use ferroan_diag::{
     Kind, SCRIPT_PARSE_DELIMITER_UNITS, SCRIPT_PARSE_LIST_ENTRIES, SCRIPT_PARSE_RESULT_ITEMS,
-    SCRIPT_PARSE_SOURCE_UNITS, refuse,
+    SCRIPT_PARSE_SEARCH_STEPS, SCRIPT_PARSE_SOURCE_UNITS, refuse,
 };
 
-/// The four bounds (the docs/LIMITS.md rows `script.parse-*`). The default
-/// script heap is 1024 KiB (`XMREngine.cs` 219) and a heap string costs 2
-/// bytes per UTF-16 unit (`XMRHeapTracker.cs` 300-303), so 524,288 units is
-/// the largest string the heap holds whole; a list entry costs 8 heap bytes
-/// (`LSL_Types.cs` 825), and 131,072 entries is the count the same reasoning
-/// scales to (the `yengine.migrate-items` rationale).
+/// The four heap-derived bounds (the docs/LIMITS.md rows `script.parse-*`).
+/// The default script heap is 1024 KiB (`XMREngine.cs` 219) and a heap string
+/// costs 2 bytes per UTF-16 unit (`XMRHeapTracker.cs` 300-303), so 524,288
+/// units is the largest string the heap holds whole; a list entry costs 8
+/// heap bytes (`LSL_Types.cs` 825), and 131,072 entries is the count the same
+/// reasoning scales to (the `yengine.migrate-items` rationale).
 const PARSE_SOURCE_UNITS: u64 = 524_288;
 const PARSE_LIST_ENTRIES: u64 = 131_072;
 const PARSE_DELIMITER_UNITS: u64 = 524_288;
 const PARSE_RESULT_ITEMS: u64 = 131_072;
+
+/// The search work bound (`script.parse-search-steps`): the code points the
+/// delimiter searches decode or compare across one call, one shared total.
+/// 2^26 is about five times the work the largest dense parse the
+/// heap-derived bounds allow needs (131,072 result items against ten present
+/// delimiters is about 1.3e7 steps), and about 4,000 times below the worst
+/// shape those bounds leave open — a 524,288-unit source against a
+/// 524,287-unit delimiter, about 2.7e11 comparisons, hours of scanning on
+/// the script thread.
+const PARSE_SEARCH_STEPS: u64 = 67_108_864;
 
 /// One element of an LSL list, the way Phlox stores it: `LSLList.Data` is an
 /// `object[]` of `int`, `float`, `string`, `Vector3` or `Quaternion`. An LSL
@@ -141,11 +156,13 @@ pub enum IwParseError {
     /// the start index the call asked for and the source length it read,
     /// both in UTF-16 code units.
     SubstringOutOfRange { start_index: usize, length: usize },
-    /// A Ferroan refusal, not a Phlox throw: Phlox has no cap here and would
-    /// exhaust the 1024 KiB script heap. The port stops at the bounds in
-    /// docs/LIMITS.md before it allocates, and reports through ferroan-diag
-    /// at the `script.parse` route. The fields are the limit id and the
-    /// observed count.
+    /// A Ferroan refusal, not a Phlox throw: Phlox has no cap here, the four
+    /// heap-derived bounds stand in for the 1024 KiB script heap it would
+    /// exhaust, and `script.parse-search-steps` stands in for the delimiter
+    /// scan that would otherwise run for hours. The port stops at the bounds
+    /// in docs/LIMITS.md before it allocates or scans further, and reports
+    /// through ferroan-diag at the `script.parse` route. The fields are the
+    /// limit id and the observed count.
     OverBudget { id: &'static str, observed: u64 },
 }
 
@@ -347,20 +364,54 @@ pub fn iw_parse_string2_list(
     // offset (16530) and the Substring advance (16574) are unit counts.
     let mut source: Vec<u16> = src.encode_utf16().collect();
 
+    // The C# builds the delimiter array once (16516-16518) and searches the
+    // strings in place; the port builds each entry's search target once too —
+    // decoded, ignorables dropped, every other code point canonically
+    // decomposed — so a walk pass costs the scan alone. The build is bounded
+    // by script.parse-delimiter-units, the bound that capped the texts.
+    let targets: Vec<Vec<u32>> = delimiters
+        .iter()
+        .map(|ds| net::culture_target(&ds.encode_utf16().collect::<Vec<u16>>()))
+        .collect();
+
+    // The search work bound (script.parse-search-steps): one running total
+    // across every delimiter and every pass. The scan is the part the four
+    // memory bounds leave open — a 524,288-unit source against a
+    // 524,287-unit delimiter is about 2.7e11 comparisons — and the script
+    // thread cannot preempt the synchronous function, so the call is refused
+    // at the bound instead.
+    let mut search_steps = 0u64;
+
     loop {
         let mut dfound = false;
         let mut cindex: Option<usize> = None;
         let mut cdeli = String::new();
-        for ds in &delimiters {
+        for (ds, target) in delimiters.iter().zip(targets.iter()) {
             // 16529: an empty delimiter string is skipped.
             if ds.is_empty() {
                 continue;
             }
             // 16530: the culture-sensitive IndexOf, which on the pin's .NET 10
             // with ICU skips the completely ignorable characters and compares
-            // canonically decomposed code points (net.rs).
-            let ds_units: Vec<u16> = ds.encode_utf16().collect();
-            if let Some(found) = net::culture_index_of(&source, &ds_units) {
+            // canonically decomposed code points (net.rs). The search answers
+            // None both for "no match" and for the work bound stopping the
+            // scan mid-way; the counter tells them apart, and the bound is
+            // checked after every scan.
+            let found = net::culture_search(&source, target, &mut search_steps, PARSE_SEARCH_STEPS);
+            if search_steps > PARSE_SEARCH_STEPS {
+                refuse(
+                    SCRIPT_PARSE_SEARCH_STEPS,
+                    Kind::Hard,
+                    PARSE_SEARCH_STEPS,
+                    search_steps,
+                    "script.parse",
+                );
+                return Err(IwParseError::OverBudget {
+                    id: SCRIPT_PARSE_SEARCH_STEPS,
+                    observed: search_steps,
+                });
+            }
+            if let Some(found) = found {
                 // 16533: an equal index keeps the first delimiter in the
                 // combined array.
                 let keep = match cindex {
@@ -1151,10 +1202,11 @@ mod tests {
         );
     }
 
-    /// The four bounds (docs/LIMITS.md rows `script.parse-*`): each accepts
-    /// the cap and refuses one past it. Phlox has no cap here and would
-    /// exhaust the 1024 KiB script heap; the refusal is Ferroan's and
-    /// reports through ferroan-diag at the `script.parse` route.
+    /// The four heap-derived bounds (docs/LIMITS.md rows `script.parse-*`):
+    /// each accepts the cap and refuses one past it. Phlox has no cap here
+    /// and would exhaust the 1024 KiB script heap; the refusal is Ferroan's
+    /// and reports through ferroan-diag at the `script.parse` route. The
+    /// search work bound has its own pair of tests below.
     #[test]
     fn the_source_bound_refuses_one_unit_past() {
         let src = "a".repeat(PARSE_SOURCE_UNITS as usize);
@@ -1237,6 +1289,45 @@ mod tests {
                 id: SCRIPT_PARSE_RESULT_ITEMS,
                 observed: PARSE_RESULT_ITEMS + 1
             }
+        );
+    }
+
+    /// The search work bound (docs/LIMITS.md `script.parse-search-steps`):
+    /// the scan is the part the four memory bounds leave open. The shape the
+    /// review named — a 524,288-unit source of 'a' against a 524,287-unit
+    /// separator of 'a'+'b', inside every memory bound — is about 2.7e11
+    /// comparisons, hours on the script thread; the port stops at the bound
+    /// and refuses, the observed value the step past it.
+    #[test]
+    fn the_search_bound_refuses_one_past() {
+        let src = "a".repeat(PARSE_SOURCE_UNITS as usize);
+        let ds = "a".repeat((PARSE_SOURCE_UNITS - 1) as usize) + "b";
+        let err =
+            iw_parse_string2_list(&src, &[LslValue::Str(ds)], &[], &[]).expect_err("the refusal");
+        assert_eq!(
+            err,
+            IwParseError::OverBudget {
+                id: SCRIPT_PARSE_SEARCH_STEPS,
+                observed: PARSE_SEARCH_STEPS + 1
+            }
+        );
+    }
+
+    /// The bound must not refuse the work a real parse does: the largest
+    /// result the heap-derived bounds allow — 131,072 items out of a
+    /// 393,215-unit source — parses to its full list well inside the work
+    /// bound, every field kept.
+    #[test]
+    fn the_search_bound_lets_the_largest_dense_parse_finish() {
+        // 131,071 "xx," fields and a tail: 131,072 result items, the cap.
+        let src = "xx,".repeat(PARSE_RESULT_ITEMS as usize - 1) + "yy";
+        let out = iw_parse_string2_list(&src, &[LslValue::Str(",".into())], &[], &[])
+            .expect("the parse finishes");
+        assert_eq!(out.len(), PARSE_RESULT_ITEMS as usize);
+        assert_eq!(out[0], LslValue::Str("xx".to_string()));
+        assert_eq!(
+            out[PARSE_RESULT_ITEMS as usize - 1],
+            LslValue::Str("yy".to_string())
         );
     }
 
