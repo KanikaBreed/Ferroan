@@ -32,7 +32,7 @@ The circuit binds `127.0.0.1`. Every datagram that is not a resend takes the nex
 
 Exhausted sends are reported through `Circuit::take_dropped`, which drains a FIFO of at most 4096 sequence IDs. If it is not drained, a new notification evicts the oldest one. Retry-window entries are still released and new sends continue. The loss regression test expires 32,768 packets over 128 windows using an injected clock and checks both bounds and continued sending.
 
-The seed POST asks for `EventQueueGet`, `GetTexture`, `FetchInventoryDescendents2`, `FetchInventory2` and `NewFileAgentInventory`.
+The seed POST asks for `EventQueueGet`, `GetTexture`, `FetchInventoryDescendents2`, `FetchInventory2` and `NewFileAgentInventory`. While a live-harness scenario runs, each seed POST and event-queue poll that gets a reply is recorded in its HTTP trace, whatever the status.
 
 Readiness requires that seed request to finish, the handshake reply, and a fresh reliable `AgentMovementComplete` matching the current circuit's peer, agent and session. On return to a retained circuit, prior arrival evidence is cleared and buffered old packets are drained within a fixed bound. A new handshake and a later arrival sequence must be received; a reordered arrival is accepted on its reliable resend. The timestamp is not used as a freshness token.
 
