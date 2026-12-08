@@ -291,8 +291,10 @@ mod tests {
             let mut slot = GUARD.lock().unwrap_or_else(|poison| poison.into_inner());
             if slot.is_none() {
                 // 1 s over the shortest timescale the solver takes: 2000 panels
-                // would fall due.
-                step(0.0, 10.0, 0.001, 0.001, 0.0, 1.0, 1.0, 0.0);
+                // would fall due. The capped integration still returns a finite
+                // velocity.
+                let v = step(0.0, 10.0, 0.001, 0.001, 0.0, 1.0, 1.0, 0.0);
+                assert!(v.is_finite());
                 *slot = Some(ferroan_diag::render());
             }
             slot.clone().expect("the panel report")
