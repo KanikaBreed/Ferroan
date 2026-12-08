@@ -1587,12 +1587,24 @@ internal sealed class Gate : IDisposable
     private readonly ManualResetEventSlim m_open = new(false);
     private int m_entered;
     private int m_inside;
+    private int m_busy;
 
     /// <summary>How many calls have reached the gate.</summary>
     public int Entered => Volatile.Read(ref m_entered);
 
     /// <summary>How many calls are waiting at the gate right now.</summary>
     public int Inside => Volatile.Read(ref m_inside);
+
+    /// <summary>
+    /// How many gated calls the proxy holds right now: one waiting at the gate or one past it
+    /// and running the real call. Pass() leaves the count before the real call runs, so the
+    /// drain waits on this, not on Inside.
+    /// </summary>
+    public int Busy => Volatile.Read(ref m_busy);
+
+    internal void Enter() => Interlocked.Increment(ref m_busy);
+
+    internal void Leave() => Interlocked.Decrement(ref m_busy);
 
     internal void Pass()
     {
@@ -1612,20 +1624,28 @@ internal sealed class Gate : IDisposable
     public void Open() => m_open.Set();
 
     /// <summary>
-    /// Opens the gate and lets the calls that reached it finish before the run's harness is
+    /// Opens the gate and lets every call the proxy holds finish before the run's harness is
     /// torn down: a run that fails between the gate and its end would otherwise dispose the
-    /// scene while a lane thread is still executing a gated call. The wait is bounded by the
-    /// same safety cap as Pass()'s, so a stuck call fails the run instead of hanging it.
+    /// scene while a lane thread is waiting at the gate or still running a gated call. The
+    /// wait is bounded by the same safety cap as Pass()'s; a cap that expires is reported on
+    /// stderr rather than thrown, because Dispose runs while the run's own failure is still
+    /// unwinding and a throw here would replace that failure's message.
     /// </summary>
     public void Dispose()
     {
         m_open.Set();
         var waited = TimeSpan.Zero;
         var step = TimeSpan.FromMilliseconds(10);
-        while (Inside > 0 && waited < TimeSpan.FromSeconds(SafetyCapSeconds))
+        while (Busy > 0 && waited < TimeSpan.FromSeconds(SafetyCapSeconds))
         {
             Thread.Sleep(step);
             waited += step;
+        }
+        if (Busy > 0)
+        {
+            Console.Error.WriteLine(
+                "script oracle: the gate's drain waited its " + SafetyCapSeconds +
+                " s safety cap; " + Busy + " gated call(s) may still be running when the harness goes down.");
         }
     }
 }
@@ -1651,15 +1671,23 @@ internal class GateProxy<T> : DispatchProxy where T : class
     protected override object Invoke(MethodInfo method, object[] args)
     {
         Gate gate = m_gateFor(method, args);
-        if (gate != null) gate.Pass();
+        // The gate is held across the whole call - the wait at the gate and the real call
+        // after it - so Gate.Dispose can wait for every gated call to be done before the
+        // harness goes down.
+        if (gate != null) gate.Enter();
         try
         {
+            if (gate != null) gate.Pass();
             return method.Invoke(m_inner, args);
         }
         catch (TargetInvocationException e)
         {
             ExceptionDispatchInfo.Capture(e.InnerException).Throw();
             throw;
+        }
+        finally
+        {
+            if (gate != null) gate.Leave();
         }
     }
 }
