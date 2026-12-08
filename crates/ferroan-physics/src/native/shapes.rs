@@ -182,6 +182,11 @@ pub struct ShapeStore {
     generations: Vec<u8>,
     free: VecDeque<usize>,
     high_water: usize,
+    /// The slot the next registration is refused at: always [`MAX_SLOTS`]
+    /// for a table [`ShapeStore::new`] opens. A test-only table may carry a
+    /// smaller cap so the cap test reaches the refusal through the public
+    /// cooks in a handful of registrations instead of `MAX_SLOTS` of them.
+    max_slots: usize,
 }
 
 impl ShapeStore {
@@ -194,17 +199,41 @@ impl ShapeStore {
     /// [`NativeError::OffThread`] away from the physics thread,
     /// [`NativeError::Init`] when `JPH_Init` fails.
     pub fn new() -> Result<Self, NativeError> {
+        Self::open(INITIAL_SLOTS, MAX_SLOTS)
+    }
+
+    /// Test-only: opens a table whose arrays start at `initial_slots` and
+    /// whose next-registration cap is `max_slots`, through the same open
+    /// path [`ShapeStore::new`] takes. Production tables always carry
+    /// [`MAX_SLOTS`]; only the cap test seeds a smaller table, so the
+    /// doubling path, the last legal slot and the refusal are walked
+    /// through the public cooks.
+    ///
+    /// # Errors
+    /// [`NativeError::OffThread`] away from the physics thread,
+    /// [`NativeError::Init`] when `JPH_Init` fails.
+    #[cfg(test)]
+    fn with_test_cap(initial_slots: usize, max_slots: usize) -> Result<Self, NativeError> {
+        assert!(
+            (1..=max_slots).contains(&initial_slots),
+            "a seeded table names at least one slot and no more than its cap"
+        );
+        Self::open(initial_slots, max_slots)
+    }
+
+    fn open(initial_slots: usize, max_slots: usize) -> Result<Self, NativeError> {
         if !crate::thread::on_physics_thread() {
             return Err(NativeError::OffThread);
         }
         ensure_foundation()?;
-        let mut slots: Vec<Option<ShapeRecord>> = Vec::with_capacity(INITIAL_SLOTS);
-        slots.resize_with(INITIAL_SLOTS, || None);
+        let mut slots: Vec<Option<ShapeRecord>> = Vec::with_capacity(initial_slots);
+        slots.resize_with(initial_slots, || None);
         Ok(Self {
             slots,
-            generations: vec![0; INITIAL_SLOTS],
+            generations: vec![0; initial_slots],
             free: VecDeque::new(),
             high_water: 0,
+            max_slots,
         })
     }
 
@@ -713,7 +742,7 @@ impl ShapeStore {
         let slot = match self.free.pop_front() {
             Some(slot) => slot,
             None => {
-                if self.high_water >= MAX_SLOTS {
+                if self.high_water >= self.max_slots {
                     // SAFETY:
                     // Ownership: the record owns the store's one reference
                     // to the freshly cooked native shape; this call releases
@@ -730,8 +759,8 @@ impl ShapeStore {
                     refuse(
                         PHYSICS_SHAPE_SLOTS,
                         Kind::Hard,
-                        MAX_SLOTS as u64,
-                        MAX_SLOTS as u64,
+                        self.max_slots as u64,
+                        self.max_slots as u64,
                         "physics.shape-table",
                     );
                     return Err(NativeError::ShapeTable);
@@ -852,7 +881,10 @@ mod tests {
     use crate::mesh::MESH_POINTS;
     use crate::prim_rings::{PRIM_POINTS, PrimRings, StraightPrim, straight_rings};
 
-    use super::{CompoundChild, MAX_SLOTS, NativeError, ShapeId, ShapeStore};
+    use super::{
+        CompoundChild, INDEX_BITS, INDEX_MASK, INITIAL_SLOTS, MAX_SLOTS, NativeError, ShapeId,
+        ShapeStore,
+    };
     use crate::cook_select::ASSET_HULL_LIMIT;
 
     /// The C# recording of the five cook methods at Pin9: the box, cut box
@@ -1635,40 +1667,99 @@ mod tests {
     /// The registry cap: a 24-bit handle names at most 16,777,216 slots, so
     /// the table refuses the next registration at the cap instead of
     /// doubling past it and packing a slot into the generation bits. The
-    /// test puts the high-water mark at the cap — the state 16 million
-    /// registrations would reach, and the only one the check reads — then
-    /// checks the refusal is structured, reported, gives up the shape it
-    /// just cooked, and leaves every existing handle valid.
+    /// cap is a constant no test can reach by cooking — 16 million
+    /// registrations are not a test — so the test opens a table through
+    /// the same open path [`ShapeStore::new`] takes, with a seeded size and
+    /// a small cap, and walks it to the cap through the public cooks: the
+    /// arrays double from the seeded size, the handle at the last legal
+    /// slot keeps the generation bits clear, the next cook is refused with
+    /// a structured, reported error, every existing handle stays valid, and
+    /// a released slot is reused before the cap refuses again. What no
+    /// in-process test can observe is the refusal's single destroy of the
+    /// shape it just cooked — joltc exposes no shape reference count to
+    /// read back (docs/found/Q391.md records the gap against the row that
+    /// wires the scene) — so the refusal is asserted by its error, its
+    /// report and the table it leaves behind.
     #[test]
     fn the_registry_refuses_at_its_slot_cap() {
         let _hold = hold_cooks();
-        run_on_physics(|store| {
-            let tetra = [
-                [0.0f32, 0.0, 0.0],
-                [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0],
-                [0.0, 0.0, 1.0],
-            ];
-            let hull = store.create_convex_hull_shape(&tetra).expect("hull");
-            assert!(store.get_shape_volume(hull) > 0.0);
+        // The production cap is exactly one past the largest slot the
+        // handle format can name, so the mechanism walked below with a
+        // small cap is the mechanism at the real boundary.
+        assert_eq!(INDEX_MASK as usize + 1, MAX_SLOTS);
+        let physics = crate::thread::Physics::for_frame(0.0909).expect("physics thread");
+        physics
+            .on_thread(move || -> Result<(), NativeError> {
+                // A production table carries the real cap from the real
+                // start size, and its drain finds an empty table.
+                let production = ShapeStore::new()?;
+                assert_eq!(production.max_slots, MAX_SLOTS);
+                assert_eq!(production.slots.len(), INITIAL_SLOTS);
+                drop(production);
 
-            // The table at its cap: the next cook refuses before the
-            // registration is accepted.
-            store.high_water = MAX_SLOTS;
-            let before = limit_hits(PHYSICS_SHAPE_SLOTS);
-            assert!(matches!(
-                store.create_convex_hull_shape(&tetra),
-                Err(NativeError::ShapeTable)
-            ));
-            assert!(limit_hits(PHYSICS_SHAPE_SLOTS) > before);
+                // The test table: seeded with four slots, capped at six.
+                let mut store = ShapeStore::with_test_cap(4, 6)?;
+                let tetra = [
+                    [0.0f32, 0.0, 0.0],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                ];
+                let mut handles = Vec::new();
+                for _ in 0..6 {
+                    let hull = store
+                        .create_convex_hull_shape(&tetra)
+                        .expect("a hull under the cap cooks");
+                    assert!(store.get_shape_volume(hull) > 0.0);
+                    handles.push(hull);
+                }
+                // The arrays doubled on the way, from the seeded four slots
+                // to eight, so the last two handles name the doubled half's
+                // slots — and the handle at the last legal slot packs the
+                // slot below the generation bits.
+                assert_eq!(store.slots.len(), 8);
+                assert_eq!(handles[4].0 & INDEX_MASK, 4);
+                assert_eq!(handles[5].0 & INDEX_MASK, 5);
+                assert_eq!(handles[5].0 >> INDEX_BITS, 1);
 
-            // The refusal stored nothing and removed nothing: the hull
-            // created before the cap still resolves, and a normal release
-            // still ends it exactly once.
-            assert!(store.get_shape_volume(hull) > 0.0);
-            store.release_shape(hull);
-            assert_eq!(store.get_shape_volume(hull), 0.0);
-            Ok(())
-        });
+                // The next cook is refused: structured, reported, and the
+                // table keeps every existing handle, including the one at
+                // the last legal slot.
+                let before = limit_hits(PHYSICS_SHAPE_SLOTS);
+                assert!(matches!(
+                    store.create_convex_hull_shape(&tetra),
+                    Err(NativeError::ShapeTable)
+                ));
+                assert!(limit_hits(PHYSICS_SHAPE_SLOTS) > before);
+                for &hull in &handles {
+                    assert!(store.get_shape_volume(hull) > 0.0);
+                }
+
+                // The cap counts occupied slots, not registrations: a
+                // released slot joins the free list and is reused, on the
+                // next generation, before any refusal.
+                let released = handles.remove(0);
+                store.release_shape(released);
+                assert_eq!(store.get_shape_volume(released), 0.0);
+                let reused = store
+                    .create_convex_hull_shape(&tetra)
+                    .expect("a freed slot is reused at the cap");
+                assert_eq!(reused.0 & INDEX_MASK, released.0 & INDEX_MASK);
+                assert_eq!(reused.0 >> INDEX_BITS, 2);
+                assert!(store.get_shape_volume(reused) > 0.0);
+
+                // The table is full again and the cap still refuses, with
+                // the reused slot's neighbours untouched.
+                assert!(matches!(
+                    store.create_convex_hull_shape(&tetra),
+                    Err(NativeError::ShapeTable)
+                ));
+                for &hull in handles.iter().chain(std::iter::once(&reused)) {
+                    assert!(store.get_shape_volume(hull) > 0.0);
+                }
+                Ok(())
+            })
+            .expect("physics thread")
+            .expect("shape store");
     }
 }
