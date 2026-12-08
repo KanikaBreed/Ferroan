@@ -51,8 +51,18 @@
 //! (`Scene.Inventory.cs` 108-202) over the two engines this routing considers,
 //! YEngine and Phlox: the engine a script reaches from its saved choice, its
 //! first-line header, saved state and the region's default. [`EngineLayout`]
-//! carries the region's engine layout and the item's saved state, and `flags`
-//! is the script item's flags.
+//! carries the region's engine layout — its default engine, its loaded
+//! engines and their registration order — and the item's saved state, and
+//! `flags` is the script item's flags.
+//!
+//! The pin reads the header from the asset the way the rez path decodes it:
+//! `Utils.BytesToString` (`SceneObjectPartInventory.cs` 553) turns the asset
+//! into a string with replacement, and `ResolveScriptEngine` parses that
+//! string, so [`header_engine`] decodes the first line with replacement too
+//! and an invalid byte after a valid header still names its engine. A source
+//! over the `script.chunk-bytes` bound
+//! ([LIMITS.md](../../../docs/LIMITS.md)) is not scanned: the executor
+//! refuses it before it reaches routing, and routing copies none of its text.
 //!
 //! A script is YEngine-only when [`resolve_engine`] gives YEngine and `slua`'s
 //! compile refuses it. [`refuse_yengine_only_if`] ties the two together: when
@@ -68,6 +78,8 @@
 //! row. It goes through [`ferroan_diag::log_boundary`].
 
 use ferroan_diag::log_boundary;
+
+use crate::executor::CHUNK_BYTES;
 
 /// The mask of the engine number a script item saves (`ScriptEngineChoices.Mask`).
 const CHOICE_MASK: u32 = 0x0E00_0000;
@@ -118,9 +130,22 @@ pub fn choice_from_flags(flags: u32) -> Option<Engine> {
 /// shares with YEngine (`Scene.Inventory.cs` 146-165). It is the text before
 /// the colon, trimmed at the end, or `None` when the source does not carry a
 /// first-line header: a source that starts `//` with a newline past index 5 and
-/// a colon at index 3 or later in the trimmed slice up to the newline. A source
-/// that is not valid UTF-8 carries no header here and falls through.
+/// a colon at index 3 or later in the trimmed slice up to the newline.
+///
+/// The pin parses the string `Utils.BytesToString` gives it
+/// (`SceneObjectPartInventory.cs` 553), which decodes the asset with
+/// replacement: an invalid byte becomes U+FFFD and the rest of the line still
+/// parses, so a `//YEngine:` header followed by an invalid byte names
+/// YEngine here as it does there. A source over the `script.chunk-bytes`
+/// bound ([LIMITS.md](../../../docs/LIMITS.md)) is not scanned at all: the
+/// executor refuses such a source before it reaches routing
+/// (`admit_source_len`), and routing copies none of its text.
 pub fn header_engine(source: &[u8]) -> Option<String> {
+    // The existing script input bound: a source the executor would refuse is
+    // not scanned and not copied here.
+    if source.len() > CHUNK_BYTES as usize {
+        return None;
+    }
     // `scriptSource.StartsWith("//")`.
     if source.get(..2) != Some(&b"//"[..]) {
         return None;
@@ -129,12 +154,28 @@ pub fn header_engine(source: &[u8]) -> Option<String> {
     if line_end <= 5 {
         return None;
     }
-    let firstline = std::str::from_utf8(source.get(2..line_end)?).ok()?.trim();
-    let colon = firstline.find(':')?;
-    if colon < 3 {
+    // `scriptSource[2..lineEnd].Trim()` over the decoded string. A newline
+    // byte is never part of a multi-byte UTF-8 sequence, so the first `\n`
+    // byte ends the same line the decoded string ends, and decoding the bytes
+    // up to it with replacement gives the same characters the pin parses.
+    let firstline = String::from_utf8_lossy(source.get(2..line_end)?)
+        .trim()
+        .to_owned();
+    // `firstline.IndexOf(':')` counts characters, not bytes: past a
+    // multi-byte character a byte index alone would let a colon the pin
+    // places before index 3 reach this check.
+    let mut colon = None;
+    for (position, (byte, character)) in firstline.char_indices().enumerate() {
+        if character == ':' {
+            colon = Some((byte, position));
+            break;
+        }
+    }
+    let (byte, position) = colon?;
+    if position < 3 {
         return None;
     }
-    Some(firstline[..colon].trim_end().to_owned())
+    Some(firstline[..byte].trim_end().to_owned())
 }
 
 /// The region's engine layout and the item's saved state: the inputs
@@ -149,6 +190,13 @@ pub struct EngineLayout {
     pub yengine_loaded: bool,
     /// `[InWorldz.Phlox] Enabled`: whether `PhloxEngine` is loaded.
     pub phlox_loaded: bool,
+    /// The loaded engines in registration order, the order
+    /// `RequestModuleInterfaces<IScriptModule>()` (`Scene.Inventory.cs` 109)
+    /// returns. The saved-state step (177-188) iterates it: when the default
+    /// is unavailable and two engines both hold the state, the engine
+    /// registered first takes the script, not one at a fixed position. It
+    /// lists exactly the loaded engines.
+    pub module_order: Vec<Engine>,
     /// YEngine `HasSavedScriptState(item, asset)`; read only when YEngine is loaded.
     pub yengine_state: bool,
     /// Phlox `HasSavedScriptState(item, asset)`; read only when Phlox is loaded.
@@ -157,12 +205,16 @@ pub struct EngineLayout {
 
 impl EngineLayout {
     /// A layout with the given default engine and both engines loaded, no saved
-    /// state. Used by the tests and by a region that keeps no saved state.
+    /// state, YEngine registered before Phlox as the pinned selection tests
+    /// (`ScriptEngineChoiceSelectionTests.cs`) stack them. Used by the tests
+    /// and by a region that keeps no saved state; a region carries its own
+    /// registration order.
     pub fn new(default_engine: &str) -> Self {
         EngineLayout {
             default_engine: default_engine.to_owned(),
             yengine_loaded: true,
             phlox_loaded: true,
+            module_order: vec![Engine::YEngine, Engine::Phlox],
             yengine_state: false,
             phlox_state: false,
         }
@@ -194,11 +246,14 @@ pub fn resolve_engine(source: &[u8], flags: u32, layout: &EngineLayout) -> Optio
     // The default module: the loaded engine whose name is the configured one.
     let default_module = default_module(layout);
     // Step 4: saved state, the default engine first, then the other loaded
-    // engines in load order, YEngine stacked before Phlox.
+    // engines in registration order (`Scene.Inventory.cs` 176-188 iterates
+    // `RequestModuleInterfaces`, not a fixed engine order): when the default
+    // is unavailable and two engines both hold the state, the engine the
+    // region registered first takes the script.
     if let Some(module) = default_module.filter(|module| holds_state(*module, layout)) {
         return Some(module);
     }
-    for engine in [Engine::YEngine, Engine::Phlox] {
+    for engine in layout.module_order.iter().copied() {
         if Some(engine) == default_module {
             continue;
         }
@@ -219,6 +274,16 @@ pub fn yengine_only(source: &[u8], flags: u32, layout: &EngineLayout) -> bool {
 /// The route a YEngine-only refusal is reported under. It is not a catalog id.
 pub const YENGINE_ONLY_ROUTE: &str = "script.yengine-only";
 
+/// The bound on the compiler diagnostic a refusal carries. The executor shim
+/// writes its diagnostic into a 512-byte `err` buffer (`executor.rs`
+/// `run_script`), so a compile refusal's reason is bounded by that buffer. A
+/// caller's longer reason is cut at a character boundary before the message
+/// is formatted, and the returned refusal keeps no more than the compiler's
+/// own bound. This is the existing compiler-diagnostic bound, not a new
+/// limit, and the reporting route has no [LIMITS.md](../../../docs/LIMITS.md)
+/// row.
+pub const REFUSAL_REASON_BYTES: usize = 512;
+
 /// A refused script only YEngine can compile: it is not started, and the report
 /// named the object, the item and the reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,7 +297,20 @@ pub struct Refusal {
 /// Refuse a script only YEngine can compile: report it under
 /// [`YENGINE_ONLY_ROUTE`] naming the object, the item and the reason, and
 /// return the refusal so the caller does not start the script.
+///
+/// The reason is the compiler diagnostic, which the shim bounds at
+/// [`REFUSAL_REASON_BYTES`]; a longer reason is cut at a character boundary
+/// before it is formatted, so neither the report nor the returned refusal
+/// retains unbounded text.
 pub fn refuse_yengine_only(object: u64, item: u64, reason: &str) -> Refusal {
+    let mut reason = reason;
+    if reason.len() > REFUSAL_REASON_BYTES {
+        let mut end = REFUSAL_REASON_BYTES;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason = &reason[..end];
+    }
     let message = format!(
         "object={object} item={item} reason={reason}: only YEngine can compile this script and Ferroan does not port YEngine; keep the object on a C# region until it is ported"
     );
@@ -424,6 +502,7 @@ mod tests {
             default_engine: "YEngine".to_owned(),
             yengine_loaded: true,
             phlox_loaded: false,
+            module_order: vec![Engine::YEngine],
             yengine_state: false,
             phlox_state: false,
         };
@@ -443,6 +522,7 @@ mod tests {
             default_engine: "InWorldz.Phlox".to_owned(),
             yengine_loaded: false,
             phlox_loaded: true,
+            module_order: vec![Engine::Phlox],
             yengine_state: false,
             phlox_state: false,
         };
@@ -477,10 +557,122 @@ mod tests {
             default_engine: "YEngine".to_owned(),
             yengine_loaded: false,
             phlox_loaded: true,
+            module_order: vec![Engine::Phlox],
             yengine_state: false,
             phlox_state: false,
         };
         assert_eq!(resolve_engine(b"x", 0, &neither), None);
+    }
+
+    #[test]
+    fn a_header_survives_the_replacement_decoding_the_pin_applies() {
+        // `Utils.BytesToString` (SceneObjectPartInventory.cs 553) decodes the
+        // asset with replacement, and ResolveScriptEngine parses that string:
+        // a `//YEngine:` header followed by one invalid byte names YEngine in
+        // the pinned method, so it must here too, on a Phlox-default region.
+        assert_eq!(
+            header_engine(b"//YEngine:\xFF\nx").as_deref(),
+            Some("YEngine")
+        );
+        assert_eq!(
+            resolve_engine(b"//YEngine:\xFF\nx", 0, &layout("InWorldz.Phlox")),
+            Some(Engine::YEngine)
+        );
+        // The replacement character is part of the name when it precedes the
+        // colon, and no loaded engine answers to it. On a region whose default
+        // names no loaded engine the script then reaches no engine at all,
+        // which it would not do had the header named YEngine.
+        assert_eq!(
+            header_engine(b"//\xFFYEngine:\nx").as_deref(),
+            Some("\u{FFFD}YEngine")
+        );
+        let no_default = EngineLayout {
+            default_engine: "NoEngine".to_owned(),
+            ..layout("NoEngine")
+        };
+        assert_eq!(resolve_engine(b"//\xFFYEngine:\nx", 0, &no_default), None);
+    }
+
+    #[test]
+    fn the_colon_index_the_header_check_uses_counts_characters() {
+        // `firstline.IndexOf(':')` counts characters (Scene.Inventory.cs 152).
+        // Two two-byte characters before the colon (é é, UTF-8 C3 A9) put it
+        // at byte index 4 but character index 2, and the pin does not read a
+        // header there.
+        assert_eq!(header_engine(b"//\xC3\xA9\xC3\xA9:x\n"), None);
+        // Past character index 3 the header reads, name included.
+        assert_eq!(
+            header_engine(b"//ab\xC3\xA9:x\n").as_deref(),
+            Some("ab\u{e9}")
+        );
+    }
+
+    #[test]
+    fn a_source_past_the_script_bound_is_not_scanned() {
+        // script.chunk-bytes (docs/LIMITS.md): the executor refuses a longer
+        // source before it reaches routing, and routing does not scan or copy
+        // a longer source's text either.
+        let mut long = b"//YEngine:\nx\n".to_vec();
+        long.resize(CHUNK_BYTES as usize + 1, b' ');
+        assert_eq!(header_engine(&long), None);
+        // A source at the bound is still scanned.
+        let mut at_bound = b"//YEngine:\nx\n".to_vec();
+        at_bound.resize(CHUNK_BYTES as usize, b' ');
+        assert_eq!(header_engine(&at_bound).as_deref(), Some("YEngine"));
+    }
+
+    #[test]
+    fn a_saved_state_tie_goes_to_the_engine_registered_first() {
+        // The default names an engine that is not loaded, both loaded engines
+        // hold the state: the pinned method iterates the loaded modules in
+        // registration order (Scene.Inventory.cs 176-188), so the tie goes to
+        // the first registered, not to a fixed engine.
+        let phlox_first = EngineLayout {
+            module_order: vec![Engine::Phlox, Engine::YEngine],
+            yengine_state: true,
+            phlox_state: true,
+            ..layout("NoEngine")
+        };
+        assert_eq!(resolve_engine(b"x", 0, &phlox_first), Some(Engine::Phlox));
+        let yengine_first = EngineLayout {
+            module_order: vec![Engine::YEngine, Engine::Phlox],
+            yengine_state: true,
+            phlox_state: true,
+            ..layout("NoEngine")
+        };
+        assert_eq!(
+            resolve_engine(b"x", 0, &yengine_first),
+            Some(Engine::YEngine)
+        );
+    }
+
+    #[test]
+    fn a_refusal_carries_the_compiler_bound_and_no_more() {
+        // The reason is the compiler diagnostic, bounded by the shim's err
+        // buffer; a longer reason is cut at a character boundary.
+        let long = "x".repeat(REFUSAL_REASON_BYTES * 2);
+        let refusal = refuse_yengine_only(1, 2, &long);
+        let reason_at = refusal
+            .message
+            .find("reason=")
+            .expect("reason in the message");
+        let kept = &refusal.message[reason_at + "reason=".len()..];
+        let kept = kept.strip_suffix(": only YEngine can compile this script and Ferroan does not port YEngine; keep the object on a C# region until it is ported").expect("suffix");
+        assert_eq!(kept.len(), REFUSAL_REASON_BYTES);
+        // The cut lands on a character boundary: a reason of three-byte
+        // characters keeps whole characters only.
+        let wide = "世".repeat(REFUSAL_REASON_BYTES);
+        let refusal = refuse_yengine_only(1, 2, &wide);
+        assert!(
+            refusal
+                .message
+                .contains(&"世".repeat(REFUSAL_REASON_BYTES / 3))
+        );
+        assert!(
+            !refusal
+                .message
+                .contains(&"世".repeat(REFUSAL_REASON_BYTES / 3 + 1))
+        );
     }
 
     #[test]
@@ -549,10 +741,23 @@ mod tests {
             let name = case["name"].as_str().expect("name");
             let source = case["source"].as_str().expect("source");
             let flags = case["flags"].as_u64().expect("flags") as u32;
+            let yengine_loaded = case["yengine_loaded"].as_bool().expect("yengine_loaded");
+            let phlox_loaded = case["phlox_loaded"].as_bool().expect("phlox_loaded");
+            // The fixture does not carry a registration order yet: the oracle
+            // stacks YEngine before Phlox as the selection tests do, so the
+            // loaded engines take that order.
+            let mut module_order = Vec::new();
+            if yengine_loaded {
+                module_order.push(Engine::YEngine);
+            }
+            if phlox_loaded {
+                module_order.push(Engine::Phlox);
+            }
             let case_layout = EngineLayout {
                 default_engine: case["default_engine"].as_str().expect("default").to_owned(),
-                yengine_loaded: case["yengine_loaded"].as_bool().expect("yengine_loaded"),
-                phlox_loaded: case["phlox_loaded"].as_bool().expect("phlox_loaded"),
+                yengine_loaded,
+                phlox_loaded,
+                module_order,
                 yengine_state: case["yengine_state"].as_bool().expect("yengine_state"),
                 phlox_state: case["phlox_state"].as_bool().expect("phlox_state"),
             };
