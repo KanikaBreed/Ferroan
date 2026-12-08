@@ -15,7 +15,7 @@ the stub set in `Stubs.cs`; the gate's own decision code is the pin's. Nini
 
 ## Files
 
-- `cases.txt` — 49 synthetic configurations, one block per case. A block holds
+- `cases.txt` — 50 synthetic configurations, one block per case. A block holds
   the `ini` text, the `host` owner and position, the `item` and `land` facts,
   the `estate`, `gridgods`, `admins` and `presence` facts the decision reads
   (`none` is empty), the `gate` line the pin resolved (master switch and threat
