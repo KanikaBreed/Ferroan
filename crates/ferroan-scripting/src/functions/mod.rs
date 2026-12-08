@@ -89,6 +89,8 @@ mod dotnet_tables;
 mod net;
 mod omv;
 
+use std::collections::HashSet;
+
 use ferroan_diag::{
     Kind, SCRIPT_PARSE_DELIMITER_UNITS, SCRIPT_PARSE_LIST_ENTRIES, SCRIPT_PARSE_RESULT_ITEMS,
     SCRIPT_PARSE_SOURCE_UNITS, refuse,
@@ -226,8 +228,6 @@ pub fn iw_parse_string2_list(
         });
     }
     let mut ret: Vec<LslValue> = Vec::new();
-    // The kept spacers, in the source order the C# List<object> holds.
-    let mut spacers_kept: Vec<&LslValue> = Vec::new();
 
     let mut keep_nulls = false;
     let mut trim_string = 0;
@@ -290,32 +290,31 @@ pub fn iw_parse_string2_list(
         index += 2;
     }
 
-    // 16496-16514: the spacer list. A spacer equal to a separator is dropped;
-    // both lists empty returns what the result holds so far, which is empty,
-    // even when the source is not. That return is the behaviour the row names.
-    if !spacers.is_empty() && !separators.is_empty() {
-        for spacer in spacers {
-            let found = separators.iter().any(|sep| display(sep) == display(spacer));
-            if !found {
-                spacers_kept.push(spacer);
-            }
-        }
-    } else if !spacers.is_empty() {
-        spacers_kept.extend(spacers.iter());
-    } else if separators.is_empty() {
+    // 16496-16514: the spacer list. A spacer equal to a separator's text is
+    // dropped; both lists empty returns what the result holds so far, which
+    // is empty, even when the source is not. That return is the behaviour the
+    // row names. Each entry's text is formatted once, here rather than per
+    // pair or per walk hit, and the delimiter budget is checked as each kept
+    // entry's text is produced: a string entry's units are measured before it
+    // is copied, and the other kinds format to a few dozen units their
+    // grammars bound. A dropped duplicate is never counted, exactly as the
+    // delimiter loop below never saw it.
+    if separators.is_empty() && spacers.is_empty() {
         return Ok(ret);
     }
-
-    // 16516-16518: separators first, then the kept spacers. The running total
-    // of the delimiter text units is bounded as it is built. A string entry's
-    // text is the string itself, so its units are measured before `display`
-    // copies it and the refusal precedes that copy; the other kinds format to
-    // a few dozen units their grammars bound, and are counted as formatted.
     let mut delimiter_units = 0u64;
-    let mut delimiters: Vec<String> = Vec::new();
-    for sep in separators.iter().chain(spacers_kept.iter().copied()) {
-        let text = match sep {
+    let mut sep_texts: Vec<String> = Vec::new();
+    for sep in separators {
+        sep_texts.push(delimiter_text(sep, &mut delimiter_units)?);
+    }
+    let sep_set: HashSet<&str> = sep_texts.iter().map(String::as_str).collect();
+    let mut kept_texts: Vec<String> = Vec::new();
+    for spacer in spacers {
+        let text = match spacer {
             LslValue::Str(value) => {
+                if sep_set.contains(value.as_str()) {
+                    continue;
+                }
                 let observed = delimiter_units + value.encode_utf16().count() as u64;
                 if observed > PARSE_DELIMITER_UNITS {
                     return Err(delimiter_refusal(observed));
@@ -325,6 +324,9 @@ pub fn iw_parse_string2_list(
             }
             other => {
                 let text = display(other);
+                if sep_set.contains(text.as_str()) {
+                    continue;
+                }
                 let observed = delimiter_units + text.encode_utf16().count() as u64;
                 if observed > PARSE_DELIMITER_UNITS {
                     return Err(delimiter_refusal(observed));
@@ -333,8 +335,15 @@ pub fn iw_parse_string2_list(
                 text
             }
         };
-        delimiters.push(text);
+        kept_texts.push(text);
     }
+
+    // 16516-16518: separators first, then the kept spacers — the order the
+    // walk searches them in, where 16533's equal-index rule keeps the first.
+    let sep_count = sep_texts.len();
+    let mut delimiters = sep_texts;
+    delimiters.extend(kept_texts);
+    let kept_set: HashSet<String> = delimiters[sep_count..].iter().cloned().collect();
 
     // The walk works in UTF-16 code units, as the C# walk does: the match
     // offset (16530) and the Substring advance (16574) are unit counts.
@@ -398,20 +407,20 @@ pub fn iw_parse_string2_list(
 
             // 16560-16573: a spacer delimiter is emitted after its field. The
             // emptiness test reads the applied text; the emitted element is
-            // the raw spacer unless autocast is 2, which casts it.
-            for spacer in &spacers_kept {
-                if display(spacer) == cdeli {
-                    let temp = apply(&cdeli, trim_string, do_capitalize);
-                    if !temp.is_empty() || keep_nulls {
-                        check_result_room(ret.len())?;
-                        total_splits += 1;
-                        ret.push(if auto_cast == 2 {
-                            auto_cast_string(&cdeli)?
-                        } else {
-                            LslValue::Str(cdeli.clone())
-                        });
-                    }
-                    break;
+            // the raw spacer text unless autocast is 2, which casts it. The
+            // membership test reads the texts the delimiter build produced;
+            // two spacers equal to each other are both kept above and the
+            // emission still happens once, as the first-match break did.
+            if kept_set.contains(&cdeli) {
+                let temp = apply(&cdeli, trim_string, do_capitalize);
+                if !temp.is_empty() || keep_nulls {
+                    check_result_room(ret.len())?;
+                    total_splits += 1;
+                    ret.push(if auto_cast == 2 {
+                        auto_cast_string(&cdeli)?
+                    } else {
+                        LslValue::Str(cdeli.clone())
+                    });
                 }
             }
             // The advance is the delimiter's own UTF-16 length, as 16574
@@ -486,6 +495,33 @@ fn check_result_room(len: usize) -> Result<(), IwParseError> {
         });
     }
     Ok(())
+}
+
+/// One delimiter entry's text, with the running delimiter-unit total updated.
+/// A string entry's units are measured from the string itself before it is
+/// copied, so the refusal precedes the copy; the other kinds format to a few
+/// dozen units their grammars bound and are counted as formatted.
+fn delimiter_text(value: &LslValue, delimiter_units: &mut u64) -> Result<String, IwParseError> {
+    let text = match value {
+        LslValue::Str(text) => {
+            let observed = *delimiter_units + text.encode_utf16().count() as u64;
+            if observed > PARSE_DELIMITER_UNITS {
+                return Err(delimiter_refusal(observed));
+            }
+            *delimiter_units = observed;
+            text.clone()
+        }
+        other => {
+            let text = display(other);
+            let observed = *delimiter_units + text.encode_utf16().count() as u64;
+            if observed > PARSE_DELIMITER_UNITS {
+                return Err(delimiter_refusal(observed));
+            }
+            *delimiter_units = observed;
+            text
+        }
+    };
+    Ok(text)
 }
 
 /// The delimiter-budget refusal: reports the hit and builds the error. The
