@@ -15,7 +15,12 @@
 
 use std::fs;
 use std::path::PathBuf;
+// Only the cfg(unix) named-pipe tests at the foot of the file use these: on
+// Windows those tests are not compiled, and an ungated import would be an
+// unused-import error there (the CI checks run with warnings as errors).
+#[cfg(unix)]
 use std::sync::mpsc;
+#[cfg(unix)]
 use std::time::Duration;
 
 use ferroan_region::library::{Library, LibraryError};
