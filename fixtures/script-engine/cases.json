@@ -3,6 +3,7 @@
     {
       "name": "saved_choice_yengine_over_phlox_default",
       "source": "x",
+      "source_hex": null,
       "flags": 33554432,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -18,6 +19,7 @@
     {
       "name": "saved_choice_yengine_over_phlox_header",
       "source": "//InWorldz.Phlox:\nx",
+      "source_hex": null,
       "flags": 33554432,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -33,6 +35,7 @@
     {
       "name": "saved_choice_yengine_over_phlox_alias_header",
       "source": "//Phlox:\nx",
+      "source_hex": null,
       "flags": 33554432,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -48,6 +51,7 @@
     {
       "name": "saved_choice_phlox",
       "source": "x",
+      "source_hex": null,
       "flags": 67108864,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -63,6 +67,7 @@
     {
       "name": "saved_choice_phlox_over_yengine_header",
       "source": "//YEngine:\nx",
+      "source_hex": null,
       "flags": 67108864,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -78,6 +83,7 @@
     {
       "name": "choice_beats_another_engine_state",
       "source": "x",
+      "source_hex": null,
       "flags": 67108864,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -93,6 +99,7 @@
     {
       "name": "luau_target_with_yengine_choice",
       "source": "x",
+      "source_hex": null,
       "flags": 33554433,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -108,6 +115,7 @@
     {
       "name": "no_choice_yengine_default",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -123,6 +131,7 @@
     {
       "name": "no_choice_phlox_header_yengine_default",
       "source": "//Phlox:\nx",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -138,6 +147,7 @@
     {
       "name": "no_choice_yengine_header_phlox_default",
       "source": "//YEngine:\nx",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -153,6 +163,7 @@
     {
       "name": "phlox_alias_header",
       "source": "//Phlox:\nx",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -168,6 +179,87 @@
     {
       "name": "header_with_replacement_char",
       "source": "//YEngine:\uFFFD\nx",
+      "source_hex": null,
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "raw_bytes_replacement_after_colon",
+      "source": "//YEngine:\uFFFD\nx",
+      "source_hex": "2f2f59456e67696e653aff0a78",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "YEngine"
+    },
+    {
+      "name": "raw_bytes_replacement_before_name",
+      "source": "//\uFFFDYEngine:\nx",
+      "source_hex": "2f2fff59456e67696e653a0a78",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "raw_bytes_replacement_default_names_no_engine",
+      "source": "//\uFFFDYEngine:\nx",
+      "source_hex": "2f2fff59456e67696e653a0a78",
+      "flags": 0,
+      "default_engine": "NoEngine",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": null
+    },
+    {
+      "name": "raw_bytes_valid_multibyte_keeps_character_count",
+      "source": "//\u00E9\u00E9:x\n",
+      "source_hex": "2f2fc3a9c3a93a780a",
+      "flags": 0,
+      "default_engine": "InWorldz.Phlox",
+      "yengine_loaded": true,
+      "phlox_loaded": true,
+      "module_order": [
+        "YEngine",
+        "InWorldz.Phlox"
+      ],
+      "yengine_state": false,
+      "phlox_state": false,
+      "engine": "InWorldz.Phlox"
+    },
+    {
+      "name": "raw_bytes_trailing_nul_is_stripped",
+      "source": "//YEngine:\nx",
+      "source_hex": "2f2f59456e67696e653a0a7800",
       "flags": 0,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -183,6 +275,7 @@
     {
       "name": "yengine_header_not_loaded_falls_to_phlox_default",
       "source": "//YEngine:\nx",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": false,
@@ -197,6 +290,7 @@
     {
       "name": "choice_phlox_not_loaded_falls_through",
       "source": "x",
+      "source_hex": null,
       "flags": 67108864,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -211,6 +305,7 @@
     {
       "name": "choice_phlox_not_loaded_header_yengine",
       "source": "//YEngine:\nx",
+      "source_hex": null,
       "flags": 67108864,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -225,6 +320,7 @@
     {
       "name": "saved_yengine_state_phlox_default",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -240,6 +336,7 @@
     {
       "name": "saved_yengine_state_yengine_default",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -255,6 +352,7 @@
     {
       "name": "saved_phlox_state_yengine_default",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -270,6 +368,7 @@
     {
       "name": "saved_state_tie_phlox_registered_first",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "NoEngine",
       "yengine_loaded": true,
@@ -285,6 +384,7 @@
     {
       "name": "saved_state_tie_yengine_registered_first",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "NoEngine",
       "yengine_loaded": true,
@@ -300,6 +400,7 @@
     {
       "name": "yengine_default_engine",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "YEngine",
       "yengine_loaded": true,
@@ -314,6 +415,7 @@
     {
       "name": "yoption_body_phlox_default_is_phlox",
       "source": "yoption arrays\ninteger x;\n",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "InWorldz.Phlox",
       "yengine_loaded": true,
@@ -329,6 +431,7 @@
     {
       "name": "default_names_unloaded_engine",
       "source": "x",
+      "source_hex": null,
       "flags": 0,
       "default_engine": "YEngine",
       "yengine_loaded": false,

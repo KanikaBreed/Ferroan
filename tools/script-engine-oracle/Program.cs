@@ -312,6 +312,44 @@ static class Program
         // names it.
         Add(cases, "header_with_replacement_char", "//YEngine:\uFFFD\nx", Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
 
+        // The replacement decoding, captured from the pinned runtime: the raw
+        // asset bytes go through the pinned dependency's `Utils.BytesToString`
+        // \u2014 the decoder the rez path runs (SceneObjectPartInventory.cs 553) \u2014
+        // before the pinned resolver parses them, and the fixture records the
+        // bytes, the decoded string and the engine the pin gives. A
+        // `//YEngine:` header followed by one invalid byte still names
+        // YEngine.
+        AddRaw(cases, "raw_bytes_replacement_after_colon",
+            new byte[] { (byte)'/', (byte)'/', (byte)'Y', (byte)'E', (byte)'n', (byte)'g', (byte)'i', (byte)'n', (byte)'e', (byte)':', 0xFF, (byte)'\n', (byte)'x' },
+            Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
+        // The replacement character is part of the name when it precedes the
+        // engine name: no loaded engine answers to it, so on a Phlox-default
+        // region the script reaches the default.
+        AddRaw(cases, "raw_bytes_replacement_before_name",
+            new byte[] { (byte)'/', (byte)'/', 0xFF, (byte)'Y', (byte)'E', (byte)'n', (byte)'g', (byte)'i', (byte)'n', (byte)'e', (byte)':', (byte)'\n', (byte)'x' },
+            Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
+        // And on a region whose default names no loaded engine the script
+        // reaches no engine at all \u2014 which it would not do had the byte
+        // decoded to nothing and left the name "YEngine".
+        AddRaw(cases, "raw_bytes_replacement_default_names_no_engine",
+            new byte[] { (byte)'/', (byte)'/', 0xFF, (byte)'Y', (byte)'E', (byte)'n', (byte)'g', (byte)'i', (byte)'n', (byte)'e', (byte)':', (byte)'\n', (byte)'x' },
+            Choice(ScriptEngineChoices.None), "NoEngine", true, true, false, false);
+        // Valid UTF-8 passes through the pinned decode unchanged, and the
+        // header check counts characters: two two-byte characters before the
+        // colon put it at index 2, before the index a header must reach, so
+        // the script reaches the Phlox default.
+        AddRaw(cases, "raw_bytes_valid_multibyte_keeps_character_count",
+            new byte[] { (byte)'/', (byte)'/', 0xC3, 0xA9, 0xC3, 0xA9, (byte)':', (byte)'x', (byte)'\n' },
+            Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
+        // The pinned decode strips one trailing NUL before decoding
+        // (UtilsConversions.cs 1894-1902), so the string the resolver parses
+        // ends at the NUL. The engine is the same either way — a trailing NUL
+        // sits past the first line's newline or there is no newline — and the
+        // fixture records the decoded string without it.
+        AddRaw(cases, "raw_bytes_trailing_nul_is_stripped",
+            new byte[] { (byte)'/', (byte)'/', (byte)'Y', (byte)'E', (byte)'n', (byte)'g', (byte)'i', (byte)'n', (byte)'e', (byte)':', (byte)'\n', (byte)'x', 0x00 },
+            Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
+
         // A header naming an engine that is not loaded falls through.
         Add(cases, "yengine_header_not_loaded_falls_to_phlox_default", "//YEngine:\nx", Choice(ScriptEngineChoices.None), Phlox, false, true, false, false);
         // A saved choice for an engine that is not loaded falls through.
@@ -345,19 +383,12 @@ static class Program
 
     static uint Choice(int code) => ScriptEngineChoices.WithChoice(0u, code);
 
-    static void Add(
-        List<Case> cases,
-        string name,
-        string source,
-        uint flags,
-        string defaultEngine,
-        bool yLoaded,
-        bool pLoaded,
-        bool yState,
-        bool pState,
-        bool phloxFirst = false)
+    /// <summary>
+    /// The registration order the rig stacks the loaded engines in, as the
+    /// fixture records it.
+    /// </summary>
+    static List<string> Order(bool phloxFirst, bool yLoaded, bool pLoaded)
     {
-        string engine = Resolve(defaultEngine, source, flags, yLoaded, pLoaded, yState, pState, phloxFirst);
         var order = new List<string>();
         if (phloxFirst)
         {
@@ -373,6 +404,22 @@ static class Program
             if (pLoaded)
                 order.Add(Phlox);
         }
+        return order;
+    }
+
+    static void Add(
+        List<Case> cases,
+        string name,
+        string source,
+        uint flags,
+        string defaultEngine,
+        bool yLoaded,
+        bool pLoaded,
+        bool yState,
+        bool pState,
+        bool phloxFirst = false)
+    {
+        string engine = Resolve(defaultEngine, source, flags, yLoaded, pLoaded, yState, pState, phloxFirst);
         cases.Add(new Case
         {
             name = name,
@@ -381,7 +428,48 @@ static class Program
             default_engine = defaultEngine,
             yengine_loaded = yLoaded,
             phlox_loaded = pLoaded,
-            module_order = order,
+            module_order = Order(phloxFirst, yLoaded, pLoaded),
+            yengine_state = yState,
+            phlox_state = pState,
+            engine = engine,
+        });
+    }
+
+    /// <summary>
+    /// A raw-byte case: the asset bytes the rez path fetches, decoded by the
+    /// pinned dependency's <c>Utils.BytesToString</c> — the decoder
+    /// SceneObjectPartInventory.cs 553 runs; libopenmetaverse
+    /// UtilsConversions.cs 1894-1902 strips one trailing NUL, then
+    /// <c>Encoding.UTF8.GetString</c> replaces ill-formed bytes — and routed
+    /// by the pinned resolver. The case records the raw bytes as hex, the
+    /// decoded string and the engine the pin gives, so the Rust port is
+    /// compared on the bytes the pin routes and on the decode the pinned
+    /// runtime runs.
+    /// </summary>
+    static void AddRaw(
+        List<Case> cases,
+        string name,
+        byte[] raw,
+        uint flags,
+        string defaultEngine,
+        bool yLoaded,
+        bool pLoaded,
+        bool yState,
+        bool pState,
+        bool phloxFirst = false)
+    {
+        string source = Utils.BytesToString(raw);
+        string engine = Resolve(defaultEngine, source, flags, yLoaded, pLoaded, yState, pState, phloxFirst);
+        cases.Add(new Case
+        {
+            name = name,
+            source = source,
+            source_hex = Convert.ToHexString(raw).ToLowerInvariant(),
+            flags = flags,
+            default_engine = defaultEngine,
+            yengine_loaded = yLoaded,
+            phlox_loaded = pLoaded,
+            module_order = Order(phloxFirst, yLoaded, pLoaded),
             yengine_state = yState,
             phlox_state = pState,
             engine = engine,
@@ -397,6 +485,13 @@ static class Program
     {
         public string name { get; set; }
         public string source { get; set; }
+
+        /// <summary>
+        /// The raw asset bytes, lowercase hex, for a case captured through
+        /// the pinned <c>Utils.BytesToString</c>; null for a case whose
+        /// source is already the decoded text.
+        /// </summary>
+        public string source_hex { get; set; }
         public uint flags { get; set; }
         public string default_engine { get; set; }
         public bool yengine_loaded { get; set; }

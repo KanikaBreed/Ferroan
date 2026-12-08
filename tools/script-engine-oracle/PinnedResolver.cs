@@ -46,6 +46,14 @@
 // (XMREngine.cs 61) does; the Phlox stub implements both optional interfaces,
 // as PhloxEngine (PhloxEngine.cs 65) does, with the "Phlox" header alias
 // (PhloxEngineHeader.cs 72) and ClaimsScript false (PhloxEngine.cs 139).
+// `UUID` is not a stub: it is the pinned dependency's own
+// `OpenMetaverse.UUID` (UtopiaSkye.OpenMetaverse.Types 1.2.9, the version the
+// pin's Directory.Build.props references), and the same package's
+// `Utils.BytesToString` is the decoder the rez path runs on the script asset
+// (SceneObjectPartInventory.cs 553; libopenmetaverse UtilsConversions.cs
+// 1894-1902: one trailing NUL stripped, then `Encoding.UTF8.GetString` with
+// replacement); Program.cs's raw-byte cases decode through it, so the
+// decoding is the pinned runtime's.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: GPL-3.0-or-later AND BSD-3-Clause
 
@@ -54,18 +62,6 @@ using System.Linq;
 using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
-
-namespace OpenMetaverse
-{
-    /// <summary>
-    /// Stub: the pinned resolver names a UUID only through
-    /// <c>TaskInventoryItem</c> and <c>IScriptStateProvider</c>, and the mock
-    /// engines ignore the ids they are handed.
-    /// </summary>
-    public readonly struct UUID
-    {
-    }
-}
 
 namespace OpenSim.Framework
 {

@@ -436,6 +436,20 @@ mod tests {
         code << CHOICE_SHIFT
     }
 
+    /// The fixture's raw asset bytes, from the lowercase hex the oracle
+    /// wrote. The fixture is this crate's own file, but the length stays
+    /// inside the source bound like any other input.
+    fn hex_bytes(hex: &str) -> Vec<u8> {
+        assert!(hex.len().is_multiple_of(2), "odd hex length");
+        assert!(
+            hex.len() <= 2 * CHUNK_BYTES as usize,
+            "hex longer than the source bound"
+        );
+        (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).expect("hex digit"))
+            .collect()
+    }
+
     #[test]
     fn the_choice_is_bits_25_to_27_and_only_the_table_engines() {
         assert_eq!(choice_from_flags(0), None);
@@ -607,6 +621,10 @@ mod tests {
         // asset with replacement, and ResolveScriptEngine parses that string:
         // a `//YEngine:` header followed by one invalid byte names YEngine in
         // the pinned method, so it must here too, on a Phlox-default region.
+        // The fixture carries the raw-byte cases: the oracle decodes them
+        // through the pinned `Utils.BytesToString` itself, and
+        // `the_routing_matches_the_pin_fixture` compares these expectations
+        // against that capture.
         assert_eq!(
             header_engine(b"//YEngine:\xFF\nx").as_deref(),
             Some("YEngine")
@@ -804,7 +822,29 @@ mod tests {
                 yengine_state: case["yengine_state"].as_bool().expect("yengine_state"),
                 phlox_state: case["phlox_state"].as_bool().expect("phlox_state"),
             };
-            let got = resolve_engine(source.as_bytes(), flags, &case_layout);
+            // A raw-byte case carries the asset the way the rez path has it:
+            // `source_hex` the bytes, `source` the string the pinned
+            // `Utils.BytesToString` decoded them to (the oracle decodes
+            // through the pinned dependency at the pin's package version).
+            // The pinned decode strips one trailing NUL before it decodes
+            // (UtilsConversions.cs 1894-1902), so the comparison and the
+            // routing run on the bytes the pin's resolver parsed: the NUL
+            // stripped, then decoded with replacement here.
+            let got = match case.get("source_hex").and_then(|hex| hex.as_str()) {
+                Some(hex) => {
+                    let mut bytes = hex_bytes(hex);
+                    if bytes.last() == Some(&0) {
+                        bytes.pop();
+                    }
+                    assert_eq!(
+                        String::from_utf8_lossy(&bytes),
+                        case["source"].as_str().expect("source"),
+                        "{name}: the Rust decode differs from the captured pin decode"
+                    );
+                    resolve_engine(&bytes, flags, &case_layout)
+                }
+                None => resolve_engine(source.as_bytes(), flags, &case_layout),
+            };
             // `engine` is present for every case: a name, or null when no
             // loaded engine takes the script.
             let want = case.get("engine").and_then(|engine| engine.as_str());
@@ -818,7 +858,7 @@ mod tests {
             }
             checked += 1;
         }
-        assert!(checked >= 20, "the fixture only carried {checked} cases");
+        assert!(checked >= 28, "the fixture only carried {checked} cases");
     }
 
     #[test]

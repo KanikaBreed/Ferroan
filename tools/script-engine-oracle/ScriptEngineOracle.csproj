@@ -51,6 +51,13 @@
   </Target>
 
   <ItemGroup>
+    <!-- The pinned dependency's decoder: the rez path turns the script asset
+         into the string the resolver parses with `Utils.BytesToString`
+         (SceneObjectPartInventory.cs 553), and `Utils` lives in this package.
+         The version is the one the pin references
+         (Directory.Build.props, UtopiaSkye.OpenMetaverse.Types 1.2.9), so the
+         raw-byte header cases run the decode the pinned rez path runs. -->
+    <PackageReference Include="UtopiaSkye.OpenMetaverse.Types" Version="1.2.9" />
     <!-- The pinned engine-choice flag decode, compiled as shipped: the
          ScriptEngineChoices table and FromFlags/NameFor that route a saved
          choice. It is self-contained (System only), so it compiles on its own.
