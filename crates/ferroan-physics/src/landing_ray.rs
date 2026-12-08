@@ -241,12 +241,12 @@ pub fn arrival_landing(
             crate::net_sort::float_compare_to(a.depth, b.depth)
         });
         let mut sel = 0usize;
-        let count = hits.len();
         let mut curd = hits[0].depth;
         let mut nextd = curd + PHYS_MIN_SKIP_GAP;
         let max_depth = dist - landing.position[2];
-        for i in 1..count {
-            curd = hits[i].depth;
+        // `for(int i = 1; i < count; i++)` over the sorted list.
+        for (i, hit) in hits.iter().enumerate().skip(1) {
+            curd = hit.depth;
             if curd >= nextd {
                 sel = i;
                 if curd >= max_depth || curd >= nextd + PHYS_SKIP_GAP_DELTA {
@@ -353,11 +353,10 @@ mod tests {
     fn recorded_scene(text: &str) -> crate::Physics {
         let config = ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n").expect("config");
         let physics = crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("thread");
-        let terrain = hex(
-            text.lines()
-                .find_map(|line| line.strip_prefix("terrain "))
-                .expect("terrain"),
-        );
+        let terrain = hex(text
+            .lines()
+            .find_map(|line| line.strip_prefix("terrain "))
+            .expect("terrain"));
         let cells = crate::native::REGION_METRES.pow(2);
         physics
             .set_scene_terrain(&vec![terrain; cells])
@@ -367,9 +366,7 @@ mod tests {
             let t: Vec<&str> = line.split(' ').collect();
             let field = |name: &str| t.iter().position(|w| *w == name).expect(name) + 1;
             let local: u32 = t[1].parse().expect("local");
-            let triple = |name: &str| {
-                std::array::from_fn(|i| hex(t[field(name) + i]))
-            };
+            let triple = |name: &str| std::array::from_fn(|i| hex(t[field(name) + i]));
             let size = triple("size");
             let position = triple("pos");
             let physical = t[field("physical")] == "1";
@@ -496,17 +493,22 @@ mod tests {
             let got = physics
                 .arrival_ray(origin, length, count)
                 .expect("answered on the thread");
-            assert_eq!(
-                got.len(),
-                case.hits.len(),
-                "{}: hit count",
-                case.name
-            );
+            assert_eq!(got.len(), case.hits.len(), "{}: hit count", case.name);
             for (got, want) in got.iter().zip(&case.hits) {
                 assert_eq!(got.id, want.id, "{}: consumer id", case.name);
                 for axis in 0..3 {
-                    assert_eq!(bits(got.position[axis]), bits(want.position[axis]), "{}: pos", case.name);
-                    assert_eq!(bits(got.normal[axis]), bits(want.normal[axis]), "{}: normal", case.name);
+                    assert_eq!(
+                        bits(got.position[axis]),
+                        bits(want.position[axis]),
+                        "{}: pos",
+                        case.name
+                    );
+                    assert_eq!(
+                        bits(got.normal[axis]),
+                        bits(want.normal[axis]),
+                        "{}: normal",
+                        case.name
+                    );
                 }
                 assert_eq!(bits(got.depth), bits(want.depth), "{}: depth", case.name);
             }
@@ -546,7 +548,11 @@ mod tests {
             assert_eq!(&case.name, name, "case name");
             // The policy on the recorded hits: the derivation's input.
             let recorded = arrival_landing(&arrival(case), |_, _| case.hits.clone());
-            assert_eq!(bits(recorded.position[2]), *z, "{name}: recorded-hits landing");
+            assert_eq!(
+                bits(recorded.position[2]),
+                *z,
+                "{name}: recorded-hits landing"
+            );
             assert_eq!(recorded.cast, *cast, "{name}: cast");
             assert_eq!(recorded.landed, *landed, "{name}: landed");
             assert_eq!(recorded.hits, *hits, "{name}: hits");
@@ -613,12 +619,14 @@ mod tests {
     /// The gate, branch by branch (`ScenePresence.cs` 1547–1552).
     #[test]
     fn the_gate_casts_only_when_the_block_allows_it() {
-        let hit = || vec![LandingHit {
-            id: 1,
-            position: [0.0, 0.0, 40.5],
-            normal: [0.0, 0.0, 1.0],
-            depth: 259.5,
-        }];
+        let hit = || {
+            vec![LandingHit {
+                id: 1,
+                position: [0.0, 0.0, 40.5],
+                normal: [0.0, 0.0, 1.0],
+                depth: 259.5,
+            }]
+        };
         let base = Arrival {
             position: [64.5, 64.5, 30.0],
             ground_height: 25.0,

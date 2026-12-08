@@ -176,7 +176,7 @@ pub use jolt_config::{
     startup_physics_warning,
 };
 pub use landing_ray::{
-    Arrival, Landing, LandingHit, LANDING_FILTER_BITS, PHYS_MIN_SKIP_GAP, PHYS_NUMBER_COLLISIONS,
+    Arrival, LANDING_FILTER_BITS, Landing, LandingHit, PHYS_MIN_SKIP_GAP, PHYS_NUMBER_COLLISIONS,
     PHYS_SEARCH_HEIGHT, PHYS_SKIP_GAP_DELTA, TELEPORT_VIA_HG_LOGIN, TELEPORT_VIA_LOCATION,
     TELEPORT_VIA_LOGIN, TELEPORT_VIA_REGION_ID, arrival_landing,
 };
