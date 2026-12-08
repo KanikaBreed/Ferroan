@@ -37,9 +37,14 @@ parameter mutation and writes `fixtures/jolt-file/vehicle`.
 It calls the pinned `VehicleController` step path through the split-test rig,
 with the body reads and writes logged in order, and the saved vehicle's two
 flag words (`RestoreFlags` and `RestoreFlagsOverPreset`, read back through the
-private `_props`), and writes `fixtures/jolt-file/vehicle-step`. The provider
-path runs the pinned controller through the logged body; the native `StepBody`
-is not built.
+private `_props`), and the hover spring and its up-only crossing and
+fall-through, InWorldz's hover law, the vertical attractor with banking, both
+mouselook paths, the rest rule and the hold, the linear motor's offset turn,
+the motors carried across a region border, the boat ground drag and the sled's
+slope assist, and writes `fixtures/jolt-file/vehicle-step`. The provider path
+is not recorded: its `OnStep` needs the engine's native `StepBody`, which is
+not built; the `vehicle_body.rs` unit tests log the ordered reads and the
+write-back of one whole collision step instead.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
 It constructs a `Scene`, calls the estate debug handler and the console physics

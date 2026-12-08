@@ -20,6 +20,24 @@
 //   VehicleController.cs 822-874      RestoreFlags and RestoreFlagsOverPreset, the saved
 //                                     vehicle's flag words (the row that calls them from
 //                                     a host is P3.24b, JoltPrim.SetVehicle)
+//   VehicleController.cs 906-1010     the motors across a region border: GetRunningMotors,
+//                                     RestoreMotorDirections and RestoreRunningMotors
+//   VehicleController.cs 1357-1520    the rest rule: IsIdle, HoldsAtRest, SteadySpeed,
+//                                     Rest and Hold
+//   VehicleController.cs 2032-2078    the boat ground drag and the sled's slope assist
+//   VehicleController.cs 2138-2317    hover: the spring, UpOnlyCrossing, HoverFromAbove
+//                                     and InWorldz's hover law
+//   VehicleController.cs 2407-2543    the vertical attractor and the roll it owns
+//   VehicleController.cs 2659-2756    banking
+//   VehicleController.cs 2966-2977    the linear motor's offset turn
+//   VehicleController.cs 3122-3413    the angular motor and friction in both modes: the
+//                                     documented step, InWorldz's halcyon motor and its
+//                                     banking turn, and ChangeToWorld
+//   VehicleController.cs 3438-3540    mouselook: MouselookMotor and SimulateMouselookInput
+//   HalcyonVehicleLaws.cs 79-102 536-578 623-647
+//                                     the motors-off-above-height rule, InWorldz's hover
+//                                     law and BoatLeadingEdgeOnGround
+//   VehicleSpring.cs 12-82            the damped spring the hover cases ride on
 //
 // The body here is a mirror of BehaviourBody (the pin's test double), with the
 // access log added; Advance keeps the pin's System.Numerics axis-angle turn. The
@@ -66,7 +84,9 @@ static class VehicleStepOracle
 
         text.Append("format 1\n");
         text.Append("byte_order little-endian\n");
-        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 990-1010 1018-1249 1640-1670 1817-1875\n");
+        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 906-1010 1018-1249 1357-1520 1640-1670 1817-1875 2032-2078 2138-2317 2407-2543 2659-2756 2966-2977 3122-3413 3438-3540\n");
+        text.Append("source HalcyonVehicleLaws.cs 79-102 536-578 623-647\n");
+        text.Append("source VehicleSpring.cs 12-82\n");
         text.Append("source VehicleStepProvider.cs 30-160\n");
         text.Append("source JoltPrim.cs 2663-2678\n");
         text.Append("source VehicleStepSplitTests.cs 24-156\n");
@@ -323,9 +343,362 @@ static class VehicleStepOracle
                 });
         }
 
+        // ---- 9. The Second Life hover spring: a car above its hover height falls
+        // toward it under the spring and gravity (HOVER_UP_ONLY cleared, so the
+        // spring may also push down). ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: true);
+            rig.Car.ProcessVehicleFlags(32, true);   // HOVER_UP_ONLY off: the plain spring
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_TIMESCALE, 2f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_HEIGHT, 100f);
+            rig.Body.Position = new Vector3(128f, 128f, 101f);   // a metre above the height
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "hover-spring-sl",
+                "rig car documented secondlife gravity=true; HOVER_UP_ONLY removed; HOVER_TIMESCALE=2; HOVER_EFFICIENCY=0.5; HOVER_HEIGHT=100; "
+                    + "body z=101; 16x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_z " + Fx(rig.Body.ViewPositionZ),
+                    "final_linear_z " + Fx(rig.Body.ViewLinearVelocity.Z),
+                });
+        }
+
+        // ---- 10. HOVER_UP_ONLY rising through the height inside a step: the spring
+        // lets go where the vehicle passes its height (UpOnlyCrossing), and the
+        // carried share is handed back when it stops acting above the height. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: true);
+            rig.Car.ProcessVehicleFlags(32, false);   // HOVER_UP_ONLY on (the car preset holds it)
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_TIMESCALE, 2f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_HEIGHT, 100f);
+            rig.Body.Position = new Vector3(128f, 128f, 99.5f);   // half a metre below
+            rig.Body.LinearVelocity = new Vector3(0f, 0f, 30f);   // rising through it inside the step
+            rig.Body.Log = true;
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "hover-up-only-crossing",
+                "rig car documented secondlife gravity=true; HOVER_UP_ONLY; HOVER_TIMESCALE=2; HOVER_EFFICIENCY=0.5; HOVER_HEIGHT=100; "
+                    + "body z=99.5, linear=(0,0,30); 4x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_z " + Fx(rig.Body.ViewPositionZ),
+                    "final_linear_z " + Fx(rig.Body.ViewLinearVelocity.Z),
+                });
+        }
+
+        // ---- 11. HOVER_UP_ONLY falling through the height inside a step: the
+        // vehicle falls freely to the height, the spring acts from there, and the
+        // gravity above the height (which buoyancy no longer cancels) goes with it
+        // (HoverFromAbove). ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: true);
+            rig.Car.ProcessVehicleFlags(32, false);   // HOVER_UP_ONLY on
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_TIMESCALE, 2f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_HEIGHT, 100f);
+            rig.Body.Position = new Vector3(128f, 128f, 100.05f);   // just above the height
+            rig.Body.LinearVelocity = new Vector3(0f, 0f, -3f);     // falling through it inside the step
+            rig.Body.Log = true;
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "hover-from-above",
+                "rig car documented secondlife gravity=true; HOVER_UP_ONLY; HOVER_TIMESCALE=2; HOVER_EFFICIENCY=0.5; HOVER_HEIGHT=100; "
+                    + "body z=100.05, linear=(0,0,-3); 4x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_z " + Fx(rig.Body.ViewPositionZ),
+                    "final_linear_z " + Fx(rig.Body.ViewLinearVelocity.Z),
+                });
+        }
+
+        // ---- 12. InWorldz's hover: Halcyon's force law over its 15 ms steps, and
+        // no gravity while the hover acts. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: true);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_TIMESCALE, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.HOVER_HEIGHT, 101f);
+            rig.Body.Position = new Vector3(128f, 128f, 100f);
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "hover-inworldz",
+                "rig car inworldz gravity=true; HOVER_TIMESCALE=0.5; HOVER_EFFICIENCY=0.5; HOVER_HEIGHT=101; body z=100; 16x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_z " + Fx(rig.Body.ViewPositionZ),
+                    "final_linear_z " + Fx(rig.Body.ViewLinearVelocity.Z),
+                    "final_gravity_factor " + Fx(rig.Body.ViewGravityFactor),
+                });
+        }
+
+        // ---- 13. The Second Life vertical attractor (the documented damped spring
+        // on roll and pitch, LIMIT_ROLL_ONLY cleared) with banking on: the roll
+        // gives the vehicle a yaw rate, and the roll rate the attractor owns turns
+        // with the vehicle from the second step. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags(2, true);   // LIMIT_ROLL_ONLY off: the pitch spring acts
+            rig.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_TIMESCALE, 2f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.VERTICAL_ATTRACTION_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_EFFICIENCY, 0.5f);
+            rig.Car.ProcessFloatVehicleParam(Vehicle.BANKING_MIX, 0f);
+            rig.Tilt(15, 10);
+            rig.Body.Log = true;
+            for (int i = 0; i < 3; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "attractor-banking-sl",
+                "rig car documented secondlife gravity=false; LIMIT_ROLL_ONLY removed; VERTICAL_ATTRACTION_TIMESCALE=2; VERTICAL_ATTRACTION_EFFICIENCY=0.5; "
+                    + "BANKING_EFFICIENCY=0.5; BANKING_MIX=0; Tilt(15,10); 3x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 14. Second Life's mouselook: with VEHICLE_FLAG_MOUSELOOK_STEER and
+        // _BANK and the driver's camera, the angular motor aims at the camera
+        // (MouselookMotor), each axis held to the script's direction. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags(128 | 256, false);   // MOUSELOOK_STEER | MOUSELOOK_BANK
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0.6f, 0.4f, 0.2f));
+            rig.Car.DriverCamera = () => new DriverView(new Vector3(1f, 1f, -0.3f), true);
+            rig.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-sl",
+                "rig car documented secondlife gravity=false; MOUSELOOK_STEER|MOUSELOOK_BANK; ANGULAR_MOTOR_DIRECTION=(0.6,0.4,0.2); "
+                    + "driver camera (1,1,-0.3) in mouselook; 8x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 15. InWorldz's camera steering: MOUSEPOINT_STEER and _MOUSEPOINT_BANK
+        // set the angular motor from the driver's camera shares in every Update
+        // (SimulateMouselookInput); banking is the later set and stands. ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVehicleFlags(0x100000 | 0x200000, false);   // MOUSEPOINT_STEER | MOUSEPOINT_BANK
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0.5f, 0.5f, 0.5f));
+            rig.Car.DriverCamera = () => new DriverView(new Vector3(1f, 0.4f, -0.2f), false);
+            rig.Body.Log = true;
+            for (int i = 0; i < 8; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "mouselook-inworldz",
+                "rig car inworldz gravity=false; MOUSEPOINT_STEER|MOUSEPOINT_BANK; ANGULAR_MOTOR_DIRECTION=(0.5,0.5,0.5); "
+                    + "driver camera (1,0.4,-0.2) not in mouselook; 8x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_angular_length " + Fx(rig.Body.ViewAngularVelocity.Length()),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 16. The rest rule: a car resting on the ground is idle and held at
+        // rest; one in the air is not held; one with its motor pulling is not idle.
+        // Hold zeroes the velocities and keeps the gravity share on the body; Rest
+        // only runs the motors' decay clocks on. ----
+        {
+            var ground = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: true);
+            ground.Body.ContactMu = 0.8f;
+            bool groundIdle = ground.Car.IsIdle;
+            bool groundHolds = ground.Car.HoldsAtRest;
+
+            var air = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: true);
+            bool airHolds = air.Car.HoldsAtRest;
+
+            var motor = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            motor.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+            motor.StepUpdate(Update, 1);
+            bool motorIdle = motor.Car.IsIdle;
+            motor.Body.Log = true;
+            motor.Car.Hold(Update);
+            motor.Car.GetRunningMotors(out MotorRunningState? afterHold, out _);
+            motor.Car.Rest(Update);
+            motor.Car.GetRunningMotors(out MotorRunningState? afterRest, out _);
+            motor.Body.Log = false;
+            Case(
+                "rest-hold",
+                "ground rig car documented secondlife gravity=true ContactMu=0.8: IsIdle, HoldsAtRest; air rig: HoldsAtRest; "
+                    + "motor rig LINEAR_MOTOR_DIRECTION=(8,0,0), 1x StepUpdate: IsIdle, Hold(Update) (logged), Rest(Update); "
+                    + "GetRunningMotors linear age after each",
+                motor.Body.Logs,
+                Final12(motor.Body),
+                new[]
+                {
+                    "ground_is_idle " + (groundIdle ? "1" : "0"),
+                    "ground_holds_at_rest " + (groundHolds ? "1" : "0"),
+                    "air_holds_at_rest " + (airHolds ? "1" : "0"),
+                    "motor_is_idle " + (motorIdle ? "1" : "0"),
+                    "linear_age_after_hold " + Running(afterHold),
+                    "linear_age_after_rest " + Running(afterRest),
+                });
+        }
+
+        // ---- 17. VEHICLE_LINEAR_MOTOR_OFFSET: the motor's push at the offset also
+        // turns the vehicle (MotorOffsetTurn: dw = I^-1 (r x m dv)). ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_OFFSET, new Vector3(0f, 0.5f, 0f));
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 4; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "motor-offset-turn",
+                "rig car documented secondlife gravity=false; LINEAR_MOTOR_OFFSET=(0,0.5,0); LINEAR_MOTOR_DIRECTION=(8,0,0); 4x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                    "final_angular_z " + Fx(rig.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 18. The motors across a region border: GetRunningMotors takes the
+        // running state (and a motor set under DeferStateChanges counts as set at
+        // its start); RestoreMotorDirections holds the directions as settings;
+        // RestoreRunningMotors takes a arrived vehicle up where its motors were. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+            rig.Car.ProcessVectorVehicleParam(Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 0.5f));
+            for (int i = 0; i < 3; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Car.GetRunningMotors(out MotorRunningState? linear, out MotorRunningState? angular);
+
+            // A motor set just before the call, not yet taken into the running state.
+            var pending = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            pending.Car.DeferStateChanges = true;
+            pending.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(4f, 0f, 0f));
+            pending.Car.GetRunningMotors(out MotorRunningState? pendingLinear, out _);
+
+            // The vehicle that arrived: the directions as settings, the motors where
+            // they were, and the steps carry on from there.
+            var arrived = new Rig(new VehicleSettings(), Vehicle.TYPE_CAR, gravity: false);
+            arrived.Car.RestoreMotorDirections(new Vector3(8f, 0f, 0f), new Vector3(0f, 0f, 0.5f));
+            arrived.Car.RestoreRunningMotors(linear, angular);
+            arrived.Body.Log = true;
+            for (int i = 0; i < 3; i++)
+                arrived.StepUpdate(Update, 1);
+            arrived.Body.Log = false;
+            arrived.Car.GetRunningMotors(out MotorRunningState? arrivedLinear, out _);
+            Case(
+                "motors-across-border",
+                "rig car documented secondlife gravity=false; LINEAR_MOTOR_DIRECTION=(8,0,0); ANGULAR_MOTOR_DIRECTION=(0,0,0.5); 3x StepUpdate; "
+                    + "GetRunningMotors; pending rig DeferStateChanges LINEAR_MOTOR_DIRECTION=(4,0,0) GetRunningMotors; "
+                    + "arrived rig RestoreMotorDirections((8,0,0),(0,0,0.5)) RestoreRunningMotors(state) 3x StepUpdate",
+                arrived.Body.Logs,
+                Final12(arrived.Body),
+                new[]
+                {
+                    "running_linear " + Running(linear),
+                    "running_angular " + Running(angular),
+                    "pending_linear " + Running(pendingLinear),
+                    "arrived_linear " + Running(arrivedLinear),
+                    "arrived_final_linear_x " + Fx(arrived.Body.ViewLinearVelocity.X),
+                    "arrived_final_angular_z " + Fx(arrived.Body.ViewAngularVelocity.Z),
+                });
+        }
+
+        // ---- 19. InWorldz's boat ground drag: a boat with HOVER_WATER_ONLY whose
+        // leading hull edge is at or under the terrain loses its linear motor
+        // (its decay clock goes to MotorOffClock and its target to zero). ----
+        {
+            var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_BOAT, gravity: false);
+            rig.Body.BoundsHalfSize = new Vector3(1f, 2f, 0.5f);
+            rig.Body.Position = new Vector3(128f, 128f, 0.2f);
+            rig.Body.LinearVelocity = new Vector3(2f, 0f, 0f);
+            rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+            rig.Body.Log = true;
+            for (int i = 0; i < 2; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            rig.Car.GetRunningMotors(out MotorRunningState? linearAfter, out _);
+            Case(
+                "boat-ground-drag",
+                "rig boat inworldz gravity=false (HOVER_WATER_ONLY from the preset); bounds half (1,2,0.5); body z=0.2, linear=(2,0,0); "
+                    + "LINEAR_MOTOR_DIRECTION=(8,0,0); 2x StepUpdate(Update,1); GetRunningMotors linear",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "linear_after " + Running(linearAfter),
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                });
+        }
+
+        // ---- 20. The sled's slope assist: a sled pitched nose down accelerates
+        // along its nose (SledAssist: k g sqrt(|sin pitch|)) through the linear
+        // motor and friction equation. ----
+        {
+            var rig = new Rig(new VehicleSettings(), Vehicle.TYPE_SLED, gravity: true);
+            rig.Tilt(0, 15);   // nose down
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "sled-slope",
+                "rig sled documented secondlife gravity=true; Tilt(0,15) nose down; 16x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "final_linear_x " + Fx(rig.Body.ViewLinearVelocity.X),
+                    "final_z " + Fx(rig.Body.ViewPositionZ),
+                });
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
+
+    // A motor's running state as a show: present, then the age, direction and
+    // target as bits; absent as a single 0.
+    static string Running(MotorRunningState? state)
+        => state is MotorRunningState m
+            ? "1 " + Fx(m.Age) + " " + Fx3(m.Direction) + " " + Fx3(m.Target)
+            : "0";
 
     // The wind rig the split tests use: an InWorldz car that reacts to wind, with a
     // steady 5 m/s wind along x at 0.5 efficiency on x and y.
@@ -475,6 +848,20 @@ static class VehicleStepOracle
         {
             get => _windAt;
             set => _windAt = value;
+        }
+
+        // The rest rule's contact and the boat case's hull box, set by the cases
+        // that need them (the pin's BehaviourBody exposes them the same way).
+        public float ContactMu
+        {
+            get => _contactMu;
+            set => _contactMu = value;
+        }
+
+        public Vector3 BoundsHalfSize
+        {
+            get => _boundsHalfSize;
+            set => _boundsHalfSize = value;
         }
 
         public Vector3 Position

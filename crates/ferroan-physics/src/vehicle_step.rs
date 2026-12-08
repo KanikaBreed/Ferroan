@@ -3897,9 +3897,9 @@ mod step_oracle {
     //! `q2 * q1`, and a pairwise-length normalise), pinned against the real
     //! System.Numerics in `.scratch/snturn.cs`.
 
-    use super::VehicleController;
+    use super::{DriverView, VehicleController};
     use crate::jolt_config::VehicleBehaviour;
-    use crate::vehicle_body::VehicleBody;
+    use crate::vehicle_body::{MotorRunningState, VehicleBody};
     use crate::vehicle_laws::VehicleSettings;
     use crate::vehicle_math::{self as om, Quat, Vec3};
     use crate::vehicle_params::Kind;
@@ -3914,6 +3914,10 @@ mod step_oracle {
     const P_LINEAR_FRICTION: i32 = 16;
     const P_ANGULAR_FRICTION: i32 = 17;
     const P_LINEAR_MOTOR: i32 = 18;
+    const P_ANGULAR_MOTOR: i32 = 19;
+    const P_LINEAR_MOTOR_OFFSET: i32 = 20;
+    const P_HOVER_HEIGHT: i32 = 24;
+    const P_HOVER_EFFICIENCY: i32 = 25;
     const P_HOVER_TIMESCALE: i32 = 26;
     const P_BUOYANCY: i32 = 27;
     const P_LINEAR_DEFLECTION_TIMESCALE: i32 = 29;
@@ -3921,12 +3925,19 @@ mod step_oracle {
     const P_ATTRACTION_EFFICIENCY: i32 = 36;
     const P_ATTRACTION_TIMESCALE: i32 = 37;
     const P_BANKING_EFFICIENCY: i32 = 38;
+    const P_BANKING_MIX: i32 = 39;
     const P_LINEAR_WIND: i32 = 12_001;
     const TYPE_SLED: i32 = 1;
     const TYPE_CAR: i32 = 2;
-    const FLAG_LIMIT_MOTOR_UP: i32 = 64;
+    const TYPE_BOAT: i32 = 3;
     const FLAG_LIMIT_ROLL_ONLY: i32 = 2;
+    const FLAG_HOVER_UP_ONLY: i32 = 32;
+    const FLAG_LIMIT_MOTOR_UP: i32 = 64;
+    const FLAG_MOUSELOOK_STEER: i32 = 128;
+    const FLAG_MOUSELOOK_BANK: i32 = 256;
     const FLAG_LIMIT_MOTOR_DOWN: i32 = 0x40_000;
+    const FLAG_MOUSEPOINT_STEER: i32 = 0x10_0000;
+    const FLAG_MOUSEPOINT_BANK: i32 = 0x20_0000;
     // The script-level numbers of VehicleConstants.cs' VehicleFlag, which the
     // controller maps to the engine's bits (VehicleController.FromScriptFlags, the
     // Rust from_script_flags): the script sends REACT_TO_WIND 0x20000 and the engine
@@ -4834,6 +4845,409 @@ mod step_oracle {
         restored_flags_result(&rig)
     }
 
+    /// A boolean as the shows spell it.
+    fn bit1(value: bool) -> String {
+        if value {
+            "1".to_string()
+        } else {
+            "0".to_string()
+        }
+    }
+
+    /// A motor's running state as a show: present, then the age, direction and
+    /// target as bits; absent as a single 0.
+    fn running(state: Option<MotorRunningState>) -> String {
+        match state {
+            Some(m) => format!("1 {} {} {}", fx(m.age), fx3(m.direction), fx3(m.target)),
+            None => "0".to_string(),
+        }
+    }
+
+    /// The Second Life hover spring: a car above its hover height falls toward it
+    /// under the spring and gravity, HOVER_UP_ONLY cleared so the spring may also
+    /// push down.
+    fn hover_spring_sl() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+        rig.car.process_vehicle_flags(FLAG_HOVER_UP_ONLY, true);
+        rig.car
+            .process_float_param(P_HOVER_TIMESCALE, 2.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_HEIGHT, 100.0, &mut rig.body);
+        rig.body.position = [128.0, 128.0, 101.0];
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("final_z".to_string(), fx(rig.body.position[2])),
+                ("final_linear_z".to_string(), fx(rig.body.linear[2])),
+            ],
+        )
+    }
+
+    /// HOVER_UP_ONLY rising through the height inside a step: the spring lets go
+    /// where the vehicle passes its height, and the carried share is handed back
+    /// when it stops acting above the height.
+    fn hover_up_only_crossing() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+        rig.car.process_vehicle_flags(FLAG_HOVER_UP_ONLY, false);
+        rig.car
+            .process_float_param(P_HOVER_TIMESCALE, 2.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_HEIGHT, 100.0, &mut rig.body);
+        rig.body.position = [128.0, 128.0, 99.5];
+        rig.body.linear = [0.0, 0.0, 30.0];
+        rig.body.log_on = true;
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("final_z".to_string(), fx(rig.body.position[2])),
+                ("final_linear_z".to_string(), fx(rig.body.linear[2])),
+            ],
+        )
+    }
+
+    /// HOVER_UP_ONLY falling through the height inside a step: the vehicle falls
+    /// freely to the height, the spring acts from there, and the gravity above the
+    /// height goes with it.
+    fn hover_from_above() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+        rig.car.process_vehicle_flags(FLAG_HOVER_UP_ONLY, false);
+        rig.car
+            .process_float_param(P_HOVER_TIMESCALE, 2.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_HEIGHT, 100.0, &mut rig.body);
+        rig.body.position = [128.0, 128.0, 100.05];
+        rig.body.linear = [0.0, 0.0, -3.0];
+        rig.body.log_on = true;
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("final_z".to_string(), fx(rig.body.position[2])),
+                ("final_linear_z".to_string(), fx(rig.body.linear[2])),
+            ],
+        )
+    }
+
+    /// InWorldz's hover: Halcyon's force law over its 15 ms steps, and no gravity
+    /// while the hover acts.
+    fn hover_inworldz() -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_CAR,
+            true,
+        );
+        rig.car
+            .process_float_param(P_HOVER_TIMESCALE, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_HOVER_HEIGHT, 101.0, &mut rig.body);
+        rig.body.position = [128.0, 128.0, 100.0];
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("final_z".to_string(), fx(rig.body.position[2])),
+                ("final_linear_z".to_string(), fx(rig.body.linear[2])),
+                (
+                    "final_gravity_factor".to_string(),
+                    fx(rig.body.gravity_factor),
+                ),
+            ],
+        )
+    }
+
+    /// The Second Life vertical attractor (the documented damped spring on roll and
+    /// pitch, LIMIT_ROLL_ONLY cleared) with banking on: the roll gives the vehicle a
+    /// yaw rate, and the roll rate the attractor owns turns with the vehicle from
+    /// the second step.
+    fn attractor_banking_sl() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        rig.car.process_vehicle_flags(FLAG_LIMIT_ROLL_ONLY, true);
+        rig.car
+            .process_float_param(P_ATTRACTION_TIMESCALE, 2.0, &mut rig.body);
+        rig.car
+            .process_float_param(P_ATTRACTION_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_EFFICIENCY, 0.5, &mut rig.body);
+        rig.car
+            .process_float_param(P_BANKING_MIX, 0.0, &mut rig.body);
+        rig.tilt(15.0, 10.0);
+        rig.body.log_on = true;
+        for _ in 0..3 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(rig.body.angular)),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// Second Life's mouselook: with the steer and bank flags and the driver's
+    /// camera, the angular motor aims at the camera, each axis held to the
+    /// script's direction.
+    fn mouselook_sl() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        rig.car
+            .process_vehicle_flags(FLAG_MOUSELOOK_STEER | FLAG_MOUSELOOK_BANK, false);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.6, 0.4, 0.2], &mut rig.body);
+        rig.car.driver_camera = Some(Box::new(|| {
+            Some(DriverView {
+                at: [1.0, 1.0, -0.3],
+                in_mouselook: true,
+            })
+        }));
+        rig.body.log_on = true;
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(rig.body.angular)),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// InWorldz's camera steering: the point flags set the angular motor from the
+    /// driver's camera shares in every Update; banking is the later set and stands.
+    fn mouselook_inworldz() -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_CAR,
+            false,
+        );
+        rig.car
+            .process_vehicle_flags(FLAG_MOUSEPOINT_STEER | FLAG_MOUSEPOINT_BANK, false);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.5, 0.5, 0.5], &mut rig.body);
+        rig.car.driver_camera = Some(Box::new(|| {
+            Some(DriverView {
+                at: [1.0, 0.4, -0.2],
+                in_mouselook: false,
+            })
+        }));
+        rig.body.log_on = true;
+        for _ in 0..8 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                (
+                    "final_angular_length".to_string(),
+                    fx(om::len(rig.body.angular)),
+                ),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// The rest rule: a car resting on the ground is idle and held at rest; one in
+    /// the air is not held; one with its motor pulling is not idle. Hold zeroes the
+    /// velocities and keeps the gravity share on the body; Rest only runs the
+    /// motors' decay clocks on.
+    fn rest_hold() -> CaseResult {
+        let mut ground = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+        ground.body.contact_mu = 0.8;
+        let ground_idle = ground.car.is_idle(&mut ground.body);
+        let ground_holds = ground.car.holds_at_rest(&mut ground.body);
+
+        let mut air = Rig::new(VehicleSettings::default(), TYPE_CAR, true);
+        let air_holds = air.car.holds_at_rest(&mut air.body);
+
+        let mut motor = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        motor
+            .car
+            .process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut motor.body);
+        motor.step_update(f64::from(UPDATE), 1);
+        let motor_idle = motor.car.is_idle(&mut motor.body);
+        motor.body.log_on = true;
+        motor.car.hold(UPDATE, &mut motor.body);
+        let (after_hold, _) = motor.car.get_running_motors();
+        motor.car.rest(UPDATE, &mut motor.body);
+        let (after_rest, _) = motor.car.get_running_motors();
+        motor.body.log_on = false;
+        logging_result(
+            &motor.body,
+            vec![
+                ("ground_is_idle".to_string(), bit1(ground_idle)),
+                ("ground_holds_at_rest".to_string(), bit1(ground_holds)),
+                ("air_holds_at_rest".to_string(), bit1(air_holds)),
+                ("motor_is_idle".to_string(), bit1(motor_idle)),
+                ("linear_age_after_hold".to_string(), running(after_hold)),
+                ("linear_age_after_rest".to_string(), running(after_rest)),
+            ],
+        )
+    }
+
+    /// The linear motor's offset: the motor's push at the offset also turns the
+    /// vehicle.
+    fn motor_offset_turn() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR_OFFSET, [0.0, 0.5, 0.0], &mut rig.body);
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..4 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+                ("final_angular_z".to_string(), fx(rig.body.angular[2])),
+            ],
+        )
+    }
+
+    /// The motors across a region border: the running state, a motor set under
+    /// defer counted as set at its start, the directions held as settings, and a
+    /// arrived vehicle taking its motors up where they were.
+    fn motors_across_border() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut rig.body);
+        rig.car
+            .process_vector_param(P_ANGULAR_MOTOR, [0.0, 0.0, 0.5], &mut rig.body);
+        for _ in 0..3 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        let (linear, angular) = rig.car.get_running_motors();
+
+        let mut pending = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        pending.car.defer_state_changes = true;
+        pending
+            .car
+            .process_vector_param(P_LINEAR_MOTOR, [4.0, 0.0, 0.0], &mut pending.body);
+        let (pending_linear, _) = pending.car.get_running_motors();
+
+        let mut arrived = Rig::new(VehicleSettings::default(), TYPE_CAR, false);
+        arrived
+            .car
+            .restore_motor_directions([8.0, 0.0, 0.0], [0.0, 0.0, 0.5]);
+        arrived
+            .car
+            .restore_running_motors(linear, angular, &mut arrived.body);
+        arrived.body.log_on = true;
+        for _ in 0..3 {
+            arrived.step_update(f64::from(UPDATE), 1);
+        }
+        arrived.body.log_on = false;
+        let (arrived_linear, _) = arrived.car.get_running_motors();
+        logging_result(
+            &arrived.body,
+            vec![
+                ("running_linear".to_string(), running(linear)),
+                ("running_angular".to_string(), running(angular)),
+                ("pending_linear".to_string(), running(pending_linear)),
+                ("arrived_linear".to_string(), running(arrived_linear)),
+                (
+                    "arrived_final_linear_x".to_string(),
+                    fx(arrived.body.linear[0]),
+                ),
+                (
+                    "arrived_final_angular_z".to_string(),
+                    fx(arrived.body.angular[2]),
+                ),
+            ],
+        )
+    }
+
+    /// InWorldz's boat ground drag: a boat with HOVER_WATER_ONLY whose leading hull
+    /// edge is at or under the terrain loses its linear motor.
+    fn boat_ground_drag() -> CaseResult {
+        let mut rig = Rig::new(
+            VehicleSettings {
+                behaviour: VehicleBehaviour::InWorldz,
+                ..Default::default()
+            },
+            TYPE_BOAT,
+            false,
+        );
+        rig.body.bounds_half_size = [1.0, 2.0, 0.5];
+        rig.body.position = [128.0, 128.0, 0.2];
+        rig.body.linear = [2.0, 0.0, 0.0];
+        rig.car
+            .process_vector_param(P_LINEAR_MOTOR, [8.0, 0.0, 0.0], &mut rig.body);
+        rig.body.log_on = true;
+        for _ in 0..2 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        let (linear_after, _) = rig.car.get_running_motors();
+        logging_result(
+            &rig.body,
+            vec![
+                ("linear_after".to_string(), running(linear_after)),
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+            ],
+        )
+    }
+
+    /// The sled's slope assist: a sled pitched nose down accelerates along its nose
+    /// through the linear motor and friction equation.
+    fn sled_slope() -> CaseResult {
+        let mut rig = Rig::new(VehicleSettings::default(), TYPE_SLED, true);
+        rig.tilt(0.0, 15.0);
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        logging_result(
+            &rig.body,
+            vec![
+                ("final_linear_x".to_string(), fx(rig.body.linear[0])),
+                ("final_z".to_string(), fx(rig.body.position[2])),
+            ],
+        )
+    }
+
     /// The vehicle type code, mirroring vehicle_params' private `code_of`.
     fn kind_code(kind: Kind) -> i32 {
         match kind {
@@ -4929,6 +5343,18 @@ mod step_oracle {
         results.push(whole_step_fallback());
         results.push(restore_flags_replace());
         results.push(restore_flags_over_preset());
+        results.push(hover_spring_sl());
+        results.push(hover_up_only_crossing());
+        results.push(hover_from_above());
+        results.push(hover_inworldz());
+        results.push(attractor_banking_sl());
+        results.push(mouselook_sl());
+        results.push(mouselook_inworldz());
+        results.push(rest_hold());
+        results.push(motor_offset_turn());
+        results.push(motors_across_border());
+        results.push(boat_ground_drag());
+        results.push(sled_slope());
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();
