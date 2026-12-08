@@ -76,6 +76,8 @@ var rows = new List<CaseRow>
     CaptureBytes("unknown-code", true, 0, names, fields, UnknownCode()),
     Capture("equal-strings", false, 0, names, fields, EqualStrings),
     Capture("shared-array", false, 0, names, fields, SharedArray),
+    CaptureBytes("string-in-int-array", true, 0, names, fields, StringInIntArray()),
+    CaptureBytes("char-4byte", true, 0, names, fields, CharFourByte()),
 };
 
 var digest = new StringBuilder();
@@ -213,6 +215,37 @@ static byte[] UnknownCode()
         9, 2, (byte)'z', (byte)'z',
         0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    };
+}
+
+static byte[] StringInIntArray()
+{
+    // An ob[] whose element is an int[] holding a string. RecvObjValue
+    // stores elements with Array.SetValue, which raises on the string.
+    return new byte[]
+    {
+        0, 0, 0, 0, 0,
+        9, 2, (byte)'o', (byte)'b',
+        1, 0, 0, 0,
+        9, 2, (byte)'i', (byte)'n',
+        1, 0, 0, 0,
+        13, 1, (byte)'x',
+        0, 0, 0, 0, 0,
+    };
+}
+
+static byte[] CharFourByte()
+{
+    // A SYSCHAR whose four UTF-8 bytes are one code point past U+FFFF, in
+    // the chars slot. BinaryReader.ReadChar raises ArgumentException on
+    // those bytes.
+    return new byte[]
+    {
+        0,
+        9, 2, (byte)'c', (byte)'h',
+        1, 0, 0, 0,
+        20, 0xF0, 0x9F, 0xA6, 0x80,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
     };
 }
 

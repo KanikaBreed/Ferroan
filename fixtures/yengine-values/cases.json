@@ -79,6 +79,18 @@
       "lead": 0,
       "bytes": "000000000009026f620100000009027374010000000d0178000f01000000000000",
       "text": "arrays (arr 0 xa[])\nchars (arr 1 ch[])\nfloats (arr 2 do[])\nintegers (arr 3 in[])\nlists (arr 4 li[])\nobjects (arr 5 ob[] (arr 6 st[] (str 7 \u0022x\u0022)))\nrotations (arr 8 ro[])\nstrings (ref 6)\nvectors (arr 9 ve[])\nsdt-objects (arr 10 sc[])\nsdt-interfaces (arr 11 de[][])\n"
+    },
+    {
+      "name": "string-in-int-array",
+      "lead": 0,
+      "bytes": "000000000009026f62010000000902696e010000000d01780000000000",
+      "text": "refused InvalidCastException\n"
+    },
+    {
+      "name": "char-4byte",
+      "lead": 0,
+      "bytes": "00090263680100000014f09fa680000000000000000000",
+      "text": "refused ArgumentException\n"
     }
   ]
 }

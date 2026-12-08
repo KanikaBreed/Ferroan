@@ -66,6 +66,14 @@
 //! [`MIGRATE_DEPTH`] and [`MIGRATE_STRING`], reported through the same limit
 //! ids. A value past a bound is refused before it is written, so a blob the
 //! writer produces is one the reader accepts.
+//!
+//! An element the read side would refuse is refused before it is written,
+//! for the same reason: `RecvObjValue` stores elements with `Array.SetValue`
+//! (`XMRInstAbstract.cs` 1927), which accepts an exact primitive, a
+//! widening, null and reference-assignable values, and raises on the rest.
+//! [`write_fits`] mirrors those rules, and a `char` past U+FFFF never
+//! reaches the tag: `BinaryReader.ReadChar` raises `ArgumentException` on
+//! the four UTF-8 bytes (`XMRInstAbstract.cs` 1944).
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -97,7 +105,9 @@ pub enum Encode {
     Null,
     /// `System.Boolean`.
     Bool(bool),
-    /// `System.Char`, written as its UTF-8 bytes, as `BinaryWriter.Write` does.
+    /// `System.Char`, written as its UTF-8 bytes, as `BinaryWriter.Write`
+    /// does. A `char` past U+FFFF is refused: `BinaryReader.ReadChar` raises
+    /// `ArgumentException` on the four UTF-8 bytes.
     Char(char),
     /// `System.Int32`.
     Int(i32),
@@ -219,6 +229,17 @@ impl MigrateWriter {
                 self.push_byte(u8::from(*value))
             }
             Encode::Char(value) => {
+                // ReadChar raises ArgumentException on four UTF-8 bytes:
+                // the code point does not fit one System.Char. Refuse it
+                // before the tag, so the blob never holds it. Four UTF-8
+                // bytes are exactly the code points past U+FFFF, the last
+                // one UTF-16 holds.
+                if u32::from(*value) > 0xFFFF {
+                    return Err(Failure::Object(format!(
+                        "char U+{:04X} does not fit a System.Char",
+                        u32::from(*value)
+                    )));
+                }
                 let mut raw = [0u8; 4];
                 let text = value.encode_utf8(&mut raw);
                 self.push_tag(TAG_SYSCHAR)?;
@@ -407,6 +428,9 @@ impl MigrateWriter {
         self.push_dotnet_string(data.code.as_bytes())?;
         self.push_count(data.items.len())?;
         for item in &data.items {
+            if !write_fits(data.code, item) {
+                return Err(Failure::Object(format!("element in {}[]", data.code)));
+            }
             self.send(item)?;
         }
         Ok(())
@@ -579,6 +603,65 @@ pub fn write_migrate_arrays(slots: [Option<&Rc<ArrayData>>; 11]) -> Result<Vec<u
     Ok(writer.finish())
 }
 
+/// Whether `value` is one `Array.SetValue` stores in an element of type
+/// `code`, the check the pin's reader makes at `XMRInstAbstract.cs` 1927:
+/// an exact primitive, a widening the runtime allows (`char` to `int`,
+/// `float` and `double`; `int` to `float` and `double`; `float` to
+/// `double`), null — the default of a value-type array, or null in a
+/// reference array — and reference assignability. A probe on .NET 10.0.14
+/// confirmed each rule. The reader models the same rules in `codec.rs`
+/// (`store_element`).
+fn write_fits(code: &str, value: &Encode) -> bool {
+    if code == "ob" {
+        return true;
+    }
+    match value {
+        Encode::Null => true,
+        Encode::Bool(_) => code == "bo",
+        Encode::Char(_) => matches!(code, "ch" | "in" | "fl" | "do"),
+        Encode::Int(_) => matches!(code, "in" | "fl" | "do"),
+        Encode::Float(_) => matches!(code, "fl" | "do"),
+        Encode::Double(_) => code == "do",
+        Encode::Vector(_, _, _) => code == "ve",
+        Encode::Rotation(_, _, _, _) => code == "ro",
+        Encode::List(_) => code == "li",
+        Encode::Str(_) => code == "st",
+        Encode::LslStr(_) | Encode::LslInt(_) | Encode::LslFloat(_) => false,
+        Encode::Array(data) => array_code_fits(data.code, code),
+    }
+}
+
+/// `Array.SetValue` for an array value: `element` is the element code of
+/// the value's own array and `target` the element code of the array it is
+/// stored in. Reference arrays are covariant; value arrays are not. The
+/// reader's `array_fits` and `type_fits` model the same rules.
+fn array_code_fits(element: &str, target: &str) -> bool {
+    if target.strip_suffix("[]") == Some(element) {
+        return true;
+    }
+    let Some(target_element) = target.strip_suffix("[]") else {
+        return false;
+    };
+    type_code_fits(element, target_element)
+}
+
+fn type_code_fits(value: &str, target: &str) -> bool {
+    if value == target || target == "ob" {
+        return true;
+    }
+    let Some(element) = value.strip_suffix("[]") else {
+        return false;
+    };
+    if is_value_element_code(element) {
+        return false;
+    }
+    array_code_fits(element, target)
+}
+
+fn is_value_element_code(code: &str) -> bool {
+    matches!(code, "bo" | "ch" | "do" | "fl" | "in" | "ro" | "ve")
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -649,25 +732,26 @@ sdt-interfaces (arr 10 de[][])
     #[test]
     fn a_string_object_leaves_as_a_key_tag() {
         // `SendObjValue` tests `LSL_Key` first and `LSL_Key` is `LSL_String`,
-        // so the `LSLSTR` tag is never written.
-        let strings = slot(
-            GlobalArray::Strings,
+        // so the `LSLSTR` tag is never written. An LSLString is legal only
+        // in an object array: string[] holds System.String, not LSLString.
+        let objects = slot(
+            GlobalArray::Objects,
             vec![
                 Encode::LslStr(Some(Rc::from("k"))),
                 Encode::Str(Rc::from("p")),
             ],
         );
         let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
-        slots[GlobalArray::Strings.index()] = Some(&strings);
+        slots[GlobalArray::Objects.index()] = Some(&objects);
         let bytes = write_migrate_arrays(slots).unwrap();
-        let mut expected = vec![0; 7];
-        expected.extend([9, 2, b's', b't', 2, 0, 0, 0]);
+        let mut expected = vec![0; 5];
+        expected.extend([9, 2, b'o', b'b', 2, 0, 0, 0]);
         // The LSLString, then the plain string.
         expected.extend([4, 13, 1, b'k']);
         expected.extend([13, 1, b'p']);
-        expected.extend([0; 3]);
+        expected.extend([0; 5]);
         assert_eq!(bytes, expected);
-        assert!(!bytes[7..].contains(&7), "the LSLSTR tag is never written");
+        assert!(!bytes[5..].contains(&7), "the LSLSTR tag is never written");
     }
 
     #[test]
@@ -887,6 +971,100 @@ sdt-interfaces (arr 10 de[][])
         slots[GlobalArray::Strings.index()] = Some(&wrong);
         match write_migrate_arrays(slots) {
             Err(Failure::Object(message)) => assert!(message.contains("iarStrings"), "{message}"),
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_string_in_an_integer_slot_is_refused() {
+        // The pin's reader stores elements with Array.SetValue, which raises
+        // on a string in an int[]; the fixture's string-in-int-array case
+        // captures the refusal, and the writer refuses it before the tag.
+        let integers = slot(
+            GlobalArray::Integers,
+            vec![Encode::Int(1), Encode::Str(Rc::from("x"))],
+        );
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Integers.index()] = Some(&integers);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => assert!(message.contains("element"), "{message}"),
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn an_lsl_string_in_a_string_slot_is_refused() {
+        // string[] holds System.String; an LSLString raises at SetValue (a
+        // probe confirmed the InvalidCastException).
+        let strings = slot(
+            GlobalArray::Strings,
+            vec![Encode::LslStr(Some(Rc::from("x")))],
+        );
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Strings.index()] = Some(&strings);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => assert!(message.contains("element"), "{message}"),
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_char_widens_into_an_integer_slot() {
+        // Array.SetValue widens char to int, float and double; the pin's
+        // reader stores the widened value, so the writer accepts it.
+        let integers = slot(GlobalArray::Integers, vec![Encode::Char('A')]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Integers.index()] = Some(&integers);
+        let bytes = write_migrate_arrays(slots).unwrap();
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(65)));
+    }
+
+    #[test]
+    fn a_null_is_the_default_of_a_value_slot() {
+        // Array.SetValue stores null in a value-type array as its default;
+        // the pin's reader does the same, so the writer accepts it.
+        let integers = slot(GlobalArray::Integers, vec![Encode::Null, Encode::Int(5)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Integers.index()] = Some(&integers);
+        let bytes = write_migrate_arrays(slots).unwrap();
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(0)));
+        assert_eq!(arrays.get(GlobalArray::Integers, 1), Some(Value::I32(5)));
+    }
+
+    #[test]
+    fn a_char_past_ffff_is_refused() {
+        // BinaryReader.ReadChar raises ArgumentException on four UTF-8
+        // bytes; the fixture's char-4byte case captures the refusal.
+        let chars = slot(GlobalArray::Chars, vec![Encode::Char('\u{1F980}')]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Chars.index()] = Some(&chars);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => {
+                assert!(message.contains("U+1F980"), "{message}")
+            }
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn an_array_element_must_fit_its_own_code() {
+        // An int[] holding a string: the reader's SetValue raises on the
+        // element, so the writer refuses it against the array's own code.
+        let data = Rc::new(ArrayData {
+            code: "in",
+            items: vec![Encode::Str(Rc::from("x"))],
+        });
+        let objects = slot(GlobalArray::Objects, vec![Encode::Array(data)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Objects.index()] = Some(&objects);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Object(message)) => assert!(message.contains("element"), "{message}"),
             Ok(_) => panic!("expected an object failure"),
             Err(other) => panic!("expected an object failure, got {other}"),
         }
