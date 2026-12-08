@@ -150,7 +150,7 @@ pub use ferroan_physics::CameraReply;
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123).
-pub use ferroan_scripting::HostSay;
+pub use ferroan_scripting::{HostSay, RegionNote, RegionSink};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,

@@ -118,7 +118,7 @@
 //! Phase 5 supplies parcel script rules, the caller passes the parcel
 //! answer; the region's default is that the parcel allows the script.
 
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionStart, ScriptThread};
+use ferroan_scripting::{CHANGED_REGION_START, HostSay, RegionSink, RegionStart, ScriptThread};
 use uuid::Uuid;
 
 use crate::objects::ObjectGroup;
@@ -147,13 +147,15 @@ pub struct RegionScriptItem {
 pub enum RegionScriptOutcome {
     /// The item ran its region start on the script thread: `state_entry`
     /// and, when the state has `changed()`, `changed(0x400)`. `says` are
-    /// the `llSay` calls the start made, in order, stopped after
-    /// `ferroan_scripting::START_SAYS` says with `says_truncated`. The
-    /// instance stays held on the script thread by the item id, as the pin
-    /// keeps the interpreter in `m_AllScripts`. `sleep` is the seconds the
-    /// engine holds the script for when a sleep parked it, and `finished`
-    /// says the start sequence ran to its end; a start that is neither
-    /// asleep nor finished left its continuations to the scheduler.
+    /// the `llSay` calls the start's first drive made, in order, stopped
+    /// after `ferroan_scripting::START_SAYS` says with `says_truncated`;
+    /// the sink the caller passed was handed the same says, and is handed
+    /// every later drive's. The instance stays held on the script thread by
+    /// the item id, as the pin keeps the interpreter in `m_AllScripts`.
+    /// `sleep` is the seconds the engine holds the script for when a sleep
+    /// parked it, and `finished` says the start sequence ran to its end; a
+    /// start that is not finished is driven on by the script thread's own
+    /// scheduler loop.
     Started {
         ran_state_entry: bool,
         ran_changed: bool,
@@ -218,22 +220,23 @@ impl RegionScriptOutcome {
 
 /// Run one item's fresh region start on the region's script thread. The
 /// change is `CHANGED_REGION_START`, and `parcel_allows` is the parcel's
-/// answer: false runs nothing and keeps the events queued, as
-/// `PauseForParcel` does at the pin. `now` is the frame's clock value a
-/// sleep the start leaves parks against.
+/// answer: false runs nothing, then or later, and keeps the events queued,
+/// as `PauseForParcel` does at the pin. `sink` takes every drive's says on
+/// the script thread; it must not wait on the frame, which waits here for
+/// the reply.
 pub(crate) fn decide(
     thread: &ScriptThread,
     item: RegionScriptItem,
     source: &[u8],
     parcel_allows: bool,
-    now: u64,
+    sink: RegionSink,
 ) -> RegionScriptOutcome {
     match thread.region_start(
         item.item_id,
         source,
         CHANGED_REGION_START,
         parcel_allows,
-        now,
+        sink,
     ) {
         Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
         Err(error) => RegionScriptOutcome::Refused(error.to_string()),
@@ -291,6 +294,7 @@ mod tests {
             says_truncated: false,
             sleep: 0.0,
             finished: false,
+            paused: true,
         };
         assert_eq!(
             RegionScriptOutcome::from_start(start, false),

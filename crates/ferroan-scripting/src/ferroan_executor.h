@@ -24,10 +24,10 @@ extern "C" {
 /* Keep this equal to CHUNK_BYTES in src/executor.rs. */
 #define FERROAN_EXECUTOR_CHUNK_BYTES 1048576
 
-/* Region-start say record caps. Keep these equal to START_SAYS and
- * START_SAY_BYTES in src/executor.rs. */
-#define FERROAN_EXECUTOR_START_SAYS 8
-#define FERROAN_EXECUTOR_START_SAY_BYTES 4096
+/* Region-start say outbox caps, per drive. Keep these equal to START_SAYS
+ * and START_SAY_BYTES in src/executor.rs. */
+#define FERROAN_EXECUTOR_START_SAYS 64
+#define FERROAN_EXECUTOR_START_SAY_BYTES 65536
 
 typedef struct FerroanExecutor FerroanExecutor;
 
@@ -73,13 +73,14 @@ typedef struct FerroanRegion FerroanRegion;
  * state change dropped it. A script the engine holds asleep is parked:
  * *sleep reports the seconds and *finished is 0; the host serves the sleep
  * and calls ferroan_executor_region_continue. run == 0 leaves the script
- * unrun, a parcel-paused start with its events queued. Records the llSay
- * messages packed as [int32 channel][uint32 length][bytes], at most
- * FERROAN_EXECUTOR_START_SAYS of them and FERROAN_EXECUTOR_START_SAY_BYTES
- * between them; *truncated is 1 when a say did not fit and recording
- * stopped, *trunc_says or *trunc_bytes is 1 on the drive where the record
- * first stopped and names the cap, and *trunc_observed is the observed
- * quantity in that cap's unit. sim_fps and time_dilation are what
+ * unrun, a parcel-paused start with its events queued. Copies out the
+ * drive's llSay messages (its outbox, emptied when the next drive begins, so
+ * every say is copied out once) packed as [int32 channel][uint32
+ * length][bytes], at most FERROAN_EXECUTOR_START_SAYS of them and
+ * FERROAN_EXECUTOR_START_SAY_BYTES between them; *truncated is 1 when a say
+ * of this drive did not fit and the outbox stopped, *trunc_says or
+ * *trunc_bytes names the cap, and *trunc_observed is the observed quantity
+ * in that cap's unit. sim_fps and time_dilation are what
  * GetRegionFPS and GetRegionTimeDilation return inside the run. Null on a
  * compile error or a fault (text in err). The source is not read when len
  * is above FERROAN_EXECUTOR_CHUNK_BYTES.
@@ -97,7 +98,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * One more drive of a kept region start: clears the sleep the scheduler
  * served, resumes any handler in flight, commits a pending state change and
  * runs the pending state bits and the posted changed. The outputs have the
- * shape of ferroan_executor_region_open's. Returns 0 when the drive ran,
+ * shape of ferroan_executor_region_open's, and the says are this drive's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
  * not fit says_cap.
  */

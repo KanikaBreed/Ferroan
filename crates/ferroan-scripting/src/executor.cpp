@@ -469,21 +469,21 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
 
 namespace {
 
-// The says one region-start session records. The record stops at the caps;
-// the run itself is not refused, and `truncated` tells the caller the record
-// is not the whole set. `trunc_says` and `trunc_bytes` name the cap that
-// stopped it on the drive where that first happened, and `trunc_observed`
-// is the observed quantity in that cap's unit: the say count that did not
-// fit, or the message bytes that did not. The packed form is [int32
-// channel][uint32 length][bytes], little endian, one record per say.
+// The says one drive of a region-start session produced: the drive's
+// outbox. The caller takes it after every drive and routes each say once,
+// so the outbox is emptied at the start of the next drive. It stops at the
+// caps; the run itself is not refused, and `truncated` tells the caller the
+// outbox is not the drive's whole set. `trunc_says` and `trunc_bytes` name
+// the cap that stopped it, and `trunc_observed` is the observed quantity in
+// that cap's unit: the say count that did not fit, or the message bytes
+// that did not. The packed form is [int32 channel][uint32 length][bytes],
+// little endian, one record per say.
 struct StartRecord {
     bool bad = false;
     bool off_thread = false;
     bool truncated = false;
     bool trunc_says = false;
     bool trunc_bytes = false;
-    bool trunc_marked = false;
-    bool trunc_reported = false;
     size_t trunc_observed = 0;
     std::thread::id owner;
     // `World.StatsReporter.LastReportedSimFPS` and `World.TimeDilation` as
@@ -494,6 +494,17 @@ struct StartRecord {
     int count = 0;
     size_t bytes = 0;
     std::vector<uint8_t> packed;
+
+    // Empty the outbox for the next drive. The caller took the last one.
+    void begin_drive() {
+        truncated = false;
+        trunc_says = false;
+        trunc_bytes = false;
+        trunc_observed = 0;
+        count = 0;
+        bytes = 0;
+        packed.clear();
+    }
 };
 
 void put_i32(uint8_t *out, int32_t value) {
@@ -536,25 +547,18 @@ int ll_start_say(lua_State *L) {
         record->bad = true;
         return 0;
     }
-    // The cap that stops the record is reported in its own unit: the say
-    // count for the says cap, the message bytes for the bytes cap, and only
-    // on the drive where the record first stopped.
+    // The cap that stops the outbox is reported in its own unit: the say
+    // count for the says cap, the message bytes for the bytes cap.
     if (record->count >= FERROAN_EXECUTOR_START_SAYS) {
         record->truncated = true;
-        if (!record->trunc_marked) {
-            record->trunc_marked = true;
-            record->trunc_says = true;
-            record->trunc_observed = static_cast<size_t>(record->count) + 1;
-        }
+        record->trunc_says = true;
+        record->trunc_observed = static_cast<size_t>(record->count) + 1;
         return 0;
     }
     if (record->bytes + text_len > FERROAN_EXECUTOR_START_SAY_BYTES) {
         record->truncated = true;
-        if (!record->trunc_marked) {
-            record->trunc_marked = true;
-            record->trunc_bytes = true;
-            record->trunc_observed = record->bytes + text_len;
-        }
+        record->trunc_bytes = true;
+        record->trunc_observed = record->bytes + text_len;
         return 0;
     }
     size_t at = record->packed.size();
@@ -667,6 +671,9 @@ struct RegionSession {
     bool more = false;
     // The event the handler in flight was called for, so a resume's
     // completion is attributed to it.
+    // A resume (no new event) keeps it: the handler in flight is still the
+    // one the event started, so its completion is still that event's, and
+    // a posted `changed` that slept is consumed exactly once.
     int last_event = Luau::LSLEvent::None;
 };
 
@@ -682,9 +689,19 @@ struct DriveOutcome {
     bool more = false;
 };
 
-// The slices one drive runs. A drive is one command's work; the run queue
-// and the sleep heap own what is left.
-constexpr int kRegionStartSlices = 16;
+// The slices one drive runs. A drive is one scheduler pass's work for this
+// script; the run queue and the sleep heap own what is left.
+constexpr int kRegionStartSlices = 8;
+
+// One slice's window, in the engine's quanta clock seconds. The pin's
+// scheduler gives each script SCRIPT_TIMESLICE (8) interpreter ticks a pass
+// (PhloxExecutionScheduler.cs 66-68, DoTimeslices); the SLua engine's
+// windows are timed instead, so one drive is at most about 20 ms of script
+// time and a long start goes back to the run queue rather than holding the
+// script thread. The engine adds a punishment sleep to a window that
+// overruns three times its quanta (Script.cpp tryYield); 2.5 ms keeps a
+// short host stall from reading as an overrun.
+constexpr double kRegionStartQuanta = 0.0025;
 
 // Drives the start sequence as far as it goes, following the engine's own
 // harness (CLI/src/Harness.cpp run_to_completion) and the pin's scheduler:
@@ -738,8 +755,10 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
                 }
             }
         }
-        session.last_event = event;
-        RunWindow window(*script, 1.0);
+        if (event != Luau::LSLEvent::None) {
+            session.last_event = event;
+        }
+        RunWindow window(*script, kRegionStartQuanta);
         RunResult result;
         if (event == Luau::LSLEvent::Changed) {
             result = script->callEventHandler(event, push_start_change, &session.change);
@@ -766,6 +785,7 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
                 session.ran_changed = true;
                 session.changed_owed = false;
             }
+            session.last_event = Luau::LSLEvent::None;
         }
         if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok &&
             result.status != HandlerRunStatus::StateChange) {
@@ -785,28 +805,18 @@ int drive_region_start(RegionSession &session, DriveOutcome &out, char *err, siz
     return 0;
 }
 
-// Copies the session's record out. The truncation event names the cap that
-// stopped the record and is written once per session; `truncated` is the
-// record's standing state. Returns 0, or 2 when the packed record does not
-// fit says_cap (the caps make this unreachable; the check bounds the copy).
+// Copies the drive's outbox out. The next drive empties it, so every say
+// leaves the shim once. Returns 0, or 2 when the packed outbox does not fit
+// says_cap (the caps make this unreachable; the check bounds the copy).
 int copy_region_record(RegionSession &session, uint8_t *says, size_t says_cap, size_t *says_len,
                        int *truncated, int *trunc_says, int *trunc_bytes, size_t *trunc_observed,
                        char *err, size_t err_cap) {
     StartRecord &record = session.record;
     *says_len = record.packed.size();
     *truncated = record.truncated ? 1 : 0;
-    *trunc_says = 0;
-    *trunc_bytes = 0;
-    *trunc_observed = 0;
-    if (record.truncated && !record.trunc_reported) {
-        record.trunc_reported = true;
-        if (record.trunc_says) {
-            *trunc_says = 1;
-        } else {
-            *trunc_bytes = 1;
-        }
-        *trunc_observed = record.trunc_observed;
-    }
+    *trunc_says = record.trunc_says ? 1 : 0;
+    *trunc_bytes = (record.truncated && !record.trunc_says && record.trunc_bytes) ? 1 : 0;
+    *trunc_observed = record.truncated ? record.trunc_observed : 0;
     if (says != nullptr) {
         if (record.packed.size() > says_cap) {
             write_cstr(err, err_cap, "say record exceeds the buffer");
@@ -916,6 +926,7 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         *queued_changed = session->has_changed ? 1 : 0;
         if (run != 0) {
             DriveOutcome out;
+            session->record.begin_drive();
             if (drive_region_start(*session, out, err, err_cap) != 0) {
                 delete session;
                 return nullptr;
@@ -988,6 +999,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         session->script->setSleep(0.0f);
         session->record.sim_fps = sim_fps;
         session->record.time_dilation = time_dilation;
+        session->record.begin_drive();
         DriveOutcome out;
         int code = drive_region_start(*session, out, err, err_cap);
         session->finished = out.finished;

@@ -21,7 +21,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ferroan_scripting::{CHANGED_REGION_START, HostSay, ScriptThread};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use ferroan_scripting::{
+    CHANGED_REGION_START, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
+};
 use uuid::Uuid;
 
 const TRACE: &str = include_str!("../../../fixtures/region-trace/trace.txt");
@@ -98,6 +103,56 @@ fn scenarios() -> Vec<Scenario> {
     out
 }
 
+/// The longest a test waits for the script thread's scheduler loop.
+const WAIT: Duration = Duration::from_secs(30);
+
+/// The pin's fixed window that proves something did not happen
+/// (`tools/region-trace-oracle` `Settle`: 200 ms).
+const SETTLE: Duration = Duration::from_millis(200);
+
+/// A sink that hands every note to the test: the route every say of every
+/// drive takes.
+fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    (sink, rx)
+}
+
+/// Every say that reaches the sink until `count` have, then the pin's
+/// settle window, which must add nothing: each say is handed over once.
+fn says_then_settle(notes: &Receiver<RegionNote>, count: usize) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    while says.len() < count {
+        match notes.recv_timeout(WAIT) {
+            Ok(RegionNote::Says(more)) => says.extend(more),
+            Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+            Err(error) => panic!("only {} says arrived: {error}", says.len()),
+        }
+    }
+    if let Ok(note) = notes.recv_timeout(SETTLE) {
+        panic!("a note arrived inside the settle window: {note:?}");
+    }
+    says
+}
+
+/// The held record once the scheduler loop has finished the start.
+fn wait_finished(thread: &ScriptThread, item: Uuid) -> RegionStart {
+    let until = Instant::now() + WAIT;
+    loop {
+        let state = thread
+            .region_state(item)
+            .unwrap()
+            .expect("the session is held");
+        if state.finished {
+            return state;
+        }
+        assert!(Instant::now() < until, "the start never finished");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn scenario(name: &str) -> Scenario {
     scenarios()
         .into_iter()
@@ -139,10 +194,16 @@ fn the_fresh_start_matches_the_trace_event_order_and_lifetime() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23501);
+    let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, &trace.source, CHANGED_REGION_START, true, 0)
+        .region_start(item, &trace.source, CHANGED_REGION_START, true, sink)
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
+    assert_eq!(
+        says_then_settle(&notes, trace.said.len()),
+        trace.says(),
+        "the says the sink was handed, once each"
+    );
     assert!(start.ran_state_entry);
     assert!(start.ran_changed);
     assert!(start.finished);
@@ -163,10 +224,12 @@ fn a_state_change_matches_the_trace_and_drops_the_changed() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23502);
+    let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, &trace.source, CHANGED_REGION_START, true, 0)
+        .region_start(item, &trace.source, CHANGED_REGION_START, true, sink)
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
+    assert_eq!(says_then_settle(&notes, trace.said.len()), trace.says());
     assert!(start.ran_state_entry);
     assert!(!start.ran_changed, "the state change dropped the changed");
     assert!(start.finished);
@@ -174,7 +237,9 @@ fn a_state_change_matches_the_trace_and_drops_the_changed() {
 }
 
 /// The parcel-paused outcome: nothing runs, the events stay queued, and the
-/// instance stays held — the pin's paused interpreter. The pin queues
+/// instance stays held — the pin's paused interpreter. Past the pin's settle
+/// window the scheduler loop still has not driven it: the pause is kept on
+/// the session, not only on the start call. The pin queues
 /// `state_entry` and drops `changed` for a paused script at delivery
 /// (`queued-events 1`); Ferroan's record keeps both posted events and the
 /// delivery is a later row (`docs/found/Q235.md`).
@@ -194,21 +259,34 @@ fn a_paused_start_matches_the_trace_outcome() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23503);
+    let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, &trace.source, CHANGED_REGION_START, false, 0)
+        .region_start(item, &trace.source, CHANGED_REGION_START, false, sink)
         .unwrap();
+    assert!(start.paused);
     assert!(start.queued_state_entry);
     assert!(start.queued_changed);
     assert!(!start.ran_state_entry);
     assert!(!start.ran_changed);
     assert!(start.says.is_empty());
-    // The held session, as the pin holds the paused interpreter.
-    assert!(thread.region_state(item).unwrap().is_some());
+    if let Ok(note) = notes.recv_timeout(SETTLE) {
+        panic!("the paused script was driven: {note:?}");
+    }
+    // The held session, as the pin holds the paused interpreter, still
+    // paused and still unrun.
+    let held = thread
+        .region_state(item)
+        .unwrap()
+        .expect("the paused session is held");
+    assert!(held.paused);
+    assert!(!held.ran_state_entry);
+    assert!(!held.ran_changed);
     thread.stop().unwrap();
 }
 
-/// The sleep: the start parks with the sleep left, and the scheduler drives
-/// the parked session to `b` — the trace's resumed order.
+/// The sleep: the start parks with the sleep left, and the script thread's
+/// own scheduler loop drives the parked session to `b` with no further
+/// call — the trace's resumed order.
 #[test]
 fn a_sleep_parks_and_resumes_like_the_trace() {
     let trace = scenario("sleep-park");
@@ -216,8 +294,9 @@ fn a_sleep_parks_and_resumes_like_the_trace() {
 
     let mut thread = ScriptThread::start().unwrap();
     let item = Uuid::from_u128(0x23504);
+    let (sink, notes) = channel_sink();
     let start = thread
-        .region_start(item, &trace.source, CHANGED_REGION_START, true, 0)
+        .region_start(item, &trace.source, CHANGED_REGION_START, true, sink)
         .unwrap();
     assert_eq!(
         start.says,
@@ -233,10 +312,61 @@ fn a_sleep_parks_and_resumes_like_the_trace() {
         "the engine holds the script: {}",
         start.sleep
     );
-    // The scheduler serves the wake (0.05 s, so 50 ms) and drives the session.
-    thread.tick(100).unwrap();
-    let driven = thread.region_state(item).unwrap().unwrap();
-    assert_eq!(driven.says, trace.says(), "the resumed order");
-    assert!(driven.finished);
+    assert_eq!(
+        says_then_settle(&notes, trace.said.len()),
+        trace.says(),
+        "the resumed order"
+    );
+    assert!(wait_finished(&thread, item).finished);
+    thread.stop().unwrap();
+}
+
+/// A `changed` handler that sleeps: the scheduler resumes it, it finishes,
+/// and the posted `changed` is consumed once — `entry`, `a`, `b` and no
+/// second `a` inside the pin's settle window.
+#[test]
+fn a_sleeping_changed_handler_runs_once_like_the_trace() {
+    let trace = scenario("changed-sleep");
+    assert_eq!(trace.fact("changed-runs"), Some("1"));
+
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x23505);
+    let (sink, notes) = channel_sink();
+    thread
+        .region_start(item, &trace.source, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    let says = says_then_settle(&notes, trace.said.len());
+    assert_eq!(says, trace.says(), "the actual event order");
+    assert_eq!(
+        says.iter().filter(|say| say.message == b"a").count(),
+        1,
+        "the changed handler ran once"
+    );
+    let held = wait_finished(&thread, item);
+    assert!(held.ran_changed);
+    thread.stop().unwrap();
+}
+
+/// A start that needs many timeslices: the script thread's scheduler loop
+/// alone drives it to its end, with the pin's order.
+#[test]
+fn a_long_start_finishes_like_the_trace() {
+    let trace = scenario("long-start");
+    assert_eq!(trace.fact("finished"), Some("yes"));
+
+    let mut thread = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x23506);
+    let (sink, notes) = channel_sink();
+    thread
+        .region_start(item, &trace.source, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    assert_eq!(
+        says_then_settle(&notes, trace.said.len()),
+        trace.says(),
+        "the actual event order"
+    );
+    let held = wait_finished(&thread, item);
+    assert!(held.ran_state_entry);
+    assert!(held.ran_changed);
     thread.stop().unwrap();
 }

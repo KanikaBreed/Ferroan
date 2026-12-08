@@ -80,7 +80,7 @@ use ferroan_physics::{
     console_physics, statistics_fps_factor,
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
-use ferroan_scripting::{ExecError, HostSay, RegionClock, RezError, ScriptThread};
+use ferroan_scripting::{ExecError, HostSay, RegionClock, RegionSink, RezError, ScriptThread};
 use glam::Vec3;
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -870,11 +870,13 @@ enum Request {
     /// One loaded prim's LSL item at this fresh region start. `source` is
     /// the item's asset bytes, already fetched. `parcel_allows` is the
     /// parcel's answer: false pauses the script with its events queued, as
-    /// `PauseForParcel` does at the pin. The reply is the outcome.
+    /// `PauseForParcel` does at the pin. `sink` takes every drive's says.
+    /// The reply is the outcome.
     StartRegionScript {
         item: RegionScriptItem,
         source: Vec<u8>,
         parcel_allows: bool,
+        sink: RegionSink,
         reply: oneshot::Sender<RegionScriptOutcome>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
@@ -1995,9 +1997,16 @@ impl TerrainFrame {
     /// it only with `PostOnRez`, which a region start does not set.
     ///
     /// `parcel_allows` is the parcel's answer. False pauses the script with
-    /// those events queued, as `PauseForParcel` does at the pin; true runs
-    /// it. Until Phase 5 supplies parcel script rules the region passes
-    /// true.
+    /// those events queued, as `PauseForParcel` does at the pin, and the
+    /// script thread never drives it; true runs it. Until Phase 5 supplies
+    /// parcel script rules the region passes true.
+    ///
+    /// `sink` takes every drive's says, once, on the script thread: the
+    /// start's own and those of the drives the script thread's scheduler
+    /// loop runs later (a sleep's resume, the rest of a long start), and a
+    /// fault such a drive meets. It runs while the frame waits for the
+    /// script thread, so it must hand the note to a bounded queue and
+    /// return, never call back into the frame.
     ///
     /// The frame answers [`RegionScriptOutcome::Stopped`] when the item's
     /// `ScriptRunning` flag is off or the item is no longer stored, and
@@ -2010,6 +2019,7 @@ impl TerrainFrame {
         item: RegionScriptItem,
         source: &[u8],
         parcel_allows: bool,
+        sink: RegionSink,
     ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
         let (reply, answer) = pending();
         if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
@@ -2020,6 +2030,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             parcel_allows,
+            sink,
             reply,
         })?;
         Ok(answer)
@@ -2891,6 +2902,7 @@ fn answer(
             item,
             source,
             parcel_allows,
+            sink,
             reply,
         } => {
             // The frame re-reads the item: the region walked the stored
@@ -2902,13 +2914,7 @@ fn answer(
                     match item_state(&scene.objects.groups, item.part_id, item.item_id) {
                         None | Some(false) => RegionScriptOutcome::Stopped,
                         Some(true) if source.is_empty() => RegionScriptOutcome::MissingAsset,
-                        Some(true) => decide(
-                            thread,
-                            item,
-                            &source,
-                            parcel_allows,
-                            clock_ms(Instant::now()),
-                        ),
+                        Some(true) => decide(thread, item, &source, parcel_allows, sink),
                     }
                 }
                 None => RegionScriptOutcome::Refused(
@@ -6755,7 +6761,7 @@ mod tests {
         };
 
         let started = frame
-            .start_region_script(item(33), source, true)
+            .start_region_script(item(33), source, true, Box::new(|_| {}))
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6781,7 +6787,7 @@ mod tests {
         );
 
         let stopped_outcome = frame
-            .start_region_script(item(34), source, true)
+            .start_region_script(item(34), source, true, Box::new(|_| {}))
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6791,14 +6797,14 @@ mod tests {
         // above: the pin registers one interpreter per item id, so a second
         // fresh start of the same item is refused.
         let again = frame
-            .start_region_script(item(33), source, true)
+            .start_region_script(item(33), source, true, Box::new(|_| {}))
             .unwrap()
             .blocking_wait()
             .unwrap();
         assert!(matches!(again, RegionScriptOutcome::Refused(_)));
 
         let paused = frame
-            .start_region_script(item(35), source, false)
+            .start_region_script(item(35), source, false, Box::new(|_| {}))
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6811,7 +6817,7 @@ mod tests {
         );
 
         let missing = frame
-            .start_region_script(item(33), b"", true)
+            .start_region_script(item(33), b"", true, Box::new(|_| {}))
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6819,7 +6825,7 @@ mod tests {
 
         let long = vec![b' '; ferroan_scripting::CHUNK_BYTES as usize + 1];
         let refused = frame
-            .start_region_script(item(33), &long, true)
+            .start_region_script(item(33), &long, true, Box::new(|_| {}))
             .unwrap()
             .blocking_wait()
             .unwrap();
@@ -6859,6 +6865,7 @@ mod tests {
                 },
                 source,
                 true,
+                Box::new(|_| {}),
             )
             .unwrap()
             .blocking_wait()
@@ -6889,11 +6896,85 @@ mod tests {
                 },
                 source,
                 true,
+                Box::new(|_| {}),
             )
             .unwrap()
             .blocking_wait()
             .unwrap();
         assert_eq!(gone, RegionScriptOutcome::Stopped);
+    }
+
+    /// The live continuation: a start that sleeps is answered at once, and
+    /// the script thread's own scheduler loop resumes it with no further
+    /// frame request, handing each drive's says to the sink once, the start
+    /// drive's first.
+    #[test]
+    fn a_sleeping_region_start_is_driven_on_by_the_script_thread() {
+        let source =
+            b"default { state_entry() { llSay(0, \"a\"); llSleep(0.02); llSay(0, \"b\"); } }";
+        let part_id = Uuid::from_u128(51);
+        let mut part = crate::xml::blank_part();
+        part.uuid = part_id;
+        let mut item_row = crate::xml::blank_item(1);
+        item_row.item_id = Uuid::from_u128(53);
+        item_row.inv_type = INV_TYPE_LSL;
+        item_row.running = true;
+        part.items.push(item_row);
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .unwrap();
+        let (tx, notes) = std::sync::mpsc::channel();
+        let started = frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id: Uuid::from_u128(53),
+                    part_id,
+                    asset_id: Uuid::nil(),
+                },
+                source,
+                true,
+                Box::new(move |note| {
+                    let _ = tx.send(note);
+                }),
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(matches!(
+            started,
+            RegionScriptOutcome::Started {
+                finished: false,
+                ..
+            }
+        ));
+        let mut said = Vec::new();
+        while said.len() < 2 {
+            match notes.recv_timeout(Duration::from_secs(20)).unwrap() {
+                ferroan_scripting::RegionNote::Says(says) => said.extend(says),
+                ferroan_scripting::RegionNote::Fault(fault) => panic!("{fault}"),
+            }
+        }
+        assert_eq!(
+            said,
+            vec![
+                HostSay {
+                    channel: 0,
+                    message: b"a".to_vec(),
+                },
+                HostSay {
+                    channel: 0,
+                    message: b"b".to_vec(),
+                },
+            ]
+        );
+        assert!(notes.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
     #[test]

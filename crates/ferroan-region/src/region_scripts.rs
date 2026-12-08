@@ -116,13 +116,16 @@
 //! (`SceneObjectPartInventory.cs:494`), with no fetch, no start and no
 //! error text. The caller applies the stored setting before the walk.
 //!
-//! A started item's captured channel-0 says are routed through the
-//! object-say path carrying the source prim, as the pin's `llSay` sends
-//! the message to scene chat (`LSLSystemAPI.cs:1542`). At a fresh start
-//! no viewer circuit exists, so the audience is empty: the packet is built
-//! and queued nowhere until the chat wiring supplies seats, and a say past
-//! the capture cap has no packet until a live delivery path exists. Both
-//! are later rows.
+//! Every say a started item makes is routed through the object-say path
+//! carrying the source prim, as the pin's `llSay` sends the message to
+//! scene chat (`LSLSystemAPI.cs:1542`): the start's own says and those of
+//! the drives the script thread's scheduler loop runs later (a sleep's
+//! resume, the rest of a long start). Each item's sink runs on the script
+//! thread and only queues the note on [`START_CHAT_QUEUE`]; one delivery
+//! thread takes the notes in order and builds each channel-0 say's packet
+//! once, so the script thread never waits on the frame. At a fresh start no
+//! viewer circuit exists, so the audience is empty: the packet is built and
+//! queued nowhere until the chat wiring supplies seats, a later row.
 //!
 //! Until Phase 5 supplies parcel script rules, the parcel answer is that
 //! the parcel allows the script. The frame's own `parcel_allows` argument
@@ -134,9 +137,16 @@
 //! copied. No thread is spawned per item.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Weak};
 
 use ferroan_client::{ChatAudience, deliver_script_say};
-use ferroan_scene::{HostSay, INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome, TerrainFrame};
+use ferroan_diag::{Kind, SCRIPT_START_CHAT_QUEUE, drop_bound};
+use ferroan_scene::{
+    HostSay, INV_TYPE_LSL, RegionNote, RegionScriptItem, RegionScriptOutcome, RegionSink,
+    TerrainFrame,
+};
 use uuid::Uuid;
 
 use crate::remote_asset::AssetClient;
@@ -152,6 +162,115 @@ pub struct RegionStartRecord {
     pub asset_id: Uuid,
     /// What the frame answered.
     pub outcome: RegionScriptOutcome,
+}
+
+/// Notes the started items' sinks may queue for the delivery thread before
+/// it takes them. The pin delivers each `llSay` inside the script's own
+/// call and has no queue; the script thread here only queues, so the
+/// queue is bounded and a note that does not fit is dropped with the
+/// `script.start-chat-queue` readout.
+pub const START_CHAT_QUEUE: usize = 64;
+
+/// One note a started item's sink queued: the item, the part that stores
+/// it (the say's source prim) and what the drive handed over.
+struct ChatNote {
+    part_id: Uuid,
+    item_id: Uuid,
+    note: RegionNote,
+}
+
+/// The started items' chat route: the bounded queue their sinks feed, and
+/// the count of channel-0 packets the delivery thread built from it.
+pub struct StartChat {
+    tx: Option<SyncSender<ChatNote>>,
+    built: Arc<AtomicUsize>,
+}
+
+impl StartChat {
+    /// Open the route and its one delivery thread. The thread holds the
+    /// frame weakly, so it never keeps the region alive, and it ends once
+    /// every sink is gone: when the script thread drops its sessions. A
+    /// thread that cannot start leaves the route closed; the sinks then
+    /// drop their notes with one error line here.
+    pub fn open(frame: &Arc<TerrainFrame>) -> Self {
+        let (tx, rx) = sync_channel::<ChatNote>(START_CHAT_QUEUE);
+        let built = Arc::new(AtomicUsize::new(0));
+        let weak = Arc::downgrade(frame);
+        let counter = Arc::clone(&built);
+        let spawned = std::thread::Builder::new()
+            .name("ferroan-start-chat".to_owned())
+            .spawn(move || deliver_notes(&rx, &weak, &counter));
+        match spawned {
+            Ok(_detached) => StartChat {
+                tx: Some(tx),
+                built,
+            },
+            Err(error) => {
+                tracing::error!(
+                    "ferroan-region: region start: chat delivery thread did not start: {error}"
+                );
+                StartChat { tx: None, built }
+            }
+        }
+    }
+
+    /// The sink one started item hands its notes to. It queues and returns:
+    /// it runs on the script thread, which the frame may be waiting for.
+    fn sink(&self, part_id: Uuid, item_id: Uuid) -> RegionSink {
+        let tx = self.tx.clone();
+        Box::new(move |note| {
+            let Some(tx) = tx.as_ref() else {
+                return;
+            };
+            match tx.try_send(ChatNote {
+                part_id,
+                item_id,
+                note,
+            }) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+                Err(TrySendError::Full(_)) => drop_bound(
+                    SCRIPT_START_CHAT_QUEUE,
+                    Kind::Hard,
+                    u64::try_from(START_CHAT_QUEUE).unwrap_or(u64::MAX),
+                    u64::try_from(START_CHAT_QUEUE)
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(1),
+                    "script start chat",
+                ),
+            }
+        })
+    }
+
+    /// The channel-0 packets the delivery thread has built so far.
+    pub fn built(&self) -> usize {
+        self.built.load(Ordering::Acquire)
+    }
+}
+
+/// The delivery thread: every queued note in order, each say once. A fault
+/// a later drive met is logged; the session closed with it.
+fn deliver_notes(rx: &Receiver<ChatNote>, frame: &Weak<TerrainFrame>, built: &AtomicUsize) {
+    while let Ok(ChatNote {
+        part_id,
+        item_id,
+        note,
+    }) = rx.recv()
+    {
+        match note {
+            RegionNote::Says(says) => {
+                let Some(frame) = frame.upgrade() else {
+                    continue;
+                };
+                let count = deliver_start_says(&frame, part_id, &says);
+                built.fetch_add(count, Ordering::AcqRel);
+            }
+            RegionNote::Fault(reason) => {
+                tracing::warn!(
+                    "ferroan-region: region start: item {item_id} faulted and stopped: {reason}"
+                );
+            }
+        }
+    }
 }
 
 /// Walk the stored groups and start every loaded prim's LSL item.
@@ -174,12 +293,24 @@ pub struct RegionStartRecord {
 /// [`RegionScriptOutcome::MissingAsset`]; the item does not start either
 /// way. Each fetched source goes to [`TerrainFrame::start_region_script`]
 /// with the parcel's answer: the parcel allows the script until Phase 5
-/// supplies parcel script rules. A started item's captured channel-0 says
-/// are routed through the object-say path by [`deliver_start_says`].
+/// supplies parcel script rules. Every say a started item makes, now or on
+/// a later drive, is routed through the object-say path by one delivery
+/// thread ([`StartChat`]).
 pub async fn start_loaded_scripts(
+    frame: &Arc<TerrainFrame>,
+    assets: Option<&AssetClient>,
+    scripts_disabled: bool,
+) -> Vec<RegionStartRecord> {
+    let chat = StartChat::open(frame);
+    start_loaded_scripts_with(frame, assets, scripts_disabled, &chat).await
+}
+
+/// [`start_loaded_scripts`] on a chat route the caller opened.
+pub async fn start_loaded_scripts_with(
     frame: &TerrainFrame,
     assets: Option<&AssetClient>,
     scripts_disabled: bool,
+    chat: &StartChat,
 ) -> Vec<RegionStartRecord> {
     let mut records = Vec::new();
     if scripts_disabled {
@@ -231,16 +362,18 @@ pub async fn start_loaded_scripts(
                     // The service answered that the asset is absent,
                     // empty or nil: the pin's `StoreScriptError` skip.
                     Ok(None) => RegionScriptOutcome::MissingAsset,
-                    Ok(Some(asset)) => match frame.start_region_script(offer, &asset.data, true) {
+                    Ok(Some(asset)) => match frame.start_region_script(
+                        offer,
+                        &asset.data,
+                        true,
+                        chat.sink(part.uuid, item.item_id),
+                    ) {
                         Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
                             RegionScriptOutcome::Refused(error.to_string())
                         }),
                         Err(error) => RegionScriptOutcome::Refused(error.to_string()),
                     },
                 };
-                if let RegionScriptOutcome::Started { says, .. } = &outcome {
-                    deliver_start_says(frame, part.uuid, says);
-                }
                 records.push(RegionStartRecord {
                     part_id: part.uuid,
                     item_id: item.item_id,
@@ -253,14 +386,12 @@ pub async fn start_loaded_scripts(
     records
 }
 
-/// Route one started item's captured says through the object-say path,
-/// carrying the source prim. Channel 0 only: `object_say` answers another
-/// channel `Ok(None)` and queues nothing, as the pin's chat does. At a
-/// fresh start no viewer circuit exists, so the audience is empty: the
-/// packet is built and queued nowhere until the chat wiring supplies the
-/// seats, a later row. A say past the capture cap (`script.start-says`)
-/// has no packet here; the live delivery path for it is a later row.
-/// Returns the number of channel-0 says that built a packet.
+/// Route one drive's says through the object-say path, carrying the source
+/// prim. Channel 0 only: `object_say` answers another channel `Ok(None)`
+/// and queues nothing, as the pin's chat does. At a fresh start no viewer
+/// circuit exists, so the audience is empty: the packet is built and queued
+/// nowhere until the chat wiring supplies the seats, a later row. Returns
+/// the number of channel-0 says that built a packet.
 fn deliver_start_says(frame: &TerrainFrame, part_id: Uuid, says: &[HostSay]) -> usize {
     let mut built = 0;
     for say in says {
@@ -485,20 +616,23 @@ mod tests {
             .push(lsl_item(Uuid::from_u128(72), stopped_asset, false));
         part.items
             .push(lsl_item(Uuid::from_u128(73), missing_asset, true));
-        let frame = TerrainFrame::with_objects(
-            None,
-            Arc::new(vec![ferroan_scene::ObjectGroup {
-                from_item_id: Uuid::nil(),
-                rez_parameter: None,
-                parts: vec![part],
-            }]),
-            None,
-        )
-        .unwrap();
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
-        let records = start_loaded_scripts(&frame, Some(&assets), false).await;
+        let chat = StartChat::open(&frame);
+        let records = start_loaded_scripts_with(&frame, Some(&assets), false, &chat).await;
         server.abort();
 
         assert_eq!(records.len(), 3);
@@ -522,11 +656,10 @@ mod tests {
                 assert_eq!(says[1].message, b"1024");
                 assert!(finished);
                 assert_eq!(*sleep, 0.0);
-                // The captured says route through the object-say path:
-                // the channel-0 say builds the prim's packet, and the
+                // The says route through the object-say path once: the
+                // channel-0 say builds the prim's packet, and the
                 // channel-1 say is not a viewer packet.
-                let built = deliver_start_says(&frame, records[0].part_id, says);
-                assert_eq!(built, 1);
+                wait_built(&chat, 1).await;
             }
             other => panic!("the running item did not start: {other:?}"),
         }
@@ -535,6 +668,68 @@ mod tests {
         // The stopped item was never fetched; the running and missing items
         // were, in walk order.
         assert_eq!(*fetched.lock().unwrap(), vec![running_asset, missing_asset]);
+    }
+
+    /// Wait until the delivery thread has built `count` packets, then a
+    /// short window that must add none: each say is delivered once.
+    async fn wait_built(chat: &StartChat, count: usize) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while chat.built() < count {
+            assert!(
+                std::time::Instant::now() < until,
+                "only {} packets were built",
+                chat.built()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(chat.built(), count, "a say was delivered twice");
+    }
+
+    /// A started item that sleeps is resumed by the script thread after the
+    /// walk returned, and the resumed drive's say reaches the object-say
+    /// path through the same route as the start's own: two packets, each
+    /// once.
+    #[tokio::test]
+    async fn a_resumed_start_delivers_its_later_says_once() {
+        let source =
+            b"default { state_entry() { llSay(0, \"a\"); llSleep(0.02); llSay(0, \"b\"); } }";
+        let asset = Uuid::from_u128(101);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(102);
+        part.owner_id = Uuid::from_u128(103);
+        part.items.push(lsl_item(Uuid::from_u128(104), asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let chat = StartChat::open(&frame);
+        let records = start_loaded_scripts_with(&frame, Some(&assets), false, &chat).await;
+        server.abort();
+
+        assert!(matches!(
+            records[0].outcome,
+            RegionScriptOutcome::Started {
+                finished: false,
+                ..
+            }
+        ));
+        wait_built(&chat, 2).await;
     }
 
     /// A region whose stored settings carry `DisableScripts` starts
@@ -554,16 +749,18 @@ mod tests {
         part.uuid = part_id;
         part.owner_id = Uuid::from_u128(83);
         part.items.push(lsl_item(Uuid::from_u128(84), asset, true));
-        let frame = TerrainFrame::with_objects(
-            None,
-            Arc::new(vec![ferroan_scene::ObjectGroup {
-                from_item_id: Uuid::nil(),
-                rez_parameter: None,
-                parts: vec![part],
-            }]),
-            None,
-        )
-        .unwrap();
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();
@@ -598,16 +795,18 @@ mod tests {
             .push(lsl_item(Uuid::from_u128(95), bad_asset, true));
         part.items
             .push(lsl_item(Uuid::from_u128(96), missing_asset, true));
-        let frame = TerrainFrame::with_objects(
-            None,
-            Arc::new(vec![ferroan_scene::ObjectGroup {
-                from_item_id: Uuid::nil(),
-                rez_parameter: None,
-                parts: vec![part],
-            }]),
-            None,
-        )
-        .unwrap();
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
 
         let http = reqwest::Client::new();
         let assets = AssetClient::new(&base, http).unwrap();

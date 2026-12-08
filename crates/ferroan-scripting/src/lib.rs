@@ -51,10 +51,12 @@
 //! that chunk before it is copied. [`ScriptThread::run_script`]
 //! runs the default script on that thread, and [`ScriptThread::region_start`]
 //! opens one fresh region start of a loaded prim's LSL item there too and
-//! keeps that instance by item id, as the pin keeps its interpreter: a sleep
-//! parks the session on the sleep heap and [`ScriptThread::tick`] drives it
-//! again, [`ScriptThread::region_state`] reads the kept record, and
-//! [`ScriptThread::region_continue`] drives one session on demand. A
+//! keeps that instance by item id, as the pin keeps its interpreter. The
+//! thread drives those sessions itself, as the pin's master scheduler loop
+//! does: a sleep parks the session on the thread's own sleep heap, unfinished
+//! work goes back on its own run queue, a parcel-paused session is never
+//! driven, every drive's says go to the session's [`RegionSink`] once, and
+//! [`ScriptThread::region_state`] reads the last drive's record. A
 //! command is refused once 64 are already waiting, and the source is copied
 //! only after the queue accepts it. An evaluation, the default script and a
 //! region start use that same refusal. A preempted
@@ -108,8 +110,9 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    REGION_HELD, REZZED, RUN_QUEUE, RezError, SLEEP_HEAP, Schedule, ScheduleError, ScriptThread,
-    Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
+    REGION_HELD, REZZED, RUN_QUEUE, RegionNote, RegionSink, RezError, SLEEP_HEAP, Schedule,
+    ScheduleError, ScriptThread, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError,
+    Wake,
 };
 pub use tokenize::{
     MAX_NAME_LEN, MAX_STRING_LEN, SOURCE_CHARS, Stream, Token, source_hash, tokenize,

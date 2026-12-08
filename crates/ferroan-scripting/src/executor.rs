@@ -11,7 +11,7 @@
 //! The default-script run installs them beside `ll.Say`.
 //! [`region_open`] opens one fresh region start of a loaded prim's LSL item
 //! and keeps the instance: `state_entry`, then `changed(CHANGED_REGION_START)`
-//! only when the state has `changed()`, with the says the run recorded. A
+//! only when the state has `changed()`, with each drive's says. A
 //! state change commits and runs the new state's entry, and a sleep parks the
 //! script until [`region_continue`] drives it again.
 //! Used and free memory are read from an instantiated script. The memory
@@ -55,14 +55,18 @@ pub fn admit_source_len(len: usize) -> Result<(), ExecError> {
     Ok(())
 }
 
-/// Says one region-start run records, and the message bytes between them.
+/// Says one drive of a region-start session hands out, and the message bytes
+/// between them.
 ///
-/// The record stops at either cap and reports itself truncated; the script's
-/// events still ran. `FERROAN_EXECUTOR_START_SAYS` and
+/// Each drive's says leave the shim once, in the drive's outbox, and the
+/// next drive starts with it empty. The outbox stops at either cap and
+/// reports itself truncated; the script's events still ran. The pin caps one
+/// chat message at 1,024 bytes (`LSLSystemAPI.cs` `CapChatBytes`), so the
+/// byte cap holds 64 full messages. `FERROAN_EXECUTOR_START_SAYS` and
 /// `FERROAN_EXECUTOR_START_SAY_BYTES` in `ferroan_executor.h` are the same
 /// numbers.
-pub const START_SAYS: usize = 8;
-pub const START_SAY_BYTES: usize = 4096;
+pub const START_SAYS: usize = 64;
+pub const START_SAY_BYTES: usize = 65_536;
 
 /// The `changed()` bit a fresh region start posts. Phlox `ArrivalChange`
 /// returns `CHANGED_REGION_START` (`0x400`) for `StateSource.RegionStart`,
@@ -76,11 +80,13 @@ pub const CHANGED_REGION_START: i32 = 0x400;
 /// The queued events are what the start posts: `state_entry` always, and
 /// `changed` only when the state has `changed()`. The ran events are the
 /// subset that ran to completion; a parcel-paused start ran nothing. The
-/// says are the `llSay` messages the session recorded, in order, and
-/// `says_truncated` is [`START_SAYS`] or [`START_SAY_BYTES`] stopped the
-/// record. `sleep` is the seconds the engine holds the script for when a
-/// sleep parked it, and `finished` says the start sequence ran to its end.
-/// A start that is not finished and not asleep left work for the next drive.
+/// says are the `llSay` messages of the drive that wrote this record, in
+/// order, and `says_truncated` is [`START_SAYS`] or [`START_SAY_BYTES`]
+/// stopped that drive's outbox; the script thread hands every drive's says
+/// to the session's sink once. `sleep` is the seconds the engine holds the
+/// script for when a sleep parked it, and `finished` says the start sequence
+/// ran to its end. A start that is not finished, not asleep and not paused
+/// left work the script thread's scheduler drives.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RegionStart {
     /// The start posts `state_entry`. Always true for a fresh start.
@@ -91,9 +97,9 @@ pub struct RegionStart {
     pub ran_state_entry: bool,
     /// `changed(CHANGED_REGION_START)` ran to completion.
     pub ran_changed: bool,
-    /// The recorded `llSay` messages, in order.
+    /// This drive's `llSay` messages, in order.
     pub says: Vec<HostSay>,
-    /// The say record stopped at a cap.
+    /// This drive's say outbox stopped at a cap.
     pub says_truncated: bool,
     /// The seconds the engine holds the script for: a sleep the start left
     /// parks it until the scheduler serves the wake. `0.0` is not parked.
@@ -101,6 +107,12 @@ pub struct RegionStart {
     /// The start sequence ran to its end: no pending event, no handler in
     /// flight and no sleep.
     pub finished: bool,
+    /// The parcel does not allow the script: the start ran nothing and the
+    /// scheduler never drives it while this holds, as the pin keeps the
+    /// parcel flag on the paused script (`PhloxExecutionScheduler.cs`
+    /// `PauseForParcel`, and `ProcessEnableDisable` removing it from the run
+    /// queue at 2782).
+    pub paused: bool,
 }
 
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
@@ -268,10 +280,11 @@ fn asset_text(source: &[u8]) -> Vec<u8> {
     String::from_utf8_lossy(stripped).into_owned().into_bytes()
 }
 
-/// The cap a stopped record reached and the observed quantity in that
-/// cap's unit: the say count for the 8-say bound, the message bytes for the
-/// 4,096-byte bound. `None` when no cap flag came with the record. A byte
-/// -only overflow on the first message reports the bytes, not the say count.
+/// The cap a stopped outbox reached and the observed quantity in that cap's
+/// unit: the say count for the [`START_SAYS`] bound, the message bytes for
+/// the [`START_SAY_BYTES`] bound. `None` when no cap flag came with the
+/// drive. A byte-only overflow on the first message reports the bytes, not
+/// the say count.
 fn truncation_report(trunc_says: i32, trunc_bytes: i32, observed: usize) -> Option<(u64, u64)> {
     let observed = u64::try_from(observed).unwrap_or(u64::MAX);
     if trunc_says != 0 {
@@ -297,9 +310,12 @@ fn report_truncation(trunc_says: i32, trunc_bytes: i32, observed: usize) {
     }
 }
 
-/// The says buffer one drive packs the record into.
+/// The says buffer one drive packs its outbox into: an 8-byte header per say
+/// and the message bytes between them.
+const SAYS_BUFFER: usize = START_SAYS * 8 + START_SAY_BYTES;
+
 fn says_buffer() -> Vec<u8> {
-    vec![0u8; START_SAYS * (8 + START_SAY_BYTES)]
+    vec![0u8; SAYS_BUFFER]
 }
 
 /// Read the packed record and build the [`RegionStart`] half of the reply.
@@ -330,6 +346,7 @@ fn read_start(
         says_truncated: truncated != 0,
         sleep,
         finished: finished != 0,
+        paused: false,
     })
 }
 
@@ -377,9 +394,9 @@ pub(crate) fn region_open(
     // A say callback runs on this same thread, and the shim flags a say
     // from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
-    // `text` is no longer than `source`. `says.len()` is
-    // `START_SAYS * (8 + START_SAY_BYTES)`, the record cap the shim packs
-    // into. `err.len()` is the capacity the shim writes.
+    // `text` is no longer than `source`. `says.len()` is `SAYS_BUFFER`,
+    // the outbox cap the shim packs into. `err.len()` is the capacity the
+    // shim writes.
     let raw = unsafe {
         ferroan_executor_region_open(
             text.as_ptr(),
@@ -473,7 +490,7 @@ pub(crate) fn region_continue(
     // Threading: the script thread is the caller and owns this value; it is
     // not `Send`. A say callback runs on this same thread, and the shim
     // flags a say from another.
-    // Bounds: `says.len()` is `START_SAYS * (8 + START_SAY_BYTES)`, the
+    // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes.
     let code = unsafe {
@@ -1644,7 +1661,13 @@ seen = 1
         let mut thread = ScriptThread::start().unwrap();
         let source = b"default { state_entry() { llSay(0, \"a\xFFb\"); } }";
         let start = thread
-            .region_start(Uuid::from_u128(31), source, CHANGED_REGION_START, true, 0)
+            .region_start(
+                Uuid::from_u128(31),
+                source,
+                CHANGED_REGION_START,
+                true,
+                Box::new(|_| {}),
+            )
             .unwrap();
         assert_eq!(
             start.says,
@@ -1657,7 +1680,13 @@ seen = 1
         let mut padded = source.to_vec();
         padded.push(0);
         let start = thread
-            .region_start(Uuid::from_u128(32), &padded, CHANGED_REGION_START, true, 0)
+            .region_start(
+                Uuid::from_u128(32),
+                &padded,
+                CHANGED_REGION_START,
+                true,
+                Box::new(|_| {}),
+            )
             .unwrap();
         assert_eq!(
             start.says,
@@ -1669,18 +1698,18 @@ seen = 1
         thread.stop().unwrap();
     }
 
-    /// The truncation readout names the cap that stopped the record and
+    /// The truncation readout names the cap that stopped the outbox and
     /// reports the observed quantity in that cap's unit: the say count for
-    /// the 8-say bound, the message bytes for the 4,096-byte bound. A byte
-    /// -only overflow on the first message reports the bytes, not nine
-    /// messages.
+    /// the 64-say bound, the message bytes for the 65,536-byte bound. A
+    /// byte-only overflow on the first message reports the bytes, not the
+    /// say count.
     #[test]
     fn the_truncation_readout_reports_the_unit_that_reached_its_limit() {
-        // The says cap: 9 says observed against the 8-say bound.
-        assert_eq!(truncation_report(1, 0, 9), Some((8, 9)));
+        // The says cap: 65 says observed against the 64-say bound.
+        assert_eq!(truncation_report(1, 0, 65), Some((64, 65)));
         // The bytes cap on the first message: the message bytes observed
-        // against the 4,096-byte bound, not the say count.
-        assert_eq!(truncation_report(0, 1, 4_500), Some((4_096, 4_500)));
+        // against the 65,536-byte bound, not the say count.
+        assert_eq!(truncation_report(0, 1, 70_000), Some((65_536, 70_000)));
         // No cap flag: nothing to report.
         assert_eq!(truncation_report(0, 0, 0), None);
     }
