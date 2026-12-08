@@ -712,6 +712,14 @@ fn twist_radians(degrees: i32) -> f32 {
     (degrees as f32) / 360.0 * two_pi
 }
 
+/// `Extrude` and `Path.Create` each add twist steps.
+///
+/// The production caller [`straight_rings`] passes the protocol twist bytes
+/// through [`straight_twist_degrees`] and [`twist_radians`]: an `i8` keeps
+/// the difference within about 8 radians, so one call adds at most 29 and
+/// [`build_linear_path`] walks at most 60 nodes. The cast saturates: a
+/// direct caller with an arbitrary `steps` or f32 twists overflows the add
+/// (findings F064 and F083). Keep the counts the protocol bounds.
 fn add_twist_steps(steps: i32, twist_begin: f32, twist_end: f32) -> i32 {
     let twist_total_abs = (twist_end - twist_begin).abs();
     if twist_total_abs > 0.01 {
@@ -912,6 +920,16 @@ const ANGLES24: [Angle; 25] = [
     },
 ];
 
+/// `AngleList.makeAngles`.
+///
+/// In production `sides` is 3, 4, 6, 12 or 24: [`profile_sides`] and
+/// [`hollow_sides_for`] pick it from the profile curve at any LOD, and
+/// [`profile_range`] keeps both angles within 0..=2π. Within that domain
+/// the step indices stay below `sides` and the loops stay bounded. The
+/// casts saturate: a direct caller with a huge side count or an angle past
+/// 2π reaches `i32::MAX` and overflows `step += 1` (findings F066, F071,
+/// F079 and F086), or grows the angle vector past memory (F067 and F068).
+/// Keep the counts the protocol and the LOD switch bound.
 fn make_angles(sides: i32, start_angle: f32, stop_angle: f32) -> Option<Vec<Angle>> {
     if sides < 1 || stop_angle <= start_angle {
         return None;
@@ -1086,6 +1104,15 @@ struct Profile {
     num_hollow: usize,
 }
 
+/// The profile ring: `sides` outer samples and, when `hollow` is above 0,
+/// the reversed inner ring.
+///
+/// [`straight_rings`] and [`circular_rings`] pass the side counts
+/// [`profile_sides`] and [`hollow_sides_for`] pick from the protocol curve
+/// byte (3, 4, 6, 12 or 24) and the angles [`profile_range`] keeps within
+/// 0..=2π, so one ring stays at most 25 samples. A direct caller with an
+/// arbitrary `sides` or angle overflows [`make_angles`] or grows its vector
+/// past memory (findings F066, F067, F071).
 fn build_profile(
     sides: i32,
     profile_start: f32,
@@ -1352,6 +1379,14 @@ fn circular_needs_end_faces(path: &CircularPath) -> bool {
         || path.radius != 0.0
 }
 
+/// One node per path step, `steps` at most.
+///
+/// [`straight_rings`] builds `steps` from the protocol twist bytes (at most
+/// 59 with both twist arms), so the vector holds at most 60 nodes. A direct
+/// caller with an arbitrary `steps` walks that many times and grows the node
+/// vector past memory: finding F062's 38 bytes carry a step count of
+/// 1,610,612,770, and the first allocation that does not fit is
+/// 2^27 × 48 = 6,442,450,944 bytes.
 fn build_linear_path(path: &LinearPath) -> Vec<PathNode> {
     let taper_x = path.taper_x.clamp(-0.999, 0.999);
     let taper_y = path.taper_y.clamp(-0.999, 0.999);
@@ -3200,5 +3235,606 @@ mod tests {
     fn limits_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The production angle domain: the side counts the LOD switch picks
+    /// (3, 4, 6, 12 and 24, at any LOD) and the angles [`profile_range`]
+    /// keeps within 0..=2π. None of these calls overflows the step index,
+    /// and none grows the angle vector past the side count.
+    fn production_angles_stay_bounded() {
+        let two_pi = 2.0 * (std::f64::consts::PI as f32);
+        for sides in [3, 4, 6, 12, 24] {
+            for curve in [0u8, 1, 3, 5, 0x10, 0x21, 0x31, 0xff] {
+                for (begin, end) in [
+                    (0u16, 0u16),
+                    (9375, 0),
+                    (0, 65535),
+                    (65535, 65535),
+                    (46875, 15625),
+                ] {
+                    let (start, stop) = profile_range(curve, begin, end);
+                    if let Some(angles) = make_angles(sides, start * two_pi, stop * two_pi) {
+                        assert!(angles.len() <= sides as usize + 3, "sides {sides}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// F062: the 38 stored bytes carry, in the harness's seven-field
+    /// layout, the six f32 fields and a step count of 1,610,612,770 at
+    /// bytes 24..28. The twists are tiny, so `add_twist_steps` adds nothing
+    /// and the loop walks the step count, pushing one 48-byte node per step:
+    /// the node vector doubles past 2^27 × 48 = 6,442,450,944 bytes, the
+    /// allocation the finding reported. `straight_rings` builds the step
+    /// count from the protocol twist bytes, so the production path walks at
+    /// most 60 nodes, and the circular arm stops at its layer cap.
+    #[test]
+    fn f062_build_linear_path() {
+        let bytes = include_bytes!("../tests/findings/F062.bin");
+        assert_eq!(bytes.len(), 38);
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let steps = i32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        assert_eq!(steps, 1_610_612_770);
+        let twist_begin = f32::from_bits(word(8));
+        let twist_end = f32::from_bits(word(12));
+        assert!((twist_end - twist_begin).abs() < 0.01);
+        // The loop count of the allocation. The bounded observation of the
+        // original operation is `f062_bounded_observation` below; the
+        // counts are the reproduction.
+        assert!(u64::from(steps as u32) > u64::from(1_u32 << 27));
+        assert_eq!(std::mem::size_of::<PathNode>(), 48);
+        assert_eq!(
+            (1usize << 27) * std::mem::size_of::<PathNode>(),
+            6_442_450_944
+        );
+        // The production bound: the two twist extremes add at most 29 per
+        // arm, and the extrusion that walks the worst case stays inside 60
+        // layers.
+        let begin = twist_radians(straight_twist_degrees(i8::MIN));
+        let end = twist_radians(straight_twist_degrees(i8::MAX));
+        assert!(add_twist_steps(1, begin, end) <= 30);
+        assert!(add_twist_steps(30, begin, end) <= 59);
+        let rings = straight_rings(&StraightPrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: PROFILE_SQUARE,
+            path_curve: PATH_STRAIGHT,
+            profile_hollow: 0,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: i8::MAX,
+            path_twist_begin: i8::MIN,
+            size: [1.0, 1.0, 1.0],
+            lod: LOD_MEDIUM as f32,
+        })
+        .expect("twisted box");
+        assert!(rings.layer_count >= 2 && rings.layer_count <= 60);
+        // The circular arm stops at its layer cap.
+        let circular = circular_rings(&CircularPrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 65535,
+            path_end: 65535,
+            profile_curve: PROFILE_CIRCLE,
+            path_curve: PATH_CURVE1,
+            path_scale_x: 0,
+            path_scale_y: 150,
+            path_shear_x: 255,
+            path_shear_y: 255,
+            path_twist: i8::MIN,
+            path_twist_begin: i8::MAX,
+            path_taper_x: i8::MIN,
+            path_taper_y: i8::MAX,
+            path_skew: i8::MAX,
+            path_radius_offset: i8::MIN,
+            path_revolutions: 255,
+            profile_hollow: 65535,
+            size: [1.0, 1.0, 1.0],
+            lod: LOD_HIGH as f32,
+        });
+        if let Some(rings) = circular {
+            assert!(rings.layer_count <= 256);
+            assert!(rings.vertices.len() <= 65_536 && rings.faces.len() <= 65_536);
+        }
+    }
+
+    /// F062's bounded observation: the original `build_linear_path` call
+    /// with the stored step count, in a child capped at 512 MiB of address
+    /// space. The node vector doubles until a request past the cap is
+    /// refused; the child dies on that request and the allocator prints its
+    /// size. The 6,442,450,944-byte total the decoded counts imply is the
+    /// finding's report, not this observation; `docs/found/Q402.md` keeps
+    /// the two apart.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f062_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F062.bin");
+        assert_eq!(bytes.len(), 38);
+        let value = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let steps = i32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        assert_eq!(steps, 1_610_612_770);
+        let path = LinearPath {
+            path_begin: value(0),
+            path_end: value(4),
+            twist_begin: value(8),
+            twist_end: value(12),
+            taper_x: value(16),
+            taper_y: value(20),
+            shear_x: 0.0,
+            shear_y: 0.0,
+            steps,
+        };
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
+            512 * 1024 * 1024,
+            "prim_rings::tests::f062_bounded_observation",
+            || {
+                let nodes = build_linear_path(&path);
+                std::hint::black_box(&nodes);
+            },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
+        );
+        assert!(
+            !observation.completed_inside_budget(),
+            "the node vector must not finish inside the cap: {observation:?}"
+        );
+        assert!(
+            observation.aborted(),
+            "the child must die on SIGABRT at the refused allocation: {observation:?}"
+        );
+        let refused = observation.refused_allocation().unwrap_or_else(|| {
+            panic!("the child must die on the refused allocation: {observation:?}")
+        });
+        assert!(
+            refused >= 32 * 1024 * 1024,
+            "the node vector must grow well past a small budget first: {refused}"
+        );
+        println!(
+            "f062 observed: the refused node allocation was {refused} bytes under the 512 MiB cap"
+        );
+    }
+
+    /// True when the build panics on integer overflow: the debug profile
+    /// and a `-C overflow-checks=on` run. The Q402 overflow findings ran
+    /// under such a build; a plain release build wraps the same add and
+    /// the builder returns instead.
+    fn integer_overflow_panics() -> bool {
+        let max = std::hint::black_box(i32::MAX);
+        std::panic::catch_unwind(move || max + 1).is_err()
+    }
+
+    /// F064: the 24 stored bytes are the harness's six f32 fields — path
+    /// begin 0, path end 1.3×10^33, twist begin 8.8×10^-44, twist end
+    /// −1.48×10^20, taper x 8.1×10^-41, taper y −1.49×10^20 — with the step
+    /// count fixed at 1. The twist difference saturates the step cast to
+    /// `i32::MAX`, and `1 + i32::MAX` overflows: the panic the finding
+    /// reported. `straight_rings` builds the twists from `i8` protocol
+    /// bytes, so the production difference stays within about 8 radians.
+    #[test]
+    fn f064_build_linear_path() {
+        let bytes = include_bytes!("../tests/findings/F064.bin");
+        assert_eq!(bytes.len(), 24);
+        let value = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let path = LinearPath {
+            path_begin: value(0),
+            path_end: value(4),
+            twist_begin: value(8),
+            twist_end: value(12),
+            taper_x: value(16),
+            taper_y: value(20),
+            shear_x: 0.0,
+            shear_y: 0.0,
+            steps: 1,
+        };
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_linear_path(&path)).is_err(),
+                "the saturated twist add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns, and the wrapped step
+            // count — `1 + i32::MAX` wraps to `i32::MIN` — is negative,
+            // so the node vector stops at the `steps <= 0` guard and
+            // stays empty, inside the 60-node production bound.
+            let nodes = std::panic::catch_unwind(|| build_linear_path(&path))
+                .expect("the wrapped build must return");
+            assert!(
+                nodes.is_empty(),
+                "the wrapped step count must stop the node vector, got {} nodes",
+                nodes.len()
+            );
+        }
+        // The production twist domain: `i8` bytes through both arms add at
+        // most 29 steps each.
+        let begin = twist_radians(straight_twist_degrees(i8::MIN));
+        let end = twist_radians(straight_twist_degrees(i8::MAX));
+        assert!(add_twist_steps(1, begin, end) <= 30);
+        let rings = straight_rings(&StraightPrim {
+            profile_begin: 0,
+            profile_end: 0,
+            path_begin: 0,
+            path_end: 0,
+            profile_curve: PROFILE_SQUARE,
+            path_curve: PATH_STRAIGHT,
+            profile_hollow: 0,
+            path_scale_x: 100,
+            path_scale_y: 100,
+            path_shear_x: 0,
+            path_shear_y: 0,
+            path_twist: i8::MAX,
+            path_twist_begin: i8::MIN,
+            size: [1.0, 1.0, 1.0],
+            lod: LOD_MEDIUM as f32,
+        })
+        .expect("twisted box");
+        assert!(rings.layer_count >= 2 && rings.layer_count <= 60);
+    }
+
+    /// F083: the 20 stored bytes are the harness's `LinearPath`: path begin
+    /// −3.7×10^-30, path end −0.727, twist begin −2.62×10^16, twist end
+    /// −6.8×10^-35, taper x −5.95×10^35, with the step count fixed at 1.
+    /// The twist difference saturates the step cast and `1 + i32::MAX`
+    /// overflows: the panic the finding reported.
+    #[test]
+    fn f083_build_linear_path() {
+        let bytes = include_bytes!("../tests/findings/F083.bin");
+        assert_eq!(bytes.len(), 20);
+        let value = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let path = LinearPath {
+            path_begin: value(0),
+            path_end: value(4),
+            twist_begin: value(8),
+            twist_end: value(12),
+            taper_x: value(16),
+            taper_y: 0.0,
+            shear_x: 0.0,
+            shear_y: 0.0,
+            steps: 1,
+        };
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_linear_path(&path)).is_err(),
+                "the saturated twist add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns, and the wrapped step
+            // count — `1 + i32::MAX` wraps to `i32::MIN` — is negative,
+            // so the node vector stops at the `steps <= 0` guard and
+            // stays empty, inside the 60-node production bound.
+            let nodes = std::panic::catch_unwind(|| build_linear_path(&path))
+                .expect("the wrapped build must return");
+            assert!(
+                nodes.is_empty(),
+                "the wrapped step count must stop the node vector, got {} nodes",
+                nodes.len()
+            );
+        }
+    }
+
+    /// F066: the 12 stored bytes are the harness's `build_profile` call:
+    /// side count 648, profile start 1.13×10^19 and profile end
+    /// 1.37×10^19 (both far past 2π in radians), hollow fixed at 0. The
+    /// start step saturates to `i32::MAX` and the first `step += 1`
+    /// overflows: the panic the finding reported. `profile_sides` picks 3,
+    /// 4, 6, 12 or 24 and `profile_range` keeps the angles within 0..=2π.
+    #[test]
+    fn f066_build_profile() {
+        let bytes = include_bytes!("../tests/findings/F066.bin");
+        assert_eq!(bytes.len(), 12);
+        let sides = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let start = f32::from_bits(u32::from_le_bytes(bytes[4..8].try_into().unwrap()));
+        let end = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
+        assert_eq!(sides, 648);
+        let two_pi = 2.0 * std::f32::consts::PI;
+        assert!(start > two_pi && end > start);
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_profile(sides, start, end, 0.0, sides)).is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns `None` — the wrapped step
+            // walks past the `sides + 2` sample cap inside the angle
+            // builder, which refuses instead of growing a ring toward
+            // the side count.
+            let profile = std::panic::catch_unwind(|| build_profile(sides, start, end, 0.0, sides))
+                .expect("the wrapped build must return");
+            assert!(
+                profile.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
+        }
+        production_angles_stay_bounded();
+    }
+
+    /// F071: the 20 stored bytes are the harness's `build_profile` call:
+    /// side count 12,540, profile start 5.89×10^10, profile end
+    /// 7.26×10^15, hollow 1.12×10^-33 and hollow side count 14,296. The
+    /// hollow arm asks `make_angles` first: the start step saturates to
+    /// `i32::MAX` and the first `step += 1` overflows — the panic the
+    /// finding reported.
+    #[test]
+    fn f071_build_profile() {
+        let bytes = include_bytes!("../tests/findings/F071.bin");
+        assert_eq!(bytes.len(), 20);
+        let sides = i32::from(u16::from_le_bytes(bytes[0..2].try_into().unwrap()));
+        let start = f32::from_le_bytes(bytes[2..6].try_into().unwrap());
+        let end = f32::from_le_bytes(bytes[6..10].try_into().unwrap());
+        let hollow = f32::from_le_bytes(bytes[10..14].try_into().unwrap());
+        let hollow_sides = i32::from(u16::from_le_bytes(bytes[14..16].try_into().unwrap()));
+        assert_eq!(sides, 12_540);
+        assert_eq!(hollow_sides, 14_296);
+        assert!(hollow > 0.0);
+        assert!(end > start);
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| build_profile(sides, start, end, hollow, hollow_sides))
+                    .is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the hollow arm's `make_angles` call returns
+            // `None` — the wrapped step walks past the `sides + 2` sample
+            // cap — so no profile is produced.
+            let profile =
+                std::panic::catch_unwind(|| build_profile(sides, start, end, hollow, hollow_sides))
+                    .expect("the wrapped build must return");
+            assert!(
+                profile.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
+        }
+    }
+
+    /// F067: the 12 stored bytes are the harness's `build_profile` call:
+    /// side count 1,463,489,346, profile start 0.0135 and profile end
+    /// 2565.08 (16,116 radians), hollow fixed at 0. The angle vector grows
+    /// toward the side count before the cap check stops it: the first
+    /// allocation that does not fit is 2^29 × 12 = 6,442,450,944 bytes, the
+    /// size the finding reported. The production side count stays at 24 or
+    /// below, so one ring stays at 25 samples.
+    #[test]
+    fn f067_build_profile() {
+        let bytes = include_bytes!("../tests/findings/F067.bin");
+        assert_eq!(bytes.len(), 12);
+        let sides = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let start = f32::from_bits(u32::from_le_bytes(bytes[4..8].try_into().unwrap()));
+        let end = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
+        assert_eq!(sides, 1_463_489_346);
+        assert!(start.is_finite() && end > start);
+        // The loop count and the reserve of the allocation. The bounded
+        // observation of the original operation is
+        // `f067_bounded_observation` below; the counts are the reproduction.
+        assert!(u64::from(sides as u32) > u64::from(1_u32 << 29));
+        assert_eq!(std::mem::size_of::<Angle>(), 12);
+        assert_eq!((1usize << 29) * std::mem::size_of::<Angle>(), 6_442_450_944);
+        production_angles_stay_bounded();
+    }
+
+    /// F067's bounded observation: the original `build_profile` call with
+    /// the stored side count and angles, hollow fixed at 0 as the harness
+    /// left it, in a child capped at 512 MiB of address space. The angle
+    /// vector doubles until a request past the cap is refused; the child
+    /// dies on that request and the allocator prints its size. The
+    /// 6,442,450,944-byte total the decoded counts imply is the finding's
+    /// report, not this observation; `docs/found/Q402.md` keeps the two
+    /// apart.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f067_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F067.bin");
+        assert_eq!(bytes.len(), 12);
+        let sides = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let start = f32::from_bits(u32::from_le_bytes(bytes[4..8].try_into().unwrap()));
+        let end = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
+        assert_eq!(sides, 1_463_489_346);
+        assert!(start.is_finite() && end > start);
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
+            512 * 1024 * 1024,
+            "prim_rings::tests::f067_bounded_observation",
+            || {
+                let profile = build_profile(sides, start, end, 0.0, 0);
+                std::hint::black_box(&profile);
+            },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
+        );
+        assert!(
+            !observation.completed_inside_budget(),
+            "the angle vector must not finish inside the cap: {observation:?}"
+        );
+        assert!(
+            observation.aborted(),
+            "the child must die on SIGABRT at the refused allocation: {observation:?}"
+        );
+        let refused = observation.refused_allocation().unwrap_or_else(|| {
+            panic!("the child must die on the refused allocation: {observation:?}")
+        });
+        assert!(
+            refused >= 32 * 1024 * 1024,
+            "the angle vector must grow well past a small budget first: {refused}"
+        );
+        println!(
+            "f067 observed: the refused angle allocation was {refused} bytes under the 512 MiB cap"
+        );
+    }
+
+    /// F068: the 16 stored bytes are the harness's `make_angles` call: side
+    /// count 1,591,570,300, start −8.6×10^-11 and stop 7.99×10^18. The
+    /// start step truncates toward zero to 0, so the walk begins at angle 0
+    /// and the angle vector grows toward the side count before the cap
+    /// check stops it: the first allocation that does not fit is 2^29 × 12
+    /// = 6,442,450,944 bytes, the size the finding reported.
+    #[test]
+    fn f068_make_angles() {
+        let bytes = include_bytes!("../tests/findings/F068.bin");
+        assert_eq!(bytes.len(), 16);
+        let sides = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let start = f32::from_bits(u32::from_le_bytes(bytes[4..8].try_into().unwrap()));
+        let stop = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
+        assert_eq!(sides, 1_591_570_300);
+        assert!(start < 0.0 && stop > start);
+        // The truncated start step keeps the walk inside the index space,
+        // so the vector, not the add, is the finding. The bounded
+        // observation of the original operation is
+        // `f068_bounded_observation` below; the counts are the reproduction.
+        let step_size = 2.0 * std::f64::consts::PI / f64::from(sides);
+        assert_eq!((f64::from(start) / step_size) as i32, 0);
+        assert!(u64::from(sides as u32) > u64::from(1_u32 << 29));
+        assert_eq!(std::mem::size_of::<Angle>(), 12);
+        assert_eq!((1usize << 29) * std::mem::size_of::<Angle>(), 6_442_450_944);
+        production_angles_stay_bounded();
+    }
+
+    /// F068's bounded observation: the original `make_angles` call with the
+    /// stored side count and angles, in a child capped at 512 MiB of address
+    /// space. The angle vector doubles until a request past the cap is
+    /// refused; the child dies on that request and the allocator prints its
+    /// size. The 6,442,450,944-byte total the decoded counts imply is the
+    /// finding's report, not this observation; `docs/found/Q402.md` keeps
+    /// the two apart.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f068_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F068.bin");
+        assert_eq!(bytes.len(), 16);
+        let sides = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let start = f32::from_bits(u32::from_le_bytes(bytes[4..8].try_into().unwrap()));
+        let stop = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
+        assert_eq!(sides, 1_591_570_300);
+        assert!(start < 0.0 && stop > start);
+        // A host without `prlimit` cannot impose the cap; `observe` prints
+        // the skip, and this test reports nothing.
+        let Some(observation) = crate::bounded_observation::observe(
+            512 * 1024 * 1024,
+            "prim_rings::tests::f068_bounded_observation",
+            || {
+                let angles = make_angles(sides, start, stop);
+                std::hint::black_box(&angles);
+            },
+        ) else {
+            return;
+        };
+        assert!(
+            !observation.timed_out,
+            "the budgeted child must report inside the wall-clock budget, not run past it: {observation:?}"
+        );
+        assert!(
+            !observation.completed_inside_budget(),
+            "the angle vector must not finish inside the cap: {observation:?}"
+        );
+        assert!(
+            observation.aborted(),
+            "the child must die on SIGABRT at the refused allocation: {observation:?}"
+        );
+        let refused = observation.refused_allocation().unwrap_or_else(|| {
+            panic!("the child must die on the refused allocation: {observation:?}")
+        });
+        assert!(
+            refused >= 32 * 1024 * 1024,
+            "the angle vector must grow well past a small budget first: {refused}"
+        );
+        println!(
+            "f068 observed: the refused angle allocation was {refused} bytes under the 512 MiB cap"
+        );
+    }
+
+    /// F079: the 36 stored bytes are the harness's `make_angles` call: side
+    /// count 46,274 (its two low bytes), start 1.78×10^12 and stop
+    /// 5.44×10^30. The start step saturates to `i32::MAX` and the first
+    /// `step += 1` overflows: the panic the finding reported.
+    #[test]
+    fn f079_make_angles() {
+        let bytes = include_bytes!("../tests/findings/F079.bin");
+        assert_eq!(bytes.len(), 36);
+        let sides = i32::from(u16::from_le_bytes(bytes[0..2].try_into().unwrap()));
+        let start = f32::from_le_bytes(bytes[2..6].try_into().unwrap());
+        let stop = f32::from_le_bytes(bytes[6..10].try_into().unwrap());
+        assert_eq!(sides, 46_274);
+        assert!(start > 0.0 && stop > start);
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| make_angles(sides, start, stop)).is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns `None` — the wrapped step
+            // walks past the `sides + 2` sample cap inside the trig arm,
+            // which refuses instead of growing the angle vector toward
+            // the side count.
+            let angles = std::panic::catch_unwind(|| make_angles(sides, start, stop))
+                .expect("the wrapped build must return");
+            assert!(
+                angles.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
+        }
+        production_angles_stay_bounded();
+    }
+
+    /// F086: the 43 stored bytes are the harness's text call: side count
+    /// 17, start 7.24×10^18 and stop 2.2×10^19. Side 17 takes the trig
+    /// arm; the start step saturates to `i32::MAX` and the first
+    /// `step += 1` overflows — the panic the finding reported, on the line
+    /// the finding names.
+    #[test]
+    fn f086_make_angles() {
+        let bytes = include_bytes!("../tests/findings/F086.bin");
+        assert_eq!(bytes.len(), 43);
+        let text = String::from_utf8_lossy(bytes);
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(parts.len(), 3);
+        let sides: i32 = parts[0].parse().unwrap_or(0);
+        let start: f32 = parts[1].parse().unwrap_or(0.0);
+        let stop: f32 = parts[2].parse().unwrap_or(0.0);
+        assert_eq!(sides, 17);
+        assert!(stop > start);
+        if integer_overflow_panics() {
+            assert!(
+                std::panic::catch_unwind(|| make_angles(sides, start, stop)).is_err(),
+                "the saturated step add must not return"
+            );
+        } else {
+            // Without overflow checks the saturated add wraps and the
+            // builder returns; assert the documented outcome instead of
+            // discarding it: the call returns `None` — the wrapped step
+            // walks past the `sides + 2` sample cap inside the trig arm,
+            // which refuses instead of growing the angle vector toward
+            // the side count.
+            let angles = std::panic::catch_unwind(|| make_angles(sides, start, stop))
+                .expect("the wrapped build must return");
+            assert!(
+                angles.is_none(),
+                "the wrapped walk must stop at the cap check"
+            );
+        }
+        production_angles_stay_bounded();
     }
 }
