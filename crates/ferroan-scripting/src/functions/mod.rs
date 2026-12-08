@@ -135,7 +135,7 @@ pub enum IwParseError {
     /// `cindex + cdeli.Length` can exceed the source length in units. C#
     /// throws `ArgumentOutOfRangeException` there, nothing in the method
     /// catches it, and the engine stops the script — the same path as
-    /// [`IwParseError::CastToIntFormat`], recorded as TB254. The fields are
+    /// [`IwParseError::CastToIntFormat`], recorded as TB255. The fields are
     /// the start index the call asked for and the source length it read,
     /// both in UTF-16 code units.
     SubstringOutOfRange { start_index: usize, length: usize },
@@ -418,7 +418,7 @@ pub fn iw_parse_string2_list(
             // ended before the delimiter's own characters — a delimiter
             // carrying ignorable characters, a decomposed match, or an
             // all-ignorable one on the source the walk emptied (probed at
-            // the Q362 review, TB254). C# throws ArgumentOutOfRangeException
+            // the Q362 review, TB255). C# throws ArgumentOutOfRangeException
             // there and nothing catches it, so the port surfaces the same
             // stop instead of slicing. The 16558 break above precedes the
             // Substring and never needs this: cindex is always within the
@@ -750,7 +750,7 @@ mod tests {
         );
     }
 
-    /// The Q362 review probe (TB254, docs/found/Q362.md): a delimiter whose
+    /// The Q362 review probe (TB255, docs/found/Q362.md): a delimiter whose
     /// ignorable characters run past the end of the source matches at 0, and
     /// the 16574-16575 Substring then reads out of range. The verbatim walk
     /// on .NET 10 under the harness culture threw
@@ -837,7 +837,7 @@ mod tests {
     fn the_parse_string2list_cases_match_the_phlox_recording() {
         let text = include_str!("../../../../fixtures/script-oracle/parsestring2list.txt");
         let cases = parse_recording(text);
-        assert_eq!(cases.len(), 11, "the recording carries eleven cases");
+        assert_eq!(cases.len(), 20, "the recording carries twenty cases");
         for case in &cases {
             let separators = decode_items(&case.seps);
             let spacers = decode_items(&case.spacers);
@@ -2024,6 +2024,8 @@ Infinity|7F800000|Infinity|∞
         value.split(',').map(str::to_string).collect()
     }
 
+    /// The fixture tokens the oracle writes: `s<hex UTF-8>`, `i<decimal>`,
+    /// `f<8 hex digits of the f32 bits>` and `v<three such bit groups>`.
     fn decode_items(tokens: &[String]) -> Vec<LslValue> {
         tokens
             .iter()
@@ -2032,10 +2034,27 @@ Infinity|7F800000|Infinity|∞
                 match (chars.next(), chars.as_str()) {
                     (Some('s'), text) => LslValue::Str(decode_text(text)),
                     (Some('i'), number) => LslValue::Int(number.parse().expect("the integer item")),
-                    _ => panic!("an item is s<hex> or i<decimal>: {token}"),
+                    (Some('f'), bits) => LslValue::Float(f32::from_bits(bits_of(bits))),
+                    (Some('v'), bits) => {
+                        let words: Vec<f32> = bits
+                            .as_bytes()
+                            .chunks(8)
+                            .map(|chunk| {
+                                let hex = std::str::from_utf8(chunk).expect("the hex digits");
+                                f32::from_bits(bits_of(hex))
+                            })
+                            .collect();
+                        assert_eq!(words.len(), 3, "a vector item is three bit groups: {token}");
+                        LslValue::Vector([words[0], words[1], words[2]])
+                    }
+                    _ => panic!("an item is s<hex>, i<decimal>, f<bits> or v<bits>: {token}"),
                 }
             })
             .collect()
+    }
+
+    fn bits_of(text: &str) -> u32 {
+        u32::from_str_radix(text, 16).expect("the recorded bits are hex")
     }
 
     fn decode_text(value: &str) -> String {

@@ -1,6 +1,6 @@
 pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 engine InWorldz.Phlox
-script cac1e135dcb69b456712bae87b435e39af312296304138082d8fd0dcddb699d5
+script 9b7fa78c88c81cd795649e65c5722f40efcc2f084785c5a80eda1b5cc38905f5
 case 1 empty-source
 case 1 in src - seps s61 spacers s62 args -
 case 1 out 0
@@ -72,3 +72,44 @@ case 11 elem 1 3 312e322e33
 case 11 elem 2 3 3c312c2032
 case 11 elem 3 3 7a7a7a7a7a7a7a7a2d7a7a7a7a2d7a7a7a7a2d7a7a7a7a2d7a7a7a7a7a7a7a7a7a7a7a7a
 case 11 elem 4 3 3939393939393939393939393939393939393939
+case 12 decomposed-separator
+case 12 in src 61c3a97a seps s65cc81 spacers - args -
+case 12 out 1
+case 12 elem 0 3 61
+case 13 decomposed-source
+case 13 in src 6165cc817a seps sc3a9 spacers - args -
+case 13 out 2
+case 13 elem 0 3 61
+case 13 elem 1 3 cc817a
+case 14 tag-separator
+case 14 in src 61625a59 seps s61f3a0808162 spacers - args -
+case 14 out 1
+case 14 elem 0 3 -
+case 15 astral-separator
+case 15 in src 61f09f988062 seps sf09f9880 spacers - args -
+case 15 out 2
+case 15 elem 0 3 61
+case 15 elem 1 3 62
+case 16 vector-separator
+case 16 in src 413c312c20322c20333e42 seps v3f8000004000000040400000 spacers - args -
+case 16 out 2
+case 16 elem 0 3 41
+case 16 elem 1 3 42
+case 17 float-separator
+case 17 in src 4131452b313042 seps f501502f9 spacers - args -
+case 17 out 2
+case 17 elem 0 3 41
+case 17 elem 1 3 42
+case 18 typed-spacer-dedup
+case 18 in src 613c312c20322c20333e62 seps v3f8000004000000040400000 spacers v3f8000004000000040400000 args -
+case 18 out 2
+case 18 elem 0 3 61
+case 18 elem 1 3 62
+case 19 capitalize-sharp-s
+case 19 in src 73747261c39f65 seps s2c spacers - args s6361706974616c697a65,i1
+case 19 out 1
+case 19 elem 0 3 53545241c39f45
+case 20 capitalize-dotted-I
+case 20 in src c4b07374616e62756c seps s2c spacers - args s6361706974616c697a65,i2
+case 20 out 1
+case 20 elem 0 3 c4b07374616e62756c

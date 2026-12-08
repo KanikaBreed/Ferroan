@@ -1187,13 +1187,19 @@ internal static class Program
 
     // ── The iwParseString2List cases (P4.F2.8, Q362) ─────────────────────────
 
-    /// One element of a list the case passes to the engine: an LSL string or
-    /// an LSL integer.
-    private readonly record struct IwItem(bool IsInt, string Text, int Number)
+    /// One element of a list the case passes to the engine: an LSL string,
+    /// an LSL integer, an LSL float or an LSL vector. The float and vector
+    /// items are the typed delimiters the Q362 review's cases carry.
+    private readonly record struct IwItem(string Kind, string Text, int Number, float[] Components)
     {
-        public static IwItem Str(string text) => new(false, text, 0);
+        public static IwItem Str(string text) => new("str", text, 0, Array.Empty<float>());
 
-        public static IwItem Int(int number) => new(true, "", number);
+        public static IwItem Int(int number) => new("int", "", number, Array.Empty<float>());
+
+        public static IwItem Float(float value) => new("float", "", 0, new[] { value });
+
+        public static IwItem Vector(float x, float y, float z) =>
+            new("vector", "", 0, new[] { x, y, z });
     }
 
     private sealed record IwCase(int N, string Name, string Src, IwItem[] Seps, IwItem[] Spacers, IwItem[] Args);
@@ -1226,6 +1232,24 @@ internal static class Program
             "abc|1.2.3|<1, 2|zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz|99999999999999999999",
             new[] { IwItem.Str("|") }, Array.Empty<IwItem>(),
             new[] { IwItem.Str("autocast"), IwItem.Int(2) }),
+        // The Q362 review cases (the fix round): the decomposed match of the
+        // review's case A and its reverse A2, the ignorable tag letter of
+        // case B, the astral delimiter of case C, the typed delimiters D and
+        // E, the typed spacer dedup F, and the invariant capitalization G
+        // and H. The engine's answers are the fixtures; the probes recorded
+        // the same shapes (docs/found/Q362.md).
+        new(12, "decomposed-separator", "a\u00E9z", new[] { IwItem.Str("e\u0301") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(13, "decomposed-source", "ae\u0301z", new[] { IwItem.Str("\u00E9") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(14, "tag-separator", "abZY", new[] { IwItem.Str("a\U000E0001b") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(15, "astral-separator", "a\U0001F600b", new[] { IwItem.Str("\U0001F600") }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(16, "vector-separator", "A<1, 2, 3>B", new[] { IwItem.Vector(1f, 2f, 3f) }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(17, "float-separator", "A1E+10B", new[] { IwItem.Float(1e10f) }, Array.Empty<IwItem>(), Array.Empty<IwItem>()),
+        new(18, "typed-spacer-dedup", "a<1, 2, 3>b", new[] { IwItem.Vector(1f, 2f, 3f) },
+            new[] { IwItem.Vector(1f, 2f, 3f) }, Array.Empty<IwItem>()),
+        new(19, "capitalize-sharp-s", "stra\u00DFe", new[] { IwItem.Str(",") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("capitalize"), IwItem.Int(1) }),
+        new(20, "capitalize-dotted-I", "\u0130stanbul", new[] { IwItem.Str(",") }, Array.Empty<IwItem>(),
+            new[] { IwItem.Str("capitalize"), IwItem.Int(2) }),
     };
 
     private static string RunParseString2List(string revision, bool yengine)
@@ -1306,13 +1330,24 @@ internal static class Program
 
     private static string HexOrDash(string text) => text.Length == 0 ? "-" : Hex(Encoding.UTF8.GetBytes(text));
 
+    /// <summary>
+    /// The fixture tokens: <c>i&lt;decimal&gt;</c>, <c>s&lt;hex UTF-8&gt;</c>,
+    /// <c>f&lt;8 hex digits of the f32 bits&gt;</c> and
+    /// <c>v&lt;three 8-digit bit groups&gt;</c>.
+    /// </summary>
     private static string Items(IwItem[] items)
         => items.Length == 0
             ? "-"
-            : string.Join(",", items.Select(i =>
-                i.IsInt
-                    ? "i" + i.Number.ToString(CultureInfo.InvariantCulture)
-                    : "s" + (i.Text.Length == 0 ? "-" : Hex(Encoding.UTF8.GetBytes(i.Text)))));
+            : string.Join(",", items.Select(i => i.Kind switch
+            {
+                "int" => "i" + i.Number.ToString(CultureInfo.InvariantCulture),
+                "float" => "f" + Bits(i.Components[0]),
+                "vector" => "v" + string.Concat(i.Components.Select(Bits)),
+                _ => "s" + (i.Text.Length == 0 ? "-" : Hex(Encoding.UTF8.GetBytes(i.Text))),
+            }));
+
+    private static string Bits(float value)
+        => BitConverter.SingleToUInt32Bits(value).ToString("x8", CultureInfo.InvariantCulture);
 
     /// <summary>
     /// One LSL script that calls <c>iwParseString2List</c> once per case and
@@ -1360,8 +1395,27 @@ internal static class Program
     private static string LslList(IwItem[] items)
         => items.Length == 0
             ? "[]"
-            : "[" + string.Join(", ", items.Select(i =>
-                i.IsInt ? i.Number.ToString(CultureInfo.InvariantCulture) : LslString(i.Text))) + "]";
+            : "[" + string.Join(", ", items.Select(LslItem)) + "]";
+
+    /// <summary>
+    /// One item as an LSL literal: a string, an integer, a float in the
+    /// round-trip form the grammar's FLOAT_LITERAL takes, or a vector in the
+    /// grammar's vecLiteral form.
+    /// </summary>
+    private static string LslItem(IwItem i) => i.Kind switch
+    {
+        "int" => i.Number.ToString(CultureInfo.InvariantCulture),
+        "float" => LslFloat(i.Components[0]),
+        "vector" => "<" + string.Join(", ", i.Components.Select(LslFloat)) + ">",
+        _ => LslString(i.Text),
+    };
+
+    /// <summary>
+    /// A float literal that parses back to the same f32. The round-trip form
+    /// of 1e10 is "1E+10", which the grammar's EXPONENT rule takes.
+    /// </summary>
+    private static string LslFloat(float value)
+        => value.ToString("R", CultureInfo.InvariantCulture);
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
