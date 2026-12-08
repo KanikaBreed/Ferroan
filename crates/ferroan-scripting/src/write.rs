@@ -268,13 +268,14 @@ impl MigrateWriter {
             Encode::LslStr(inner) => {
                 // `SendObjValue` tests `LSL_Key` before `LSL_String`, and the
                 // two are one type, so every string object leaves as a key.
+                // The inner value is sent recursively and can be null
+                // (`XMRInstAbstract.cs` 1555), so both branches charge it:
+                // the reader charges it too (`read_lsl_string`).
                 self.push_tag(TAG_LSLKEY)?;
+                self.bump_items()?;
                 match inner {
                     None => self.push_tag(TAG_NULL),
-                    Some(text) => {
-                        self.bump_items()?;
-                        self.write_string(text)
-                    }
+                    Some(text) => self.write_string(text),
                 }
             }
             Encode::Vector(x, y, z) => {
@@ -1049,6 +1050,40 @@ sdt-interfaces (arr 10 de[][])
             }
             Ok(_) => panic!("expected an object failure"),
             Err(other) => panic!("expected an object failure, got {other}"),
+        }
+    }
+
+    #[test]
+    fn a_null_key_counts_on_both_sides_at_the_cap() {
+        // The reader charges a key's inner value, null or not
+        // (`read_lsl_string`), and the pin sends it recursively
+        // (`XMRInstAbstract.cs` 1555). The writer must charge it too: a blob
+        // the writer accepts at the cap is one the reader accepts, and one
+        // more null key is refused by both.
+        let count = 524_281;
+        let items: Vec<Encode> = std::iter::repeat_n(Encode::LslStr(None), count).collect();
+        let list = Rc::new(ListData { items });
+        let lists = slot(GlobalArray::Lists, vec![Encode::List(list)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Lists.index()] = Some(&lists);
+        let bytes = write_migrate_arrays(slots).unwrap();
+        let arrays = read_migrate_arrays(&bytes).unwrap();
+        let Value::List(items) = arrays.get(GlobalArray::Lists, 0).unwrap() else {
+            panic!("lists[0] is not a list");
+        };
+        assert_eq!(items.len(), 524_281);
+
+        let items: Vec<Encode> = std::iter::repeat_n(Encode::LslStr(None), count + 1).collect();
+        let list = Rc::new(ListData { items });
+        let lists = slot(GlobalArray::Lists, vec![Encode::List(list)]);
+        let mut slots: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        slots[GlobalArray::Lists.index()] = Some(&lists);
+        match write_migrate_arrays(slots) {
+            Err(Failure::Limit { id }) => {
+                assert_eq!(id, ferroan_diag::YENGINE_MIGRATE_ITEMS)
+            }
+            Ok(_) => panic!("expected a limit"),
+            Err(other) => panic!("expected a limit, got {other}"),
         }
     }
 
