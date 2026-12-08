@@ -34,6 +34,19 @@ Ferroan does not link SkiaSharp. JPEG 2000 is not decoded.
 It calls `CrossingFailure` and `LeaveOutOfBounds` and writes
 `fixtures/jolt-file/crossing`. It calls `VehicleController` type, preset and
 parameter mutation and writes `fixtures/jolt-file/vehicle`.
+It calls the pinned `VehicleController` step path through the split-test rig,
+with the body reads and writes logged in order, and the saved vehicle's two
+flag words (`RestoreFlags` and `RestoreFlagsOverPreset`, read back through the
+private `_props`), and the hover spring and its up-only crossing and
+fall-through, InWorldz's hover law, the vertical attractor with banking, both
+mouselook paths, the rest rule and the hold, the linear motor's offset turn,
+the motors carried across a region border, the boat ground drag, the sled's
+slope assist, InWorldz's motor-height rule with its rays hitting and missing,
+and Halcyon's cut of an engine-side velocity spike, and writes
+`fixtures/jolt-file/vehicle-step`. The provider path
+is not recorded: its `OnStep` needs the engine's native `StepBody`, which is
+not built; the `vehicle_body.rs` unit tests log the ordered reads and the
+write-back of one whole collision step instead.
 It calls the `jolt` console formatters and the `charframe` handler and writes
 `fixtures/jolt-file/console`. Process RSS and the process thread count are masked.
 It constructs a `Scene`, calls the estate debug handler and the console physics
