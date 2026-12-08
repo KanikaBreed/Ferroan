@@ -252,6 +252,9 @@ internal static class Program
                 llSay(7, "enc.empty|" + llStringToBase64(""));
                 llSay(7, "enc.uni|" + llStringToBase64(accented));
                 llSay(7, "enc.pair|" + llStringToBase64(emoji));
+                // The lone surrogate leaves through the pin's encoder as the
+                // U+FFFD bytes: the same base64 a valid U+FFFD payload gets.
+                llSay(7, "enc.lone|" + llStringToBase64(iwInt2Char(55296)));
 
                 llSay(7, "dec.ascii|" + llBase64ToString("YWJjZGVm"));
                 llSay(7, "dec.empty|" + llBase64ToString(""));
@@ -318,6 +321,15 @@ internal static class Program
                 llSay(7, "cor.two|" + llXorBase64StringsCorrect("YWJj", "YWJk"));
                 llSay(7, "cor.empty1|" + llXorBase64StringsCorrect("", "zz"));
                 llSay(7, "cor.empty2|" + llXorBase64StringsCorrect("YWJj", ""));
+                // llChar refuses the surrogate code point (its
+                // ConvertFromUtf32 throws into the catch), so the second
+                // payload is "" and the Correct form returns the first.
+                llSay(7, "cor.surro|" + llXorBase64StringsCorrect(llStringToBase64(llChar(256)), llStringToBase64(llChar(55552))));
+                // The payloads decode to U+8000 and U+5900; their XOR is
+                // the unpaired U+D900, which the result string holds, and
+                // the Correct form's llStringToBase64 ending encodes it
+                // through the lossy UTF-8 encoder as the U+FFFD bytes.
+                llSay(7, "cor.xorsurr|" + llXorBase64StringsCorrect("6ICA", "5aSA"));
                 llSay(7, "new.two|" + llXorBase64("YWJj", "YWJk"));
                 llSay(7, "new.empty1|" + llXorBase64("", "zz"));
                 llSay(7, "new.empty2|" + llXorBase64("zz", ""));

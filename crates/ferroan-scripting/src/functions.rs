@@ -423,11 +423,13 @@ pub(crate) fn int_to_char(num: i32) -> Vec<u8> {
 }
 
 /// `llStringToBase64` (15818): `Convert.ToBase64String` of the UTF-8 bytes.
-/// A null is `""`, which an LSL script cannot pass. A Ferroan string carries
-/// the same bytes .NET's UTF-8 encoder would write for the pin's string,
-/// lone surrogates included, so the encode sees one input on both sides.
+/// A null is `""`, which an LSL script cannot pass. The pin's encoder is
+/// lossy: a string the VM holds with an unpaired surrogate leaves as
+/// U+FFFD's bytes, one per surrogate, so [`strict_utf8`] rewrites the
+/// three-byte forms first and the encode sees the bytes the pin's
+/// `Encoding.UTF8.GetBytes` wrote (docs/found/Q342.md, the harness probe).
 pub fn string_to_base64(src: &[u8]) -> Vec<u8> {
-    b64_encode(src)
+    b64_encode(&strict_utf8(src))
 }
 
 /// `llBase64ToString` (15819): the strict decode, then every U+FFFD to `?`.
@@ -610,7 +612,9 @@ pub fn xor_base64_strings_correct(str1: &[u8], str2: &[u8]) -> Result<Vec<u8>, I
             c = 0;
         }
     }
-    Ok(b64_encode(&bytes(&out)))
+    // The pin ends at `llStringToBase64` (15919), whose encoder rewrites an
+    // unpaired unit — which the XOR can leave — as U+FFFD's bytes.
+    Ok(b64_encode(&strict_utf8(&bytes(&out))))
 }
 
 /// `llXorBase64` (21766-21788): decode both payloads, XOR the bytes with the
@@ -642,12 +646,15 @@ pub fn xor_base64(s1: &[u8], s2: &[u8]) -> Vec<u8> {
 
 /// `llEscapeURL` (16025): `Uri.EscapeDataString` with no catch. The
 /// unreserved characters `A-Z a-z 0-9 - _ . ~` pass; every other character
-/// leaves as the uppercase percent escapes of its UTF-8 bytes. A lone
-/// surrogate — which a Ferroan string already carries as U+FFFD — escapes as
-/// `%EF%BF%BD`, the same text the pin writes for the surrogate itself. A
-/// null is `""`. Nothing throws, however long the string.
+/// leaves as the uppercase percent escapes of its UTF-8 bytes. The escape
+/// reads the string through .NET's lossy UTF-8 encoder, so one unpaired
+/// surrogate leaves as one `%EF%BF%BD` — [`strict_utf8`] rewrites the
+/// three-byte form the engine carries it in first, and the recording holds
+/// the result for `esc.lone`. A null is `""`. Nothing throws, however long
+/// the string.
 pub fn escape_url(src: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(src);
+    let strict = strict_utf8(src);
+    let text = String::from_utf8_lossy(&strict);
     let mut out = Vec::with_capacity(src.len());
     for c in text.chars() {
         if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~') {
@@ -1463,8 +1470,10 @@ fn push_text_units(out: &mut Vec<u16>, run: &[u8]) {
 /// chain — `iwInt2Char(0xD800)` read by `iwChar2Int` — keeps the unit the
 /// way the pin's .NET string does. The lossy conversion to U+FFFD, the
 /// byte .NET's UTF-8 encoder writes for an unpaired surrogate, happens
-/// only where strict UTF-8 is required: the say and print path in the
-/// shim, which is where the pin's chat bytes come from too.
+/// only where the pin's bodies encode to bytes: the say and print path
+/// in the shim, which is where the pin's chat bytes come from too, and
+/// the base64 and URL boundaries in [`string_to_base64`], [`escape_url`]
+/// and [`xor_base64_strings_correct`], through [`strict_utf8`].
 fn bytes(units: &[u16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(units.len());
     let mut i = 0usize;
@@ -1499,6 +1508,37 @@ fn bytes(units: &[u16]) -> Vec<u8> {
 fn char_bytes(c: char) -> Vec<u8> {
     let mut buf = [0u8; 4];
     c.encode_utf8(&mut buf).as_bytes().to_vec()
+}
+
+/// The bytes .NET's UTF-8 encoder writes for a string: an unpaired surrogate
+/// leaves as U+FFFD's `EF BF BD`, one replacement character per surrogate.
+/// A Ferroan string carries the unpaired unit as its three-byte UTF-8-style
+/// encoding, and the encoder rewrites exactly those triples — length for
+/// length — while valid UTF-8, pairs included, passes through untouched.
+/// The pin's bodies reach this encoder at every string-to-bytes boundary:
+/// `Convert.ToBase64String(Encoding.UTF8.GetBytes(str))` at 15818,
+/// `Uri.EscapeDataString` at 16025, and the `llStringToBase64` that
+/// `llXorBase64StringsCorrect` ends with (15919). The harness probe of
+/// 2026-12-08 (docs/found/Q342.md) confirmed the pin's VM strings hold the
+/// surrogate as one character and each of those boundaries replaces it with
+/// one U+FFFD.
+fn strict_utf8(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < src.len() {
+        if src[i] == 0xED
+            && i + 2 < src.len()
+            && (0xA0..=0xBF).contains(&src[i + 1])
+            && (0x80..=0xBF).contains(&src[i + 2])
+        {
+            out.extend_from_slice(b"\xEF\xBF\xBD");
+            i += 3;
+        } else {
+            out.push(src[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1848,6 +1888,24 @@ mod tests {
     }
 
     #[test]
+    fn the_boundary_conversion_rewrites_only_the_three_byte_forms() {
+        // The pin's encoder replaces each unpaired surrogate with one
+        // U+FFFD; the engine's three-byte form is exactly what the encoder
+        // cannot pair, so each triple becomes those three bytes and nothing
+        // else does (docs/found/Q342.md, the harness probe).
+        assert_eq!(strict_utf8(b"\xED\xA0\x80"), b"\xEF\xBF\xBD");
+        assert_eq!(strict_utf8(b"\xED\xBF\xBF"), b"\xEF\xBF\xBD");
+        assert_eq!(strict_utf8(b"\xEF\xBF\xBD"), b"\xEF\xBF\xBD");
+        assert_eq!(strict_utf8("\u{1F600}".as_bytes()), "\u{1F600}".as_bytes());
+        // The high-surrogate form the swap leaves (ED B8 80) is one too.
+        assert_eq!(strict_utf8(b"\xED\xB8\x80"), b"\xEF\xBF\xBD");
+        // A triple cut by the end of the string stays: the conversion needs
+        // all three bytes, and no engine string ends mid-form.
+        assert_eq!(strict_utf8(b"a\xED\xA0"), b"a\xED\xA0");
+        assert_eq!(strict_utf8(b""), b"");
+    }
+
+    #[test]
     fn units_round_trip() {
         assert_eq!(units(b"abc"), vec![b'a' as u16, b'b' as u16, b'c' as u16]);
         assert_eq!(units("\u{1F600}".as_bytes()), vec![0xD83D, 0xDE00]);
@@ -1868,6 +1926,11 @@ mod tests {
         assert_eq!(string_to_base64(b""), b"");
         assert_eq!(string_to_base64("\u{E9}".as_bytes()), b"w6k=");
         assert_eq!(string_to_base64("\u{1F600}".as_bytes()), b"8J+YgA==");
+        // A lone surrogate rides in as the engine's three-byte form and the
+        // pin's encoder leaves it as the U+FFFD bytes: the same base64 as a
+        // valid U+FFFD character (docs/found/Q342.md, the harness probe).
+        assert_eq!(string_to_base64(b"\xED\xA0\x80"), b"77+9");
+        assert_eq!(string_to_base64(b"\xEF\xBF\xBD"), b"77+9");
         assert_eq!(base64_to_string(b"YWJjZGVm"), b"abcdef");
         assert_eq!(base64_to_string(b""), b"");
         assert_eq!(base64_to_string(b"w6k="), "\u{E9}".as_bytes());
@@ -1963,6 +2026,22 @@ mod tests {
             xor_base64_strings_correct(b"YWJj", b"!!!!"),
             Err(IndexOutside)
         ));
+        // "7aSA" decodes to the three-byte surrogate form ED A4 80, which
+        // is no code point: the pin's llBase64ToString (15819) reads it
+        // through .NET's lossy decoder, each invalid byte one U+FFFD, and
+        // replaces the replacements with "?", so the xor takes the question
+        // marks — U+0100 ^ U+003F is U+013F — and the ending encodes that:
+        // "xL8=", the recorded shape of a bad payload on the second side.
+        assert_eq!(xor_base64_strings_correct(b"xIA=", b"7aSA").unwrap(), b"xL8=");
+        // The payloads decode to U+8000 and U+5900; their xor leaves the
+        // unpaired U+D900 in the result string, and the Correct form's
+        // llStringToBase64 ending (15919) encodes it through the lossy
+        // UTF-8 encoder as the U+FFFD bytes' base64, not the engine's
+        // three-byte form's — the recorded cor.xorsurr.
+        assert_eq!(
+            xor_base64_strings_correct(b"6ICA", b"5aSA").unwrap(),
+            b"77+9"
+        );
     }
 
     #[test]
@@ -2166,7 +2245,10 @@ mod tests {
         assert_eq!(escape_url("\u{1F600}".as_bytes()), b"%F0%9F%98%80");
         assert_eq!(escape_url(b"-_.~!"), b"-_.~%21");
         assert_eq!(escape_url(b"/:?&=+"), b"%2F%3A%3F%26%3D%2B");
-        // A lone surrogate arrives as the U+FFFD bytes and escapes as one.
+        // A lone surrogate rides in as the engine's three-byte form and
+        // escapes as one %EF%BF%BD — the recording's esc.lone — through the
+        // same lossy boundary as the valid U+FFFD character.
+        assert_eq!(escape_url(b"\xED\xA0\x80"), b"%EF%BF%BD");
         assert_eq!(escape_url(b"\xEF\xBF\xBD"), b"%EF%BF%BD");
         // Unescape decodes the valid runs and leaves bad sequences as their
         // own text; an invalid subpart of a run leaves as its "%XX".
