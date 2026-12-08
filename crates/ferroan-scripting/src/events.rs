@@ -947,7 +947,7 @@ mod tests {
                 "said" => {
                     let text = line.strip_prefix("said ").expect("a said line").to_owned();
                     lane_poll(&format!("parked said {text}"), || {
-                        notes.lock().expect("lane notes").iter().any(|s| *s == text)
+                        notes.lock().expect("lane notes").contains(&text)
                     });
                     matched.push(format!("parked|{line}"));
                 }
@@ -1240,7 +1240,7 @@ mod tests {
             (0..8).all(|index| {
                 let ask = format!("ask {index} key");
                 let ds = format!("ds {index} Lane User{index}");
-                notes.iter().any(|s| *s == ask) && notes.iter().any(|s| *s == ds)
+                notes.contains(&ask) && notes.contains(&ds)
             })
         });
         lane_poll("the async workers to drain", || {

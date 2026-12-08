@@ -887,23 +887,23 @@ fn lane_step(
         }
         let item = ret.item;
         let mut fault = ret.fault.clone();
-        if fault.is_none() {
-            if let Some(held) = started.get_mut(&item) {
-                let event = ret
-                    .event
-                    .as_ref()
-                    .map(|e| (e.key.as_slice(), e.data.as_slice()));
-                match executor::lane_answer(
-                    &mut held.session,
-                    ret.value.kind(),
-                    ret.value.bytes(),
-                    event,
-                ) {
-                    Ok(()) => held.state.lane_parked = false,
-                    Err(error) => fault = Some(LaneFault {
-                        message: error.to_string(),
-                    }),
-                }
+        if fault.is_none()
+            && let Some(held) = started.get_mut(&item)
+        {
+            let event = ret
+                .event
+                .as_ref()
+                .map(|e| (e.key.as_slice(), e.data.as_slice()));
+            match executor::lane_answer(
+                &mut held.session,
+                ret.value.kind(),
+                ret.value.bytes(),
+                event,
+            ) {
+                Ok(()) => held.state.lane_parked = false,
+                Err(error) => fault = Some(LaneFault {
+                    message: error.to_string(),
+                }),
             }
         }
         let Some(held_id) = started.get(&item).map(|held| held.held_id) else {

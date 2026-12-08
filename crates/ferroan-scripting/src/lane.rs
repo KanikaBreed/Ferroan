@@ -110,6 +110,18 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+/// Locks one of the lane's mutexes. The lane's state is always consistent —
+/// the mutexes guard only the queues, the return list, the worker handles and
+/// the counters, and no invariant is left half-updated by a panicking worker —
+/// so a poison is recovered from rather than propagated, the same handling the
+/// script thread gives its own mutexes.
+fn lane_lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poison) => poison.into_inner(),
+    }
+}
+
 /// Service lane threads, the pin's `ServiceCallThreads` code default
 /// (`PhloxExecutionScheduler.cs` 199). The recording's `threads` line is this.
 pub const SERVICE_CALL_THREADS: usize = 4;
@@ -480,7 +492,7 @@ impl LaneCore {
     /// the worker should exit: stopping, or idle past the timeout with an empty
     /// queue (`ServiceLoop` 1147-1174).
     fn dequeue_service(&self) -> Option<Arc<LaneCall>> {
-        let mut queue = self.service_queue.lock().expect("lane service queue");
+        let mut queue = lane_lock(&self.service_queue);
         loop {
             if self.stopping.load(Ordering::Acquire) {
                 return None;
@@ -492,10 +504,17 @@ impl LaneCore {
             // pin's `m_ServiceSignal.Wait(ServiceThreadIdleMs)`. The idle
             // count brackets the wait, as `ServiceLoop` does.
             self.service_idle.fetch_add(1, Ordering::AcqRel);
-            let (waited, timeout) = self
-                .service_signal
-                .wait_timeout(queue, Duration::from_millis(SERVICE_THREAD_IDLE_MS))
-                .expect("lane service condvar");
+            let (waited, timeout) =
+                match self
+                    .service_signal
+                    .wait_timeout(queue, Duration::from_millis(SERVICE_THREAD_IDLE_MS))
+                {
+                    Ok(pair) => pair,
+                    // The queue mutex is never poisoned across the wait (the
+                    // lane recovers a poison everywhere else), so the guard is
+                    // taken from the poison as it is.
+                    Err(poisoned) => poisoned.into_inner(),
+                };
             self.service_idle.fetch_sub(1, Ordering::AcqRel);
             queue = waited;
             if timeout.timed_out() && queue.is_empty() && !self.stopping.load(Ordering::Acquire) {
@@ -508,7 +527,7 @@ impl LaneCore {
     /// Dequeues one async call, `None` when the queue is empty (`DrainAsyncQueue`
     /// 3500-3514's `TryDequeue`).
     fn dequeue_async(&self) -> Option<Arc<LaneCall>> {
-        self.async_queue.lock().expect("lane async queue").pop_front()
+        lane_lock(&self.async_queue).pop_front()
     }
 
     /// Runs one service call on this worker (`RunServiceCall` 1176-1197): a
@@ -576,14 +595,14 @@ impl LaneCore {
     /// Posts a return and rouses the script loop (`PostSyscallReturn`
     /// 1112-1116).
     fn post(&self, ret: LaneReturn) {
-        self.returns.lock().expect("lane returns").push_back(ret);
+        lane_lock(&self.returns).push_back(ret);
         (self.wake)();
     }
 
     /// Takes the next posted return for the guarded apply, `None` when the
     /// queue is empty (`ProcessSyscallReturns` 3033-3078's drain).
     pub fn dequeue_return(&self) -> Option<LaneReturn> {
-        self.returns.lock().expect("lane returns").pop_front()
+        lane_lock(&self.returns).pop_front()
     }
 
     /// Counts a return the apply's guard dropped.
@@ -611,7 +630,7 @@ impl LaneCore {
         self.stopping.store(true, Ordering::Release);
         // Rouse the idle service workers so they see the stop and exit.
         self.service_signal.notify_all();
-        let workers = std::mem::take(&mut *self.workers.lock().expect("lane workers"));
+        let workers = std::mem::take(&mut *lane_lock(&self.workers));
         for worker in workers {
             let _ = worker.join();
         }
@@ -623,7 +642,7 @@ impl LaneCore {
             service_threads: self.service_workers.load(Ordering::Acquire),
             service_idle: self.service_idle.load(Ordering::Acquire),
             async_workers: self.async_workers.load(Ordering::Acquire),
-            async_queued: self.async_queue.lock().expect("lane async queue").len(),
+            async_queued: lane_lock(&self.async_queue).len(),
             sweep_posts: self.sweep_posts.load(Ordering::Acquire),
             late_answer_dropped: self.late_answer_dropped.load(Ordering::Acquire),
             stale_returns_dropped: self.stale_returns_dropped.load(Ordering::Acquire),
@@ -634,7 +653,7 @@ impl LaneCore {
 /// Hands a service-lane call to the lane: queue it, start a worker if the cap
 /// allows, and rouse an idle one (`DeferServiceCall` 1122-1129).
 pub(crate) fn defer(core: &Arc<LaneCore>, call: Arc<LaneCall>) {
-    core.service_queue.lock().expect("lane service queue").push_back(call);
+    lane_lock(&core.service_queue).push_back(call);
     ensure_service_thread(core);
     // The pin releases the signal after starting a thread; the rouse wakes an
     // idle worker to take the call.
@@ -644,7 +663,7 @@ pub(crate) fn defer(core: &Arc<LaneCore>, call: Arc<LaneCall>) {
 /// Hands an async-lane call to the lane: queue it and start a drain worker if
 /// the cap allows (`PerformAsyncCall` 3480-3484).
 pub(crate) fn perform(core: &Arc<LaneCore>, call: Arc<LaneCall>) {
-    core.async_queue.lock().expect("lane async queue").push_back(call);
+    lane_lock(&core.async_queue).push_back(call);
     ensure_async_worker(core);
 }
 
@@ -683,7 +702,7 @@ fn ensure_service_thread(core: &Arc<LaneCore>) {
                 .name("ferroan-service".to_owned())
                 .spawn(move || service_worker(spawned));
             match handle {
-                Ok(handle) => core.workers.lock().expect("lane workers").push(handle),
+                Ok(handle) => lane_lock(&core.workers).push(handle),
                 Err(_) => {
                     // The thread did not start: give the count back so the
                     // next defer can try again.
@@ -701,7 +720,7 @@ fn ensure_service_thread(core: &Arc<LaneCore>) {
 /// 3486-3500): a CAS loop so a burst of posts can never exceed
 /// [`ASYNC_WORKERS`], one worker per call while the queue is not empty.
 fn ensure_async_worker(core: &Arc<LaneCore>) {
-    while !core.async_queue.lock().expect("lane async queue").is_empty() {
+    while !lane_lock(&core.async_queue).is_empty() {
         let current = core.async_workers.load(Ordering::Acquire);
         if current >= ASYNC_WORKERS {
             return;
@@ -716,7 +735,7 @@ fn ensure_async_worker(core: &Arc<LaneCore>) {
                 .name("ferroan-async".to_owned())
                 .spawn(move || async_worker(spawned));
             match handle {
-                Ok(handle) => core.workers.lock().expect("lane workers").push(handle),
+                Ok(handle) => lane_lock(&core.workers).push(handle),
                 Err(_) => {
                     core.async_workers.fetch_sub(1, Ordering::AcqRel);
                     return;
@@ -738,7 +757,7 @@ fn service_worker(core: Arc<LaneCore>) {
     // that landed between the empty check and the decrement is never stranded.
     core.service_workers.fetch_sub(1, Ordering::AcqRel);
     if !core.stopping.load(Ordering::Acquire)
-        && !core.service_queue.lock().expect("lane service queue").is_empty()
+        && !lane_lock(&core.service_queue).is_empty()
     {
         ensure_service_thread(&core);
     }
@@ -758,7 +777,7 @@ fn async_worker(core: Arc<LaneCore>) {
     // between the failed dequeue and the decrement cannot strand.
     core.async_workers.fetch_sub(1, Ordering::AcqRel);
     if !core.stopping.load(Ordering::Acquire)
-        && !core.async_queue.lock().expect("lane async queue").is_empty()
+        && !lane_lock(&core.async_queue).is_empty()
     {
         ensure_async_worker(&core);
     }
