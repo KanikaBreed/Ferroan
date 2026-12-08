@@ -77,15 +77,17 @@ pub fn string_length(src: &[u8]) -> i32 {
 }
 
 /// `llToUpper`: `src?.ToUpper() ?? string.Empty` (15569). The pin uses the
-/// current culture, which the harness and the region set to `en-US`; the
-/// mapping here is the Unicode case mapping, which agrees with it on the
-/// recorded characters. Question 5 of the plan leaves the closeness per
-/// function open.
+/// current culture; the recording's harness runs it invariant
+/// ([Q341.md](../../../docs/found/Q341.md)), and [`case_mapped`] applies
+/// that culture's simple 1:1 mapping, probed against .NET 10 over every code
+/// point. The region's `en-US` culture differs on `U+0130` and `U+0131`
+/// only.
 pub fn to_upper(src: &[u8]) -> Vec<u8> {
     mapped(src, true)
 }
 
-/// `llToLower`: `src?.ToLower() ?? string.Empty` (15570).
+/// `llToLower`: `src?.ToLower() ?? string.Empty` (15570). The same casing as
+/// [`to_upper`], in the lower direction.
 pub fn to_lower(src: &[u8]) -> Vec<u8> {
     mapped(src, false)
 }
@@ -411,30 +413,229 @@ fn trim_while(units: &[u16], head: bool, tail: bool) -> Vec<u16> {
     units[start..end].to_vec()
 }
 
-/// The case mapping of `src`: each character takes the Unicode upper or
-/// lower mapping, which is what the pin's culture-sensitive `ToUpper` and
-/// `ToLower` apply under `en-US` for the recorded characters. An unpaired
-/// surrogate passes through unchanged, as `char.ToUpper` leaves it.
+/// The code points where Rust's full case mapping is not the mapping .NET
+/// applies, and the character .NET maps them to: `None` leaves the character
+/// as it is. Rust's full mapping expands the sharp s to `SS`, expands the
+/// ligatures and the archaic Latin, Armenian and Greek characters to several
+/// characters, and lowercases `İ` to `i` with a combining dot, while .NET's
+/// casing is the simple 1:1 mapping: it leaves nearly all of those alone and
+/// maps the Greek iota characters one to one. The tables list every
+/// divergence between `char::to_uppercase` / `char::to_lowercase` (Rust
+/// 1.100) and `string.ToUpper` / `string.ToLower` under the invariant
+/// culture — the culture the recording runs — probed over every code point on
+/// 2026-12-07 ([Q341.md](../../../docs/found/Q341.md)). Under the region's
+/// `en-US` culture the two runtimes differ on `U+0130` and `U+0131` only;
+/// the tables follow the recording, and question 5 of
+/// [PHASE4-FUNCTIONS-PURE.md](../../../docs/plans/PHASE4-FUNCTIONS-PURE.md)
+/// owns that closeness. The tail entries are code points Rust 1.100's newer
+/// tables map and the pin's .NET 10 runtime leaves alone: unassigned in its
+/// Unicode tables, or without a case entry (`U+AB4B`, `U+AB4C`).
+const CASE_UPPER: &[(u32, Option<u32>)] = &[
+    (0x00DF, None),         // LATIN SMALL LETTER SHARP S
+    (0x0131, None),         // LATIN SMALL LETTER DOTLESS I
+    (0x0149, None),         // LATIN SMALL LETTER N PRECEDED BY APOSTROPHE
+    (0x01F0, None),         // LATIN SMALL LETTER J WITH CARON
+    (0x0277, None),         // LATIN SMALL LETTER CLOSED OMEGA
+    (0x027C, None),         // LATIN SMALL LETTER R WITH LONG LEG
+    (0x0390, None),         // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND TONOS
+    (0x03B0, None),         // GREEK SMALL LETTER UPSILON WITH DIALYTIKA AND TONOS
+    (0x0587, None),         // ARMENIAN SMALL LIGATURE ECH YIWN
+    (0x1E96, None),         // LATIN SMALL LETTER H WITH LINE BELOW
+    (0x1E97, None),         // LATIN SMALL LETTER T WITH DIAERESIS
+    (0x1E98, None),         // LATIN SMALL LETTER W WITH RING ABOVE
+    (0x1E99, None),         // LATIN SMALL LETTER Y WITH RING ABOVE
+    (0x1E9A, None),         // LATIN SMALL LETTER A WITH RIGHT HALF RING
+    (0x1F50, None),         // GREEK SMALL LETTER UPSILON WITH PSILI
+    (0x1F52, None),         // GREEK SMALL LETTER UPSILON WITH PSILI AND VARIA
+    (0x1F54, None),         // GREEK SMALL LETTER UPSILON WITH PSILI AND OXIA
+    (0x1F56, None),         // GREEK SMALL LETTER UPSILON WITH PSILI AND PERISPOMENI
+    (0x1F80, Some(0x1F88)), // GREEK SMALL LETTER ALPHA WITH PSILI AND YPOGEGRAMMENI
+    (0x1F81, Some(0x1F89)), // GREEK SMALL LETTER ALPHA WITH DASIA AND YPOGEGRAMMENI
+    (0x1F82, Some(0x1F8A)), // GREEK SMALL LETTER ALPHA WITH PSILI AND VARIA AND YPOGEGRAMMENI
+    (0x1F83, Some(0x1F8B)), // GREEK SMALL LETTER ALPHA WITH DASIA AND VARIA AND YPOGEGRAMMENI
+    (0x1F84, Some(0x1F8C)), // GREEK SMALL LETTER ALPHA WITH PSILI AND OXIA AND YPOGEGRAMMENI
+    (0x1F85, Some(0x1F8D)), // GREEK SMALL LETTER ALPHA WITH DASIA AND OXIA AND YPOGEGRAMMENI
+    (0x1F86, Some(0x1F8E)), // GREEK SMALL LETTER ALPHA WITH PSILI AND PERISPOMENI AND YPOGEGRAMMENI
+    (0x1F87, Some(0x1F8F)), // GREEK SMALL LETTER ALPHA WITH DASIA AND PERISPOMENI AND YPOGEGRAMMENI
+    (0x1F88, None),         // GREEK CAPITAL LETTER ALPHA WITH PSILI AND PROSGEGRAMMENI
+    (0x1F89, None),         // GREEK CAPITAL LETTER ALPHA WITH DASIA AND PROSGEGRAMMENI
+    (0x1F8A, None),         // GREEK CAPITAL LETTER ALPHA WITH PSILI AND VARIA AND PROSGEGRAMMENI
+    (0x1F8B, None),         // GREEK CAPITAL LETTER ALPHA WITH DASIA AND VARIA AND PROSGEGRAMMENI
+    (0x1F8C, None),         // GREEK CAPITAL LETTER ALPHA WITH PSILI AND OXIA AND PROSGEGRAMMENI
+    (0x1F8D, None),         // GREEK CAPITAL LETTER ALPHA WITH DASIA AND OXIA AND PROSGEGRAMMENI
+    (0x1F8E, None), // GREEK CAPITAL LETTER ALPHA WITH PSILI AND PERISPOMENI AND PROSGEGRAMMENI
+    (0x1F8F, None), // GREEK CAPITAL LETTER ALPHA WITH DASIA AND PERISPOMENI AND PROSGEGRAMMENI
+    (0x1F90, Some(0x1F98)), // GREEK SMALL LETTER ETA WITH PSILI AND YPOGEGRAMMENI
+    (0x1F91, Some(0x1F99)), // GREEK SMALL LETTER ETA WITH DASIA AND YPOGEGRAMMENI
+    (0x1F92, Some(0x1F9A)), // GREEK SMALL LETTER ETA WITH PSILI AND VARIA AND YPOGEGRAMMENI
+    (0x1F93, Some(0x1F9B)), // GREEK SMALL LETTER ETA WITH DASIA AND VARIA AND YPOGEGRAMMENI
+    (0x1F94, Some(0x1F9C)), // GREEK SMALL LETTER ETA WITH PSILI AND OXIA AND YPOGEGRAMMENI
+    (0x1F95, Some(0x1F9D)), // GREEK SMALL LETTER ETA WITH DASIA AND OXIA AND YPOGEGRAMMENI
+    (0x1F96, Some(0x1F9E)), // GREEK SMALL LETTER ETA WITH PSILI AND PERISPOMENI AND YPOGEGRAMMENI
+    (0x1F97, Some(0x1F9F)), // GREEK SMALL LETTER ETA WITH DASIA AND PERISPOMENI AND YPOGEGRAMMENI
+    (0x1F98, None), // GREEK CAPITAL LETTER ETA WITH PSILI AND PROSGEGRAMMENI
+    (0x1F99, None), // GREEK CAPITAL LETTER ETA WITH DASIA AND PROSGEGRAMMENI
+    (0x1F9A, None), // GREEK CAPITAL LETTER ETA WITH PSILI AND VARIA AND PROSGEGRAMMENI
+    (0x1F9B, None), // GREEK CAPITAL LETTER ETA WITH DASIA AND VARIA AND PROSGEGRAMMENI
+    (0x1F9C, None), // GREEK CAPITAL LETTER ETA WITH PSILI AND OXIA AND PROSGEGRAMMENI
+    (0x1F9D, None), // GREEK CAPITAL LETTER ETA WITH DASIA AND OXIA AND PROSGEGRAMMENI
+    (0x1F9E, None), // GREEK CAPITAL LETTER ETA WITH PSILI AND PERISPOMENI AND PROSGEGRAMMENI
+    (0x1F9F, None), // GREEK CAPITAL LETTER ETA WITH DASIA AND PERISPOMENI AND PROSGEGRAMMENI
+    (0x1FA0, Some(0x1FA8)), // GREEK SMALL LETTER OMEGA WITH PSILI AND YPOGEGRAMMENI
+    (0x1FA1, Some(0x1FA9)), // GREEK SMALL LETTER OMEGA WITH DASIA AND YPOGEGRAMMENI
+    (0x1FA2, Some(0x1FAA)), // GREEK SMALL LETTER OMEGA WITH PSILI AND VARIA AND YPOGEGRAMMENI
+    (0x1FA3, Some(0x1FAB)), // GREEK SMALL LETTER OMEGA WITH DASIA AND VARIA AND YPOGEGRAMMENI
+    (0x1FA4, Some(0x1FAC)), // GREEK SMALL LETTER OMEGA WITH PSILI AND OXIA AND YPOGEGRAMMENI
+    (0x1FA5, Some(0x1FAD)), // GREEK SMALL LETTER OMEGA WITH DASIA AND OXIA AND YPOGEGRAMMENI
+    (0x1FA6, Some(0x1FAE)), // GREEK SMALL LETTER OMEGA WITH PSILI AND PERISPOMENI AND YPOGEGRAMMENI
+    (0x1FA7, Some(0x1FAF)), // GREEK SMALL LETTER OMEGA WITH DASIA AND PERISPOMENI AND YPOGEGRAMMENI
+    (0x1FA8, None), // GREEK CAPITAL LETTER OMEGA WITH PSILI AND PROSGEGRAMMENI
+    (0x1FA9, None), // GREEK CAPITAL LETTER OMEGA WITH DASIA AND PROSGEGRAMMENI
+    (0x1FAA, None), // GREEK CAPITAL LETTER OMEGA WITH PSILI AND VARIA AND PROSGEGRAMMENI
+    (0x1FAB, None), // GREEK CAPITAL LETTER OMEGA WITH DASIA AND VARIA AND PROSGEGRAMMENI
+    (0x1FAC, None), // GREEK CAPITAL LETTER OMEGA WITH PSILI AND OXIA AND PROSGEGRAMMENI
+    (0x1FAD, None), // GREEK CAPITAL LETTER OMEGA WITH DASIA AND OXIA AND PROSGEGRAMMENI
+    (0x1FAE, None), // GREEK CAPITAL LETTER OMEGA WITH PSILI AND PERISPOMENI AND PROSGEGRAMMENI
+    (0x1FAF, None), // GREEK CAPITAL LETTER OMEGA WITH DASIA AND PERISPOMENI AND PROSGEGRAMMENI
+    (0x1FB2, None), // GREEK SMALL LETTER ALPHA WITH VARIA AND YPOGEGRAMMENI
+    (0x1FB3, Some(0x1FBC)), // GREEK SMALL LETTER ALPHA WITH YPOGEGRAMMENI
+    (0x1FB4, None), // GREEK SMALL LETTER ALPHA WITH OXIA AND YPOGEGRAMMENI
+    (0x1FB6, None), // GREEK SMALL LETTER ALPHA WITH PERISPOMENI
+    (0x1FB7, None), // GREEK SMALL LETTER ALPHA WITH PERISPOMENI AND YPOGEGRAMMENI
+    (0x1FBC, None), // GREEK CAPITAL LETTER ALPHA WITH PROSGEGRAMMENI
+    (0x1FC2, None), // GREEK SMALL LETTER ETA WITH VARIA AND YPOGEGRAMMENI
+    (0x1FC3, Some(0x1FCC)), // GREEK SMALL LETTER ETA WITH YPOGEGRAMMENI
+    (0x1FC4, None), // GREEK SMALL LETTER ETA WITH OXIA AND YPOGEGRAMMENI
+    (0x1FC6, None), // GREEK SMALL LETTER ETA WITH PERISPOMENI
+    (0x1FC7, None), // GREEK SMALL LETTER ETA WITH PERISPOMENI AND YPOGEGRAMMENI
+    (0x1FCC, None), // GREEK CAPITAL LETTER ETA WITH PROSGEGRAMMENI
+    (0x1FD2, None), // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND VARIA
+    (0x1FD3, None), // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND OXIA
+    (0x1FD6, None), // GREEK SMALL LETTER IOTA WITH PERISPOMENI
+    (0x1FD7, None), // GREEK SMALL LETTER IOTA WITH DIALYTIKA AND PERISPOMENI
+    (0x1FE2, None), // GREEK SMALL LETTER UPSILON WITH DIALYTIKA AND VARIA
+    (0x1FE3, None), // GREEK SMALL LETTER UPSILON WITH DIALYTIKA AND OXIA
+    (0x1FE4, None), // GREEK SMALL LETTER RHO WITH PSILI
+    (0x1FE6, None), // GREEK SMALL LETTER UPSILON WITH PERISPOMENI
+    (0x1FE7, None), // GREEK SMALL LETTER UPSILON WITH DIALYTIKA AND PERISPOMENI
+    (0x1FF2, None), // GREEK SMALL LETTER OMEGA WITH VARIA AND YPOGEGRAMMENI
+    (0x1FF3, Some(0x1FFC)), // GREEK SMALL LETTER OMEGA WITH YPOGEGRAMMENI
+    (0x1FF4, None), // GREEK SMALL LETTER OMEGA WITH OXIA AND YPOGEGRAMMENI
+    (0x1FF6, None), // GREEK SMALL LETTER OMEGA WITH PERISPOMENI
+    (0x1FF7, None), // GREEK SMALL LETTER OMEGA WITH PERISPOMENI AND YPOGEGRAMMENI
+    (0x1FFC, None), // GREEK CAPITAL LETTER OMEGA WITH PROSGEGRAMMENI
+    (0xAB4B, None), // LATIN SMALL LETTER SCRIPT R
+    (0xAB4C, None), // LATIN SMALL LETTER SCRIPT R WITH RING
+    (0xFB00, None), // LATIN SMALL LIGATURE FF
+    (0xFB01, None), // LATIN SMALL LIGATURE FI
+    (0xFB02, None), // LATIN SMALL LIGATURE FL
+    (0xFB03, None), // LATIN SMALL LIGATURE FFI
+    (0xFB04, None), // LATIN SMALL LIGATURE FFL
+    (0xFB05, None), // LATIN SMALL LIGATURE LONG S T
+    (0xFB06, None), // LATIN SMALL LIGATURE ST
+    (0xFB13, None), // ARMENIAN SMALL LIGATURE MEN NOW
+    (0xFB14, None), // ARMENIAN SMALL LIGATURE MEN ECH
+    (0xFB15, None), // ARMENIAN SMALL LIGATURE MEN INI
+    (0xFB16, None), // ARMENIAN SMALL LIGATURE VEW NOW
+    (0xFB17, None), // ARMENIAN SMALL LIGATURE MEN XEH
+    (0x1DF41, None),
+    (0x1DF49, None),
+    (0x1DF4B, None),
+    (0x1DF4E, None),
+    (0x1DF52, None),
+    (0x1DF69, None),
+    (0x1DF6B, None),
+    (0x1DF6D, None),
+    (0x1DF6F, None),
+    (0x1DF73, None),
+    (0x1DF75, None),
+    (0x1DF77, None),
+    (0x1DF79, None),
+    (0x1DF7B, None),
+    (0x1DF7D, None),
+    (0x1DF7F, None),
+    (0x1DF95, None),
+];
+const CASE_LOWER: &[(u32, Option<u32>)] = &[
+    (0x0130, None), // LATIN CAPITAL LETTER I WITH DOT ABOVE
+    (0xA7DD, None),
+    (0xA7E2, None),
+    (0xAB6C, None),
+    (0xAB6D, None),
+    (0x1DF40, None),
+    (0x1DF48, None),
+    (0x1DF4A, None),
+    (0x1DF4D, None),
+    (0x1DF51, None),
+    (0x1DF68, None),
+    (0x1DF6A, None),
+    (0x1DF6C, None),
+    (0x1DF6E, None),
+    (0x1DF72, None),
+    (0x1DF74, None),
+    (0x1DF76, None),
+    (0x1DF78, None),
+    (0x1DF7A, None),
+    (0x1DF7C, None),
+    (0x1DF7E, None),
+];
+
+/// One character through .NET's casing: the table's character when the code
+/// point is one the tables cover, the full mapping's result otherwise. The
+/// table's targets were probed to be one character or the identity, so a
+/// character .NET leaves alone never comes back expanded.
+fn case_mapped(c: char, upper: bool) -> Vec<char> {
+    let table = if upper { CASE_UPPER } else { CASE_LOWER };
+    let cp = c as u32;
+    if let Ok(at) = table.binary_search_by_key(&cp, |&(point, _)| point) {
+        return match table[at].1.and_then(char::from_u32) {
+            Some(target) => vec![target],
+            // A `None` target is the identity; a surrogate cannot be a
+            // target, the probe never returned one.
+            None => vec![c],
+        };
+    }
+    if upper {
+        c.to_uppercase().collect()
+    } else {
+        c.to_lowercase().collect()
+    }
+}
+
+/// The case mapping of `src`: each character takes the mapping .NET applies
+/// ([`case_mapped`]) — the simple 1:1 casing the pin's `ToUpper` and
+/// `ToLower` run, not the expanding full mapping. An astral character
+/// decodes to one character, maps and re-encodes like a BMP one: Deseret and
+/// Adlam carry case pairs, and a character without case round-trips to the
+/// same pair. An unpaired surrogate passes through unchanged, as
+/// `char.ToUpper` leaves it.
 fn mapped(src: &[u8], upper: bool) -> Vec<u8> {
     let u = units(src);
     let mut out = Vec::with_capacity(u.len());
     let mut i = 0usize;
     while i < u.len() {
         if is_high(u[i]) && i + 1 < u.len() && is_low(u[i + 1]) {
-            // An astral character has no case; its pair passes through.
-            out.push(u[i]);
-            out.push(u[i + 1]);
+            let cp = 0x10000 + ((u[i] as u32 - 0xD800) << 10) + (u[i + 1] as u32 - 0xDC00);
+            let mapped: Vec<char> = match char::from_u32(cp) {
+                Some(c) => case_mapped(c, upper),
+                // The pair check above rules this out.
+                None => {
+                    out.push(u[i]);
+                    out.push(u[i + 1]);
+                    i += 2;
+                    continue;
+                }
+            };
+            for m in mapped {
+                let mut buf = [0u16; 2];
+                out.extend(m.encode_utf16(&mut buf).iter().copied());
+            }
             i += 2;
             continue;
         }
         match char::from_u32(u[i] as u32) {
             Some(c) => {
-                let mapped: Vec<char> = if upper {
-                    c.to_uppercase().collect()
-                } else {
-                    c.to_lowercase().collect()
-                };
-                for m in mapped {
+                for m in case_mapped(c, upper) {
                     let mut buf = [0u16; 2];
                     out.extend(m.encode_utf16(&mut buf).iter().copied());
                 }
@@ -744,16 +945,35 @@ mod tests {
     }
 
     #[test]
-    fn case_maps_ascii_and_accents() {
+    fn case_maps_the_simple_mapping() {
         assert_eq!(to_upper(b"abc"), b"ABC");
         assert_eq!(to_lower(b"ABC"), b"abc");
         assert_eq!(to_upper("a\u{E9}b".as_bytes()), "A\u{C9}B".as_bytes());
         assert_eq!(to_lower("A\u{C9}B".as_bytes()), "a\u{E9}b".as_bytes());
-        // The special casing the pin's culture mapping applies: one eszett
-        // uppercases to two letters.
-        assert_eq!(to_upper("\u{DF}".as_bytes()), b"SS");
-        // An astral character has no case.
+        // The pin's invariant casing is the simple 1:1 mapping: the sharp s
+        // stays, where Rust's full mapping expands it to SS. The first
+        // recording showed it: llToUpper("straße") is STRAßE
+        // (docs/found/Q341.md).
+        assert_eq!(to_upper("\u{DF}".as_bytes()), "\u{DF}".as_bytes());
+        assert_eq!(to_upper("stra\u{DF}e".as_bytes()), "STRA\u{DF}E".as_bytes());
+        // A ligature has no case; the full mapping's expansion is not it.
+        assert_eq!(to_upper("\u{FB00}".as_bytes()), "\u{FB00}".as_bytes());
+        // The Greek iota characters map one to one where the full mapping
+        // expands them.
+        assert_eq!(to_upper("\u{1F80}".as_bytes()), "\u{1F88}".as_bytes());
+        // The two code points the recording's invariant culture and the
+        // region's en-US disagree on: the table follows the recording, and
+        // the pin's runtime leaves both alone under invariant.
+        assert_eq!(to_upper("\u{131}".as_bytes()), "\u{131}".as_bytes());
+        assert_eq!(to_lower("\u{130}".as_bytes()), "\u{130}".as_bytes());
+        // An astral pair decodes, maps and re-encodes: Deseret carries case,
+        // and an astral character without case round-trips.
+        assert_eq!(to_upper("\u{10428}".as_bytes()), "\u{10400}".as_bytes());
+        assert_eq!(to_lower("\u{10400}".as_bytes()), "\u{10428}".as_bytes());
         assert_eq!(to_upper("\u{1F600}".as_bytes()), "\u{1F600}".as_bytes());
+        // A code point the pin's tables leave alone stays alone, where the
+        // full mapping maps it.
+        assert_eq!(to_upper("\u{1DF41}".as_bytes()), "\u{1DF41}".as_bytes());
     }
 
     #[test]
