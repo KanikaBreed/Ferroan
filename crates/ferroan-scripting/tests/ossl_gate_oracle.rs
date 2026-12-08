@@ -86,6 +86,7 @@ fn the_gate_answers_the_shipped_config_as_the_pin_does() {
     let mut gate_line = None;
     let mut master = None;
     let mut calls = Vec::new();
+    let mut warns = Vec::new();
     for line in text.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -100,6 +101,8 @@ fn the_gate_answers_the_shipped_config_as_the_pin_does() {
         } else if let Some(rest) = line.strip_prefix("test ") {
             let (level, function, expect) = split_call(rest);
             calls.push((level, function, expect));
+        } else if let Some(rest) = line.strip_prefix("warn ") {
+            warns.push(unescape(rest));
         } else {
             panic!("unexpected shipped line {line:?}");
         }
@@ -158,30 +161,39 @@ fn the_gate_answers_the_shipped_config_as_the_pin_does() {
         "shipped threat max"
     );
 
-    // The oracle ran every call against an empty scene with no item.
+    // The oracle ran every call against an empty scene with no item, and the
+    // pin logged its parse warnings as the calls parsed each line; capture the
+    // same events so the shipped case compares the warning text and order too.
     let world = NoWorld;
     let context = CallContext {
         host_owner: uuid(HOST),
         host_position: [12.5, 40.0, 23.0],
         item: None,
     };
-    match master.expect("shipped master answer") {
-        Expect::Ok => gate.check().expect("shipped master"),
-        Expect::Denied(message) => match gate.check() {
-            Err(OsslError::Denied { message: got }) => assert_eq!(got, message),
-            other => panic!("shipped master: {other:?}"),
-        },
-    }
-    for (level, function, expect) in &calls {
-        let got = gate.test(*level, function, &context, &world);
-        match expect {
-            Expect::Ok => assert!(got.is_ok(), "{function}: {got:?}"),
-            Expect::Denied(message) => match got {
-                Err(OsslError::Denied { message: got }) => assert_eq!(&got, message, "{function}"),
-                other => panic!("{function}: {other:?}"),
+    let store = WarnStore(Arc::new(Mutex::new(Vec::new())));
+    tracing::subscriber::with_default(store.clone(), || {
+        match master.expect("shipped master answer") {
+            Expect::Ok => gate.check().expect("shipped master"),
+            Expect::Denied(message) => match gate.check() {
+                Err(OsslError::Denied { message: got }) => assert_eq!(got, message),
+                other => panic!("shipped master: {other:?}"),
             },
         }
-    }
+        for (level, function, expect) in &calls {
+            let got = gate.test(*level, function, &context, &world);
+            match expect {
+                Expect::Ok => assert!(got.is_ok(), "{function}: {got:?}"),
+                Expect::Denied(message) => match got {
+                    Err(OsslError::Denied { message: got }) => {
+                        assert_eq!(&got, message, "{function}")
+                    }
+                    other => panic!("{function}: {other:?}"),
+                },
+            }
+        }
+    });
+    let logged = store.0.lock().expect("warn store");
+    assert_eq!(&*logged, &warns, "shipped warnings");
 }
 
 // ── The case file ────────────────────────────────────────────────────────────
@@ -457,8 +469,10 @@ impl OsslWorld for FactWorld<'_> {
         self.land
     }
 
-    fn estate_owner(&self) -> Uuid {
-        self.estate_owner
+    fn estate_owner(&self) -> Option<Uuid> {
+        // The fixture's estate fact is always a concrete UUID: the pin's
+        // `RegionInfo` never lacks estate settings.
+        Some(self.estate_owner)
     }
 
     fn is_estate_manager_or_owner(&self, caller: Uuid) -> bool {

@@ -210,8 +210,13 @@ pub trait OsslWorld {
     /// when the position holds no land.
     fn land(&self, position: [f32; 3]) -> Option<LandFacts>;
 
-    /// `world.RegionInfo.EstateSettings.EstateOwner`.
-    fn estate_owner(&self) -> Uuid;
+    /// `world.RegionInfo.EstateSettings.EstateOwner` (`OsslGate.cs`
+    /// 229–230). A scene-backed world always answers `Some`: the pin's
+    /// `RegionInfo` never lacks estate settings, and an unset estate owner
+    /// is the zero UUID, compared as the pin compares it. A world with no
+    /// estate to read answers `None`, so `ESTATE_OWNER` is refused for
+    /// every caller; [`NoWorld`] answers `None`.
+    fn estate_owner(&self) -> Option<Uuid>;
 
     /// `world.RegionInfo.EstateSettings.IsEstateManagerOrOwner(caller)`
     /// (`EstateSettings.cs` 376: the owner or a manager).
@@ -240,8 +245,8 @@ impl OsslWorld for NoWorld {
         None
     }
 
-    fn estate_owner(&self) -> Uuid {
-        Uuid::nil()
+    fn estate_owner(&self) -> Option<Uuid> {
+        None
     }
 
     fn is_estate_manager_or_owner(&self, _caller: Uuid) -> bool {
@@ -542,7 +547,11 @@ impl OsslGate {
         {
             return Ok(());
         }
-        if control & ESTATE_OWNER != 0 && world.estate_owner() == owner_id {
+        if control & ESTATE_OWNER != 0
+            && world
+                .estate_owner()
+                .is_some_and(|estate| estate == owner_id)
+        {
             return Ok(());
         }
         if control & ESTATE_MANAGER != 0 && world.is_estate_manager_or_owner(owner_id) {
@@ -1073,6 +1082,37 @@ mod tests {
     }
 
     #[test]
+    fn a_nil_caller_is_granted_no_role_token_by_the_stub() {
+        // The stub's contract is unconditional: a caller whose owner is the
+        // nil UUID is refused every role token like any other. While the
+        // estate answer was a bare `Uuid`, the stub's nil sentinel matched
+        // the nil caller and `ESTATE_OWNER` was granted (`OsslGate.cs`
+        // 229–230 compares it raw); the answer is an `Option` now.
+        for tokens in [
+            "PARCEL_OWNER",
+            "PARCEL_GROUP_MEMBER",
+            "ESTATE_MANAGER",
+            "ESTATE_OWNER",
+            "ACTIVE_GOD",
+            "GOD",
+            "GRID_GOD",
+        ] {
+            let gate = gate_from(&format!("[OSSL]\nAllow_osTest = {tokens}\n"));
+            let context = CallContext {
+                host_owner: Uuid::nil(),
+                host_position: [0.0; 3],
+                item: None,
+            };
+            match gate.test(ThreatLevel::VeryLow, "osTest", &context, &NoWorld) {
+                Err(OsslError::Denied { message }) => {
+                    assert_eq!(message, "osTest permission denied", "{tokens}");
+                }
+                other => panic!("{tokens}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_lower_case_token_is_upper_before_matching() {
         // `OsslGate.cs` 157 trims and upper-cases each entry.
         let gate = gate_from("[OSSL]\nAllow_osTest = parcel_owner\n");
@@ -1390,8 +1430,8 @@ mod tests {
             fn land(&self, _position: [f32; 3]) -> Option<LandFacts> {
                 None
             }
-            fn estate_owner(&self) -> Uuid {
-                self.0
+            fn estate_owner(&self) -> Option<Uuid> {
+                Some(self.0)
             }
             fn is_estate_manager_or_owner(&self, caller: Uuid) -> bool {
                 caller == self.0
@@ -1435,8 +1475,8 @@ mod tests {
                     group_id: self.group,
                 })
             }
-            fn estate_owner(&self) -> Uuid {
-                Uuid::nil()
+            fn estate_owner(&self) -> Option<Uuid> {
+                None
             }
             fn is_estate_manager_or_owner(&self, _caller: Uuid) -> bool {
                 false
@@ -1496,6 +1536,152 @@ mod tests {
         assert!(
             gate.test(ThreatLevel::VeryLow, "osTest", &context, &world)
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_zero_parcel_group_does_not_grant_the_group_member() {
+        // `OsslGate.cs` 224–227: a matching group grants PARCEL_GROUP_MEMBER
+        // unless the parcel's group is zero. The equality alone would grant a
+        // nil group to a nil-grouped item; the guard refuses. The oracle case
+        // `parcel-group-member-zero-group` pins the pin's answer.
+        struct LandAtGroup(Uuid);
+        impl OsslWorld for LandAtGroup {
+            fn land(&self, _position: [f32; 3]) -> Option<LandFacts> {
+                Some(LandFacts {
+                    owner_id: Uuid::nil(),
+                    group_id: self.0,
+                })
+            }
+            fn estate_owner(&self) -> Option<Uuid> {
+                None
+            }
+            fn is_estate_manager_or_owner(&self, _caller: Uuid) -> bool {
+                false
+            }
+            fn is_grid_god(&self, _caller: Uuid) -> bool {
+                false
+            }
+            fn is_administrator(&self, _caller: Uuid) -> bool {
+                false
+            }
+            fn active_god(&self, _caller: Uuid) -> bool {
+                false
+            }
+        }
+        let host = id(HOST_TEXT);
+        let group = id("00000000-0000-0000-0000-00000000000a");
+        let item = ItemFacts {
+            owner_id: host,
+            creator_id: host,
+            group_id: Uuid::nil(),
+            current_permissions: 0,
+        };
+        let context = CallContext {
+            host_owner: host,
+            host_position: [0.0; 3],
+            item: Some(&item),
+        };
+        // The ini names only PARCEL_GROUP_MEMBER, and the item's group is
+        // nil: the land's nil group matches it and the guard refuses.
+        let gate = gate_from("[OSSL]\nAllow_osTest = PARCEL_GROUP_MEMBER\n");
+        match gate.test(
+            ThreatLevel::VeryLow,
+            "osTest",
+            &context,
+            &LandAtGroup(Uuid::nil()),
+        ) {
+            Err(OsslError::Denied { message }) => {
+                assert_eq!(message, "osTest permission denied")
+            }
+            other => panic!("{other:?}"),
+        }
+        // The same item on land whose group is the item's, non-zero: granted.
+        let item = ItemFacts {
+            owner_id: host,
+            creator_id: host,
+            group_id: group,
+            current_permissions: 0,
+        };
+        let context = CallContext {
+            host_owner: host,
+            host_position: [0.0; 3],
+            item: Some(&item),
+        };
+        assert!(
+            gate.test(
+                ThreatLevel::VeryLow,
+                "osTest",
+                &context,
+                &LandAtGroup(group)
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn the_parcel_owner_choice_reads_the_item_owner_when_an_item_exists() {
+        // `OsslGate.cs` 216, 222: `ownerId = item?.OwnerID ?? host.OwnerID`,
+        // and PARCEL_OWNER compares the land owner against it. The oracle
+        // cases `parcel-owner-item-not-host` and `parcel-owner-host-not-item`
+        // pin the pin's answers; these observe both directions, where a
+        // host-owner choice would answer the opposite.
+        struct LandOwnedBy(Uuid);
+        impl OsslWorld for LandOwnedBy {
+            fn land(&self, _position: [f32; 3]) -> Option<LandFacts> {
+                Some(LandFacts {
+                    owner_id: self.0,
+                    group_id: Uuid::nil(),
+                })
+            }
+            fn estate_owner(&self) -> Option<Uuid> {
+                None
+            }
+            fn is_estate_manager_or_owner(&self, _caller: Uuid) -> bool {
+                false
+            }
+            fn is_grid_god(&self, _caller: Uuid) -> bool {
+                false
+            }
+            fn is_administrator(&self, _caller: Uuid) -> bool {
+                false
+            }
+            fn active_god(&self, _caller: Uuid) -> bool {
+                false
+            }
+        }
+        let host = id(HOST_TEXT);
+        let other = id(OTHER_TEXT);
+        let item = ItemFacts {
+            owner_id: other,
+            creator_id: other,
+            group_id: Uuid::nil(),
+            current_permissions: 0,
+        };
+        let context = CallContext {
+            host_owner: host,
+            host_position: [0.0; 3],
+            item: Some(&item),
+        };
+        let gate = gate_from("[OSSL]\nAllow_osTest = PARCEL_OWNER\n");
+        // The land belongs to the host owner and the item to someone else:
+        // the item owner is read, the land does not match it, refused.
+        match gate.test(ThreatLevel::VeryLow, "osTest", &context, &LandOwnedBy(host)) {
+            Err(OsslError::Denied { message }) => {
+                assert_eq!(message, "osTest permission denied")
+            }
+            other => panic!("{other:?}"),
+        }
+        // The land belongs to the item owner and the host is someone else:
+        // the item owner matches, granted.
+        assert!(
+            gate.test(
+                ThreatLevel::VeryLow,
+                "osTest",
+                &context,
+                &LandOwnedBy(other)
+            )
+            .is_ok()
         );
     }
 }

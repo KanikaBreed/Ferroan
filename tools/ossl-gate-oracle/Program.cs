@@ -239,6 +239,11 @@ internal static class Program
         yield return ParcelOwnerGranted();
         yield return ParcelGroupMemberGranted();
         yield return ParcelGroupMemberNoItem();
+        // The zero-group guard and the owner choice, with the facts that
+        // decide them (OsslGate.cs 216, 222, 227).
+        yield return ParcelGroupMemberZeroGroup();
+        yield return ParcelOwnerItemNotHost();
+        yield return ParcelOwnerHostNotItem();
         yield return EstateOwnerGranted();
         yield return EstateManagerGranted();
         yield return GridGodGranted();
@@ -434,6 +439,62 @@ internal static class Program
         HasLand = true,
         LandOwner = HostId,
         LandGroup = GroupId,
+        Calls = { new("test", "VeryLow", "osX") },
+    };
+
+    // A matching zero group is still refused: the pin tests
+    // !GroupID.IsZero() after the equality (OsslGate.cs 227).
+    private static Case ParcelGroupMemberZeroGroup() => new()
+    {
+        Id = "parcel-group-member-zero-group",
+        Ini = "[OSSL]\nAllow_osX = PARCEL_GROUP_MEMBER\n",
+        HostOwner = HostId,
+        HasItem = true,
+        ItemOwner = HostId,
+        ItemCreator = HostId,
+        ItemGroup = ZeroId,
+        ItemPerms = 0,
+        HasLand = true,
+        LandOwner = HostId,
+        LandGroup = ZeroId,
+        Calls = { new("test", "VeryLow", "osX") },
+    };
+
+    // PARCEL_OWNER reads the item owner when an item exists (OsslGate.cs
+    // 216, 222): the land belongs to the host owner and the item to someone
+    // else, so the call is refused.
+    private static Case ParcelOwnerItemNotHost() => new()
+    {
+        Id = "parcel-owner-item-not-host",
+        Ini = "[OSSL]\nAllow_osX = PARCEL_OWNER\n",
+        HostOwner = HostId,
+        HasItem = true,
+        ItemOwner = OtherId,
+        ItemCreator = OtherId,
+        ItemGroup = ZeroId,
+        ItemPerms = 0,
+        HasLand = true,
+        LandOwner = HostId,
+        LandGroup = ZeroId,
+        Calls = { new("test", "VeryLow", "osX") },
+    };
+
+    // The same choice the other way: the land belongs to the item owner and
+    // the host is someone else, so the item owner matches and the call is
+    // allowed.
+    private static Case ParcelOwnerHostNotItem() => new()
+    {
+        Id = "parcel-owner-host-not-item",
+        Ini = "[OSSL]\nAllow_osX = PARCEL_OWNER\n",
+        HostOwner = HostId,
+        HasItem = true,
+        ItemOwner = OtherId,
+        ItemCreator = OtherId,
+        ItemGroup = ZeroId,
+        ItemPerms = 0,
+        HasLand = true,
+        LandOwner = OtherId,
+        LandGroup = ZeroId,
         Calls = { new("test", "VeryLow", "osX") },
     };
 
