@@ -17,6 +17,9 @@
 //   JoltPrim.cs 2663-2678             the whole-step fallback
 //   VehicleController.cs 1-65         the seam the port cites; Step/BeginUpdate/StepOnce,
 //                                     the torque accumulator and CheckResetMotors
+//   VehicleController.cs 822-874      RestoreFlags and RestoreFlagsOverPreset, the saved
+//                                     vehicle's flag words (the row that calls them from
+//                                     a host is P3.24b, JoltPrim.SetVehicle)
 //
 // The body here is a mirror of BehaviourBody (the pin's test double), with the
 // access log added; Advance keeps the pin's System.Numerics axis-angle turn. The
@@ -63,7 +66,7 @@ static class VehicleStepOracle
 
         text.Append("format 1\n");
         text.Append("byte_order little-endian\n");
-        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 990-1010 1018-1249 1640-1670 1817-1875\n");
+        text.Append("source VehicleController.cs 1-65 184 307 312 328 375-382 388-391 462-505 822-874 990-1010 1018-1249 1640-1670 1817-1875\n");
         text.Append("source VehicleStepProvider.cs 30-160\n");
         text.Append("source JoltPrim.cs 2663-2678\n");
         text.Append("source VehicleStepSplitTests.cs 24-156\n");
@@ -270,6 +273,56 @@ static class VehicleStepOracle
                 new[] { "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture), "final_linear_x " + Fx(rig.Body.LinearVelocity.X) });
         }
 
+        // ---- 8. A saved vehicle's flag words: a whole replacement, or a merge over
+        // the record's own preset (RestoreFlagsCore / RestoreFlagsOverPresetCore). The
+        // host that calls these from a saved record is P3.24b (JoltPrim.SetVehicle).
+        // The words are the script's numbers (VehicleConstants.VehicleFlag); the
+        // controller maps them to the engine's (ExtendedVehicleFlags), and the show
+        // is the engine word the pinned cores leave in _props.Flags. ----
+        {
+            var rig = WindRigUnflagged();
+            rig.Car.RestoreFlags(0x20000);
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "restore-flags-replace",
+                "wind rig inworldz car without the wind flag; RestoreFlags(0x20000); 16x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "flags " + FlagsOf(rig.Car).ToString("X8", CultureInfo.InvariantCulture),
+                    "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+                    "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
+                });
+        }
+        {
+            // The record's word differs from the record's own preset (0x40002:
+            // LIMIT_MOTOR_DOWN | LIMIT_ROLL_ONLY) on LIMIT_ROLL_ONLY and on the wind
+            // flag: those two take the record's values, every other flag keeps what
+            // the controller holds. A plain set would drop the preset's other flags;
+            // an OR would keep LIMIT_ROLL_ONLY the record refuses.
+            var rig = WindRigUnflagged();
+            rig.Car.RestoreFlagsOverPreset(0x20000, 0x40002);
+            rig.Body.Log = true;
+            for (int i = 0; i < 16; i++)
+                rig.StepUpdate(Update, 1);
+            rig.Body.Log = false;
+            Case(
+                "restore-flags-over-preset",
+                "wind rig inworldz car without the wind flag; RestoreFlagsOverPreset(0x20000, 0x40002); 16x StepUpdate(Update,1)",
+                rig.Body.Logs,
+                Final12(rig.Body),
+                new[]
+                {
+                    "flags " + FlagsOf(rig.Car).ToString("X8", CultureInfo.InvariantCulture),
+                    "wind_reads " + rig.Body.WindReads.ToString(CultureInfo.InvariantCulture),
+                    "final_linear_x " + Fx(rig.Body.LinearVelocity.X),
+                });
+        }
+
         text.Append("digest ").Append(Convert.ToHexString(digest.GetHashAndReset())).Append('\n');
         return text.ToString();
     }
@@ -278,11 +331,33 @@ static class VehicleStepOracle
     // steady 5 m/s wind along x at 0.5 efficiency on x and y.
     static Rig WindRig()
     {
-        var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
+        var rig = WindRigUnflagged();
         rig.Car.ProcessVehicleFlags(0x20000, false);
+        return rig;
+    }
+
+    // The wind rig without the wind flag: the same InWorldz car with the wind
+    // efficiency and a steady wind, which nothing pushes until a flag or a restored
+    // record asks for it.
+    static Rig WindRigUnflagged()
+    {
+        var rig = new Rig(new VehicleSettings { Behaviour = VehicleBehaviour.InWorldz }, Vehicle.TYPE_CAR, gravity: false);
         rig.Car.ProcessVectorVehicleParam(Vehicle.LINEAR_WIND_EFFICIENCY, new Vector3(0.5f, 0.5f, 0f));
         rig.Body.WindAt = _ => new Vector3(5f, 0f, 0f);
         return rig;
+    }
+
+    // The controller's current engine flag word. _props is private and this assembly
+    // is not on the pin's InternalsVisibleTo list, so it goes through reflection, as
+    // the torque case does for AddTorqueImpulse and TorqueFini.
+    static int FlagsOf(VehicleController car)
+    {
+        FieldInfo props = typeof(VehicleController).GetField("_props", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("missing _props");
+        object value = props.GetValue(car)!;
+        FieldInfo flags = value.GetType().GetField("Flags")
+            ?? throw new InvalidOperationException("missing Flags");
+        return (int)flags.GetValue(value)!;
     }
 
     static Rig AfterOneUpdateRig(int steps)

@@ -643,13 +643,22 @@ impl VehicleController {
         self.params_dirty = true;
     }
 
-    /// A saved vehicle's flags, in place of every flag it has.
+    /// A saved vehicle's flags, in place of every flag it has
+    /// (`RestoreFlagsCore`, VehicleController.cs 822-874). The script-level word is
+    /// mapped to the engine's bits as [`Self::process_vehicle_flags`] maps it. The
+    /// fixture case `restore-flags-replace` pins the word against the oracle; the
+    /// host that hands a saved record back is P3.24b (`JoltPrim.SetVehicle`).
     pub fn restore_flags(&mut self, flags: i32) {
         self.live.restore_flags(flags);
         self.params_dirty = true;
     }
 
-    /// A saved vehicle's flags over the flags its type's preset gave it.
+    /// A saved vehicle's flags over the flags its type's preset gave it
+    /// (`RestoreFlagsOverPresetCore`, VehicleController.cs 822-874): each flag where
+    /// the record differs from the record's own preset takes the record's value;
+    /// every other flag keeps what the controller's preset set. The fixture case
+    /// `restore-flags-over-preset` pins the merge against the oracle; the host that
+    /// hands a saved record back is P3.24b (`JoltPrim.SetVehicle`).
     pub fn restore_flags_over_preset(&mut self, flags: i32, preset_flags: i32) {
         self.live.restore_flags_over_preset(flags, preset_flags);
         self.params_dirty = true;
@@ -3845,6 +3854,8 @@ mod step_oracle {
     //!   VehicleBehaviourRig.cs 19-137     the body and rig the tests run on
     //!   IVehicleBody.cs 42-100            the interface the controller reads and writes
     //!   VehicleController.cs 1-65         the seam the port cites
+    //!   VehicleController.cs 822-874      RestoreFlags and RestoreFlagsOverPreset,
+    //!                                     the saved vehicle's flag words (P3.24b)
     //!   JoltPrim.cs 2663-2678             the whole-step fallback
     //!
     //! The turn in [`LoggingBody::advance`] is System.Numerics', not OpenMetaverse's;
@@ -3880,6 +3891,13 @@ mod step_oracle {
     const TYPE_SLED: i32 = 1;
     const TYPE_CAR: i32 = 2;
     const FLAG_LIMIT_MOTOR_UP: i32 = 64;
+    const FLAG_LIMIT_ROLL_ONLY: i32 = 2;
+    const FLAG_LIMIT_MOTOR_DOWN: i32 = 0x40_000;
+    // The script-level numbers of VehicleConstants.cs' VehicleFlag, which the
+    // controller maps to the engine's bits (VehicleController.FromScriptFlags, the
+    // Rust from_script_flags): the script sends REACT_TO_WIND 0x20000 and the engine
+    // stores it at 1 << 20. The saved-record words of the restore cases use the same
+    // script-level numbers.
     const SCRIPT_REACT_TO_WIND: i32 = 0x20_000;
 
     const UPDATE: f32 = 1.0 / 45.0;
@@ -4477,6 +4495,15 @@ mod step_oracle {
     /// The wind rig the split tests use: an InWorldz car that reacts to wind, with a
     /// steady 5 m/s wind along x at 0.5 efficiency on x and y.
     fn wind_rig() -> Rig {
+        let mut rig = wind_rig_unflagged();
+        rig.car.process_vehicle_flags(SCRIPT_REACT_TO_WIND, false);
+        rig
+    }
+
+    /// The wind rig without the wind flag: the same InWorldz car with the wind
+    /// efficiency and a steady wind, which nothing pushes until a flag or a restored
+    /// record asks for it.
+    fn wind_rig_unflagged() -> Rig {
         let mut rig = Rig::new(
             VehicleSettings {
                 behaviour: VehicleBehaviour::InWorldz,
@@ -4485,7 +4512,6 @@ mod step_oracle {
             TYPE_CAR,
             false,
         );
-        rig.car.process_vehicle_flags(SCRIPT_REACT_TO_WIND, false);
         rig.car
             .process_vector_param(P_LINEAR_WIND, [0.5, 0.5, 0.0], &mut rig.body);
         rig.body.wind_at = Some(Rc::new(|_| [5.0f32, 0.0, 0.0]));
@@ -4734,6 +4760,46 @@ mod step_oracle {
         wind_result(&rig)
     }
 
+    /// The shows the saved-flag cases carry: the engine flag word the pinned cores
+    /// leave, then the wind the restored word lets act.
+    fn restored_flags_result(rig: &Rig) -> CaseResult {
+        let mut shows = vec![("flags".to_string(), format!("{:08X}", rig.car.flags()))];
+        shows.push((
+            "wind_reads".to_string(),
+            rig.body.wind_reads.get().to_string(),
+        ));
+        shows.push(("final_linear_x".to_string(), fx(rig.body.linear[0])));
+        logging_result(&rig.body, shows)
+    }
+
+    fn restore_flags_replace() -> CaseResult {
+        let mut rig = wind_rig_unflagged();
+        rig.car.restore_flags(SCRIPT_REACT_TO_WIND);
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        restored_flags_result(&rig)
+    }
+
+    fn restore_flags_over_preset() -> CaseResult {
+        let mut rig = wind_rig_unflagged();
+        // The record's word differs from the record's own preset (LIMIT_MOTOR_DOWN |
+        // LIMIT_ROLL_ONLY) on LIMIT_ROLL_ONLY and on the wind flag: those two take
+        // the record's values, every other flag keeps what the controller holds.
+        rig.car.restore_flags_over_preset(
+            SCRIPT_REACT_TO_WIND,
+            FLAG_LIMIT_MOTOR_DOWN | FLAG_LIMIT_ROLL_ONLY,
+        );
+        rig.body.log_on = true;
+        for _ in 0..16 {
+            rig.step_update(f64::from(UPDATE), 1);
+        }
+        rig.body.log_on = false;
+        restored_flags_result(&rig)
+    }
+
     /// The vehicle type code, mirroring vehicle_params' private `code_of`.
     fn kind_code(kind: Kind) -> i32 {
         match kind {
@@ -4827,6 +4893,8 @@ mod step_oracle {
             results.push(attractor_damping(n));
         }
         results.push(whole_step_fallback());
+        results.push(restore_flags_replace());
+        results.push(restore_flags_over_preset());
 
         assert_eq!(results.len(), expected.len(), "the case count matches");
         let mut all = Sha256::new();
