@@ -793,6 +793,29 @@ fn nested_recursive_chains_are_refused_before_the_stack_faults() {
     worker.stop().unwrap();
 }
 
+/// Sequential in-limit chains all complete (P4.28a4 fix-check self-review):
+/// the run-wide counter releases a chain's frames when the chain completes,
+/// so the second in-limit chain is not refused for the first's accumulated
+/// levels — the self-review's own case: two sequential full 1,024-count
+/// chains, the first's 524,800 sum dropped and the second returning the
+/// pinned 55. Before the release, the first chain's 1,025 levels were still
+/// counted when the second started, and this run was refused on
+/// `script.conformance-recursion-depth` with no nesting anywhere.
+#[test]
+fn sequential_in_limit_chains_all_complete() {
+    let mut worker = ScriptThread::start().unwrap();
+    let run = worker
+        .run_conformance(
+            b"yieldable_recursive(function(i) return i end, 1024)\n\
+              return tostring(yieldable_recursive(function(i) return i end, 10))\n",
+            "seq.lua",
+            ConformanceCase::Lyieldable,
+        )
+        .expect("the second in-limit chain is not refused for the first's levels");
+    assert_eq!(run.result, b"55");
+    worker.stop().unwrap();
+}
+
 /// Nesting inside the budget still completes: the counter bounds the run's
 /// live frames, it does not forbid nesting. The review's probe shape with
 /// small chains — a callback nests a 4-count chain at the bottom of each

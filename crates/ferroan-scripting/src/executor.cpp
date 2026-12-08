@@ -2451,8 +2451,9 @@ DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
 }
 
 // The recursion depth bound for the copied recursive yieldable helper
-// (P4.28a4 third re-review self-review; the nested-chain budget is the
-// fix-check review's). test_yieldable_recursive_sum recurses once per
+// (P4.28a4 third re-review self-review; the nested-chain budget and the
+// per-frame release are the fix-check review's). test_yieldable_recursive_sum
+// recurses once per
 // unit of n — a direct C++ call whose frame chain the deadline hook
 // cannot cut (the hook fires at VM safepoints, and the frames between
 // resumes are C++) — and a script passing a large count drives the
@@ -2465,16 +2466,20 @@ DEFINE_YIELDABLE(test_yieldable_chained, conformance_test_abi_version)
 // more nesting than the stack holds, and the fix-check review's probe —
 // eight nested 1,024-count chains under one pcall — overflowed the
 // script thread's stack and aborted the process, where four completed.
-// The second check therefore counts the run's live helper frames: every
-// level's isInit() adds the level to the run-wide counter, and the level
-// that would push the run past kConformanceRecursionFrameBudget is
-// refused. The budget is one full in-limit chain's frames — a chain of n
-// descends n + 1 levels, its count down to 1 and the n = 0 sentinel — so
-// a single in-limit chain always fits, and the worst case never passes
-// the one the per-chain check already allows. The counter is never
-// released inside a run: longjmp and the yield paths return through the
-// copied macros and skip any release, so it over-counts live frames
-// rather than under-counting, and the entry resets it per run. The flag
+// The second bound therefore counts the run's live helper frames: every
+// frame instance joins the run-wide counter when its
+// ConformanceRecursionFrame guard constructs it, before the frame
+// descends, and the instance that would push the run past
+// kConformanceRecursionFrameBudget is refused. The guard releases the
+// frame on every return path a C++ frame takes — the yield paths
+// included, which return through the copied macros — so a chain that
+// completes releases its frames and any number of sequential in-limit
+// chains fit. Only an error longjmp skips the release, and that
+// over-counts live frames rather than under-counting, so the count never
+// lets a frame past the budget; the entry resets it per run. The budget
+// is one full in-limit chain's frames — a chain of n descends n + 1
+// levels, its count down to 1 and the n = 0 sentinel — so the worst case
+// never passes the one the per-chain check already allows. The flag
 // records the hit for the entry, which reports it through
 // script.conformance-recursion-depth even when the script catches the
 // error, as the memory bound does. The state is thread-local like the
@@ -2492,28 +2497,43 @@ const char kConformanceRecursionBoundMessage[] = "yieldable recursion exceeds th
 thread_local int32_t conformance_recursion_depth_hit = 0;
 thread_local int32_t conformance_live_recursion_frames = 0;
 
+// The per-chain count check at the level's isInit() read (comment above).
 void conformance_check_recursion(lua_State *L, int32_t n) {
     if (n > kConformanceRecursionDepthLimit) {
         conformance_recursion_depth_hit = n;
         luaL_error(L, kConformanceRecursionBoundMessage);
     }
-    // The run-wide live-frame budget (comment above): this level's frame
-    // would be the budget-plus-one. The counter is never released inside a
-    // run, so it over-counts live frames rather than under-counting, and
-    // passing this check with the counter at the budget keeps the stack at
-    // or under the worst case one full in-limit chain already reaches.
-    if (conformance_live_recursion_frames >= kConformanceRecursionFrameBudget) {
-        conformance_recursion_depth_hit = conformance_live_recursion_frames + 1;
-        luaL_error(L, kConformanceRecursionBoundMessage);
-    }
-    ++conformance_live_recursion_frames;
 }
+
+// The run-wide live-frame budget as a per-frame guard (comment above): the
+// constructor joins this frame instance to the run's count, refusing the
+// instance that would push the run past the budget before the frame
+// descends, and the destructor releases it on every return path a C++
+// frame takes — the yield paths included, which return through the copied
+// macros. An error longjmp skips the destructor, so after a caught script
+// error the count over-counts live frames rather than under-counting, and
+// the entry resets it per run. The count belongs to one frame instance:
+// the copy operations are deleted.
+struct ConformanceRecursionFrame {
+    ConformanceRecursionFrame(lua_State *lua) {
+        if (conformance_live_recursion_frames >= kConformanceRecursionFrameBudget) {
+            conformance_recursion_depth_hit = conformance_live_recursion_frames + 1;
+            luaL_error(lua, kConformanceRecursionBoundMessage);
+        }
+        ++conformance_live_recursion_frames;
+    }
+    ~ConformanceRecursionFrame() { --conformance_live_recursion_frames; }
+    ConformanceRecursionFrame(const ConformanceRecursionFrame &) = delete;
+    ConformanceRecursionFrame &operator=(const ConformanceRecursionFrame &) = delete;
+};
 
 // Recursive helper: calls callback(n), accumulates result, then recurses
 // with n-1. Stack layout: [1: nil/buf] [2: callback] [3: n],
-// 1511-1553, copied as shipped except the depth checks the function
-// above adds at the read (P4.28a4 third re-review self-review; the
-// nested-chain budget is the fix-check review's).
+// 1511-1553, copied as shipped except the depth bound the function above
+// adds: the per-chain count at the read, and the run-wide live-frame
+// guard the frame carries (P4.28a4 third re-review self-review; the
+// nested-chain budget and the per-frame release are the fix-check
+// review's).
 static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots, int32_t &accumulator) {
     YIELDABLE_RETURNS_VOID;
     enum class Phase : uint8_t {
@@ -2529,11 +2549,17 @@ static void test_yieldable_recursive_sum(lua_State *L, SlotManager &parentSlots,
 
     if (slots.isInit()) {
         n = luaL_checkinteger(L, 3);
-        // The per-chain count and the run-wide live-frame budget before the
-        // first descent (P4.28a4 third re-review self-review; the comment
-        // above gives both gaps).
+        // The per-chain count before the first descent (P4.28a4 third
+        // re-review self-review; the comment above gives the gap).
         conformance_check_recursion(L, n);
     }
+    // The run-wide live-frame budget: this frame instance joins the count
+    // before any descent, and the guard releases it on every return path
+    // the copied macros take (the guard type's comment). It sits before
+    // the dispatch switch so a resumed instance — rebuilt here with its
+    // slots restored, isInit() false — joins the count again exactly
+    // once, as its own instance.
+    ConformanceRecursionFrame recursion_guard(L);
 
     YIELD_DISPATCH_BEGIN(phase, slots);
     YIELD_DISPATCH(CALL_CALLBACK);
@@ -3320,9 +3346,10 @@ extern "C" int ferroan_executor_conformance(const uint8_t *source, size_t len, c
         bool memory_breached = false;
         size_t memory_observed = 0;
         // The recursive helper's depth bound records its hit here, and its
-        // run-wide live-frame counter starts from zero: neither is released
-        // inside a run, so both reset per run (P4.28a4 third re-review
-        // self-review; the counter is the fix-check review's).
+        // run-wide live-frame counter starts from zero: a caught error's
+        // longjmp can leave the counter above the frames still live, so
+        // both reset per run (P4.28a4 third re-review self-review; the
+        // counter and its per-frame release are the fix-check review's).
         conformance_recursion_depth_hit = 0;
         conformance_live_recursion_frames = 0;
         {
