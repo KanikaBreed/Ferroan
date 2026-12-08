@@ -2,9 +2,13 @@
 # a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1 (docs/REFERENCES.md), as shipped:
 # tests/conformance/<name>, read unedited from the tree the build stages under
 # OUT_DIR. The expected result of the first five is the string OK, which
-# tests/SLConformance.test.cpp requires of the bare VM at that pin; the two
-# OoM cases expect the script fault the Phase 4 plan's conformance paragraph
-# expects on the Executor host, and the ruleset collection case expects OK.
+# tests/SLConformance.test.cpp requires of the bare VM at that pin. Each
+# OoM case runs on the Executor host at the limit its pinned setup charged
+# (1213, 1251: 200 and 48,000 bytes), and expects the result the Phase 4
+# plan's conformance paragraph names for it: Table Clone OoM expects OK,
+# its script's pcall catching the refused clone; Weak Table OoM expects
+# the engine's not enough memory fault. The ruleset collection case
+# expects OK.
 d18ca0312bb19ba7a96257c92eedc47dc7cd72f5a6a61f6d98b104b74603424f  uuid_table_keys.lua
 720cde1e2254601d8233d1d3ab0e557659eb4dbfeb69b4459415c5e2707419d9  uuid.lua
 9350fb4354fa87c9fc399004fc3876186af61fe0ae073cf764a59c54ef3a426e  quaternion.lua
