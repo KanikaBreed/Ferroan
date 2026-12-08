@@ -2057,7 +2057,8 @@ mod tests {
         // literal-equality strip stopped at the soft hyphen, the payload
         // then failed validation, and the call said `""`. Every value here
         // is the probe's, run through the pin's body on .NET 10 under the
-        // harness's invariant culture (docs/found/Q342.md).
+        // invariant culture the harness then ran; the committed en-US scan
+        // reproduced the same ranges (docs/found/Q342.md).
         assert_eq!(
             xor_base64_strings(b"YQ==", "YQ=\u{AD}=".as_bytes()).unwrap(),
             b"AA=="
@@ -2212,11 +2213,13 @@ mod tests {
     fn the_culture_ignorable_table_matches_the_pin_recording() {
         // The table the repair strip reads is the pin's recording, not an
         // assertion: tools/culture-oracle scanned every code point of the
-        // runtime the pin's harness ran on under the invariant culture and
-        // wrote the ranges. The comparison is exact, so a wrong, missing or
-        // extra bound in any of the ranges — not only the few the end-to-end
-        // tests reach — changes the strip and fails here, and so does a
-        // recording edited away from the table.
+        // runtime the pin's harness ran on under the harness's server
+        // culture en-US and wrote the ranges; the earlier invariant-culture
+        // scan reproduced the same bounds (docs/found/Q342.md). The
+        // comparison is exact, so a wrong, missing or extra bound in any of
+        // the ranges — not only the few the end-to-end tests reach — changes
+        // the strip and fails here, and so does a recording edited away from
+        // the table.
         let recorded = recorded_ignorable_ranges();
         assert!(!recorded.is_empty(), "the recording holds no ranges");
         assert_eq!(
