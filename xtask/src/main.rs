@@ -267,6 +267,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar verify
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
+       cargo xtask script-oracle generate|verify
        cargo xtask access generate|verify
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
@@ -332,6 +333,12 @@ fn main() -> ExitCode {
         ["check"] => check(false),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
+        ["script-oracle", "generate"] => {
+            access_oracle::run_into("script", "ScriptOracle", "script-oracle", true)
+        }
+        ["script-oracle", "verify"] => {
+            access_oracle::run_into("script", "ScriptOracle", "script-oracle", false)
+        }
         ["access", "generate"] => access_oracle::run("access", "AccessOracle", true),
         ["access", "verify"] => access_oracle::run("access", "AccessOracle", false),
         ["permissions", "generate"] => access_oracle::run("permissions", "PermissionsOracle", true),

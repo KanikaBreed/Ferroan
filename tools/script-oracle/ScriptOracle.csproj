@@ -1,0 +1,59 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AnalysisLevel>none</AnalysisLevel>
+    <!-- Phlox.ScriptEngine opens its internals to this assembly name (StateManager.cs 62).
+         SchedulerHarness.cs, compiled from the pin below, casts to the internal scheduler. -->
+    <AssemblyName>InWorldz.Phlox.Tests</AssemblyName>
+    <RootNamespace>Ferroan.ScriptOracle</RootNamespace>
+    <Description>Default script and event flood recorded on a real Phlox engine (P4.19).</Description>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <!-- Static graph restore drops ProjectReference items on this external tree. -->
+    <RestoreUseStaticGraphEvaluation>false</RestoreUseStaticGraphEvaluation>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
+    <PhloxTests>$(FerroanRef)/OpenSim-Tranquillity/Tests/InWorldz.Phlox.Tests</PhloxTests>
+  </PropertyGroup>
+
+  <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="!Exists('$(PhloxTests)/SchedulerHarness.cs')"
+           Text="Set FerroanRef to the scratch clone of the pin. Missing Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs." />
+  </Target>
+
+  <ItemGroup>
+    <!-- The harness and the two helpers it needs, compiled from the pin and not copied. -->
+    <Compile Include="$(PhloxTests)/SchedulerHarness.cs" Link="Pin/SchedulerHarness.cs" />
+    <Compile Include="$(PhloxTests)/TestWait.cs" Link="Pin/TestWait.cs" />
+    <Compile Include="$(PhloxTests)/YEngineProcessState.cs" Link="Pin/YEngineProcessState.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="nini-core" Version="0.9.2.16" />
+    <PackageReference Include="xunit.v3.assert" Version="4.0.3" />
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/InWorldz.Phlox/InWorldz.Phlox.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/Phlox.ScriptEngine/Phlox.ScriptEngine.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.ScriptEngine.YEngine/OpenSim.Region.ScriptEngine.YEngine.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Tests/OpenSim.Tests.Common/OpenSim.Tests.Common.csproj">
+      <AdditionalProperties>GeneratePackageOnBuild=false;TreatWarningsAsErrors=false</AdditionalProperties>
+    </ProjectReference>
+    <Reference Include="C5">
+      <HintPath>$(FerroanRef)/OpenSim-Tranquillity/Library/C5.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

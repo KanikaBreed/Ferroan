@@ -2,13 +2,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Run the admission, object-permissions, OAR-owner and OAR-parcel oracles against the pinned modules.
+//! The script oracle (P4.19) runs the same way.
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
 pub fn run(name: &str, project: &str, writing: bool) -> ExitCode {
-    match run_inner(name, project, writing) {
+    run_into(name, project, name, writing)
+}
+
+/// [`run`] with the fixture directory named apart from the tool:
+/// `tools/<name>-oracle/<project>.csproj` writes or checks `fixtures/<fixtures>`.
+pub fn run_into(name: &str, project: &str, fixtures: &str, writing: bool) -> ExitCode {
+    match run_inner(name, project, fixtures, writing) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("oracle: {error}");
@@ -17,7 +24,7 @@ pub fn run(name: &str, project: &str, writing: bool) -> ExitCode {
     }
 }
 
-fn run_inner(name: &str, project: &str, writing: bool) -> Result<(), String> {
+fn run_inner(name: &str, project: &str, fixtures: &str, writing: bool) -> Result<(), String> {
     let root = crate::repo_root();
     scrub_scratch_clone(&root);
     let reference =
@@ -33,7 +40,7 @@ fn run_inner(name: &str, project: &str, writing: bool) -> Result<(), String> {
     let action = if writing { "generate" } else { "verify" };
     let args = vec![
         action.to_owned(),
-        root.join("fixtures").join(name).display().to_string(),
+        root.join("fixtures").join(fixtures).display().to_string(),
         "--revision".into(),
         revision,
     ];
