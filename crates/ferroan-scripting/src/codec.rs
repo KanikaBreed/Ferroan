@@ -658,6 +658,12 @@ impl<'a> MigrateReader<'a> {
         if width == 0 || self.remaining() < width {
             return Err(Failure::Object("truncated".to_string()));
         }
+        if width == 4 {
+            // `BinaryReader.ReadChar` raises `ArgumentException` on four
+            // UTF-8 bytes: a code point past U+FFFF does not fit one
+            // `System.Char`.
+            return Err(Failure::Object("char".to_string()));
+        }
         let raw = self.take(width)?;
         let text = std::str::from_utf8(raw).map_err(|_| Failure::Object("string".to_string()))?;
         let mut chars = text.chars();
@@ -1506,6 +1512,26 @@ sdt-interfaces (arr 10 de[][])
         bytes.extend([0; 7]);
         let arrays = read_migrate_arrays(&bytes).unwrap();
         assert_eq!(arrays.get(GlobalArray::Integers, 0), Some(Value::I32(65)));
+    }
+
+    #[test]
+    fn a_four_byte_char_is_refused() {
+        // The pinned `ReadChar` raises on a code point past U+FFFF, and the
+        // fixture's char-4byte case captures that refusal; the reader
+        // refuses the same stream.
+        let mut bytes = vec![0];
+        bytes.push(9);
+        bytes.push(2);
+        bytes.extend(b"ch");
+        bytes.extend(1i32.to_le_bytes());
+        bytes.push(20);
+        bytes.extend([0xF0, 0x9F, 0xA6, 0x80]);
+        bytes.extend([0; 9]);
+        match read_migrate_arrays(&bytes) {
+            Err(Failure::Object(_)) => {}
+            Ok(_) => panic!("expected an object failure"),
+            Err(other) => panic!("expected an object failure, got {other}"),
+        }
     }
 
     #[test]
