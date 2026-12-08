@@ -50,7 +50,7 @@ use crate::dotnet_uri::uri_accepts_within;
 use crate::number::{format_date, format_real, parse_date_within, push_ascii_low};
 use crate::xml::{Element, Node, XmlError};
 use crate::xml_encoding::{Fail as EncodingFail, decode_document};
-use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
+use crate::{Budget, Entries, Llsd, LlsdError, MAP_ENTRY_COST, VALUE_COST};
 
 /// Deepest element nesting [`from_xml`] follows (`llsd.xml-depth`).
 const MAX_DEPTH: usize = 256;
@@ -202,6 +202,17 @@ impl<'a> Reader<'a> {
     fn slice_from(&self, start: usize) -> Result<&'a str, Fail> {
         let src: &'a [u8] = self.src;
         std::str::from_utf8(&src[start..self.pos]).map_err(|_| Fail::Char)
+    }
+
+    /// What the values read so far keep in charge: the budget used, less
+    /// the reader's own buffers (the node it stands on and the namespace
+    /// prefixes in scope), which it gives back or reuses itself.
+    fn kept(&self) -> usize {
+        let prefixes = self.prefixes.capacity().saturating_mul(size_of::<&str>());
+        self.budget
+            .used()
+            .saturating_sub(self.tok_charge)
+            .saturating_sub(prefixes)
     }
 
     /// Append `c` to `out`, charging the growth first.
@@ -943,30 +954,34 @@ fn empty_value(kind: &str) -> Llsd {
 
 /// `ParseLLSDXmlMap`: `<key>` and a value, repeated, up to `</map>`.
 fn map(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
-    let mut entries = Map::new();
     let empty = matches!(r.tok, Tok::Start { empty: true, .. });
     r.read()?;
     if empty {
-        return Ok(Llsd::Map(entries));
+        return Ok(Llsd::new_map());
     }
+    let mut entries = Entries::new();
     loop {
         r.skip_whitespace()?;
         if r.tok.is_end("map") {
             r.read()?;
-            return Ok(Llsd::Map(entries));
+            return Ok(Llsd::Map(entries.finish(&mut r.budget)));
         }
         if !matches!(&r.tok, Tok::Start { local, .. } if *local == "key") {
             return Err(Fail::Llsd("expected <key>"));
         }
         // The key text is charged as it is read.
+        let before = r.kept();
         let key = r.read_string()?;
+        let key_kept = r.kept().saturating_sub(before);
         if !r.tok.is_end("key") {
             return Err(Fail::Llsd("expected </key>"));
         }
         r.read()?;
         r.budget.charge(MAP_ENTRY_COST)?;
+        let before = r.kept();
         let value = element(r)?;
-        entries.insert(key, value);
+        let value_kept = r.kept().saturating_sub(before);
+        entries.insert(&mut r.budget, key, key_kept, value, value_kept)?;
     }
 }
 
@@ -984,7 +999,8 @@ fn array(r: &mut Reader<'_>) -> Result<Llsd, Fail> {
             r.read()?;
             return Ok(Llsd::Array(items));
         }
-        r.budget.charge_values(1)?;
+        // The slot's share of the buffer's growth is charged before it grows.
+        r.budget.reserve(&mut items, 1)?;
         items.push(element(r)?);
     }
 }
@@ -1178,11 +1194,14 @@ fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, L
             })?
         }
         "array" => {
-            let mut items = Vec::new();
+            // The children are already in memory, so the array is
+            // allocated once at their count, and charged for that.
+            let count = el.elements().count();
+            budget.charge_values(count)?;
+            let mut items = Vec::with_capacity(count);
             for node in &el.children {
                 match node {
                     Node::Element(child) => {
-                        budget.charge_values(1)?;
                         items.push(tree_value(child, depth + 1, budget)?);
                     }
                     Node::Text(t) if t.chars().all(is_white) => {}
@@ -1192,8 +1211,8 @@ fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, L
             Llsd::Array(items)
         }
         "map" => {
-            let mut entries = Map::new();
-            let mut key: Option<String> = None;
+            let mut entries = Entries::new();
+            let mut key: Option<(String, usize)> = None;
             for node in &el.children {
                 match node {
                     Node::Text(t) if t.chars().all(is_white) => {}
@@ -1207,11 +1226,16 @@ fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, L
                                 return Err(LlsdError::Invalid("expected </key>"));
                             }
                             // The key text is charged as it is built.
-                            key = Some(tree_text(child, budget)?);
+                            let before = budget.used();
+                            let text = tree_text(child, budget)?;
+                            key = Some((text, budget.used().saturating_sub(before)));
                         }
-                        Some(k) => {
+                        Some((k, key_kept)) => {
                             budget.charge(MAP_ENTRY_COST)?;
-                            entries.insert(k, tree_value(child, depth + 1, budget)?);
+                            let before = budget.used();
+                            let value = tree_value(child, depth + 1, budget)?;
+                            let value_kept = budget.used().saturating_sub(before);
+                            entries.insert(budget, k, key_kept, value, value_kept)?;
                         }
                     },
                 }
@@ -1219,7 +1243,7 @@ fn tree_value(el: &Element, depth: usize, budget: &mut Budget) -> Result<Llsd, L
             if key.is_some() {
                 return Err(LlsdError::Invalid("map key without a value"));
             }
-            Llsd::Map(entries)
+            Llsd::Map(entries.finish(budget))
         }
         _ => return Err(LlsdError::Invalid("unknown LLSD element")),
     })
@@ -1478,16 +1502,9 @@ mod tests {
     #[test]
     fn containers_and_text_are_charged_before_they_are_kept() {
         let doc = b"<llsd><array><integer>1</integer><integer>2</integer><integer>3</integer></array></llsd>";
-        // Room for the root and two array slots, not three.
-        let mut budget = Budget::for_input(0);
-        let room = budget.remaining();
-        budget.charge(room - 3 * VALUE_COST).unwrap();
-        assert!(matches!(
-            from_xml_within(doc, budget),
-            Err(LlsdError::TooLarge)
-        ));
-        // Each integer's text ("1") is charged while it is read and given
-        // back after, so the last one needs one byte beside the slots.
+        // The array's buffer is charged as it grows, and its first growth
+        // is to four slots: room for the root and three slots is not
+        // enough.
         let mut budget = Budget::for_input(0);
         let room = budget.remaining();
         budget.charge(room - 4 * VALUE_COST).unwrap();
@@ -1495,9 +1512,18 @@ mod tests {
             from_xml_within(doc, budget),
             Err(LlsdError::TooLarge)
         ));
+        // Each integer's text ("1") is charged while it is read and given
+        // back after, so the values need one byte beside the slots.
         let mut budget = Budget::for_input(0);
         let room = budget.remaining();
-        budget.charge(room - 4 * VALUE_COST - 1).unwrap();
+        budget.charge(room - 5 * VALUE_COST).unwrap();
+        assert!(matches!(
+            from_xml_within(doc, budget),
+            Err(LlsdError::TooLarge)
+        ));
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - 5 * VALUE_COST - 1).unwrap();
         assert!(from_xml_within(doc, budget).is_ok());
         // A map entry costs its key besides the entry.
         let doc = b"<llsd><map><key>k</key><integer>1</integer></map></llsd>";
@@ -1594,13 +1620,14 @@ mod tests {
             assert!(from_xml_within(doc.as_bytes(), budget_with(VALUE_COST + 4096 + 8192)).is_ok());
         }
         // Text a scalar does not keep, and its UTF-16 copy, are given back:
-        // ten dates fit where ten times 30 bytes would not.
+        // ten dates fit where ten times 30 bytes would not. The array's
+        // buffer grows to 4, 8 and 16 slots, all of them charged.
         let mut doc = String::from("<llsd><array>");
         for _ in 0..10 {
             doc.push_str("<date>2020-01-02</date>");
         }
         doc.push_str("</array></llsd>");
-        assert!(from_xml_within(doc.as_bytes(), budget_with(12 * VALUE_COST + 30)).is_ok());
+        assert!(from_xml_within(doc.as_bytes(), budget_with(17 * VALUE_COST + 30)).is_ok());
     }
 
     /// Text with no entity is read in place and copied once, into the
@@ -1830,6 +1857,94 @@ mod tests {
         }
         doc.push_str("</array>");
         assert!(within(&doc, 10 * VALUE_COST + 30).is_ok());
+    }
+
+    /// The smallest free budget `ok` accepts, given it accepts `high`.
+    fn least_budget(high: usize, ok: impl Fn(usize) -> bool) -> usize {
+        assert!(ok(high));
+        let (mut low, mut high) = (0, high);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if ok(mid) { high = mid } else { low = mid + 1 }
+        }
+        low
+    }
+
+    /// A map assigning the same key `n` times, each to a 256-byte string.
+    fn repeated_key_map(n: usize) -> String {
+        let mut doc = String::from("<map>");
+        for _ in 0..n {
+            doc.push_str("<key>k</key><string>");
+            doc.push_str(&"s".repeat(256));
+            doc.push_str("</string>");
+        }
+        doc.push_str("</map>");
+        doc
+    }
+
+    /// The tree's arrays are allocated at their child count and charged
+    /// for exactly that, so a one-element array holds one slot, and nested
+    /// short arrays do not hold more than they are charged.
+    #[test]
+    fn tree_arrays_are_charged_for_the_slots_they_hold() {
+        let el = crate::xml::parse(b"<array><integer>1</integer></array>").unwrap();
+        // The integer's text ("1") is charged while it is read.
+        assert!(matches!(
+            tree_value(&el, 0, &mut budget_with(VALUE_COST)),
+            Err(LlsdError::TooLarge)
+        ));
+        let Ok(Llsd::Array(items)) = tree_value(&el, 0, &mut budget_with(VALUE_COST + 1)) else {
+            panic!("a one-element array fits one slot and its text");
+        };
+        assert_eq!(items.capacity(), 1);
+        let nested = format!("{}<undef/>{}", "<array>".repeat(8), "</array>".repeat(8));
+        let el = crate::xml::parse(nested.as_bytes()).unwrap();
+        assert!(matches!(
+            tree_value(&el, 0, &mut budget_with(8 * VALUE_COST - 1)),
+            Err(LlsdError::TooLarge)
+        ));
+        let mut value = tree_value(&el, 0, &mut budget_with(8 * VALUE_COST)).unwrap();
+        for _ in 0..8 {
+            let Llsd::Array(mut items) = value else {
+                panic!("eight nested arrays");
+            };
+            assert_eq!(items.capacity(), 1);
+            value = items.pop().unwrap();
+        }
+        assert_eq!(value, Llsd::Undef);
+    }
+
+    /// C# assigns `map[key] = value` (`XmlLLSD.cs:816`), so a repeated
+    /// key replaces the earlier value. Both values are charged while both
+    /// are held; the replaced one, the repeated key and its entry charge
+    /// are given back after. Assigning the key six or fifty times fits the
+    /// budget two assignments need, in the tree and the reader alike.
+    #[test]
+    fn repeated_map_keys_give_back_what_they_replace() {
+        let tree = |n: usize, left: usize| {
+            let el = crate::xml::parse(repeated_key_map(n).as_bytes()).unwrap();
+            tree_value(&el, 0, &mut budget_with(left))
+        };
+        // One entry: the key, the entry, the value text and the four-slot
+        // record of what each value keeps.
+        let one = 1 + MAP_ENTRY_COST + 256 + 4 * size_of::<usize>();
+        let two = one + 1 + MAP_ENTRY_COST + 256;
+        assert!(tree(1, one).is_ok());
+        assert!(matches!(tree(1, one - 1), Err(LlsdError::TooLarge)));
+        assert!(matches!(tree(2, two - 1), Err(LlsdError::TooLarge)));
+        for n in [2, 6, 50] {
+            let got = tree(n, two).unwrap();
+            assert_eq!(got.as_map().map(|m| m.len()), Some(1));
+            assert_eq!(got.get("k").as_str().len(), 256);
+        }
+        let read = |n: usize, left: usize| {
+            from_xml_within(repeated_key_map(n).as_bytes(), budget_with(left)).is_ok()
+        };
+        let need = least_budget(VALUE_COST + two, |left| read(2, left));
+        assert_eq!(need, VALUE_COST + two);
+        for n in [6, 50] {
+            assert!(read(n, need));
+        }
     }
 
     #[test]

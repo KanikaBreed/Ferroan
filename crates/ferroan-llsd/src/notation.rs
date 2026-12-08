@@ -46,7 +46,7 @@ use crate::date_parse::parse_date_units;
 use crate::dotnet::{base64_decoded_len, from_base64, hex_nibble, parse_double, parse_uuid};
 use crate::dotnet_uri::uri_accepts_units;
 use crate::number::{format_date, format_real};
-use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
+use crate::{Budget, Entries, Llsd, LlsdError, MAP_ENTRY_COST, VALUE_COST};
 
 /// Deepest nesting of arrays and maps a parse follows (`llsd.notation-depth`).
 const MAX_DEPTH: usize = 128;
@@ -546,7 +546,8 @@ fn array(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, Llsd
             r.read();
             break;
         }
-        budget.charge_values(1)?;
+        // The slot's share of the buffer's growth is charged before it grows.
+        budget.reserve(&mut items, 1)?;
         items.push(element(r, budget, depth)?);
         c = r.read_skip_white();
         if c < 0 {
@@ -566,7 +567,7 @@ fn array(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, Llsd
 /// up to `}`, read the same way as arrays. A repeated key replaces the
 /// earlier value in place.
 fn map(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
-    let mut entries = Map::new();
+    let mut entries = Entries::new();
     let mut c;
     loop {
         c = r.peek_skip_white();
@@ -577,15 +578,19 @@ fn map(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdEr
             r.read();
             break;
         }
+        let before = budget.used();
         let Llsd::String(key) = element(r, budget, depth)? else {
             return Err(bad("notation map key is not a string"));
         };
+        let key_kept = budget.used().saturating_sub(before);
         if !is(r.read_skip_white(), b':') {
             return Err(bad("notation map key without ':'"));
         }
         budget.charge(MAP_ENTRY_COST)?;
+        let before = budget.used();
         let value = element(r, budget, depth)?;
-        entries.insert(key, value);
+        let value_kept = budget.used().saturating_sub(before);
+        entries.insert(budget, key, key_kept, value, value_kept)?;
         c = r.read_skip_white();
         if c < 0 {
             return Err(LlsdError::Eof);
@@ -597,7 +602,7 @@ fn map(r: &mut Reader, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdEr
     if c < 0 {
         return Err(LlsdError::Eof);
     }
-    Ok(Llsd::Map(entries))
+    Ok(Llsd::Map(entries.finish(budget)))
 }
 
 /// One-line LLSD notation of a value, as `SerializeLLSDNotation` writes it:
@@ -922,6 +927,48 @@ mod tests {
         assert!(read(&deep).is_err());
         let fine = "[".repeat(MAX_DEPTH) + &"]".repeat(MAX_DEPTH);
         assert!(read(&fine).is_ok());
+    }
+
+    /// The smallest free budget `ok` accepts, given it accepts `high`.
+    fn least_budget(high: usize, ok: impl Fn(usize) -> bool) -> usize {
+        assert!(ok(high));
+        let (mut low, mut high) = (0, high);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if ok(mid) { high = mid } else { low = mid + 1 }
+        }
+        low
+    }
+
+    /// An array's buffer is charged as it grows, and its first growth is
+    /// to four slots: a one-element array needs three slots more than the
+    /// one it fills.
+    #[test]
+    fn array_buffers_are_charged_as_they_grow() {
+        let need = least_budget(1 << 16, |left| {
+            element_within("[!]", &mut budget_with(left)).is_ok()
+        });
+        assert_eq!(need, 4 * VALUE_COST);
+    }
+
+    /// C# assigns `osdMap[key] = value` (`NotationLLSD.cs:426`), so a
+    /// repeated key replaces the earlier value. The replaced value, the
+    /// repeated key and its entry charge are given back once the new value
+    /// is in, so six or fifty assignments fit the budget two need.
+    #[test]
+    fn repeated_map_keys_give_back_what_they_replace() {
+        let doc = |n: usize| {
+            let entry = format!("'k':'{}'", "s".repeat(256));
+            format!("{{{}}}", vec![entry; n].join(","))
+        };
+        let read = |n: usize, left: usize| element_within(&doc(n), &mut budget_with(left));
+        let need = least_budget(1 << 16, |left| read(2, left).is_ok());
+        for n in [6, 50] {
+            let got = read(n, need).unwrap();
+            assert_eq!(got.as_map().map(|m| m.len()), Some(1));
+            assert_eq!(got.get("k").as_str().len(), 256);
+        }
+        assert!(matches!(read(50, need - 1), Err(LlsdError::TooLarge)));
     }
 
     #[test]

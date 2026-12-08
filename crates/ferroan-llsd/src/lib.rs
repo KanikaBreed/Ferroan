@@ -178,6 +178,12 @@ impl Budget {
         self.used = self.used.saturating_sub(bytes);
     }
 
+    /// What is charged now. The difference across building one value is
+    /// what that value keeps in charge.
+    pub(crate) fn used(&self) -> usize {
+        self.used
+    }
+
     /// Run `f` on the UTF-16 code units of `text`, the .NET string the
     /// date, URI and UUID readers walk. The copy is charged before it is
     /// allocated and given back once `f` is done with it.
@@ -224,6 +230,74 @@ impl Budget {
         self.charge(bytes)?;
         v.reserve_exact(grown - v.len());
         Ok(bytes)
+    }
+}
+
+/// The entries of a map a reader is building, with what each value keeps
+/// in charge. C# assigns `map[key] = value`, so a repeated key replaces the
+/// earlier value in place. The replaced value, the repeated key's copy and
+/// that occurrence's entry charge are given back once the new value is in;
+/// both values stay charged while both are held.
+pub(crate) struct Entries {
+    map: Map,
+    /// What building each entry's value kept in charge, by entry index.
+    kept: Vec<usize>,
+    /// What [`Entries::kept`]'s buffer holds in charge.
+    kept_charge: usize,
+}
+
+impl Entries {
+    pub(crate) fn new() -> Self {
+        Entries {
+            map: Map::new(),
+            kept: Vec::new(),
+            kept_charge: 0,
+        }
+    }
+
+    /// Put `value` under `key`. `key_kept` and `value_kept` are what
+    /// building each kept in charge; [`MAP_ENTRY_COST`] was charged before
+    /// the value was built.
+    pub(crate) fn insert(
+        &mut self,
+        budget: &mut Budget,
+        key: String,
+        key_kept: usize,
+        value: Llsd,
+        value_kept: usize,
+    ) -> Result<(), LlsdError> {
+        match self.map.get_index_of(&key) {
+            Some(index) => {
+                // The map keeps its first key; the new copy is dropped.
+                drop(key);
+                if let Some((_, slot)) = self.map.get_index_mut(index) {
+                    drop(std::mem::replace(slot, value));
+                }
+                let earlier = self.kept.get(index).copied().unwrap_or(0);
+                budget.release(
+                    earlier
+                        .saturating_add(MAP_ENTRY_COST)
+                        .saturating_add(key_kept),
+                );
+                if let Some(slot) = self.kept.get_mut(index) {
+                    *slot = value_kept;
+                }
+            }
+            None => {
+                let grown = budget.reserve(&mut self.kept, 1)?;
+                self.kept_charge = self.kept_charge.saturating_add(grown);
+                self.kept.push(value_kept);
+                self.map.insert(key, value);
+            }
+        }
+        Ok(())
+    }
+
+    /// The finished map. The per-entry record is dropped and its charge
+    /// given back.
+    pub(crate) fn finish(self, budget: &mut Budget) -> Map {
+        budget.release(self.kept_charge);
+        self.map
     }
 }
 

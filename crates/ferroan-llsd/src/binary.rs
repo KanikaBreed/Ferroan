@@ -43,7 +43,7 @@ use ferroan_diag::{Kind, LLSD_BINARY_DEPTH};
 
 use crate::dotnet_uri::uri_accepts_within;
 use crate::number::{seconds_to_ticks, ticks_to_seconds};
-use crate::{Budget, Llsd, LlsdError, MAP_ENTRY_COST, Map, VALUE_COST};
+use crate::{Budget, Entries, Llsd, LlsdError, MAP_ENTRY_COST, VALUE_COST};
 
 /// The header `SerializeLLSDBinary(value, true)` writes, followed by a newline.
 const HEADER: &[u8] = b"<?llsd/binary?>";
@@ -264,7 +264,8 @@ fn array(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd, 
     let count = s.read_i32()?;
     let mut items = Vec::new();
     for _ in 0..count.max(0) {
-        budget.charge_values(1)?;
+        // The slot's share of the buffer's growth is charged before it grows.
+        budget.reserve(&mut items, 1)?;
         items.push(element(s, budget, depth)?);
     }
     if !s.find_byte(b']') {
@@ -279,20 +280,24 @@ fn array(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd, 
 /// and value, then `}`. A repeated key replaces the earlier value in place.
 fn map(s: &mut Stream<'_>, budget: &mut Budget, depth: usize) -> Result<Llsd, LlsdError> {
     let count = s.read_i32()?;
-    let mut entries = Map::new();
+    let mut entries = Entries::new();
     for _ in 0..count.max(0) {
         if !s.find_byte(b'k') {
             return Err(LlsdError::Invalid("binary LLSD map without a key marker"));
         }
+        let before = budget.used();
         let key = String::from_utf8_lossy(s.read_counted(budget)?).into_owned();
+        let key_kept = budget.used().saturating_sub(before);
         budget.charge(MAP_ENTRY_COST)?;
+        let before = budget.used();
         let value = element(s, budget, depth)?;
-        entries.insert(key, value);
+        let value_kept = budget.used().saturating_sub(before);
+        entries.insert(budget, key, key_kept, value, value_kept)?;
     }
     if !s.find_byte(b'}') {
         return Err(LlsdError::Invalid("binary LLSD map without its end marker"));
     }
-    Ok(Llsd::Map(entries))
+    Ok(Llsd::Map(entries.finish(budget)))
 }
 
 /// The value only. Mesh headers and `SerializeLLSDBinary(value, false)` use this.
@@ -518,6 +523,59 @@ mod tests {
         assert!(matches!(read(&many), Err(LlsdError::TooLarge)));
         // The local reader keeps the per-byte rule; only the fixed cap goes.
         assert!(matches!(from_binary_local(&many), Err(LlsdError::TooLarge)));
+    }
+
+    /// A budget with only `left` bytes still free.
+    fn budget_with(left: usize) -> Budget {
+        let mut budget = Budget::for_input(0);
+        let room = budget.remaining();
+        budget.charge(room - left).unwrap();
+        budget
+    }
+
+    /// An array's buffer is charged as it grows, and its first growth is
+    /// to four slots, so a one-element array costs the root and four.
+    #[test]
+    fn array_buffers_are_charged_as_they_grow() {
+        let one = b"[\0\0\0\x01!]";
+        assert!(matches!(
+            parse(one, budget_with(4 * VALUE_COST)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert!(parse(one, budget_with(5 * VALUE_COST)).is_ok());
+    }
+
+    /// C# assigns `osdMap[key] = value` (`BinaryLLSD.cs:350`), so a
+    /// repeated key replaces the earlier value. The replaced value, the
+    /// repeated key and its entry charge are given back once the new value
+    /// is in, so fifty assignments fit the budget two need.
+    #[test]
+    fn repeated_map_keys_give_back_what_they_replace() {
+        let doc = |n: u8| {
+            let mut bytes = vec![b'{', 0, 0, 0, n];
+            for _ in 0..n {
+                bytes.extend_from_slice(b"k\0\0\0\x01ks\0\0\x01\0");
+                bytes.extend(std::iter::repeat_n(b's', 256));
+            }
+            bytes.push(b'}');
+            bytes
+        };
+        let one = VALUE_COST + 1 + MAP_ENTRY_COST + 256 + 4 * size_of::<usize>();
+        let two = one + 1 + MAP_ENTRY_COST + 256;
+        assert!(parse(&doc(1), budget_with(one)).is_ok());
+        assert!(matches!(
+            parse(&doc(1), budget_with(one - 1)),
+            Err(LlsdError::TooLarge)
+        ));
+        assert!(matches!(
+            parse(&doc(2), budget_with(two - 1)),
+            Err(LlsdError::TooLarge)
+        ));
+        for n in [2, 6, 50] {
+            let (got, _) = parse(&doc(n), budget_with(two)).unwrap();
+            assert_eq!(got.as_map().map(|m| m.len()), Some(1));
+            assert_eq!(got.get("k").as_str().len(), 256);
+        }
     }
 
     #[test]
