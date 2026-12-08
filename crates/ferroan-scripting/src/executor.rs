@@ -28,7 +28,8 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 use ferroan_diag::{
-    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_START_SAYS, drop_bound, refuse,
+    Kind, SCRIPT_CHUNK_BYTES, SCRIPT_QUANTA_RESUMES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_START_SAYS,
+    drop_bound, refuse,
 };
 
 /// Bytes one chunk may contain.
@@ -221,6 +222,84 @@ pub(crate) fn run_script(
             c_int::from(lsl),
             clock.sim_fps,
             clock.time_dilation,
+            &mut channel,
+            message.as_mut_ptr(),
+            message.len(),
+            &mut message_len,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+        )
+    };
+    if code != 0 {
+        return Err(ExecError::Engine(message_from(&err)));
+    }
+    if message_len > message.len() {
+        return Err(ExecError::Engine(
+            "say record exceeds the buffer".to_owned(),
+        ));
+    }
+    message.truncate(message_len);
+    Ok(HostSay { channel, message })
+}
+
+/// Run one LSL source through the shim with the snapshot globals written in.
+///
+/// The staged main initializes the globals, then the shim writes each entry of
+/// `blob` into the global it names, then `state_entry` runs and the say it
+/// recorded comes back. `blob` is what [`crate::snapshot_globals`] encoded.
+/// The script thread is the caller. This call does not keep the environment.
+pub(crate) fn run_snapshot_script(
+    source: &[u8],
+    blob: &[u8],
+    clock: crate::stats::RegionClock,
+) -> Result<HostSay, ExecError> {
+    let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    if len > CHUNK_BYTES {
+        refuse(
+            SCRIPT_CHUNK_BYTES,
+            Kind::Hard,
+            CHUNK_BYTES,
+            len,
+            "script.chunk",
+        );
+        return Err(ExecError::Chunk);
+    }
+    let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+    if blob_len > crate::snapshot::SNAPSHOT_BYTES {
+        refuse(
+            SCRIPT_SNAPSHOT_BYTES,
+            Kind::Hard,
+            crate::snapshot::SNAPSHOT_BYTES,
+            blob_len,
+            "script.snapshot",
+        );
+        return Err(ExecError::Snapshot);
+    }
+    let mut channel = 0i32;
+    let mut message = vec![0u8; 4096];
+    let mut message_len = 0usize;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: the call creates its own environment and frees it before
+    // returning. It does not take the one-chunk `Executor`. `source` and
+    // `blob` are borrowed for the call. `message` and `err` are ours.
+    // Lifetime: the shim does not keep `source`, `blob`, `message`,
+    // `channel`, `message_len` or `err`.
+    // Threading: the script thread is the caller. The environment stays on
+    // this thread. A second call does not share it. The say callback runs
+    // on this same thread, and the shim rejects a callback from another.
+    // Bounds: `source.len()` is at most `CHUNK_BYTES`, which is
+    // `FERROAN_EXECUTOR_CHUNK_BYTES`, and `blob.len()` is at most
+    // `SNAPSHOT_BYTES`, which is `FERROAN_EXECUTOR_SNAPSHOT_BYTES`.
+    // `message.len()` and `err.len()` are the capacities the shim writes.
+    let code = unsafe {
+        ferroan_executor_run_snapshot_script(
+            source.as_ptr(),
+            source.len(),
+            clock.sim_fps,
+            clock.time_dilation,
+            blob.as_ptr(),
+            blob.len(),
             &mut channel,
             message.as_mut_ptr(),
             message.len(),
@@ -647,6 +726,8 @@ pub enum ExecError {
     Resume,
     /// The script thread already has [`crate::thread::COMMAND_QUEUE`] commands waiting.
     Backlog,
+    /// The globals blob is longer than [`crate::snapshot::SNAPSHOT_BYTES`].
+    Snapshot,
 }
 
 impl fmt::Display for ExecError {
@@ -662,6 +743,11 @@ impl fmt::Display for ExecError {
                 formatter,
                 "script command queue is at {}",
                 crate::thread::COMMAND_QUEUE
+            ),
+            Self::Snapshot => write!(
+                formatter,
+                "snapshot globals are longer than {} bytes",
+                crate::snapshot::SNAPSHOT_BYTES
             ),
         }
     }
@@ -1214,6 +1300,20 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+    fn ferroan_executor_run_snapshot_script(
+        source: *const u8,
+        len: usize,
+        sim_fps: f32,
+        time_dilation: f32,
+        blob: *const u8,
+        blob_len: usize,
+        channel: *mut i32,
+        message: *mut u8,
+        message_cap: usize,
+        message_len: *mut usize,
+        err: *mut c_char,
+        err_cap: usize,
+    ) -> c_int;
     fn ferroan_executor_run_quanta(
         source: *const u8,
         len: usize,

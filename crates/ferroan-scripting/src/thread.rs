@@ -109,7 +109,7 @@ use std::time::{Duration, Instant};
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_REGION_HELD,
     SCRIPT_REGION_START_SLICES, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -117,7 +117,9 @@ use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HostSay, MemoryFault, MemoryGrow, MemoryHost,
     MemoryPair, QuantaRun, QuantaSlice, REGION_START_SLICES, RegionSession, RegionStart,
     admit_source_len, memory_fault, memory_grow, memory_host, memory_pair, run_script,
+    run_snapshot_script,
 };
+use crate::snapshot::SNAPSHOT_BYTES;
 use crate::stats::{RegionClock, ScriptAccount, ScriptWire};
 
 /// The name set on the script thread.
@@ -291,6 +293,12 @@ enum Command {
     RegionState {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
+    },
+    /// Run one LSL script with its snapshot globals written in. The source
+    /// and the encoded globals arrive together, after the queue accepts them.
+    Snapshot {
+        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        reply: Sender<Result<(HostSay, ThreadId), ExecError>>,
     },
     Grow {
         source: Receiver<Vec<u8>>,
@@ -981,6 +989,52 @@ impl ScriptThread {
             deliver: Box::new(deliver),
         })?;
         body_tx.send(source.to_vec()).map_err(|_| ExecError::Open)?;
+        reply_rx.recv().map_err(|_| ExecError::Open)?
+    }
+
+    /// Run one LSL script on this thread with its snapshot globals written in.
+    ///
+    /// The staged main initializes the globals, the shim writes each entry of
+    /// `blob` into the global it names, then `state_entry` runs and the say it
+    /// recorded comes back. `blob` is what [`crate::snapshot_globals`] encoded.
+    /// Both lengths are checked before the buffers are copied onto that
+    /// thread, and the copies wait until the command queue accepts the request.
+    pub fn run_snapshot_script(
+        &self,
+        source: &[u8],
+        blob: &[u8],
+    ) -> Result<(HostSay, ThreadId), ExecError> {
+        let source_len = u64::try_from(source.len()).unwrap_or(u64::MAX);
+        if source_len > CHUNK_BYTES {
+            refuse(
+                SCRIPT_CHUNK_BYTES,
+                Kind::Hard,
+                CHUNK_BYTES,
+                source_len,
+                "script.chunk",
+            );
+            return Err(ExecError::Chunk);
+        }
+        let blob_len = u64::try_from(blob.len()).unwrap_or(u64::MAX);
+        if blob_len > SNAPSHOT_BYTES {
+            refuse(
+                SCRIPT_SNAPSHOT_BYTES,
+                Kind::Hard,
+                SNAPSHOT_BYTES,
+                blob_len,
+                "script.snapshot",
+            );
+            return Err(ExecError::Snapshot);
+        }
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let (body_tx, body_rx) = mpsc::channel();
+        self.admit_exec(Command::Snapshot {
+            body: body_rx,
+            reply: reply_tx,
+        })?;
+        body_tx
+            .send((source.to_vec(), blob.to_vec()))
+            .map_err(|_| ExecError::Open)?;
         reply_rx.recv().map_err(|_| ExecError::Open)?
     }
 
@@ -1809,6 +1863,20 @@ fn script_main(ready_tx: Sender<Ready>, rx: Receiver<Command>, waiting: Arc<Mute
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::Snapshot { body, reply } => {
+                let id = std::thread::current().id();
+                let result = match body.recv() {
+                    Ok((source, blob)) => {
+                        let clock = RegionClock {
+                            sim_fps: account.region_fps(),
+                            time_dilation: account.region_time_dilation(),
+                        };
+                        run_snapshot_script(&source, &blob, clock).map(|say| (say, id))
+                    }
+                    Err(_) => Err(ExecError::Open),
+                };
+                let _ = reply.send(result);
             }
             Command::Rez {
                 id,

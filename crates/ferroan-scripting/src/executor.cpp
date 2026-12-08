@@ -43,6 +43,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 using Luau::Executor::HandlerRunStatus;
@@ -484,9 +485,246 @@ void init_builtins() {
     });
 }
 
+// One parsed entry of the globals blob. The encoding and its bounds are
+// documented in src/snapshot.rs. The parser bounds every length while it
+// reads, and a list nests at most SNAPSHOT_DEPTH deep.
+constexpr size_t SNAPSHOT_DEPTH = 64;
+
+struct ParsedValue {
+    uint8_t kind = 0; // 0 null, 1 int, 2 float, 3 string, 4 vector, 5 rotation, 6 list
+    int32_t number = 0;
+    float parts[4] = {};
+    std::string text;
+    std::vector<ParsedValue> items;
+};
+
+struct ParsedGlobal {
+    std::string name;
+    ParsedValue value;
+};
+
+// The blob is little-endian. Every read checks the bytes left, so a truncated
+// or over-long blob fails here instead of reading past its end.
+struct BlobCursor {
+    const uint8_t *data;
+    size_t len;
+    size_t at = 0;
+
+    bool take(size_t count, const uint8_t *&out) {
+        if (count > len - at) {
+            return false;
+        }
+        out = data + at;
+        at += count;
+        return true;
+    }
+
+    bool u8(uint8_t &out) {
+        const uint8_t *p = nullptr;
+        if (!take(1, p)) {
+            return false;
+        }
+        out = *p;
+        return true;
+    }
+
+    // The blob is little-endian. The bytes decide the value, not the host.
+    template <typename T> bool wide(T &out) {
+        const uint8_t *p = nullptr;
+        if (!take(sizeof(T), p)) {
+            return false;
+        }
+        uint64_t decoded = 0;
+        for (size_t i = 0; i < sizeof(T); i++) {
+            decoded |= static_cast<uint64_t>(p[i]) << (8 * i);
+        }
+        if constexpr (std::is_signed_v<T>) {
+            // The decode buffer is a uint32_t, so a signed read is at most
+            // 32 bits. The blob carries no wider signed field.
+            static_assert(sizeof(T) <= sizeof(uint32_t), "signed snapshot field is 32 bits");
+            uint32_t bits = static_cast<uint32_t>(decoded);
+            std::memcpy(&out, &bits, sizeof(out));
+        } else {
+            out = static_cast<T>(decoded);
+        }
+        return true;
+    }
+
+    bool text(size_t count, std::string &out) {
+        const uint8_t *p = nullptr;
+        if (!take(count, p)) {
+            return false;
+        }
+        out.assign(reinterpret_cast<const char *>(p), count);
+        return true;
+    }
+};
+
+bool parse_value(BlobCursor &cursor, ParsedValue &out, size_t depth) {
+    if (depth > SNAPSHOT_DEPTH) {
+        return false;
+    }
+    if (!cursor.u8(out.kind)) {
+        return false;
+    }
+    switch (out.kind) {
+    case 0:
+        return true;
+    case 1: {
+        int32_t number = 0;
+        if (!cursor.wide(number)) {
+            return false;
+        }
+        out.number = number;
+        return true;
+    }
+    case 2: {
+        uint32_t bits = 0;
+        if (!cursor.wide(bits)) {
+            return false;
+        }
+        float value = 0.0f;
+        std::memcpy(&value, &bits, sizeof(value));
+        out.parts[0] = value;
+        return true;
+    }
+    case 3: {
+        uint32_t len = 0;
+        if (!cursor.wide(len)) {
+            return false;
+        }
+        // The length field is already behind the cursor, so the bytes must
+        // fit what is left.
+        if (static_cast<uint64_t>(len) > cursor.len - cursor.at) {
+            return false;
+        }
+        return cursor.text(len, out.text);
+    }
+    case 4:
+    case 5: {
+        size_t parts = out.kind == 4 ? 3 : 4;
+        for (size_t i = 0; i < parts; i++) {
+            uint32_t bits = 0;
+            if (!cursor.wide(bits)) {
+                return false;
+            }
+            float value = 0.0f;
+            std::memcpy(&value, &bits, sizeof(value));
+            out.parts[i] = value;
+        }
+        return true;
+    }
+    case 6: {
+        uint32_t count = 0;
+        if (!cursor.wide(count)) {
+            return false;
+        }
+        // Every item is at least one byte, so the count cannot pass the end.
+        if (static_cast<uint64_t>(count) > cursor.len - cursor.at) {
+            return false;
+        }
+        out.items.resize(count);
+        for (uint32_t i = 0; i < count; i++) {
+            if (!parse_value(cursor, out.items[i], depth + 1)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+bool parse_globals(const uint8_t *blob, size_t blob_len, std::vector<ParsedGlobal> &out) {
+    BlobCursor cursor {blob, blob_len};
+    uint32_t count = 0;
+    if (!cursor.wide(count)) {
+        return false;
+    }
+    // Every entry is at least three bytes: the name length, one name byte and
+    // one kind byte.
+    if (static_cast<uint64_t>(count) > (cursor.len - cursor.at) / 3) {
+        return false;
+    }
+    out.resize(count);
+    for (uint32_t i = 0; i < count; i++) {
+        ParsedGlobal &global = out[i];
+        uint16_t name_len = 0;
+        if (!cursor.wide(name_len)) {
+            return false;
+        }
+        if (static_cast<uint64_t>(name_len) + 1 > cursor.len - cursor.at) {
+            return false;
+        }
+        if (!cursor.text(name_len, global.name)) {
+            return false;
+        }
+        if (!parse_value(cursor, global.value, 0)) {
+            return false;
+        }
+    }
+    return cursor.at == cursor.len;
+}
+
+// Push one parsed value and leave it on top. The float, vector and rotation
+// parts are already narrowed to f32 by the Rust encoder, the way the compiled
+// code narrows a float global when the script assigns one.
+void push_parsed(lua_State *L, const ParsedValue &value) {
+    switch (value.kind) {
+    case 0:
+        lua_pushnil(L);
+        break;
+    case 1:
+        luaSL_pushinteger(L, value.number);
+        break;
+    case 2:
+        lua_pushnumber(L, static_cast<double>(value.parts[0]));
+        break;
+    case 3:
+        lua_pushlstring(L, value.text.data(), value.text.size());
+        break;
+    case 4:
+#if LUA_VECTOR_SIZE == 4
+        lua_pushvector(L, value.parts[0], value.parts[1], value.parts[2], 0.0f);
+#else
+        lua_pushvector(L, value.parts[0], value.parts[1], value.parts[2]);
+#endif
+        break;
+    case 5:
+        luaSL_pushquaternion(L, value.parts[0], value.parts[1], value.parts[2], value.parts[3]);
+        break;
+    default: {
+        lua_createtable(L, static_cast<int>(value.items.size()), 0);
+        for (size_t i = 0; i < value.items.size(); i++) {
+            push_parsed(L, value.items[i]);
+            lua_rawseti(L, -2, static_cast<int>(i + 1));
+        }
+        break;
+    }
+    }
+}
+
+// Write every entry into its own global. This runs between handlers: the
+// staged main has finished and state_entry has not started, so no coroutine
+// is mid-instruction. The handler thread shares the instance's globals.
+int write_globals(Script &script, const std::vector<ParsedGlobal> &globals, char *err,
+                  size_t err_cap) {
+    lua_State *L = script.getInstanceState();
+    if (L == nullptr) {
+        write_cstr(err, err_cap, "instance state is missing");
+        return 1;
+    }
+    for (const ParsedGlobal &global : globals) {
+        push_parsed(L, global.value);
+        lua_setglobal(L, global.name.c_str());
+    }
+    return 0;
+}
+
 int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps, float time_dilation,
-                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len, char *err,
-                 size_t err_cap) {
+                 int32_t *channel, uint8_t *message, size_t message_cap, size_t *message_len,
+                 const std::vector<ParsedGlobal> *globals, char *err, size_t err_cap) {
     Luau::BytecodeHeader header;
     size_t bytecode_start = 0;
     if (!Luau::readBytecodeHeader(asset, asset_len, header, bytecode_start)) {
@@ -541,6 +779,7 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
     // refusal text are Ferroan's own bound, not the engine's: the harness's
     // resume loop is open-ended (for (;;) at CLI/src/Harness.cpp:98).
     RunResult result;
+    bool globals_written = false;
     for (int slice = 0; slice < 8; slice += 1) {
         int event = Luau::LSLEvent::None;
         if (!script->isHandlerActive()) {
@@ -562,6 +801,16 @@ int run_compiled(const char *asset, size_t asset_len, bool is_lsl, float sim_fps
         }
         if (result.status != HandlerRunStatus::Preempted && result.status != HandlerRunStatus::Ok) {
             break;
+        }
+        // The staged main has just finished (no event was called and it
+        // returned Ok), so its global initializers have run. Write the
+        // snapshot globals once here, before state_entry reads them.
+        if (globals != nullptr && event == Luau::LSLEvent::None &&
+            result.status == HandlerRunStatus::Ok && !globals_written) {
+            globals_written = true;
+            if (write_globals(*script, *globals, err, err_cap) != 0) {
+                return 1;
+            }
         }
         if (result.status == HandlerRunStatus::Ok && event == Luau::LSLEvent::StateEntry) {
             break;
@@ -1492,11 +1741,62 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
                 return 1;
             }
             return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message, message_cap,
-                                message_len, err, err_cap);
+                                message_len, nullptr, err, err_cap);
         }
         std::string asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
         return run_compiled(asset.data(), asset.size(), false, sim_fps, time_dilation, channel, message,
-                            message_cap, message_len, err, err_cap);
+                            message_cap, message_len, nullptr, err, err_cap);
+    } catch (const std::exception &ex) {
+        write_cstr(err, err_cap, ex.what());
+        return 1;
+    } catch (...) {
+        write_cstr(err, err_cap, "script failed");
+        return 1;
+    }
+}
+
+extern "C" int ferroan_executor_run_snapshot_script(const uint8_t *source, size_t len, float sim_fps,
+                                                    float time_dilation, const uint8_t *blob,
+                                                    size_t blob_len, int32_t *channel,
+                                                    uint8_t *message, size_t message_cap,
+                                                    size_t *message_len, char *err, size_t err_cap) {
+    if (channel == nullptr || message_len == nullptr) {
+        write_cstr(err, err_cap, "missing say record");
+        return 1;
+    }
+    if (source == nullptr && len != 0) {
+        write_cstr(err, err_cap, "missing source");
+        return 1;
+    }
+    if (len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        write_cstr(err, err_cap, "source exceeds the byte cap");
+        return 1;
+    }
+    if (blob_len > FERROAN_EXECUTOR_SNAPSHOT_BYTES) {
+        write_cstr(err, err_cap, "snapshot globals exceed the byte cap");
+        return 1;
+    }
+    try {
+        init_builtins();
+        const char *text = source == nullptr ? "" : reinterpret_cast<const char *>(source);
+        size_t out_len = 0;
+        bool is_error = false;
+        FreeBuf asset;
+        asset.bytes = luau_lsl_compile_asset(text, len, 0, &out_len, &is_error);
+        if (asset.bytes == nullptr || is_error) {
+            write_err(err, err_cap, asset.bytes, out_len);
+            return 1;
+        }
+        std::vector<ParsedGlobal> globals;
+        if (blob != nullptr && blob_len != 0) {
+            if (!parse_globals(blob, blob_len, globals)) {
+                write_cstr(err, err_cap, "snapshot globals blob is malformed");
+                return 1;
+            }
+        }
+        return run_compiled(asset.bytes, out_len, true, sim_fps, time_dilation, channel, message,
+                            message_cap, message_len, globals.empty() ? nullptr : &globals, err,
+                            err_cap);
     } catch (const std::exception &ex) {
         write_cstr(err, err_cap, ex.what());
         return 1;
