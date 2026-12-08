@@ -108,7 +108,11 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, OTHER_ANSWER_LIMIT, Posted};
-pub use functions::{IwParseError, LslValue, iw_parse_string2_list};
+pub use functions::{
+    IwInt, IwList, IwListError, IwParseError, LslValue, iw_list_includes_elements,
+    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
+    iw_reverse_list,
+};
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,
