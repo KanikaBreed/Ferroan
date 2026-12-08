@@ -571,3 +571,87 @@ fn the_entity_count_bound_holds() {
     loaded(&control(declarations(1024).as_bytes()), 429);
     oversized(control(declarations(1025).as_bytes()));
 }
+
+// ---------------------------------------------------------------------------
+// FIX 3: repeated section names.
+// ---------------------------------------------------------------------------
+
+fn loaded_no_key(library: &Library) {
+    assert_eq!(library.child_folders(library.root_id()).len(), 0);
+    assert_eq!(library.child_items(library.root_id()).len(), 0);
+}
+
+/// probe: fix3-dup-section. Nini adds each config before it loads the
+/// section's keys, so a repeated name merges an empty config into the first
+/// and the later section's keys land on the discarded object: the first
+/// section's 429 stands.
+#[test]
+fn a_repeated_section_name_keeps_the_first_section() {
+    let doc = "<Nini><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"429\"/></Section><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"8\"/></Section></Nini>";
+    loaded(&control(doc.as_bytes()), 429);
+    let three = "<Nini><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"429\"/></Section><Section Name=\"library\"><Key Name=\"b\" Value=\"2\"/></Section><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"7\"/></Section></Nini>";
+    loaded(&control(three.as_bytes()), 429);
+}
+
+/// probe: fix3-dup-section-keys. The discarded section's keys go nowhere:
+/// the foldersFile of the second section does not load the folders file.
+#[test]
+fn a_discarded_section_loads_nothing() {
+    let doc = "<Nini><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"429\"/></Section><Section Name=\"library\"><Key Name=\"foldersFile\" Value=\"folders.xml\"/></Section></Nini>";
+    let folders = "<Nini><Section Name=\"Texture Library\"><Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/><Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/><Key Name=\"name\" Value=\"Texture Library\"/></Section></Nini>";
+    let result = load(&[("Libraries.xml", doc.as_bytes()), ("folders.xml", folders.as_bytes())]);
+    match &result {
+        Ok(library) => {
+            assert_eq!(version_of(library), 429);
+            loaded_no_key(library);
+        }
+        Err(error) => panic!("the pinned reader loads this file; got {error}"),
+    }
+}
+
+/// probe: fix3-dup-section-self-closing. An empty first section still claims
+/// the name; a self-closing repeat adds nothing.
+#[test]
+fn an_empty_first_section_claims_its_name() {
+    let doc = "<Nini><Section Name=\"library\"/><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"429\"/></Section></Nini>";
+    loaded(&control(doc.as_bytes()), 1);
+    let second_self_closing = "<Nini><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"429\"/></Section><Section Name=\"library\"/></Nini>";
+    loaded(&control(second_self_closing.as_bytes()), 429);
+}
+
+/// probe: fix3-dup-section-case. Names compare exactly: `library` and
+/// `Library` are two configs, and both apply in order.
+#[test]
+fn section_names_compare_exactly() {
+    let doc = "<Nini><Section Name=\"library\"><Key Name=\"RootVersion\" Value=\"429\"/></Section><Section Name=\"Library\"><Key Name=\"RootVersion\" Value=\"8\"/></Section></Nini>";
+    loaded(&control(doc.as_bytes()), 8);
+}
+
+/// probe: fix3-dup-section-dup-key, fix3-dup-section-missing-attr. The pin
+/// still loads the keys of a discarded section and throws past its catch on
+/// a repeated key or a missing attribute there; Ferroan refuses the file.
+#[test]
+fn a_discarded_section_is_still_validated() {
+    let dup_key = "<Nini><Section Name=\"library\"><Key Name=\"a\" Value=\"1\"/></Section><Section Name=\"library\"><Key Name=\"b\" Value=\"2\"/><Key Name=\"b\" Value=\"3\"/></Section></Nini>";
+    refused(control(dup_key.as_bytes()));
+    let missing = "<Nini><Section Name=\"library\"><Key Name=\"a\" Value=\"1\"/></Section><Section Name=\"library\"><Key Value=\"2\"/></Section></Nini>";
+    refused(control(missing.as_bytes()));
+}
+
+/// probe: fix3-dup-section (per file). The dedup is per file: a folders file
+/// with two sections of one name keeps the first folder.
+#[test]
+fn repeated_names_are_deduplicated_per_file() {
+    let folders = "<Nini><Section Name=\"Texture Library\"><Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba001\"/><Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/><Key Name=\"name\" Value=\"first\"/></Section><Section Name=\"Texture Library\"><Key Name=\"folderID\" Value=\"00000112-000f-0000-0000-000100bba002\"/><Key Name=\"parentFolderID\" Value=\"00000112-000f-0000-0000-000100bba000\"/><Key Name=\"name\" Value=\"second\"/></Section></Nini>";
+    let control_doc = "<Nini><Section Name=\"Textures Library\"><Key Name=\"foldersFile\" Value=\"folders.xml\"/></Section></Nini>";
+    let result = load(&[("Libraries.xml", control_doc.as_bytes()), ("folders.xml", folders.as_bytes())]);
+    match result {
+        Ok(library) => {
+            let root = library.root_id();
+            let folders = library.child_folders(root);
+            assert_eq!(folders.len(), 1, "the second section of one name is discarded");
+            assert_eq!(folders[0].name, "first");
+        }
+        Err(error) => panic!("the pinned reader loads this file; got {error}"),
+    }
+}

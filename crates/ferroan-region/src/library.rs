@@ -839,7 +839,10 @@ fn decode_utf32(bytes: &[u8], little: bool) -> Result<String, LibraryError> {
 /// - the root element must be exactly `Nini`; its direct `Section` children
 ///   (exact case) become configs and must carry a `Name` attribute, and the
 ///   direct `Key` children of a config must carry `Name` and `Value`;
-/// - a config must not repeat a key;
+/// - a config must not repeat a key, and a repeated section name keeps the
+///   first section: Nini adds a config before it reads the keys, so a repeat
+///   merges into the first config and the later section's keys land on the
+///   discarded object, still validated;
 /// - every other element is ignored — a continued or longer name (`Keyé`,
 ///   `SectionExtra`), another case (`section`, `KEY`), a prefix
 ///   (`foo:Section`, prefix declared), a nested `Section`, or a `Key`'s
@@ -1014,7 +1017,12 @@ fn parse_document<'a>(
     let mut saw_doctype = false;
     let mut stack: Vec<Open<'_>> = Vec::new();
     let mut sections: Vec<HashMap<String, String>> = Vec::new();
-    let mut current: Option<HashMap<String, String>> = None;
+    // The section names claimed so far, and the section being read with
+    // whether the pin's reader keeps it. The names are owned: one small
+    // string per Section element, and the file-byte allowance bounds how
+    // many there can be.
+    let mut seen_sections: HashSet<String> = HashSet::new();
+    let mut current: Option<(bool, HashMap<String, String>)> = None;
     let mut index = 0usize;
     while index < text.len() {
         if text.as_bytes()[index] != b'<' {
@@ -1104,7 +1112,12 @@ fn parse_document<'a>(
                     state = State::Closed;
                 }
                 // The role is set only with a current config.
-                Role::Section => sections.push(current.take()?),
+                Role::Section => {
+                    let (keep, map) = current.take()?;
+                    if keep {
+                        sections.push(map);
+                    }
+                }
                 Role::Ignored => {}
             }
             index += end;
@@ -1141,12 +1154,24 @@ fn parse_document<'a>(
                 if name == "Section" && role == Role::Root {
                     // A config. The pin's reader throws past its catch on a
                     // Section without its Name attribute (probe:
-                    // section-no-name); the name itself is not read.
-                    attr_value(&attrs, "Name")?;
+                    // section-no-name).
+                    let section_name = attr_value(&attrs, "Name")?;
+                    // Nini adds a config to the collection before it loads
+                    // the section's keys, and a repeated name merges the
+                    // empty config into the first and leaves the later
+                    // section's keys on the discarded object
+                    // (ConfigCollection.Add, nini-core 0.9.2.16): the first
+                    // section of a name stands, and the repeat is still
+                    // validated — its keys throw past the pin's catch on a
+                    // repeated key or a missing attribute, which Ferroan
+                    // refuses (probe: fix3-dup-section).
+                    let keep = seen_sections.insert(section_name.to_owned());
                     if self_closing {
-                        sections.push(HashMap::new());
+                        if keep {
+                            sections.push(HashMap::new());
+                        }
                     } else {
-                        current = Some(HashMap::new());
+                        current = Some((keep, HashMap::new()));
                         stack.push(Open {
                             name,
                             role: Role::Section,
@@ -1160,7 +1185,7 @@ fn parse_document<'a>(
                     // key-no-value, attr-lower, attr-upper).
                     let key = attr_value(&attrs, "Name")?.to_owned();
                     let value = attr_value(&attrs, "Value")?.to_owned();
-                    let section = current.as_mut()?;
+                    let (_, section) = current.as_mut()?;
                     if section.insert(key, value).is_some() {
                         // The pin's dictionary add throws on a repeated key
                         // (probe: duplicate-keys).
@@ -1258,7 +1283,7 @@ fn resolve_prefix<'a>(
 }
 
 /// The value of the exact-case attribute `name`.
-fn attr_value<'a>(attrs: &'a [Attr<'a>], name: &str) -> Option<&'a str> {
+fn attr_value<'b>(attrs: &'b [Attr<'_>], name: &str) -> Option<&'b str> {
     attrs
         .iter()
         .find(|attr| attr.name == name)
