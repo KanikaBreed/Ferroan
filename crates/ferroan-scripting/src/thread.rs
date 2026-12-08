@@ -3134,6 +3134,79 @@ mod tests {
         thread.stop().unwrap();
     }
 
+    /// The frozen reading the capped-drain test holds. Nonzero, as the
+    /// recording's harness freezes at its own t0.
+    const PUMP_T0: u64 = 5_000;
+
+    /// A start that never runs to its end keeps the frozen drain runnable, so
+    /// the drain stops at [`REGION_PUMP_PASSES`] and reports the cap instead of
+    /// spinning the script thread inside one command; the session stays held
+    /// and unfinished, and the thread's own passes go on driving it.
+    ///
+    /// The script's start never finishes: every state's `state_entry` asks for
+    /// another state, so a state change is still pending when each drive's
+    /// slices run out and the session goes back on the run queue. An endless
+    /// loop holds the session the same way, but it burns the whole 8 × 2.5 ms
+    /// slice budget on each of the 256 passes — about five seconds of the
+    /// script thread per run — and a window that overruns three times its
+    /// quanta earns the engine's punishment sleep (slua `Script.cpp`
+    /// `tryYield`), which parks the session and ends the drain short of the
+    /// bound.
+    #[test]
+    fn a_frozen_drain_stops_at_the_pass_cap() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { state ping; }\
+        }\
+        state ping {\
+            state_entry() { state pong; }\
+        }\
+        state pong {\
+            state_entry() { state ping; }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread.set_region_clock(Some(PUMP_T0)).unwrap();
+        let start = thread
+            .region_start(
+                item(241),
+                asset(241),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+            )
+            .unwrap();
+        assert!(
+            !start.finished,
+            "the first drive finished a start that never ends"
+        );
+        let report = thread.set_region_clock(Some(PUMP_T0)).unwrap();
+        assert!(
+            report.capped,
+            "the drain stopped after {} passes with the session still runnable",
+            report.passes
+        );
+        assert_eq!(
+            report.passes, REGION_PUMP_PASSES,
+            "the drain did not stop at the bound"
+        );
+        // The bound's readout: a capped drain always leaves one.
+        assert!(
+            ferroan_diag::metrics().contains("script.region-pump-passes"),
+            "the capped drain left no readout"
+        );
+        // Nothing was lost by stopping: the session is still held — a fault
+        // or a kill would have taken it out of the map — and its start is
+        // still unfinished, so the thread's own passes carry on with it.
+        let state = thread
+            .region_state(item(241))
+            .unwrap()
+            .expect("the session is held");
+        assert!(!state.finished, "the capped drain finished the start");
+        thread.stop().unwrap();
+        assert_quiet(&notes);
+    }
+
     /// A parcel-paused session stays paused for its lifetime: the scheduler
     /// never drives it, so nothing it queued runs and nothing reaches the
     /// sink, as the pin keeps the parcel flag on the script and removes it
