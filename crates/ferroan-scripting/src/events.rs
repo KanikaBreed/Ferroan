@@ -262,7 +262,10 @@ mod tests {
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/flood.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{text}{reset}{permissions}{json}{json_get}{json_list}").as_bytes()),
+            sha256(
+                format!("{defaults}{text}{reset}{permissions}{json}{json_get}{json_list}")
+                    .as_bytes()
+            ),
             digest.trim()
         );
         let kind = |name: &str| match name {
@@ -393,7 +396,10 @@ mod tests {
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let lsl = include_str!("../../../fixtures/script-oracle/reset.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{permissions}{json}{json_get}{json_list}").as_bytes()),
+            sha256(
+                format!("{defaults}{flood}{text}{permissions}{json}{json_get}{json_list}")
+                    .as_bytes()
+            ),
             digest.trim()
         );
 

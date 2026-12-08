@@ -14,7 +14,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use ferroan_scripting::ScriptThread;
+use std::sync::mpsc;
+
+use ferroan_scripting::{CHANGED_REGION_START, RegionNote, RegionSink, ScriptThread};
+use uuid::Uuid;
 
 /// One recorded `say` line's hex back to its bytes.
 fn unhex(text: &str) -> Vec<u8> {
@@ -376,4 +379,102 @@ fn a_raw_surrogate_pair_reads_back() {
     let (say, _) = thread.run_script(&source, true).unwrap();
     thread.stop().unwrap();
     assert_eq!(say.message, [0xF0, 0x90, 0x80, 0x80]);
+}
+
+/// The review FIX: every script environment installs the three getters, and
+/// each entry point is exercised. The scheduled and quanta runs build their
+/// environment from `populate_print`, which installed the memory functions
+/// and the `print` capture but not the getters, so the review's reproduction
+/// printed `nil` for `tostring(ll.JsonValueType)`,
+/// `tostring(llcompat.JsonGetValue)` and `tostring(ll.Json2List)` in a run
+/// through `ScriptThread::run_quanta` while `ll.GetMemoryLimit` was a
+/// function. The prints below call every getter on both tables and tell the
+/// object and array constants apart, so an install that dropped them fails
+/// here: the engine's own builtin tables hold none of the three names, and
+/// the call would refuse or print `nil`.
+fn quanta_getter_source() -> &'static [u8] {
+    br#"print(tostring(ll.JsonGetValue('{"greeting": "hello"}', {"greeting"})))
+print(tostring(llcompat.JsonGetValue('{"greeting": "hello"}', {"greeting"})))
+print(tostring(ll.JsonValueType('{"a": 1}') == ll.JsonValueType('[1]')))
+print(tostring(ll.Json2List('[1, 2.5, "x"]')[2]))
+print(tostring(llcompat.Json2List('[7]')[1]))
+"#
+}
+
+/// The expected printed lines: both tables answer the get, the object and
+/// array constants differ, and the list keeps its float and integer
+/// elements.
+const QUANTA_GETTER_LINES: [&str; 5] = ["hello", "hello", "false", "2.5", "7"];
+
+#[test]
+fn a_quanta_script_sees_the_json_getters() {
+    let mut worker = ScriptThread::start().unwrap();
+    // The script neither sleeps nor shouts, so the first resume finishes the
+    // slice.
+    let run = worker
+        .run_quanta(quanta_getter_source(), 0.001, 1.0)
+        .unwrap();
+    assert_eq!(
+        run.first_status, 0,
+        "the script did not finish: {}",
+        run.printed
+    );
+    let lines: Vec<&str> = run.printed.lines().collect();
+    assert_eq!(lines, QUANTA_GETTER_LINES, "printed: {:?}", run.printed);
+    worker.stop().unwrap();
+}
+
+/// The scheduled entry: `begin_script` and `resume_script` build their
+/// sessions on the second quanta entry (`ferroan_executor_quanta_open`), the
+/// other consumer of `populate_print`.
+#[test]
+fn a_scheduled_script_sees_the_json_getters() {
+    let mut worker = ScriptThread::start().unwrap();
+    // One quanta of window carries the five prints; a window that comes back
+    // preempted resumes.
+    let mut slice = worker
+        .begin_script(1, quanta_getter_source(), 0.001, 1.0)
+        .unwrap();
+    let mut steps = 0;
+    while slice.status == 1 && steps < 64 {
+        slice = worker.resume_script(1).unwrap();
+        steps += 1;
+    }
+    assert_eq!(
+        slice.status, 0,
+        "the script did not finish: {}",
+        slice.printed
+    );
+    let lines: Vec<&str> = slice.printed.lines().collect();
+    assert_eq!(lines, QUANTA_GETTER_LINES, "printed: {:?}", slice.printed);
+    worker.stop().unwrap();
+}
+
+/// The region-start entry, after Q235's fresh start merged onto main: a
+/// region-start script is user LSL, and the say carries the get's answer,
+/// the object constant's bytes (U+FDD1, the recording's `t` cases) and a
+/// float element rendered the way `llList2String` renders one — six digits,
+/// the recording's `j03` (`1.000000` for `1.0`). An install that dropped
+/// them leaves the LSL compiler's imported calls without a function.
+#[test]
+fn a_region_start_sees_the_json_getters() {
+    let mut worker = ScriptThread::start().unwrap();
+    let item = Uuid::from_u128(0x36001);
+    let (tx, _rx) = mpsc::channel::<RegionNote>();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let source = br#"default { state_entry() { llSay(0, "g " + llJsonGetValue("{\"greeting\": \"hello\"}", ["greeting"]) + " t " + llJsonValueType("{\"a\": 1}", []) + " j " + llList2String(llJson2List("[1, 2.5]"), 1)); } }"#;
+    let start = worker
+        .region_start(item, source, CHANGED_REGION_START, true, sink)
+        .unwrap();
+    assert!(start.finished, "the region start did not finish");
+    assert!(start.ran_state_entry, "state_entry did not run");
+    assert_eq!(start.says.len(), 1, "says: {:?}", start.says);
+    assert_eq!(start.says[0].channel, 0, "the say is not on channel 0");
+    assert_eq!(
+        start.says[0].message, b"g hello t \xef\xb7\x91 j 2.500000",
+        "the getters did not answer through the region start"
+    );
+    worker.stop().unwrap();
 }

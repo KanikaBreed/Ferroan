@@ -556,6 +556,18 @@ void register_json(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// The three JSON getters of P4.F2.6 (Q360) on both builtin tables, the names
+// the LSL compiler imports the builtin calls under (LSLCompiler.cpp
+// 1694-1701, 2066-2071). Every environment that runs a user script installs
+// them from here, so a getter resolves the same way in the default-script
+// run, in the scheduled and quanta runs and in the region start. The
+// memory-only environment stays without them: no user script runs in it, the
+// same rule docs/found/Q335.md records for the math tables.
+void populate_json(lua_State *L) {
+    register_json(L, "ll");
+    register_json(L, "llcompat");
+}
+
 void register_say(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -572,15 +584,12 @@ void register_say(lua_State *L, const char *table) {
 // A script run here sees the memory functions too, so LSL `llGetMemoryLimit`
 // and SLua `ll.GetMemoryLimit` work beside `Say`, `GetRegionFPS` and
 // `GetRegionTimeDilation`, and the three JSON getters of P4.F2.6 (Q360) work
-// beside them: `llJsonGetValue`, `llJsonValueType` and `llJson2List` on both
-// tables, the names the LSL compiler imports the builtin calls under
-// (LSLCompiler.cpp 1694-1701, 2066-2071).
+// beside them.
 void populate_say(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_say(L, "ll");
     register_say(L, "llcompat");
-    register_json(L, "ll");
-    register_json(L, "llcompat");
+    populate_json(L);
 }
 
 // Both builtin tables are process-global and their loaders are not
@@ -897,12 +906,13 @@ void register_start_say(lua_State *L, const char *table) {
 }
 
 // A region-start script sees the say pair, the sleep binding, the memory
-// functions and the region clock pair, the same bindings the default-script
-// run installs beside the sleep.
+// functions, the region clock pair and the three JSON getters, the same
+// bindings the default-script run installs beside the sleep.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    populate_json(L);
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
@@ -1854,12 +1864,16 @@ int capture_print(lua_State *L) {
     return 0;
 }
 
-// A quanta script sees the memory functions too, the same bindings the
-// default script and ordinary evaluation install.
+// A quanta script sees the memory functions and the three JSON getters, the
+// same bindings the default-script run installs. Both quanta entries
+// (`ferroan_executor_run_quanta` and `ferroan_executor_quanta_open`, which
+// the scheduled `begin_script`/`resume_script` sessions build on) cover the
+// scheduled entry from this one install.
 void populate_print(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     lua_pushcfunction(L, capture_print, "capture_print");
     lua_setglobal(L, "print");
+    populate_json(L);
 }
 
 std::mutex &quanta_mutex() {

@@ -1113,6 +1113,8 @@ internal static class Program
     private static List<(UUID TaskID, UUID ItemID, int Question)> Questions(TestClient client)
     {
         lock (client.ScriptQuestions) return client.ScriptQuestions.ToList();
+    }
+
     /// <summary>
     /// One lone-surrogate script (P4.F2.6). It dies in the JSON call; the
     /// recording holds the marker say, the stopped state, the terminated reason
