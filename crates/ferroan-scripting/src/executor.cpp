@@ -30,6 +30,7 @@ extern char *luau_lsl_compile_asset(const char *source, size_t size, uint32_t ap
 #include "Luau/Compiler.h"
 #include "Luau/Executor.h"
 #include "Luau/LSLBuiltins.h"
+#include "Luau/ParseResult.h"
 #include "Luau/Script.h"
 
 #include <cmath>
@@ -1346,8 +1347,24 @@ extern "C" int ferroan_executor_run_script(const uint8_t *source, size_t len, in
         std::string asset;
         try {
             asset = Luau::compileAssetOrThrow(std::string(text, len), 0);
+        } catch (const Luau::ParseErrors &ex) {
+            // The parser refused the source: code 3, the compile phase. The
+            // pinned compiler throws this type for a parse error; it is named
+            // here so the refusal does not rest on it deriving from
+            // std::exception (ParseResult.h 34).
+            write_cstr(err, err_cap, ex.what());
+            return 3;
+        } catch (const Luau::CompileError &ex) {
+            // The compiler refused the source: code 3, the compile phase,
+            // named for the same reason (Compiler.h 79).
+            write_cstr(err, err_cap, ex.what());
+            return 3;
         } catch (const std::exception &ex) {
-            // The compiler refused the source: code 3, the compile phase.
+            // Anything else thrown around the compile is still the compile
+            // phase: code 3. Both Luau types above derive from
+            // std::exception at the pin; this is the net for any other
+            // standard exception. The run phase is the outer catch below,
+            // which reports code 1.
             write_cstr(err, err_cap, ex.what());
             return 3;
         }

@@ -327,13 +327,27 @@ fn a_refused_or_repeated_rez_is_not_counted() {
                 },
                 |_| {},
                 move |result| {
-                    let _ = tx.send(result.is_ok());
+                    let _ = tx.send(result);
                 },
             )
             .unwrap();
     }
-    let outcomes: Vec<bool> = (0..3).map(|_| rx.recv().unwrap()).collect();
-    assert_eq!(outcomes, [true, false, false]);
+    let outcomes: Vec<_> = (0..3).map(|_| rx.recv().unwrap()).collect();
+    // The first rez ran; the repeated id is refused as already rezzed; and
+    // the refused source on a Phlox-default region is an ordinary compile
+    // error, `Exec(Compile)` and not `Refused`. Asserting the variant is the
+    // point: `is_ok()` is false for either error, so a routing that answered
+    // `Refused` here would still have passed.
+    assert!(outcomes[0].is_ok(), "{:?}", outcomes[0]);
+    assert!(matches!(outcomes[1], Err(RezError::Rezzed)), "{:?}", outcomes[1]);
+    assert!(
+        matches!(
+            &outcomes[2],
+            Err(RezError::Exec(ferroan_scripting::ExecError::Compile(_)))
+        ),
+        "expected the ordinary compile error, not a refusal: {:?}",
+        outcomes[2]
+    );
     let wire = thread.report(1.0, 1.0).unwrap();
     assert_eq!(wire.active_scripts, 1.0);
     assert_eq!(wire.script_eps, 1.0);

@@ -883,4 +883,29 @@ mod tests {
         assert!(refusal.message.contains("object=7"));
         assert!(refusal.message.contains("item=42"));
     }
+
+    #[test]
+    fn a_refused_non_lsl_source_is_a_compile_refusal_on_its_own_route_too() {
+        // The non-LSL branch: the yoption body is not Luau, so the Luau
+        // compiler refuses it, and the shim reports that compile refusal with
+        // code 3 there as on the LSL branch. A YEngine-routed refusal fires
+        // on this branch as well: the answer is the refusal, not an ordinary
+        // error. If the shim reported this branch's refusal as a run failure
+        // (code 1), the match below would panic and the refusal would never
+        // fire on this route.
+        let source = b"//YEngine:\nyoption arrays\ninteger x = 1;\n";
+        let case = layout("InWorldz.Phlox");
+        assert_eq!(resolve_engine(source, 0, &case), Some(Engine::YEngine));
+        let reason = match crate::executor::run_script(source, false, crate::RegionClock::default())
+        {
+            Err(crate::ExecError::Compile(reason)) => reason,
+            other => panic!("expected the Luau compile to refuse the source, got {other:?}"),
+        };
+        let refusal =
+            refuse_yengine_only_if(source, 0, &case, 7, 42, Some(&reason)).expect("refused");
+        assert_eq!(refusal.route, YENGINE_ONLY_ROUTE);
+        assert!(refusal.message.contains("object=7"));
+        assert!(refusal.message.contains("item=42"));
+        assert!(refusal.message.contains("reason="));
+    }
 }
