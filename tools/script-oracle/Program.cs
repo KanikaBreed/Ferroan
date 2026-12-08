@@ -18,7 +18,9 @@
 //                re-armed only when the new state has timer(), a reset does not
 //                keep globals, and the sixth reset in one clock second sleeps
 //                5 s. reset.lsl holds the four scripts, each after a
-//                "// == <name> ==" marker line.
+//                "// == <name> ==" marker line. Every run's event list is the
+//                completed events in order; a timer handler is captured as it
+//                runs, inside the pass that woke it (EventTap's post hook).
 //
 // digest.txt is SHA-256 of default.txt, flood.txt and reset.txt joined.
 // --yengine stands YEngine up first, as a region running both engines does; the
@@ -592,7 +594,9 @@ internal static class Program
     /// <summary>
     /// The timer across a state change (PhloxExecutionScheduler.FindEventHandler and CheckAndResetTimer):
     /// an armed timer carries into a new state that has timer() and is not re-armed into one that has
-    /// none. The engine clock is moved by hand, so one 250 ms step is exactly one 0.2 s tick.
+    /// none. The engine clock is moved by hand, so one 250 ms step is exactly one 0.2 s tick. Each tick's
+    /// handler is captured as it runs, inside the pass that woke it, and its place in the event trace on
+    /// each side of the two state changes is required before the section is recorded.
     /// </summary>
     private static Section RunTimer(bool yengine, ref ulong now)
     {
@@ -628,6 +632,32 @@ internal static class Program
         now += 1000;
         tap.PumpFor(TimeSpan.FromMilliseconds(300));
         Require(CountSaid(h, "tick") == 2, "the dropped timer ticked " + CountSaid(h, "tick") + " times in total");
+
+        // The event trace carries each timer handler where it ran: the first tick before
+        // the listen that changes to the state that keeps it, and the carried tick
+        // between that state's state_entry and the listen that changes to the state
+        // that drops it. A timer wake posts its event inside a DoWork pass and the
+        // same pass delivers it (CheckSleepingScripts, ProcessEventQueue), so the tap
+        // wraps the handler's Completed as it is posted (EventTap's post hook); the
+        // position below is the completion order the scheduler really ran.
+        string[] log = tap.Log.ToArray();
+        var tickAt = new List<int>();
+        for (int i = 0; i < log.Length; i++)
+            if (log[i] == "TIMER ran") tickAt.Add(i);
+        Require(tickAt.Count == 2 && !log.Contains("TIMER dropped"),
+            "the timer trace is not two ran timer handlers: " + string.Join(",", log));
+        int keepListen = Array.FindIndex(log, e => e == "LISTEN ran");
+        Require(keepListen >= 0 && tickAt[0] < keepListen,
+            "the first tick did not run before the state change that keeps the timer: " + string.Join(",", log));
+        int withEntry = -1;
+        for (int i = tickAt[0] + 1; i < log.Length; i++)
+            if (log[i] == "STATE_ENTRY ran") { withEntry = i; break; }
+        int dropListen = -1;
+        for (int i = withEntry + 1; i < log.Length; i++)
+            if (log[i] == "LISTEN ran") { dropListen = i; break; }
+        Require(withEntry >= 0 && dropListen >= 0 && tickAt[1] > withEntry && tickAt[1] < dropListen,
+            "the carried tick did not run between the state that has timer() and the next listen: "
+            + string.Join(",", log));
 
         var sb = new StringBuilder();
         Line(sb, "section timer");
@@ -735,7 +765,8 @@ internal static class Program
         Require(ResetSleeps(h, item) == 1, "reset sleeps: " + ResetSleeps(h, item));
         Require(wake == 5000, "the throttle wake is " + wake + " ms, not 5000");
         Require(h.RunStateOf(item) == "Sleeping", "the throttled script is " + h.RunStateOf(item));
-        bool warned = h.SaidOn.Any(s => s.Channel == 0x7FFFFFFF && s.Message.Contains("too frequently"));
+        int warnings = h.SaidOn.Count(s => s.Channel == 0x7FFFFFFF && s.Message.Contains("too frequently"));
+        Require(warnings == 1, "the storm warned " + warnings + " times, not once");
         int entries = CountSaid(h, "entry");
         Require(entries == 6, "the sixth reset ran state_entry before its sleep: " + entries + " entries");
 
@@ -755,7 +786,8 @@ internal static class Program
         Line(sb, "reset-sleeps 1");
         Line(sb, "runstate Sleeping");
         Line(sb, "wake 5000");
-        Line(sb, "warned " + (warned ? "yes" : "no"));
+        Line(sb, "warned " + (warnings == 1 ? "yes" : "no"));
+        Line(sb, "warned-count " + warnings);
         Line(sb, "entries 6");
         Line(sb, "entries after wake 7");
         return new Section(h.Engine.Name, sb.ToString());
@@ -832,6 +864,13 @@ internal static class Program
 /// when the handler finished (the event is then the script's RunningEvent, TransitionToWait) or when the event was
 /// dropped. After every pass the running event is checked against what was seen, so an event that bypassed the tap
 /// stops the run.
+/// <para>
+/// Reading the pending list between passes is not enough on its own: a timer wake posts its event inside an
+/// execution-scheduler pass (CheckSleepingScripts) and ProcessEventQueue delivers it in that same pass, so the
+/// handler would run unseen. The tap therefore also wraps the scheduler's work-arrived callback, which PostEvent
+/// calls once the post is in the pending list, and taps there too. An event is wrapped the moment it is posted,
+/// whether the post came from between passes or from inside one; the passes themselves are untouched.
+/// </para>
 /// </summary>
 internal sealed class EventTap
 {
@@ -854,6 +893,27 @@ internal sealed class EventTap
         m_loaderWork = m_loader.GetType().GetMethod("DoWork")!;
         m_exeWork = m_exe.GetType().GetMethod("DoWork")!;
         m_pending = m_exe.GetType().GetField("m_PendingEvents", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        HookPostedEvents();
+    }
+
+    /// <summary>
+    /// Wraps the execution scheduler's work-arrived callback so <see cref="Tap" /> also runs the moment
+    /// <c>PostEvent</c> has put a post in the pending list. A timer wake posts its event inside a pass
+    /// (CheckSleepingScripts) and the same pass delivers it, so between-pass sampling would never see it;
+    /// with the hook the timer's Completed is wrapped as it is posted, and the scheduler calls it when
+    /// the handler finished or the event was dropped. The hook only observes: the original callback runs
+    /// first and the passes are untouched.
+    /// </summary>
+    private void HookPostedEvents()
+    {
+        FieldInfo field = m_exe.GetType().GetField("m_WorkArrived", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        WorkArrivedDelegate original = (WorkArrivedDelegate)field.GetValue(m_exe) ?? (() => { });
+        WorkArrivedDelegate hooked = () =>
+        {
+            original();
+            Tap();
+        };
+        field.SetValue(m_exe, hooked);
     }
 
     /// <summary>Completed events in order: the type, and "ran" or "dropped".</summary>

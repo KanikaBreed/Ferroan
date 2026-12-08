@@ -30,9 +30,11 @@ ticks after keep 2
 timers dropped 0
 ticks after drop 2
 event STATE_ENTRY ran
+event TIMER ran
 event LISTEN ran
 event STATE_EXIT dropped
 event STATE_ENTRY ran
+event TIMER ran
 event LISTEN ran
 event STATE_EXIT dropped
 event STATE_ENTRY ran
@@ -60,5 +62,6 @@ reset-sleeps 1
 runstate Sleeping
 wake 5000
 warned yes
+warned-count 1
 entries 6
 entries after wake 7
