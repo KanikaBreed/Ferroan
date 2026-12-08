@@ -2088,10 +2088,11 @@ seen = 1
         let text = include_str!("../../../fixtures/script-oracle/strings.txt");
         let overflow = include_str!("../../../fixtures/script-oracle/overflow.txt");
         let reset = include_str!("../../../fixtures/script-oracle/reset.txt");
+        let permissions = include_str!("../../../fixtures/script-oracle/permissions.txt");
         let digest = include_str!("../../../fixtures/script-oracle/digest.txt");
         let script = include_str!("../../../fixtures/script-oracle/strings.lsl");
         assert_eq!(
-            sha256(format!("{defaults}{flood}{text}{overflow}{reset}").as_bytes()),
+            sha256(format!("{defaults}{flood}{text}{overflow}{reset}{permissions}").as_bytes()),
             digest.trim()
         );
 

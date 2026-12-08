@@ -176,6 +176,7 @@ pub const YENGINE_MIGRATE_BYTES: &str = "yengine.migrate-bytes";
 pub const YENGINE_MIGRATE_ITEMS: &str = "yengine.migrate-items";
 pub const YENGINE_MIGRATE_DEPTH: &str = "yengine.migrate-depth";
 pub const YENGINE_MIGRATE_STRING: &str = "yengine.migrate-string";
+pub const YENGINE_VALUES_FILE_BYTES: &str = "yengine.values-file-bytes";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";
 pub const FORMAT_CHARS: &str = "format.chars";
