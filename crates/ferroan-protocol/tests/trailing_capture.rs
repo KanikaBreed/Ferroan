@@ -10,7 +10,7 @@ use ferroan_protocol::msgs::ImprovedInstantMessage;
 use ferroan_protocol::{parse_packet, reencode_datagram};
 
 #[test]
-fn captured_csharp_im_keeps_estate_block_and_omits_metadata_count() {
+fn captured_csharp_im_keeps_its_estate_block_and_nothing_after_it() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/trailing");
     let bytes = std::fs::read(root.join("improved-instant-message.bin")).unwrap();
     let manifest: serde_json::Value =
@@ -23,6 +23,7 @@ fn captured_csharp_im_keeps_estate_block_and_omits_metadata_count() {
     let packet = parse_packet(&bytes).unwrap();
     assert!(packet.reliable());
     let message = packet.decode::<ImprovedInstantMessage>().unwrap();
-    assert_eq!(message.omitted_trailing_blocks, 1);
+    assert_eq!(message.omitted_trailing_blocks, 0);
+    assert_eq!(message.estate_block.estate_id, 0);
     assert_eq!(reencode_datagram(&bytes).unwrap(), bytes);
 }

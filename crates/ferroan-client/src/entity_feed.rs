@@ -109,8 +109,7 @@ pub enum AvatarPacket {
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
-/// `AlertInfo` is a count of zero. Pin8's template has no `AgentInfo` block,
-/// so that trailing block stays omitted.
+/// `AlertInfo` is a count of zero, and nothing follows it.
 pub fn alert_message(text: &str) -> AlertMessage {
     let mut message = AlertMessage::default();
     message.alert_data.message = str_field(text);
@@ -547,14 +546,13 @@ mod tests {
             .join("../../fixtures/jolt-file/note-dilation/wire.txt")
     }
 
-    /// Pin8 writes an empty `AlertInfo` and has no `AgentInfo` block.
+    /// Pin8 writes an empty `AlertInfo` and nothing after it.
     #[test]
     fn a_denied_rez_alert_writes_an_empty_info_block() {
         let text = "You cannot create objects here.";
         let message = alert_message(text);
-        assert_eq!(message.omitted_trailing_blocks, 1);
+        assert_eq!(message.omitted_trailing_blocks, 0);
         assert!(message.alert_info.is_empty());
-        assert!(message.agent_info.is_empty());
         let mut writer = ferroan_protocol::Writer::new();
         ferroan_protocol::Msg::encode_body(&message, &mut writer);
         let body = str_field(text);
