@@ -1,0 +1,43 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine YEngine
+script 4d15d10b35f8c35fddcf7b1b3fafa85aa3df8a94f4f3be78650039e51ab32a4c
+section restore
+item 00000000-0000-0000-0000-000000006666
+asset 00000000-0000-0000-0000-000000007777
+document 4ca5956202451c59634d04218158bb405219b3dfb37f1c56b77692e4699d1760
+state two
+running true
+global gi integer iarIntegers 7
+global gf float iarFloats 2.5
+global gs string iarStrings hello world
+global gk key iarStrings 00000000-0000-0000-0000-000000003333
+global gv vector iarVectors <1.5, 2.5, 3.5>
+global gr rotation iarRotations <0, 0, 0.707107, 0.707107>
+global gl list iarLists 1|two
+refused ghost integer no-such-global
+refused gi integer type-not-accepted
+said two gi 7
+said two gf 2.500000
+said two gs hello world
+said two gk 00000000-0000-0000-0000-000000003333
+said two gv <1.500000, 2.500000, 3.500000>
+said two gr <0.000000, 0.000000, 0.707107, 0.707107>
+said two gl 1|two
+state-entry none
+section stopped
+item 00000000-0000-0000-0000-000000008888
+asset 00000000-0000-0000-0000-000000009999
+document 1a5cfb61902627bca32e42346fde0bcf63f24c5e9ba5f78027715a0a61591305
+state two
+running false
+global gi integer iarIntegers 7
+global gf float iarFloats 2.5
+global gs string iarStrings hello world
+global gk key iarStrings 00000000-0000-0000-0000-000000003333
+global gv vector iarVectors <1.5, 2.5, 3.5>
+global gr rotation iarRotations <0, 0, 0.707107, 0.707107>
+global gl list iarLists 1|two
+refused ghost integer no-such-global
+refused gi integer type-not-accepted
+said-count 0
+state-entry none

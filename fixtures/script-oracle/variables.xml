@@ -1,0 +1,17 @@
+<State Engine="XEngine" UUID="00000000-0000-0000-0000-000000006666" Asset="00000000-0000-0000-0000-000000007777">
+<ScriptState>
+<State>two</State>
+<Running>true</Running>
+<Variables>
+<Variable name="gi" type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">7</Variable>
+<Variable name="gf" type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLFloat">2.5</Variable>
+<Variable name="gs" type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString">hello world</Variable>
+<Variable name="gk" type="OpenMetaverse.UUID">00000000-0000-0000-0000-000000003333</Variable>
+<Variable name="gv" type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+Vector3">&lt;1.5, 2.5, 3.5&gt;</Variable>
+<Variable name="gr" type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+Quaternion">&lt;0, 0, 0.707107, 0.707107&gt;</Variable>
+<Variable name="gl" type="list"><Item type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">1</Item><Item type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString">two</Item></Variable>
+<Variable name="ghost" type="OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger">5</Variable>
+<Variable name="gi" type="System.Int32">99</Variable>
+</Variables>
+</ScriptState>
+</State>
