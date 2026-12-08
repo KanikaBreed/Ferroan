@@ -3279,7 +3279,8 @@ mod tests {
         let twist_begin = f32::from_bits(word(8));
         let twist_end = f32::from_bits(word(12));
         assert!((twist_end - twist_begin).abs() < 0.01);
-        // The loop count of the allocation. Running it is the finding; the
+        // The loop count of the allocation. The bounded observation of the
+        // original operation is `f062_bounded_observation` below; the
         // counts are the reproduction.
         assert!(u64::from(steps as u32) > u64::from(1_u32 << 27));
         assert_eq!(std::mem::size_of::<PathNode>(), 48);
@@ -3340,6 +3341,60 @@ mod tests {
             assert!(rings.layer_count <= 256);
             assert!(rings.vertices.len() <= 65_536 && rings.faces.len() <= 65_536);
         }
+    }
+
+    /// F062's bounded observation: the original `build_linear_path` call
+    /// with the stored step count, in a child capped at 512 MiB of address
+    /// space. The node vector doubles until a request past the cap is
+    /// refused; the child dies on that request and the allocator prints its
+    /// size. The 6,442,450,944-byte total the decoded counts imply is the
+    /// finding's report, not this observation; `docs/found/Q402.md` keeps
+    /// the two apart.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f062_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F062.bin");
+        assert_eq!(bytes.len(), 38);
+        let value = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let steps = i32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        assert_eq!(steps, 1_610_612_770);
+        let path = LinearPath {
+            path_begin: value(0),
+            path_end: value(4),
+            twist_begin: value(8),
+            twist_end: value(12),
+            taper_x: value(16),
+            taper_y: value(20),
+            shear_x: 0.0,
+            shear_y: 0.0,
+            steps,
+        };
+        let observation = crate::bounded_observation::observe(
+            512 * 1024 * 1024,
+            "prim_rings::tests::f062_bounded_observation",
+            || {
+                let nodes = build_linear_path(&path);
+                std::hint::black_box(&nodes);
+            },
+        );
+        assert!(
+            !observation.completed_inside_budget(),
+            "the node vector must not finish inside the cap: {observation:?}"
+        );
+        assert!(
+            observation.aborted(),
+            "the child must die on SIGABRT at the refused allocation: {observation:?}"
+        );
+        let refused = observation.refused_allocation().unwrap_or_else(|| {
+            panic!("the child must die on the refused allocation: {observation:?}")
+        });
+        assert!(
+            refused >= 32 * 1024 * 1024,
+            "the node vector must grow well past a small budget first: {refused}"
+        );
+        println!(
+            "f062 observed: the refused node allocation was {refused} bytes under the 512 MiB cap"
+        );
     }
 
     /// F064: the 24 stored bytes are the harness's six f32 fields — path
@@ -3487,12 +3542,59 @@ mod tests {
         let end = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
         assert_eq!(sides, 1_463_489_346);
         assert!(start.is_finite() && end > start);
-        // The loop count and the reserve of the allocation. Running it is
-        // the finding; the counts are the reproduction.
+        // The loop count and the reserve of the allocation. The bounded
+        // observation of the original operation is
+        // `f067_bounded_observation` below; the counts are the reproduction.
         assert!(u64::from(sides as u32) > u64::from(1_u32 << 29));
         assert_eq!(std::mem::size_of::<Angle>(), 12);
         assert_eq!((1usize << 29) * std::mem::size_of::<Angle>(), 6_442_450_944);
         production_angles_stay_bounded();
+    }
+
+    /// F067's bounded observation: the original `build_profile` call with
+    /// the stored side count and angles, hollow fixed at 0 as the harness
+    /// left it, in a child capped at 512 MiB of address space. The angle
+    /// vector doubles until a request past the cap is refused; the child
+    /// dies on that request and the allocator prints its size. The
+    /// 6,442,450,944-byte total the decoded counts imply is the finding's
+    /// report, not this observation; `docs/found/Q402.md` keeps the two
+    /// apart.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f067_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F067.bin");
+        assert_eq!(bytes.len(), 12);
+        let sides = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let start = f32::from_bits(u32::from_le_bytes(bytes[4..8].try_into().unwrap()));
+        let end = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
+        assert_eq!(sides, 1_463_489_346);
+        assert!(start.is_finite() && end > start);
+        let observation = crate::bounded_observation::observe(
+            512 * 1024 * 1024,
+            "prim_rings::tests::f067_bounded_observation",
+            || {
+                let profile = build_profile(sides, start, end, 0.0, 0);
+                std::hint::black_box(&profile);
+            },
+        );
+        assert!(
+            !observation.completed_inside_budget(),
+            "the angle vector must not finish inside the cap: {observation:?}"
+        );
+        assert!(
+            observation.aborted(),
+            "the child must die on SIGABRT at the refused allocation: {observation:?}"
+        );
+        let refused = observation.refused_allocation().unwrap_or_else(|| {
+            panic!("the child must die on the refused allocation: {observation:?}")
+        });
+        assert!(
+            refused >= 32 * 1024 * 1024,
+            "the angle vector must grow well past a small budget first: {refused}"
+        );
+        println!(
+            "f067 observed: the refused angle allocation was {refused} bytes under the 512 MiB cap"
+        );
     }
 
     /// F068: the 16 stored bytes are the harness's `make_angles` call: side
@@ -3511,13 +3613,60 @@ mod tests {
         assert_eq!(sides, 1_591_570_300);
         assert!(start < 0.0 && stop > start);
         // The truncated start step keeps the walk inside the index space,
-        // so the vector, not the add, is the finding.
+        // so the vector, not the add, is the finding. The bounded
+        // observation of the original operation is
+        // `f068_bounded_observation` below; the counts are the reproduction.
         let step_size = 2.0 * std::f64::consts::PI / f64::from(sides);
         assert_eq!((f64::from(start) / step_size) as i32, 0);
         assert!(u64::from(sides as u32) > u64::from(1_u32 << 29));
         assert_eq!(std::mem::size_of::<Angle>(), 12);
         assert_eq!((1usize << 29) * std::mem::size_of::<Angle>(), 6_442_450_944);
         production_angles_stay_bounded();
+    }
+
+    /// F068's bounded observation: the original `make_angles` call with the
+    /// stored side count and angles, in a child capped at 512 MiB of address
+    /// space. The angle vector doubles until a request past the cap is
+    /// refused; the child dies on that request and the allocator prints its
+    /// size. The 6,442,450,944-byte total the decoded counts imply is the
+    /// finding's report, not this observation; `docs/found/Q402.md` keeps
+    /// the two apart.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f068_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F068.bin");
+        assert_eq!(bytes.len(), 16);
+        let sides = i32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        let start = f32::from_bits(u32::from_le_bytes(bytes[4..8].try_into().unwrap()));
+        let stop = f32::from_bits(u32::from_le_bytes(bytes[8..12].try_into().unwrap()));
+        assert_eq!(sides, 1_591_570_300);
+        assert!(start < 0.0 && stop > start);
+        let observation = crate::bounded_observation::observe(
+            512 * 1024 * 1024,
+            "prim_rings::tests::f068_bounded_observation",
+            || {
+                let angles = make_angles(sides, start, stop);
+                std::hint::black_box(&angles);
+            },
+        );
+        assert!(
+            !observation.completed_inside_budget(),
+            "the angle vector must not finish inside the cap: {observation:?}"
+        );
+        assert!(
+            observation.aborted(),
+            "the child must die on SIGABRT at the refused allocation: {observation:?}"
+        );
+        let refused = observation.refused_allocation().unwrap_or_else(|| {
+            panic!("the child must die on the refused allocation: {observation:?}")
+        });
+        assert!(
+            refused >= 32 * 1024 * 1024,
+            "the angle vector must grow well past a small budget first: {refused}"
+        );
+        println!(
+            "f068 observed: the refused angle allocation was {refused} bytes under the 512 MiB cap"
+        );
     }
 
     /// F079: the 36 stored bytes are the harness's `make_angles` call: side

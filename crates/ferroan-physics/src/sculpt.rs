@@ -238,7 +238,7 @@ fn sample_rows(image: &SculptImage, lod: i32, mirror: bool) -> Option<Vec<Vec<[f
 /// destination never passes the source and every index below stays inside
 /// `src`. A direct caller breaks both: finding F078 passed a 1024-byte slice
 /// with a 64×64 claim and panicked on the first row past the slice; finding
-/// F087 passed a destination height of 8,388,672 and its 536,870,912-iteration
+/// F087 passed a destination height of 8,388,672 and its 536,875,008-iteration
 /// copy ran past 20 s. Neither is reachable: `sample_rows` is the only caller
 /// and no packet, asset or script path reaches `sculpt_mesh` yet.
 fn nearest(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Option<Vec<u8>> {
@@ -635,7 +635,7 @@ mod tests {
 
     /// F087: 2062 stored bytes. The harness read the source (22×20) and the
     /// destination (64×8,388,672) from the tail and called the private
-    /// `nearest`: 536,870,912 pixel pairs and a 1,610,625,024-byte reserve,
+    /// `nearest`: 536,875,008 pixel pairs and a 1,610,625,024-byte reserve,
     /// the copy that ran past 20 s. `sample_rows` halves the source until
     /// the destination fits, so the destination never passes the source and
     /// the source stays inside `physics.prim-points`' sculpt pixel cap
@@ -652,8 +652,9 @@ mod tests {
         let dst_h = word(n - 4);
         assert_eq!((src_w, src_h), (22, 20));
         assert_eq!((dst_w, dst_h), (64, 8_388_672));
-        // The loop count and the reserve of the hang. Running it is the
-        // finding; the counts are the reproduction.
+        // The loop count and the reserve of the hang. The bounded
+        // observation of the original operation is
+        // `f087_bounded_observation` below; the counts are the reproduction.
         let pairs = u64::from(dst_w) * u64::from(dst_h);
         assert_eq!(pairs, 536_875_008);
         assert_eq!(pairs * 3, 1_610_625_024);
@@ -662,5 +663,61 @@ mod tests {
         let src = &bytes[..22 * 20 * 3];
         let scaled = nearest(src, 22, 20, 11, 10).expect("scaled");
         assert_eq!(scaled.len(), 11 * 10 * 3);
+    }
+
+    /// F087's bounded observation: the original `nearest` call with the
+    /// stored source and destination, in a child capped at 1 GiB of
+    /// address space. The call's reserve — 536,875,008 pixel pairs at three
+    /// bytes, 1,610,625,024 bytes in total — does not fit under the cap,
+    /// `try_reserve` refuses it, and the call returns `None` without
+    /// copying; the child reports that on stderr. The reserve is the first
+    /// step the budget stops. The pair count is inferred from the decoded
+    /// dimensions, and the copy's own runtime is a separate measurement:
+    /// the release copy finishes in seconds on this machine, and the
+    /// fuzzer's build ran it past 20 s. `docs/found/Q402.md` keeps the
+    /// observations apart from the totals. The debug build's destination
+    /// guard fires before the reserve, so the observation runs in a release
+    /// build only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f087_bounded_observation() {
+        let bytes = include_bytes!("../tests/findings/F087.bin");
+        assert_eq!(bytes.len(), 2062);
+        let n = bytes.len();
+        let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let src_w = word(n - 16);
+        let src_h = word(n - 12);
+        let dst_w = word(n - 8);
+        let dst_h = word(n - 4);
+        assert_eq!((src_w, src_h), (22, 20));
+        assert_eq!((dst_w, dst_h), (64, 8_388_672));
+        if cfg!(debug_assertions) {
+            eprintln!("f087's bounded observation is release-only; rerun with --release");
+            return;
+        }
+        let observation = crate::bounded_observation::observe(
+            1024 * 1024 * 1024,
+            "sculpt::tests::f087_bounded_observation",
+            || {
+                let scaled = nearest(&bytes[..22 * 20 * 3], 22, 20, 64, 8_388_672);
+                eprintln!(
+                    "f087 child: nearest returned {}",
+                    if scaled.is_some() { "Some" } else { "None" }
+                );
+                std::hint::black_box(&scaled);
+            },
+        );
+        assert!(
+            observation.completed_inside_budget(),
+            "the call must return under the cap, not hang or abort: {observation:?}"
+        );
+        assert!(
+            observation.stderr.contains("nearest returned None"),
+            "the 1,610,625,024-byte reserve must be refused under the 1 GiB cap: {observation:?}"
+        );
+        println!(
+            "f087 observed: the original call's reserve was refused under the 1 GiB cap and it returned None in {:.1} s",
+            observation.elapsed.as_secs_f64()
+        );
     }
 }
