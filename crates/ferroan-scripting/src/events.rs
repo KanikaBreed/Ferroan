@@ -369,8 +369,8 @@ mod tests {
     /// has none, the global that does not survive a reset, and the throttle's
     /// 5 s sleep. Those await P4.11/Q245, the row that implements the reset and
     /// the state change; this recording is that row's pass rule, and TASKS.md
-    /// and docs/plans/PHASE4-SCRIPTING.md P4.19g make this row the recording
-    /// and put the match on P4.11/Q245. Each such line is listed in `pending`
+    /// P4.19g ("Rust matches that file") and docs/plans/PHASE4-SCRIPTING.md
+    /// P4.19g name the match it owes. Each such line is listed in `pending`
     /// below by its recorded line. The coverage checks fail when a recorded line
     /// is neither matched nor pending, or when a pending line is no longer
     /// recorded, so nothing is claimed as matched that the Rust path did not
