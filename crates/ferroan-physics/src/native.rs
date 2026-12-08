@@ -8351,7 +8351,15 @@ mod tests {
             } else {
                 None
             };
+            // The parser's own asserts (beat order, beat count) run on every
+            // host; only linux-x64 binds the beats for the bit compare, so
+            // the binding is gated with the loop that reads it and the other
+            // hosts run the call unbound instead of carrying an unused
+            // variable.
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
             let recorded = parse_push_beats(case, block, beats);
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            let _ = parse_push_beats(case, block, beats);
             let (got, mass) = run_scene(move |scene| {
                 // The static platform, then the scenario box, as the recording
                 // creates them.
