@@ -8246,6 +8246,11 @@ mod tests {
         );
         // The solver inputs the recording names are the scene's own constants,
         // so a change on either side fails here before any bit compares.
+        // The restitution line is the one input no setting carries: the
+        // backend's own constant (`JoltPhysicsBackend.cs` 723), which the
+        // oracle names from the pin's source; a change there moves the
+        // contact bits `record-verify` compares, so the line cannot go stale
+        // in silence.
         assert_eq!(
             fixture_word(recording, "gravity_z"),
             format!("{:08X}", GRAVITY_Z.to_bits())
