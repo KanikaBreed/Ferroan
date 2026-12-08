@@ -680,6 +680,19 @@ pub(crate) struct CoreCounters {
     stale_returns_dropped: u64,
 }
 
+/// Records a started worker's handle for the stop join, pruning the handles
+/// whose threads already exited: service threads exit on the idle timeout and
+/// drained async workers exit when the queue empties, so without pruning the
+/// vector would grow with every spawn. A finished thread needs no join. The
+/// live workers are capped by the counters ([`SERVICE_CALL_THREADS`],
+/// [`ASYNC_WORKERS`]), so the vector holds at most the cap plus the handle
+/// being recorded — a bound, not a limit: no call is ever refused for it.
+fn record_worker(core: &LaneCore, handle: JoinHandle<()>) {
+    let mut workers = lane_lock(&core.workers);
+    workers.retain(|worker| !worker.is_finished());
+    workers.push(handle);
+}
+
 /// Starts a service worker unless one is idle or the cap is reached
 /// (`EnsureServiceThread` 1131-1145): an idle worker is roused by the caller's
 /// signal, otherwise a thread is started while under [`SERVICE_CALL_THREADS`],
@@ -704,7 +717,7 @@ fn ensure_service_thread(core: &Arc<LaneCore>) {
                 .name("ferroan-service".to_owned())
                 .spawn(move || service_worker(spawned));
             match handle {
-                Ok(handle) => lane_lock(&core.workers).push(handle),
+                Ok(handle) => record_worker(core, handle),
                 Err(_) => {
                     // The thread did not start: give the count back so the
                     // next defer can try again.
@@ -737,7 +750,7 @@ fn ensure_async_worker(core: &Arc<LaneCore>) {
                 .name("ferroan-async".to_owned())
                 .spawn(move || async_worker(spawned));
             match handle {
-                Ok(handle) => lane_lock(&core.workers).push(handle),
+                Ok(handle) => record_worker(core, handle),
                 Err(_) => {
                     core.async_workers.fetch_sub(1, Ordering::AcqRel);
                     return;
@@ -1103,5 +1116,46 @@ impl Lane {
     /// The shared core, for the script thread's stop and stats paths.
     pub(crate) fn core(&self) -> &Arc<LaneCore> {
         &self.core
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `record_worker` prunes the handles whose threads already exited, so the
+    /// stop-join vector stays bounded by the live worker cap: without the
+    /// prune, every spawn after an idle service thread or a drained async
+    /// worker exited would add one more finished handle, for the region's
+    /// lifetime. A wrong implementation that never prunes leaves the finished
+    /// handles in, and the bound below goes red.
+    #[test]
+    fn record_worker_prunes_finished_handles() {
+        let core = LaneCore::new(Arc::new(|| {}));
+        for _ in 0..3 {
+            record_worker(&core, std::thread::spawn(|| {}));
+        }
+        // Wait for the three to exit; `is_finished` never goes back to false,
+        // so once true the prune is certain to drop them.
+        let until = Instant::now() + Duration::from_secs(5);
+        while lane_lock(&core.workers)
+            .iter()
+            .any(|worker| !worker.is_finished())
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        record_worker(&core, std::thread::spawn(|| {}));
+        let workers = lane_lock(&core.workers);
+        let live = workers
+            .iter()
+            .filter(|worker| !worker.is_finished())
+            .count();
+        assert!(
+            workers.len() <= live + 1,
+            "the vector holds {} handles with {} live: finished handles were never pruned",
+            workers.len(),
+            live
+        );
     }
 }
