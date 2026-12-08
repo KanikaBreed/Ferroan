@@ -370,6 +370,10 @@ pub(crate) struct RegionFault {
     pub(crate) says: Vec<HostSay>,
     /// The fault or refusal.
     pub(crate) error: ExecError,
+    /// The script was killed by an unhandled error, as the pin's
+    /// `TerminateWithError` kills it (Q336): `error` carries the engine's
+    /// message, the pin's `e.Message`.
+    pub(crate) killed: bool,
 }
 
 impl From<ExecError> for RegionFault {
@@ -377,6 +381,7 @@ impl From<ExecError> for RegionFault {
         RegionFault {
             says: Vec::new(),
             error,
+            killed: false,
         }
     }
 }
@@ -403,7 +408,7 @@ fn faulted_says(
 /// caller. The source is bounded by [`CHUNK_BYTES`] before the call and goes
 /// through the reference asset text conversion ([`asset_text`]) before it is
 /// compiled. A first drive that faults reports the says it made before the
-/// fault with it ([`RegionFault`]).
+/// fault with it ([`RegionFault`]), and a kill reports itself as one.
 pub(crate) fn region_open(
     source: &[u8],
     change: i32,
@@ -424,6 +429,7 @@ pub(crate) fn region_open(
     let mut ran_changed = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut killed = 0i32;
     let mut err = [0u8; 512];
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
@@ -463,6 +469,7 @@ pub(crate) fn region_open(
             &mut ran_changed,
             &mut sleep,
             &mut finished,
+            &mut killed,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
         )
@@ -471,6 +478,7 @@ pub(crate) fn region_open(
         return Err(RegionFault {
             says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
             error: ExecError::Engine(message_from(&err)),
+            killed: killed != 0,
         });
     }
     let start = read_start(
@@ -512,7 +520,8 @@ pub(crate) fn region_open(
 /// the pending state bits and the posted changed. A drive that stops with
 /// `sleep` above zero parked the script again; `finished` says the sequence
 /// ran to its end. The script thread owns the session. A drive that faults
-/// reports the says it made before the fault with it ([`RegionFault`]).
+/// reports the says it made before the fault with it ([`RegionFault`]),
+/// and a kill reports itself as one.
 pub(crate) fn region_continue(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
@@ -571,6 +580,9 @@ pub(crate) fn region_continue(
         return Err(RegionFault {
             says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
             error: ExecError::Engine(message_from(&err)),
+            // The shim's kill code: the script was stopped by an unhandled
+            // error, and `err` carries the engine's message (Q336).
+            killed: code == 3,
         });
     }
     read_start(
@@ -1177,6 +1189,7 @@ unsafe extern "C" {
         ran_changed: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
+        killed: *mut i32,
         err: *mut c_char,
         err_cap: usize,
     ) -> *mut FerroanRegion;
@@ -1714,6 +1727,7 @@ seen = 1
         let start = thread
             .region_start(
                 Uuid::from_u128(31),
+                Uuid::from_u128(1_000_031),
                 source,
                 CHANGED_REGION_START,
                 true,
@@ -1733,6 +1747,7 @@ seen = 1
         let start = thread
             .region_start(
                 Uuid::from_u128(32),
+                Uuid::from_u128(1_000_032),
                 &padded,
                 CHANGED_REGION_START,
                 true,

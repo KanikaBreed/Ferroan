@@ -154,6 +154,8 @@ pub const BOT_OBSERVER_HISTORY: &str = "bot.observer-history";
 pub const BOT_FERROBOT_CHAT: &str = "bot.ferrobot-chat";
 pub const BOT_HOP_STILL: &str = "bot.hop-still";
 pub const PHYSICS_STEPS_PER_FRAME: &str = "physics.steps-per-frame";
+pub const PHYSICS_VEHICLE_HALCYON_STEPS: &str = "physics.vehicle-halcyon-steps";
+pub const PHYSICS_VEHICLE_SOLVER_PANELS: &str = "physics.vehicle-solver-panels";
 pub const PHYSICS_SCENE_BODIES: &str = "physics.scene-bodies";
 pub const PHYSICS_SCENE_HEIGHTS: &str = "physics.scene-heights";
 pub const PHYSICS_REQUEST_QUEUE: &str = "physics.request-queue";
@@ -242,6 +244,12 @@ pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
+
+/// Distinct assets with prims waiting on their mesh (`JoltScene._meshAssetWaiting`).
+pub const PHYSICS_MESH_ASSET_WAITING: &str = "physics.mesh-asset-waiting";
+
+/// Distinct failed assets the mesh-asset cache remembers (`JoltScene._meshAssetFailedAt`).
+pub const PHYSICS_MESH_ASSET_FAILED: &str = "physics.mesh-asset-failed";
 
 /// Bytes in one include-glob pattern.
 pub const CONFIG_GLOB_PATTERN: &str = "config.glob-pattern";
