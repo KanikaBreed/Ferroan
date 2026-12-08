@@ -44,14 +44,16 @@ order the loaded engines were stacked in (`module_order`), and the engine
 `ResolveScriptEngine` gives. The saved-state tie cases (`saved_state_tie_*`)
 exercise the registration order: with an unavailable default and both engines
 holding state, the engine registered first takes the script, as the pin iterates
-`RequestModuleInterfaces` rather than a fixed order. Five raw-byte cases
+`RequestModuleInterfaces` rather than a fixed order. Seven raw-byte cases
 (`raw_bytes_*`) also carry the asset's bytes as lowercase hex (`source_hex`)
 and the string the pinned `Utils.BytesToString` decoded them to: the replacement
 after the colon names YEngine; the replacement before the name matches no
 engine; the same bytes on a region whose default names no loaded engine reach no
 engine at all — which they would not have done had the byte decoded to nothing
 and left the name "YEngine"; valid multi-byte UTF-8 keeps the header check's
-character count; and a trailing NUL is the one the pinned decode strips. The
+character count; a trailing NUL is the one the pinned decode strips; and two
+put NEL (U+0085) beside the engine name — the pinned `String.Trim`/`TrimEnd`
+treat it as whitespace, so the header still names its engine. The
 Rust test compares its own decode against the captured string and routes the
 bytes, so the decoding is the pinned runtime's, not an assumption. `digest.json`
 carries the revision and the SHA-256 of `cases.json`. Ferroan's

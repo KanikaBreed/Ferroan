@@ -349,6 +349,20 @@ static class Program
         AddRaw(cases, "raw_bytes_trailing_nul_is_stripped",
             new byte[] { (byte)'/', (byte)'/', (byte)'Y', (byte)'E', (byte)'n', (byte)'g', (byte)'i', (byte)'n', (byte)'e', (byte)':', (byte)'\n', (byte)'x', 0x00 },
             Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
+        // NEL (U+0085, UTF-8 C2 85) between the engine name and the colon.
+        // The pinned `String.TrimEnd` trims it — the runtime's whitespace set
+        // is the Unicode White_Space property, which includes NEL — so the
+        // header still names YEngine on a Phlox-default region. The fixture
+        // records the engine the pin gives; a port whose trim disagrees fails
+        // this case.
+        AddRaw(cases, "raw_bytes_nel_after_engine_name",
+            new byte[] { (byte)'/', (byte)'/', (byte)'Y', (byte)'E', (byte)'n', (byte)'g', (byte)'i', (byte)'n', (byte)'e', 0xC2, 0x85, (byte)':', (byte)'\n', (byte)'x' },
+            Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
+        // The same on the leading side, which the first line's `String.Trim`
+        // answers the same way: the script reaches YEngine.
+        AddRaw(cases, "raw_bytes_nel_before_engine_name",
+            new byte[] { (byte)'/', (byte)'/', 0xC2, 0x85, (byte)'Y', (byte)'E', (byte)'n', (byte)'g', (byte)'i', (byte)'n', (byte)'e', (byte)':', (byte)'\n', (byte)'x' },
+            Choice(ScriptEngineChoices.None), Phlox, true, true, false, false);
 
         // A header naming an engine that is not loaded falls through.
         Add(cases, "yengine_header_not_loaded_falls_to_phlox_default", "//YEngine:\nx", Choice(ScriptEngineChoices.None), Phlox, false, true, false, false);

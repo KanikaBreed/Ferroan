@@ -139,7 +139,11 @@ pub fn choice_from_flags(flags: u32) -> Option<Engine> {
 /// (`SceneObjectPartInventory.cs` 553), which decodes the asset with
 /// replacement: an invalid byte becomes U+FFFD and the rest of the line still
 /// parses, so a `//YEngine:` header followed by an invalid byte names
-/// YEngine here as it does there. A source over the `script.chunk-bytes`
+/// YEngine here as it does there. The pin's `String.Trim`/`TrimEnd` and the
+/// trim here agree on whitespace over the whole codepoint range — the sets
+/// are the Unicode White_Space property, NEL (U+0085) included — and the
+/// fixture's `raw_bytes_nel_*` cases record the pin routing a NEL-adjacent
+/// header to its engine. A source over the `script.chunk-bytes`
 /// bound ([LIMITS.md](../../../docs/LIMITS.md)) is not scanned at all: the
 /// executor refuses such a source before it reaches routing
 /// (`admit_source_len`), and routing copies none of its text.
@@ -485,6 +489,17 @@ mod tests {
         );
         // Trailing space before the colon is trimmed off the name.
         assert_eq!(header_engine(b"//YEngine :\nx").as_deref(), Some("YEngine"));
+        // NEL (U+0085, the UTF-8 bytes C2 85) trims as whitespace on both
+        // sides, as the pinned `String.Trim`/`TrimEnd` do: the fixture's
+        // `raw_bytes_nel_*` cases record the pin routing both to YEngine.
+        assert_eq!(
+            header_engine(b"//YEngine\xC2\x85:\nx").as_deref(),
+            Some("YEngine")
+        );
+        assert_eq!(
+            header_engine(b"//\xC2\x85YEngine:\nx").as_deref(),
+            Some("YEngine")
+        );
         // No header: no "//", no newline past index 5, or no colon at index 3
         // or later in the trimmed first line.
         assert_eq!(header_engine(b"x"), None);
@@ -862,7 +877,7 @@ mod tests {
             }
             checked += 1;
         }
-        assert!(checked >= 28, "the fixture only carried {checked} cases");
+        assert!(checked >= 30, "the fixture only carried {checked} cases");
     }
 
     #[test]
